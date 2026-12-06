@@ -91,7 +91,7 @@ describe('serializeDetectorExport — export only the checked detectors (R61)', 
   it('CSV has one data row per checked detector', () => {
     const csv = serializeDetectorExport(results, ['desklib'], 'csv')
     const lines = csv.trim().split('\n')
-    expect(lines[0]).toBe('detector_key,label,band,score')
+    expect(lines[0]).toBe('detector_key,label,band,score,calibrated')
     expect(lines).toHaveLength(2) // header + 1 row
     expect(lines[1]).toContain('desklib')
     expect(csv).not.toContain('superannotate')

@@ -189,8 +189,23 @@ export const getDetectors = () => api.get('/ai-detection/detectors')
 // polls via getDetectors().
 export const installDetector = (key) =>
   api.post(`/ai-detection/detectors/${encodeURIComponent(key)}/install`, null, { timeout: 0 })
-export const removeDetector = (key) =>
-  api.delete(`/ai-detection/detectors/${encodeURIComponent(key)}`)
+// `unregister` also drops a user-added (hf:) detector from the registry.
+export const removeDetector = (key, { unregister = false } = {}) =>
+  api.delete(`/ai-detection/detectors/${encodeURIComponent(key)}`,
+    unregister ? { params: { unregister: true } } : undefined)
+// Search Hugging Face for text-classification models (candidates only).
+export const searchDetectors = (q, limit = 20) =>
+  api.get('/ai-detection/detectors/search', { params: { q, limit } })
+// Read a repo's metadata + whether/how it can be loaded, without adding it.
+export const inspectDetector = (spec) =>
+  api.get('/ai-detection/detectors/inspect', { params: { spec } })
+// Add a Hugging Face model to the registry by id (hf:<owner>/<name>[@revision]).
+// aiIndex / humanIndex state which output class means AI (or human) when the
+// model's own labels do not.
+export const addCustomDetector = ({ spec, aiIndex = null, humanIndex = null }) =>
+  api.post('/ai-detection/detectors/custom', {
+    spec, ai_index: aiIndex, human_index: humanIndex,
+  })
 
 // OpenReview venue scanning
 export const fetchOpenReviewList = (venue, status = 'accepted') =>

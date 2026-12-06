@@ -10,7 +10,17 @@ import {
   getDetectors,
   installDetector,
   removeDetector,
+  searchDetectors,
+  addCustomDetector,
 } from '../utils/api'
+
+// The detector endpoints report errors as { code, message }; older ones as a
+// plain string. Return something printable either way.
+export function apiErrorMessage(e) {
+  const detail = e?.response?.data?.detail
+  if (detail && typeof detail === 'object') return detail.message || detail.code || 'Request failed'
+  return detail || e?.message || 'Request failed'
+}
 
 // AI-generated-text detection is an OPT-IN, client-side preference (it is not
 // an admin-gated server setting, so non-admin desktop users can toggle it).
@@ -20,7 +30,7 @@ const STORAGE_KEY = 'refchecker.aiDetection.v1'
 const DEFAULTS = {
   enabled: false,
   backend: 'local',     // 'local' | 'llm-judge' | 'api'
-  service: 'pangram',   // for backend === 'api': 'pangram' | 'gptzero' | 'assetfeed'
+  service: 'pangram',   // for backend === 'api': 'pangram' | 'gptzero' | 'sapling' | 'assetfeed'
   consent: false,       // explicit consent required for the API backend
   // When AI detection is enabled, run it alongside reference checking ('both')
   // or on its own, skipping reference verification ('ai_only'). With AI
@@ -113,6 +123,14 @@ export const useAiDetectionStore = create((set, get) => ({
   detectorBusy: {},       // { [key]: bool }
   detectorError: {},      // { [key]: string }
 
+  // Hugging Face search + "add by id". `hubResults` are candidates exactly as
+  // the Hub reports them — never an endorsement.
+  hubResults: null,       // null = no search yet; [] = searched, nothing found
+  hubBusy: false,
+  hubError: null,
+  addBusy: false,
+  addError: null,
+
   // R61 — multi-detector RESULTS for the comparison view. `resultsByDetector`
   // maps detector key → that detector's own { score, band, spans, ... } result.
   // HONESTY: only detectors that actually ran appear here — there is NO
@@ -197,13 +215,55 @@ export const useAiDetectionStore = create((set, get) => ({
     }
   },
 
+  searchHub: async (query) => {
+    const q = (query || '').trim()
+    if (!q) { set({ hubResults: null, hubError: null }); return [] }
+    set({ hubBusy: true, hubError: null })
+    try {
+      const res = await searchDetectors(q)
+      const rows = res.data?.results || []
+      set({ hubResults: rows })
+      return rows
+    } catch (e) {
+      set({ hubResults: null, hubError: apiErrorMessage(e) })
+      return null
+    } finally {
+      set({ hubBusy: false })
+    }
+  },
+
+  // Validate + register a Hugging Face model, then start its download.
+  // Returns the new detector key, or null (addError says why).
+  addDetectorById: async (spec, { aiIndex = null, humanIndex = null } = {}) => {
+    const s = (spec || '').trim()
+    if (!s) return null
+    set({ addBusy: true, addError: null })
+    let key
+    try {
+      const res = await addCustomDetector({ spec: s, aiIndex, humanIndex })
+      key = res.data?.key || null
+      await get().fetchDetectors()
+    } catch (e) {
+      set({ addError: apiErrorMessage(e) })
+      return null
+    } finally {
+      set({ addBusy: false })
+    }
+    if (key) get().installDetectorByKey(key)
+    return key
+  },
+
   installDetectorByKey: async (key) => {
     set((s) => ({
       detectorBusy: { ...s.detectorBusy, [key]: true },
       detectorError: { ...s.detectorError, [key]: null },
     }))
     try {
-      await installDetector(key)
+      const started = await installDetector(key)
+      if (started?.data?.state === 'error' || started?.data?.state === 'unavailable') {
+        set((s) => ({ detectorError: { ...s.detectorError, [key]: started.data.message || 'Install failed' } }))
+        return
+      }
       // Poll the registry until this detector flips to installed (or errors).
       let misses = 0
       for (let i = 0; i < 600; i++) {
@@ -217,32 +277,33 @@ export const useAiDetectionStore = create((set, get) => ({
         const row = rows.find((d) => d.key === key)
         if (!row || row.installed || row.state === 'error') {
           if (row?.state === 'error') {
-            set((s) => ({ detectorError: { ...s.detectorError, [key]: row.message || 'Install failed' } }))
+            const last = Array.isArray(row.log) && row.log.length ? row.log[row.log.length - 1] : null
+            set((s) => ({ detectorError: { ...s.detectorError, [key]: row.message || last || 'Install failed' } }))
           }
           break
         }
         await new Promise((r) => setTimeout(r, 2000))
       }
     } catch (e) {
-      set((s) => ({ detectorError: { ...s.detectorError, [key]: e?.response?.data?.detail || e.message } }))
+      set((s) => ({ detectorError: { ...s.detectorError, [key]: apiErrorMessage(e) } }))
     } finally {
       set((s) => ({ detectorBusy: { ...s.detectorBusy, [key]: false } }))
     }
   },
 
-  removeDetectorByKey: async (key) => {
+  removeDetectorByKey: async (key, opts = {}) => {
     set((s) => ({
       detectorBusy: { ...s.detectorBusy, [key]: true },
       detectorError: { ...s.detectorError, [key]: null },
     }))
     try {
-      await removeDetector(key)
+      await removeDetector(key, opts)
       await get().fetchDetectors()
       // Drop the just-removed detector from the run set (it can no longer run).
       const next = (get().selectedDetectors || []).filter((k) => k !== key)
       set({ selectedDetectors: next }); persist(get())
     } catch (e) {
-      set((s) => ({ detectorError: { ...s.detectorError, [key]: e?.response?.data?.detail || e.message } }))
+      set((s) => ({ detectorError: { ...s.detectorError, [key]: apiErrorMessage(e) } }))
     } finally {
       set((s) => ({ detectorBusy: { ...s.detectorBusy, [key]: false } }))
     }

@@ -72,7 +72,7 @@ describe('useAiDetectionStore — registry + install state', () => {
       data: { detectors: REGISTRY.map((d) => d.key === 'desklib' ? { ...d, installed: false } : d) },
     })
     await useAiDetectionStore.getState().removeDetectorByKey('desklib')
-    expect(mockRemoveDetector).toHaveBeenCalledWith('desklib')
+    expect(mockRemoveDetector).toHaveBeenCalledWith('desklib', {})
     expect(useAiDetectionStore.getState().selectedDetectors).not.toContain('desklib')
   })
 })
