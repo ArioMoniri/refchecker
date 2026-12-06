@@ -140,7 +140,7 @@ LLM extraction is generally more accurate, but PDFs can fall back to GROBID when
 | **Metadata checks** | Titles, authors, years, venues, DOIs, ArXiv IDs, URLs |
 | **Smart matching** | Handles formatting variations (BERT vs B-ERT, pre-trained vs pretrained) |
 | **Hallucination detection** | Flags likely fabricated references using deterministic pre-filters, LLM deep web search, and metadata reverification when the LLM finds a better match |
-| **AI-generated-text detection** (opt-in) | Optionally analyzes the body text of each checked article for AI-generated-likelihood, returning a low/medium/high band plus advisory flagged passages. Three engines: a local calibrated model (offline, downloadable), an LLM judge (reuses your configured LLM), or an external API (Pangram/GPTZero/AssetFeed). **Advisory only** — detection is unreliable on technical and non-native-English academic writing, so results are framed as a self-check and never as proof of misconduct. Enable under Settings → AI Detection. |
+| **AI-generated-text detection** (opt-in) | Optionally analyzes the body text of each checked article for AI-generated-likelihood, returning a low/medium/high band plus advisory flagged passages. Three engines: a local model (offline, downloadable, including any Hugging Face classifier you add by id), an LLM judge (reuses your configured LLM), or an external API (Pangram/GPTZero/Sapling/AssetFeed). **Advisory only** — detection is unreliable on technical and non-native-English academic writing, so results are framed as a self-check and never as proof of misconduct. Enable under Settings → AI Detection. |
 | **Bulk checking** | Upload multiple files or a ZIP in the Web UI; use `--paper-list` or `--openreview` in the CLI |
 | **OpenReview scanning** | Fetch all accepted (or submitted) papers for a venue and scan them in one command |
 | **Reports** | JSON, JSONL, CSV, or text — with error details, corrections, and hallucination assessments |
@@ -182,6 +182,8 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Add-to-reference-list (dedup + renumbered list + tracked PDF diff) | ✅ | ✅ | — | — | Interactive editing surface |
 | AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,api}` + `--ai-detection-consent` | ✅ | Opt-in + consent required; never proof of misconduct |
 | Multi-detector compare + checkbox export (RAID-informed roster) | ✅ | ✅ | ✅ `--detectors key1,key2` · `--list-detectors` | ✅ | Per-detector scores shown honestly; no synthetic ensemble; uninstalled ⇒ abstains |
+| Add a Hugging Face detector by id · search the Hub | ✅ | ✅ | ✅ `--add-detector hf:<repo>` · `--search-detectors` | ✅ | Never runs repo code; uncalibrated until calibrated |
+| Detector calibration on known-human text | shows status | shows status | ✅ `--calibrate-detector KEY --human-text PATH` | ✅ | The corpus is a local folder, so calibration runs from the CLI |
 | Local databases for offline / faster verification | ✅ | ✅ | ✅ `--database-dir` / `--s2-db` / … | ✅ | Same resolver across surfaces |
 | Structured machine-readable output | ✅ | ✅ | ✅ `--json` | ✅ (JSON responses) | Progress to **stderr**, JSON to **stdout** |
 | Bulk / batch checking | ✅ | ✅ | ✅ (`academic-refchecker --paper-list` / `--openreview`) | ✅ | See [Bulk Checking](#bulk-checking) |
@@ -564,9 +566,11 @@ When enabled (Settings → AI Detection), each checked article's **body text** i
 
 | Engine | What it is | Cost | Notes |
 |--------|-----------|------|-------|
-| **Local model** (default) | `desklib/ai-text-detector` (DeBERTa-v3, MIT) run offline via Transformers + PyTorch | Free | One-time model **and** runtime download, both installable from Settings → AI Detection; calibrated, reproducible; no data leaves your machine |
+| **Local model** (default) | `desklib/ai-text-detector` (DeBERTa-v3, MIT) run offline via Transformers + PyTorch | Free | One-time model **and** runtime download, both installable from Settings → AI Detection; reproducible; no data leaves your machine. The default model has no documented low-false-positive threshold, so it reports at most "medium" until you calibrate it (see below) |
 | **LLM judge** | Reuses your configured LLM provider (OpenAI/ChatGPT/Anthropic/Google/Azure) with an anti-false-positive rubric | LLM tokens | Uncalibrated, so it is **hard-capped at "medium"** — it can never raise a standalone "high" |
-| **External API** | Pangram, GPTZero or AssetFeed | Per-word $ (AssetFeed: credits) | Requires an API key **and** explicit consent (your manuscript text is sent to a third party) |
+| **External API** | Pangram, GPTZero, Sapling or AssetFeed | Per-word $ (Sapling: per character; AssetFeed: credits) | Requires an API key **and** explicit consent (your manuscript text is sent to a third party) |
+
+Pangram is called through its task API (create a task, poll for the result); its score is the fraction of the text it classifies as AI-written, and text it classifies as *AI-assisted* is reported separately rather than added to the score. A service model can be chosen by appending it to the service name, e.g. `--ai-detection-service pangram:<model>`.
 
 AssetFeed supports English text only. Its overall score covers at most approximately
 the first 3,000 words, not necessarily the full manuscript. It bills in credits;
@@ -578,15 +582,20 @@ The local model needs an inference runtime (`torch` + `transformers`) that is **
 
 Beyond the default `desklib` model you can install **one or more** open-source detectors and run them **side-by-side**. Each detector's verdict is shown **on its own** — there is **no synthetic "ensemble truth"**; disagreement between detectors is surfaced as signal. Detectors are **installed on demand** (never bundled), and an **uninstalled detector abstains — it never reports a number**. Heavy Tier-2 metric/zero-shot detectors are listed for honesty but are **opt-in and not runnable in this build** (real size / RAM warnings are shown so you understand why).
 
-| Key | Model | Arch | Tier | Size | License | Note |
-|---|---|---|:---:|---|---|---|
-| `desklib` *(default)* | [`desklib/ai-text-detector-v1.01`](https://huggingface.co/desklib/ai-text-detector-v1.01) | DeBERTa-v3-large | 1 | ~870 MB | MIT | RAID leaderboard leader among open models |
-| `superannotate` | [`SuperAnnotate/ai-detector`](https://huggingface.co/SuperAnnotate/ai-detector) | RoBERTa-Large | 1 | ~1.4 GB | research/eval | [#1 open-source on RAID](https://www.superannotate.com/blog/ai-content-detection-superannotate) (late 2024) |
-| `e5-small-lora` | [`MayZhou/e5-small-lora-ai-generated-detector`](https://huggingface.co/MayZhou/e5-small-lora-ai-generated-detector) | e5-small + LoRA | 1 | ~130 MB | MIT | tiny/fast/CPU-friendly (~89% acc) |
-| `mage` | [`yaful/MAGE`](https://huggingface.co/yaful/MAGE) | Longformer | 1 | ~570 MB | Apache-2.0 | "Detection in the wild" (ACL 2024) |
-| `binoculars` | paired causal LMs | metric zero-shot | 2 (heavy) | ~14 GB | see models | best at low FPR; **opt-in, not runnable here** |
-| `fast-detectgpt` | GPT-Neo-2.7B scorer | metric zero-shot | 2 (heavy) | ~11 GB | see models | 340× faster DetectGPT; **opt-in, not runnable here** |
-| `radar` | [`TrustSafeAI/RADAR-Vicuna-7B`](https://huggingface.co/TrustSafeAI/RADAR-Vicuna-7B) | adversarial classifier | 2 (heavy) | ~13 GB | see card | robust to paraphrase; **opt-in, not runnable here** |
+| Key | Model | Arch | Size | License | "High" threshold | Note |
+|---|---|---|---|---|---|---|
+| `desklib` *(default)* | [`desklib/ai-text-detector-v1.01`](https://huggingface.co/desklib/ai-text-detector-v1.01) | DeBERTa-v3-large | ~1.7 GB | MIT | none — uncalibrated | widely used open detector (Feb 2025) |
+| `desklib-academic` | [`desklib/ai-text-detector-academic-v1.01`](https://huggingface.co/desklib/ai-text-detector-academic-v1.01) | DeBERTa-v3-large | ~1.7 GB | MIT | none — uncalibrated | variant tuned for academic prose |
+| `tropa-mini` | [`wasitaigeneratedcom/tropa-mini-ai-text-detector`](https://huggingface.co/wasitaigeneratedcom/tropa-mini-ai-text-detector) | DeBERTa-v3-large, 4-class | ~1.7 GB | Apache-2.0 | 0.976 (model card, 0.5% FPR on the vendor's test set) | score = 1 − P(human) |
+| `vanguard` | [`ShantanuT01/vanguard-ai-text-detector`](https://huggingface.co/ShantanuT01/vanguard-ai-text-detector) | ModernBERT-large | ~1.6 GB | MIT | none — uncalibrated | single sigmoid output |
+| `tmr` | [`Oxidane/tmr-ai-text-detector`](https://huggingface.co/Oxidane/tmr-ai-text-detector) | RoBERTa-base | ~500 MB | MIT | none — uncalibrated | small, CPU-fast; trained on RAID |
+| `modernbert-raid-mage` | [`GeorgeDrayson/modernbert-ai-detection-raid-mage`](https://huggingface.co/GeorgeDrayson/modernbert-ai-detection-raid-mage) | ModernBERT-base | ~600 MB | Apache-2.0 | none — uncalibrated | small, CPU-fast; scores can swing with passage length |
+| `radar` *(legacy)* | [`TrustSafeAI/RADAR-Vicuna-7B`](https://huggingface.co/TrustSafeAI/RADAR-Vicuna-7B) | RoBERTa-large | ~1.4 GB | non-commercial | none — uncalibrated | adversarially trained (2023). Despite the name it is a classifier, not a 7B model |
+| `superannotate` *(legacy)* | [`SuperAnnotate/ai-detector`](https://huggingface.co/SuperAnnotate/ai-detector) | RoBERTa-large | ~1.4 GB | research/eval | none — uncalibrated | 2024-era generators |
+| `e5-small-lora` *(legacy)* | [`MayZhou/e5-small-lora-ai-generated-detector`](https://huggingface.co/MayZhou/e5-small-lora-ai-generated-detector) | e5-small + LoRA | ~130 MB | MIT | none — uncalibrated | tiny; 2024-era generators |
+| `mage` *(legacy)* | [`yaful/MAGE`](https://huggingface.co/yaful/MAGE) | Longformer | ~570 MB | Apache-2.0 | none — uncalibrated | ACL 2024 |
+| `binoculars` | paired causal LMs | metric zero-shot | ~14 GB | see models | — | **not runnable in this build** |
+| `fast-detectgpt` | GPT-Neo-2.7B scorer | metric zero-shot | ~11 GB | see models | — | **not runnable in this build** |
 
 Roster informed by the **[RAID benchmark (ACL 2024)](https://github.com/liamdugan/raid)** ([leaderboard](https://raid-bench.xyz/) · [paper](https://arxiv.org/abs/2405.07940)). In **Settings → AI Detection** you install/remove each detector (real size + license shown), run any subset, compare per-detector scores + per-sentence agreement, and **checkbox-export** only the detectors you select (MD / CSV / JSON). From the CLI:
 
@@ -596,6 +605,27 @@ refchecker-webui check --paper ./paper.pdf \
     --ai-detection local --ai-detection-consent \
     --detectors desklib,e5-small-lora              # only INSTALLED run; rest abstain
 ```
+
+**Thresholds are honest.** A detector reports the **high** band only when it has a low-false-positive operating point: one stated on its model card, or one you measured yourself. Every other detector is **uncalibrated** — its band is capped at **medium** and it is labelled as such in the CLI, the reports and the UI. *Legacy* detectors were trained on older generators and are kept for comparison only.
+
+**Calibrate on your own human text.** Point RefChecker at text you know is human-written (same field and era as the papers you check). It scores the corpus and stores the thresholds at 1% and 0.1% false-positive rate, with the corpus, date and model revision recorded; the 1% threshold becomes that detector's "high" cut. At least 100 documents (or text windows) are needed for the 1% figure and 1,000 for the 0.1% figure.
+
+```bash
+refchecker-webui check --calibrate-detector tmr --human-text ./human_papers/
+refchecker-webui check --clear-calibration tmr
+```
+
+**Add any Hugging Face detector by id.** `hf:<repo_id>[@revision]` is accepted wherever a detector key is (`--detectors`, the API, bulk runs). The model is checked against the Hub first — it must be a `*ForSequenceClassification` model that loads **without running code from its repo**, and RefChecker must know which output class means "AI" (from the labels, or from `--ai-index`). License, gated status, size and last-modified date are shown. Added models are not reviewed by RefChecker and start out uncalibrated. Set `HF_TOKEN` for gated models.
+
+```bash
+refchecker-webui check --search-detectors "ai text detector"     # candidates, not endorsements
+refchecker-webui check --add-detector hf:owner/model --ai-index 1  # validate, register, download
+refchecker-webui check --paper ./paper.pdf --ai-detection local \
+    --ai-detection-consent --detectors hf:owner/model
+refchecker-webui check --remove-detector hf:owner/model
+```
+
+In the web UI the same search box and "Add by id" field are under **Settings → AI Detection**.
 
 ### Usage & cost tracking
 
@@ -613,7 +643,7 @@ The detection engines build on these open-source projects and services:
 - [`harshaneel/humanize`](https://github.com/harshaneel/humanize) — the `ai-check` forensic rubric (MIT) adapted for the LLM-judge prompt
 - [`distil-labs/distil-ai-slop-detector`](https://github.com/distil-labs/distil-ai-slop-detector) — the "small quantized classifier in-app" concept (Apache-2.0)
 - Zero-shot research: [Binoculars](https://github.com/ahans30/Binoculars) and [Fast-DetectGPT](https://github.com/baoguangsheng/fast-detect-gpt)
-- API services: [Pangram](https://www.pangram.com), [GPTZero](https://gptzero.me) and [AssetFeed](https://assetfeed.com/ai-content-detector) (English text, 50+ words)
+- API services: [Pangram](https://www.pangram.com), [GPTZero](https://gptzero.me), [Sapling](https://sapling.ai/ai-content-detector) and [AssetFeed](https://assetfeed.com/ai-content-detector) (English text, 50+ words)
 
 On the reliability of detectors for academic/non-native-English text, see Liang et al., [arXiv:2304.02819](https://arxiv.org/abs/2304.02819).
 
