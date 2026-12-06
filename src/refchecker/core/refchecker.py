@@ -251,6 +251,45 @@ def resolve_input_spec(input_spec):
     )
 
 
+def _run_benchmark_cli(checker, args):
+    """Score the checker against a labelled reference file (``--benchmark``)."""
+    from refchecker.core.benchmark import format_summary, load_benchmark, run_benchmark, sample_items
+
+    fabricated_values = None
+    if args.benchmark_fabricated_values:
+        fabricated_values = [v.strip() for v in args.benchmark_fabricated_values.split(',') if v.strip()]
+    try:
+        items = load_benchmark(
+            args.benchmark,
+            label_column=args.benchmark_label_column,
+            text_column=args.benchmark_text_column,
+            group_column=args.benchmark_group_column,
+            fabricated_values=fabricated_values,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}")
+        return 1
+    items = sample_items(items, args.benchmark_sample, seed=args.benchmark_seed)
+    print(f"Benchmark: {len(items)} labelled references from {args.benchmark}")
+
+    def _progress(position, total, outcome):
+        if position % 10 == 0 or position == total:
+            print(f"  [{position}/{total}] last: {outcome.state}", flush=True)
+
+    _, summary = run_benchmark(
+        checker, items,
+        output_prefix=args.benchmark_output,
+        max_failed_sources=args.benchmark_max_failed_sources,
+        progress=_progress,
+    )
+    print()
+    print(format_summary(summary))
+    if args.benchmark_output:
+        print(f"\nPer-reference results: {args.benchmark_output}.results.jsonl")
+        print(f"Summary:               {args.benchmark_output}.summary.json")
+    return 0
+
+
 def load_paper_specs_from_file(list_path):
     """Load newline-delimited paper specs, ignoring blanks and comments."""
     specs = []
@@ -7812,6 +7851,29 @@ def main():
                         help="Write structured results to a file (JSON, CSV, or text)")
     parser.add_argument("--report-format", choices=["text", "json", "jsonl", "csv"], default='json',
                         help="Report format (default: json)")
+
+    # Benchmark mode: score the checker against labelled real/fabricated references
+    parser.add_argument("--benchmark", type=str, metavar="FILE",
+                        help="Score RefChecker against a labelled CSV/JSONL/JSON file of references "
+                             "(reports TP/FP/FN/TN, precision, recall and false-positive rate)")
+    parser.add_argument("--benchmark-label-column", type=str, metavar="COLUMN",
+                        help="Column holding the ground-truth label (default: auto-detect label/manual_label/GT)")
+    parser.add_argument("--benchmark-fabricated-values", type=str, metavar="V1,V2",
+                        help="Comma-separated label values meaning 'fabricated' "
+                             "(default: hallucinated,fabricated,problematic,fake,invalid,false,0,no)")
+    parser.add_argument("--benchmark-text-column", type=str, metavar="COLUMN",
+                        help="Column holding the raw citation string, used when a row has no structured title")
+    parser.add_argument("--benchmark-group-column", type=str, metavar="COLUMN",
+                        help="Optional column to break results down by (e.g. hallucination_type)")
+    parser.add_argument("--benchmark-sample", type=int, metavar="N",
+                        help="Evaluate a deterministic sample of N references, stratified by label and group")
+    parser.add_argument("--benchmark-seed", type=int, default=0,
+                        help="Random seed for --benchmark-sample (default: 0)")
+    parser.add_argument("--benchmark-max-failed-sources", type=int, default=0, metavar="N",
+                        help="Trust a 'not found' result when at most N sources failed (rate limit, outage); "
+                             "otherwise it is reported as indeterminate (default: 0)")
+    parser.add_argument("--benchmark-output", type=str, metavar="PREFIX",
+                        help="Write PREFIX.results.jsonl (per reference, resumable) and PREFIX.summary.json")
     
     # LLM configuration arguments
     parser.add_argument("--llm-provider", type=str, choices=["openai", "chatgpt", "anthropic", "google", "azure", "vllm", "litellm"],
@@ -7855,7 +7917,7 @@ def main():
         database_directory=args.database_dir,
     )
 
-    input_mode_count = sum(1 for value in (args.paper, args.paper_list, args.openreview) if value)
+    input_mode_count = sum(1 for value in (args.paper, args.paper_list, args.openreview, args.benchmark) if value)
     if args.update_databases and input_mode_count == 0:
         return _update_local_databases(
             resolved_db_paths,
@@ -7865,10 +7927,10 @@ def main():
             openalex_min_year=args.openalex_min_year,
         )
     if input_mode_count > 1:
-        print("Error: Use exactly one of --paper, --paper-list, or --openreview")
+        print("Error: Use exactly one of --paper, --paper-list, --openreview, or --benchmark")
         return 1
     if input_mode_count == 0:
-        print("Error: Please provide --paper, --paper-list, or --openreview")
+        print("Error: Please provide --paper, --paper-list, --openreview, or --benchmark")
         return 1
 
     if args.update_databases:
@@ -7976,6 +8038,9 @@ def main():
         
         if checker.fatal_error:
             return 1
+
+        if args.benchmark:
+            return _run_benchmark_cli(checker, args)
         
         # Run the checker
         checker.run(

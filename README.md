@@ -445,6 +445,12 @@ Output:
   --report-file PATH         Structured report (includes hallucination assessments)
   --report-format FORMAT     json (default), jsonl, csv, or text
   --debug                    Verbose logging
+
+Benchmark:
+  --benchmark FILE           Score RefChecker against a labelled CSV/JSONL/JSON file of references
+  --benchmark-output PREFIX  Write PREFIX.results.jsonl (resumable) and PREFIX.summary.json
+  --benchmark-sample N       Deterministic sample stratified by label/group (--benchmark-seed)
+  --benchmark-group-column   Break results down by a column (e.g. hallucination_type)
 ```
 
 </details>
@@ -681,6 +687,37 @@ The command fetches the paper list from OpenReview, writes it to `output/openrev
 | ℹ️ **Suggestion** | Recommended improvements | Add missing ArXiv/DOI URLs |
 | ❓ **Unverified** | Could not verify against any source | Rare publications, preprints |
 | 🚩 **Hallucination** | Likely fabricated reference | Unverifiable with rich metadata, identifier conflicts |
+
+### Benchmarking against labelled references
+
+To measure accuracy on a labelled set of real and fabricated references (for example
+[HALLMARK](https://github.com/rpatrik96/hallmark), [CiteAudit](https://github.com/shiiiikw/CiteAudit) or
+the [Badalova & Mayr](https://doi.org/10.5281/zenodo.23236264) set), use `--benchmark`. Every row goes through the
+same extraction and verification code as a normal check; add `--llm-provider` to include the LLM stages.
+
+```bash
+academic-refchecker --benchmark dev_public.jsonl --benchmark-group-column hallucination_type \
+    --benchmark-sample 250 --benchmark-output runs/hallmark
+```
+
+Rows need a label column (`label`, `manual_label` or `GT` are auto-detected; map other vocabularies with
+`--benchmark-fabricated-values`) and either structured fields (`title`, `author(s)`, `year`, `venue`/`journal`/
+`booktitle`, `doi`, `url`, optionally nested under `fields`) or a raw citation string (`reference`, `citation`,
+`raw_text`, or `--benchmark-text-column`).
+
+The summary reports TP/FP/FN/TN, precision, recall and false-positive rate with 95% Wilson intervals under three
+decision rules, plus false positives by error type and by the source that answered:
+
+| Rule | A reference counts as flagged when… |
+|------|--------------------------------------|
+| `strict` | any error is reported, including "could not verify" |
+| `identity` | the work was not found, or the hallucination policy says LIKELY (year/venue/URL drift on a found work is not flagged) |
+| `hallucination` | the hallucination policy says LIKELY |
+
+A reference that was not found while a source was rate-limited or down is reported as **indeterminate** and left
+out of the rates — a failed lookup is not evidence of fabrication. `--benchmark-max-failed-sources N` trusts a
+"not found" when at most N sources failed. Re-running with the same `--benchmark-output` resumes and retries
+only the indeterminate rows.
 
 ### Structured Reports
 
