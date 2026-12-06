@@ -3883,6 +3883,28 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
                 "remaining members)"
             )
 
+    # Group-only authorship: the citation names just the collective ('ATLAS
+    # Collaboration', 'GBD 2016 Disease and Injury Incidence and Prevalence
+    # Collaborators' -- PubMed's own form) while the index lists the individual
+    # members.  There is no personal name to compare, so this is neither a
+    # match failure nor evidence of a different paper.  A record that itself
+    # carries a (different) group name is still compared below.
+    if (
+        len(cleaned_cited) == 1
+        and correct_names
+        and _is_group_author(cleaned_cited[0])
+        and (
+            re.search(r'collaborat|consortium|investigators|committee|task\s+force',
+                      cleaned_cited[0], re.IGNORECASE)
+            or len(cleaned_cited[0].split()) >= 3
+        )
+        and not any(_is_group_author(name) for name in correct_names)
+    ):
+        return True, (
+            "Authors not compared (citation names only the group; the "
+            "record lists its individual members)"
+        )
+
     def any_cited_author_matches():
         return any(
             enhanced_name_match(cited_author, correct_author)

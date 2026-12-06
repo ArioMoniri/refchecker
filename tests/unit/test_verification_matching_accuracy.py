@@ -600,3 +600,30 @@ def test_same_venue_named_differently_is_not_a_mismatch(cited, actual):
 ])
 def test_different_venues_are_reported(cited, actual):
     assert are_venues_substantially_different(cited, actual)
+
+
+# --------------------------------------------------------------------------
+# Group-only authorship
+# --------------------------------------------------------------------------
+
+MEMBER_LIST = [{'name': 'Theo Vos'}, {'name': 'Amanuel Alemu Abajobir'}, {'name': 'Christopher J L Murray'}]
+
+
+@pytest.mark.parametrize('group', [
+    'ATLAS Collaboration',
+    'GBD 2016 Disease and Injury Incidence and Prevalence Collaborators',
+    'The Cancer Genome Atlas Research Network',
+])
+def test_group_only_citation_is_not_an_author_mismatch(group):
+    match, message = compare_authors([group], MEMBER_LIST)
+    assert match, message
+
+
+def test_individual_author_still_compared_against_member_list():
+    assert not compare_authors(['John Smith'], MEMBER_LIST)[0]
+    # A two-word personal name that merely ends in a group-like word.
+    assert not compare_authors(['Jane Network'], MEMBER_LIST)[0]
+
+
+def test_different_group_names_still_mismatch():
+    assert not compare_authors(['CMS Collaboration'], [{'name': 'ATLAS Collaboration'}])[0]
