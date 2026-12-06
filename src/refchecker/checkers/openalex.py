@@ -27,6 +27,7 @@ Usage:
 """
 
 import requests
+import threading
 import time
 import logging
 import re
@@ -75,15 +76,34 @@ class OpenAlexReferenceChecker:
         self.request_delay = 0.1  # 100ms between requests (10 req/sec)
         self.max_retries = 3
         self.backoff_factor = 2  # Exponential backoff factor
-    
+        # Per-thread record of lookups that exhausted their retries (429,
+        # 5xx, timeouts).  The checker is shared by the parallel workers.
+        self._lookup_state = threading.local()
+
+    def _reset_lookup_failures(self) -> None:
+        self._lookup_state.failures = []
+
+    def _note_lookup_failure(self, what: str) -> None:
+        """Record that a lookup failed (as opposed to returning no results)."""
+        failures = getattr(self._lookup_state, 'failures', None)
+        if failures is None:
+            failures = self._lookup_state.failures = []
+        failures.append(what)
+
+    def _lookup_failure_count(self) -> int:
+        return len(getattr(self._lookup_state, 'failures', None) or [])
+
     def search_works(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         cache_q = f"{query}|{year}|{limit}"
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'openalex', 'search_works', cache_q)
         if hit is not None:
             return hit
+        failures_before = self._lookup_failure_count()
         result = self._search_works_uncached(query, year, limit)
-        cache_api_response(getattr(self, 'cache_dir', None), 'openalex', 'search_works', cache_q, result)
+        # Never cache a failed lookup as an (empty) answer.
+        if self._lookup_failure_count() == failures_before:
+            cache_api_response(getattr(self, 'cache_dir', None), 'openalex', 'search_works', cache_q, result)
         return result
 
     def _search_works_uncached(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
@@ -133,6 +153,7 @@ class OpenAlexReferenceChecker:
         
         # If we get here, all retries failed
         logger.debug(f"Failed to search OpenAlex after {self.max_retries} attempts")
+        self._note_lookup_failure('title search: rate limited or unavailable')
         return []
     
     def get_work_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
@@ -195,6 +216,7 @@ class OpenAlexReferenceChecker:
         
         # If we get here, all retries failed
         logger.error(f"Failed to get work by DOI from OpenAlex after {self.max_retries} attempts")
+        self._note_lookup_failure('DOI lookup: rate limited or unavailable')
         return None
     
     def compare_authors(self, cited_authors: List[str], openalex_authors: List[Dict[str, Any]]) -> Tuple[bool, str]:
@@ -332,7 +354,8 @@ class OpenAlexReferenceChecker:
             - url: URL of the work if found, None otherwise
         """
         errors = []
-        
+        self._reset_lookup_failures()
+
         # Extract reference data
         title = reference.get('title', '') or ''
         authors = reference.get('authors', [])
@@ -363,23 +386,40 @@ class OpenAlexReferenceChecker:
             # Clean up the title for search using centralized utility function
             cleaned_title = clean_title_for_search(title)
             
-            # Search for the work
-            search_results = self.search_works(cleaned_title, year)
-            
-            if search_results:
+            def _title_search(search_year):
+                search_results = self.search_works(cleaned_title, search_year)
+                if not search_results:
+                    logger.debug(f"No works found for title in OpenAlex: {cleaned_title}")
+                    return None
                 best_match, best_score = find_best_match(search_results, cleaned_title, year, authors)
-                
                 # Use match if score is good enough
                 if best_match and best_score >= SIMILARITY_THRESHOLD:
-                    work_data = best_match
                     logger.debug(f"Found work by title in OpenAlex with score {best_score:.2f}: {cleaned_title}")
-                else:
-                    logger.debug(f"No good title match found in OpenAlex (best score: {best_score:.2f})")
-            else:
-                logger.debug(f"No works found for title in OpenAlex: {cleaned_title}")
-        
+                    return best_match
+                logger.debug(f"No good title match found in OpenAlex (best score: {best_score:.2f})")
+                return None
+
+            # The first query is restricted to the cited year.  OpenAlex
+            # records one publication year per work (usually the earliest
+            # version), so a correct citation to the journal/print year of a
+            # preprint, to a reprint or later edition, and any citation whose
+            # year is simply wrong, is invisible to that query.  Retry once
+            # without the restriction; the year check below reports the gap.
+            work_data = _title_search(year)
+            if not work_data and year:
+                work_data = _title_search(None)
+
         # If we still couldn't find the work, return no verification
         if not work_data:
+            if self._lookup_failure_count():
+                # At least one lookup never got an answer.  Report that the
+                # check could not be completed rather than "no such work".
+                detail = '; '.join(dict.fromkeys(self._lookup_state.failures))
+                logger.debug(f"OpenAlex lookup inconclusive: {detail}")
+                return None, [{
+                    'error_type': 'api_failure',
+                    'error_details': f'OpenAlex API failed: {detail}',
+                }], None
             logger.debug("Could not find matching work in OpenAlex")
             return None, [], None
         
@@ -444,7 +484,27 @@ class OpenAlexReferenceChecker:
         
         # Extract URL from work data
         work_url = self.extract_url_from_work(work_data)
-        
+
+        # Expose the fields every other checker returns (``authors``, ``year``,
+        # ``venue``).  The raw OpenAlex work only has ``authorships`` /
+        # ``publication_year`` / ``primary_location``; without the common
+        # fields the hybrid checker judged every OpenAlex match "incomplete"
+        # (no authors) and its wrong-paper guard, which reads ``authors`` and
+        # ``year``, could never reject an OpenAlex record by other authors.
+        record_authors = []
+        for authorship in work_data.get('authorships') or []:
+            display_name = ((authorship or {}).get('author') or {}).get('display_name', '')
+            if display_name:
+                record_authors.append({'name': display_name})
+        if record_authors and not work_data.get('authors'):
+            work_data['authors'] = record_authors
+        if work_year and not work_data.get('year'):
+            work_data['year'] = work_year
+        if not work_data.get('venue'):
+            source = ((work_data.get('primary_location') or {}).get('source') or {})
+            if source.get('display_name'):
+                work_data['venue'] = source['display_name']
+
         return work_data, errors, work_url
 
 if __name__ == "__main__":
