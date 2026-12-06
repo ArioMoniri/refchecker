@@ -15,6 +15,10 @@ class WebPageChecker:
     """
     Checker for verifying web page references (documentation, tutorials, etc.)
     """
+
+    _OFFICIAL_PORTAL_ORGANIZATIONS = {
+        'ec.europa.eu': ('european commission', 'european union'),
+    }
     
     def __init__(self, request_delay: float = 1.0):
         """
@@ -35,6 +39,20 @@ class WebPageChecker:
         })
         self.last_request_time = 0
     
+    def _reference_url(self, reference: Dict[str, Any]) -> str:
+        """Return the reference's web URL, accepting either field name.
+
+        Extracted references carry the link as ``cited_url``; some callers
+        normalise it to ``url``. Reading only one of the two made a reference
+        with a perfectly good link look like it had none, which surfaced to
+        users as "Cited URL does not reference this paper".
+        """
+        for key in ('url', 'cited_url'):
+            value = reference.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return ''
+
     def is_web_page_url(self, url: str) -> bool:
         """
         Check if URL is a web page that should be verified
@@ -131,7 +149,7 @@ class WebPageChecker:
         logger.debug(f"Verifying web page reference: {reference.get('title', 'Untitled')}")
         
         # Extract web URL from reference
-        web_url = reference.get('url', '').strip()
+        web_url = self._reference_url(reference)
         if not web_url or not self.is_web_page_url(web_url):
             logger.debug("No verifiable web URL found in reference")
             return None, [], None
@@ -158,6 +176,12 @@ class WebPageChecker:
             
             # Parse HTML content
             soup = BeautifulSoup(response.content, 'html.parser')
+
+            official_portal = self._verify_official_dynamic_portal(
+                reference, web_url, response, soup,
+            )
+            if official_portal:
+                return official_portal, [], web_url
             
             # Extract page metadata
             page_title = self._extract_page_title(soup)
@@ -550,7 +574,7 @@ class WebPageChecker:
         logger.debug(f"Checking unverified URL reference: {reference.get('title', 'Untitled')}")
         
         # Extract URL from reference
-        web_url = reference.get('url', '').strip()
+        web_url = self._reference_url(reference)
         if not web_url:
             return "paper not found and URL doesn't reference it"  # No URL to check
         
@@ -576,6 +600,12 @@ class WebPageChecker:
             
             # Parse HTML content
             soup = BeautifulSoup(response.content, 'html.parser')
+
+            official_portal = self._verify_official_dynamic_portal(
+                reference, web_url, response, soup,
+            )
+            if official_portal:
+                return official_portal, [], web_url
             
             # Extract page content for searching
             page_title = self._extract_page_title(soup)
@@ -638,7 +668,7 @@ class WebPageChecker:
         logger.debug(f"Verifying raw URL for unverified reference: {reference.get('title', 'Untitled')}")
         
         # Extract URL from reference
-        web_url = reference.get('url', '').strip()
+        web_url = self._reference_url(reference)
         if not web_url:
             return None, [{"error_type": "unverified", "error_details": "paper not found and URL doesn't reference it"}], None
         
@@ -697,6 +727,12 @@ class WebPageChecker:
             
             # Parse HTML content
             soup = BeautifulSoup(response.content, 'html.parser')
+
+            official_portal = self._verify_official_dynamic_portal(
+                reference, web_url, response, soup,
+            )
+            if official_portal:
+                return official_portal, [], web_url
             
             # Extract page content for searching
             page_title = self._extract_page_title(soup)
@@ -794,6 +830,65 @@ class WebPageChecker:
         except Exception as e:
             logger.error(f"Error checking raw URL {web_url}: {e}")
             return None, [{"error_type": "unverified", "error_details": "paper not found and URL doesn't reference it"}], web_url
+
+    def _verify_official_dynamic_portal(
+        self,
+        reference: Dict[str, Any],
+        web_url: str,
+        response: requests.Response,
+        soup: BeautifulSoup,
+    ) -> Optional[Dict[str, Any]]:
+        """Verify an empty client-rendered shell using official-domain identity."""
+        if soup.get_text(' ', strip=True) or self._extract_page_title(soup) or self._extract_description(soup):
+            return None
+
+        host = urlparse(response.url or web_url).netloc.lower().split(':', 1)[0]
+        organization_domain = None
+        organization_aliases = None
+        for domain, aliases in self._OFFICIAL_PORTAL_ORGANIZATIONS.items():
+            if host == domain or host.endswith(f'.{domain}'):
+                organization_domain = domain
+                organization_aliases = aliases
+                break
+        if not organization_aliases:
+            return None
+
+        cited_authors = reference.get('authors', [])
+        if isinstance(cited_authors, list):
+            cited_authors = ' '.join(
+                author.get('name', '') if isinstance(author, dict) else str(author)
+                for author in cited_authors
+            )
+        normalized_authors = re.sub(r'[^a-z0-9]+', ' ', str(cited_authors).lower()).strip()
+        if not any(alias in normalized_authors for alias in organization_aliases):
+            return None
+
+        portal_slug = host[:-len(organization_domain)].rstrip('.').split('.')[-1]
+        portal_terms = {
+            term for term in re.split(r'[^a-z0-9]+', portal_slug)
+            if len(term) >= 3
+        }
+        title_terms = {
+            term for term in re.split(r'[^a-z0-9]+', str(reference.get('title', '')).lower())
+            if len(term) >= 3
+        }
+        if len(portal_terms) < 2 or not portal_terms.issubset(title_terms):
+            return None
+
+        return {
+            'title': reference.get('title', ''),
+            'authors': reference.get('authors', []),
+            'year': reference.get('year'),
+            'venue': reference.get('venue') or reference.get('journal') or 'Official Web Portal',
+            'url': web_url,
+            '_matched_database': 'Official Web Portal',
+            'web_metadata': {
+                'final_url': response.url,
+                'status_code': response.status_code,
+                'client_rendered': True,
+                'organization_domain': organization_domain,
+            },
+        }
 
     def _is_web_content_venue(self, venue: str, url: str) -> bool:
         """
@@ -905,6 +1000,13 @@ class WebPageChecker:
         url_is_academic = any(domain in url_lower for domain in academic_domains)
         if url_is_academic:
             return False
+
+        # Hosts we already trust as web-content sources elsewhere in this class
+        # count here too. Without this the two helpers disagree: a Hugging Face
+        # model card was "trusted" for one decision and unknown for the other,
+        # so a venue like "Open-weight release" fell through to an error.
+        if self._is_trusted_web_content_url(url):
+            return True
         
         # Check if venue matches any web content indicators
         venue_matches = any(indicator and indicator in venue_lower for indicator in all_indicators)

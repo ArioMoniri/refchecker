@@ -49,6 +49,8 @@ export const setAuthToken = (_token) => {}
 // 8 s for auth bootstrap.
 export const health = () => api.get('/health', { timeout: 5000 })
 
+export const getPaperAuthors = (checkId) => api.get(`/check/${checkId}/authors`)
+
 // -----------------------------------------------------------------------
 // Auth endpoints
 // -----------------------------------------------------------------------
@@ -87,6 +89,9 @@ export const updateLLMConfig = (id, config) => api.put(`/llm-configs/${id}`, con
 export const deleteLLMConfig = (id) => api.delete(`/llm-configs/${id}`)
 export const setDefaultLLMConfig = (id) => api.post(`/llm-configs/${id}/set-default`)
 export const validateLLMConfig = (config) => api.post('/llm-configs/validate', config)
+export const getChatGPTStatus = () => api.get('/chatgpt/status')
+export const startChatGPTAuth = () => api.post('/chatgpt/auth/start')
+export const disconnectChatGPT = () => api.delete('/chatgpt/auth')
 
 // Semantic Scholar API Key management
 export const validateSemanticScholarKey = (apiKey) => api.post('/settings/semantic-scholar/validate', { api_key: apiKey })
@@ -137,10 +142,28 @@ export const recheck = (id) => api.post(`/recheck/${id}`)
 export const clearCache = () => api.delete('/admin/cache')
 export const clearDatabase = () => api.delete('/admin/database')
 
+// Admin analytics panel. `days = 0` means "all time" for every one of these.
+// Sessions are synthesized from check timestamps (there is no sessions table),
+// so the user drill-down is scoped by user id rather than a session id.
+export const getAdminOverview = (days = 30) =>
+  api.get('/admin/insights/overview', { params: { days } })
+export const getAdminUsers = (days = 30, limit = 100, activeOnly = false) =>
+  api.get('/admin/insights/users', { params: { days, limit, active_only: activeOnly } })
+export const getAdminPapers = (days = 30, limit = 100) =>
+  api.get('/admin/insights/papers', { params: { days, limit } })
+export const getAdminUserSessions = (userId, days = 30, gapMinutes = 30) =>
+  api.get(`/admin/insights/users/${userId}/sessions`, {
+    params: { days, gap_minutes: gapMinutes },
+  })
+export const getAdminCheckDetail = (checkId) => api.get(`/admin/insights/checks/${checkId}`)
+
 // Local database downloader (used by the desktop app's first-run flow)
 export const triggerDatabaseDownload = (payload) => api.post('/databases/download', payload)
 export const getDatabaseDownloadStatus = () => api.get('/databases/download/status')
 export const cancelDatabaseDownload = (database) => api.post('/databases/download/cancel', { database })
+// Admin-only: whether the local databases exist and how stale they are. This is
+// the only view of the local DB in multi-user mode, where db_path is hidden.
+export const getDatabaseStatus = () => api.get('/databases/status')
 
 // AI-generated-text detection: local model management
 export const getAIDetectionModelStatus = () => api.get('/ai-detection/model/status')
@@ -265,8 +288,8 @@ export const exportCheckFile = (checkId, opts = {}) =>
   api.get(`/export/${checkId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 60000 })
 export const exportBatchFile = (batchId, opts = {}) =>
   api.get(`/export/batch/${batchId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 120000 })
-export const publishCheck = (checkId, { adapter = 'github_gist', token = '', public: isPublic = false } = {}) =>
-  api.post(`/export/${checkId}/publish`, { adapter, token, public: isPublic }, { timeout: 30000 })
+export const publishCheck = (checkId, { adapter = 'github_gist', token = '', public: isPublic = false, include, corrections = false, summary } = {}) =>
+  api.post(`/export/${checkId}/publish`, { adapter, token, public: isPublic, include, corrections, summary }, { timeout: 30000 })
 // Citation health + retraction (real signals).
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
 export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { timeout: 45000 })
@@ -445,6 +468,9 @@ export default {
   deleteLLMConfig,
   setDefaultLLMConfig,
   validateLLMConfig,
+  getChatGPTStatus,
+  startChatGPTAuth,
+  disconnectChatGPT,
   validateSemanticScholarKey,
   getSemanticScholarKeyStatus,
   setSemanticScholarKey,
@@ -467,4 +493,3 @@ export default {
   clearCache,
   clearDatabase,
 }
-

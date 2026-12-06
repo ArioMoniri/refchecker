@@ -28,8 +28,12 @@ export default function LLMSelector({ mode = 'extraction' }) {
     isLoading,
   } = useConfigStore()
   const multiuser = useAuthStore(state => state.multiuser)
-  const hasKeyInBrowser = useKeyStore(state => state.hasKey)
-  const hallucinationCapableProviders = ['openai', 'anthropic', 'google', 'azure']
+  // Subscribe to the actual `keys` map (not the stable `hasKey` function
+  // reference) so this component re-renders whenever a key is added/removed
+  // in another part of the UI (e.g. saving a key in LLMConfigModal).
+  const browserKeys = useKeyStore(state => state.keys)
+  const hasKeyInBrowser = (id) => Boolean(browserKeys[id])
+  const hallucinationCapableProviders = ['openai', 'chatgpt', 'anthropic', 'google', 'azure', 'litellm']
   const isHallucinationMode = mode === 'hallucination'
   const isChatMode = mode === 'chat'
   const isSummaryMode = mode === 'summarize'
@@ -51,7 +55,9 @@ export default function LLMSelector({ mode = 'extraction' }) {
   //   multi-user: the current tab has a key for that provider
   const configHasKey = (config) => {
     if (!config) return false
-    if (config.provider === 'vllm') return true
+    // vLLM needs no key; LiteLLM falls back to the provider's env credentials.
+    if (config.provider === 'vllm' || config.provider === 'litellm') return true
+    if (config.provider === 'chatgpt') return Boolean(config.oauth_connected || config.has_key)
     if (config.key_source === 'environment' || config.env_key_available) return true
     if (hasKeyInBrowser(`llm:${config.id}`)) return true
     if (hasKeyInBrowser(config.provider)) return true
@@ -65,6 +71,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
   const [editConfig, setEditConfig] = useState(null)
   const [confirmingDeleteId, setConfirmingDeleteId] = useState(null)
   const [menuStyle, setMenuStyle] = useState(null)
+  const [hoveredConfigId, setHoveredConfigId] = useState(null)
   const dropdownRef = useRef(null)
 
   const selectedConfig = visibleConfigs.find(c => c.id === activeSelectedId && configHasKey(c))
@@ -234,18 +241,12 @@ export default function LLMSelector({ mode = 'extraction' }) {
                   style={{
                     backgroundColor: config.id === activeSelectedId 
                       ? 'var(--color-bg-tertiary)' 
-                      : 'transparent',
+                      : hoveredConfigId === config.id
+                        ? 'var(--color-bg-secondary)'
+                        : 'transparent',
                   }}
-                  onMouseEnter={(e) => {
-                    if (config.id !== activeSelectedId) {
-                      e.currentTarget.style.backgroundColor = 'var(--color-bg-secondary)'
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (config.id !== activeSelectedId) {
-                      e.currentTarget.style.backgroundColor = 'transparent'
-                    }
-                  }}
+                  onMouseEnter={() => setHoveredConfigId(config.id)}
+                  onMouseLeave={() => setHoveredConfigId(prev => (prev === config.id ? null : prev))}
                 >
                   <div 
                     className="flex-1 min-w-0"

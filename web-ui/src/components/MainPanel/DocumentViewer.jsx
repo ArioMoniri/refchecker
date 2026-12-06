@@ -91,9 +91,9 @@ function mergeRanges(ranges) {
 // (a clear, readable "zoomed in to the cited sentence" level on top of the
 // fit-width base scale) — never inheriting a stale prior zoom. When the viewer
 // is opened with no focus target it opens at fit-width (1).
-const CITE_FOCUS_ZOOM = 1.5
+const CITE_FOCUS_ZOOM = 1
 
-export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = null, onClose, onJumpToReference }) {
+export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = null, onClose, onJumpToReference, notice }) {
   // Native PDF first; fall back to the extracted-text view when there's no
   // source PDF (pasted text / .bib / .tex) or pdf.js can't render it.
   const [mode, setMode] = useState('pdf') // 'pdf' | 'text'
@@ -344,6 +344,7 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
                  background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)',
                  border: '1px solid var(--color-border)', borderRadius: 10, overflow: 'hidden',
                  boxShadow: '0 20px 60px rgba(0,0,0,0.4)' }}>
+        {notice && <div role="status" style={{ padding: '8px 14px', fontSize: 13 }}>{notice}</div>}
         {/* Solid, themed control bar. Sticky + above the scrolling pages so the
             zoom / find / close controls never disappear over a white PDF page.
             Uses the tertiary surface (a touch darker than the secondary "desk"
@@ -459,5 +460,4 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
 
 // R12: exported for unit tests — the deterministic focus zoom a citation/passage
 // view opens (and re-targets) at. Co-located per the project's existing pattern.
-// eslint-disable-next-line react-refresh/only-export-components
 export { CITE_FOCUS_ZOOM }

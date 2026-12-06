@@ -43,6 +43,12 @@ class _OpenAIUsage:
         self.completion_tokens = completion_tokens
 
 
+class _ResponsesUsage:
+    def __init__(self, input_tokens, output_tokens):
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+
+
 class _FakeOpenAIResponse:
     def __init__(self, text, prompt_tokens, completion_tokens):
         self.choices = [type("C", (), {"message": type("M", (), {"content": text})()})()]
@@ -116,6 +122,62 @@ def test_snapshot_unknown_check_is_empty_not_error():
     assert snap == {
         "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
         "calls": 0, "by_flow": {}, "by_model": {},
+    }
+
+
+@pytest.mark.parametrize("unknown_first", [False, True])
+def test_unknown_detection_cost_propagates_through_totals(unknown_first):
+    from refchecker.ai_detection.base import estimate_api_cost, record_detection_usage
+
+    def record_unknown():
+        record_detection_usage("cost-test", "api:assetfeed", input_tokens=1000,
+                               cost_usd=estimate_api_cost("assetfeed", 1000))
+
+    def record_known():
+        record_detection_usage("cost-test", "api:pangram", input_tokens=1000,
+                               cost_usd=estimate_api_cost("pangram", 1000))
+
+    for record in ([record_unknown, record_known] if unknown_first
+                   else [record_known, record_unknown]):
+        record()
+    snap = usage_tracker.snapshot("cost-test")
+    assert snap["cost_usd"] is None
+    assert snap["by_flow"]["ai_detection"]["cost_usd"] is None
+    assert snap["by_model"]["api:assetfeed"]["cost_usd"] is None
+    assert snap["by_model"]["api:pangram"]["cost_usd"] == 0.05
+    assert snap["input_tokens"] == 2000
+    assert snap["calls"] == 2
+
+
+def test_batch_usage_preserves_unknown_detection_cost(monkeypatch):
+    import asyncio
+    from backend import main
+
+    async def accessible_batch(*_args):
+        return {}, [{"id": 1}, {"id": 2}]
+
+    monkeypatch.setattr(main, "_get_accessible_batch_or_404", accessible_batch)
+    usage_tracker.record(check_id="1", model="api:assetfeed", input_tokens=1000,
+                         flow="ai_detection")
+    usage_tracker.record(check_id="2", model="api:pangram", input_tokens=1000,
+                         flow="ai_detection", cost_usd=0.05)
+
+    result = asyncio.run(main.get_batch_llm_usage("batch", current_user=None))
+    assert result["cost_usd"] is None
+    assert result["by_flow"]["ai_detection"]["cost_usd"] is None
+    assert result["by_model"]["api:assetfeed"]["cost_usd"] is None
+    assert result["per_check"][1]["cost_usd"] is None
+    assert result["per_check"][2]["cost_usd"] == 0.05
+    assert result["calls"] == 2
+
+
+def test_openai_usage_accepts_responses_api_token_fields():
+    from backend.usage_tracker import extract_openai_usage
+
+    response = type("Response", (), {"usage": _ResponsesUsage(321, 45)})()
+    assert extract_openai_usage(response) == {
+        "input_tokens": 321,
+        "output_tokens": 45,
     }
 
 

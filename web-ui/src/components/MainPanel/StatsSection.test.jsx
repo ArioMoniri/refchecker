@@ -1,7 +1,86 @@
-import { render, screen, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import StatsSection from './StatsSection'
 import HealthBadge from './HealthBadge'
+import { useCheckStore } from '../../stores/useCheckStore'
+import { downloadAsFile } from '../../utils/formatters'
+
+vi.mock('../../utils/formatters', async () => ({
+  ...await vi.importActual('../../utils/formatters'),
+  downloadAsFile: vi.fn(),
+}))
+
+describe('StatsSection correction export controls', () => {
+  it('downloads the author fix as well as both year fixes from a legacy check', () => {
+    render(<StatsSection stats={{ total_refs: 35 }} isComplete paperTitle="Legacy paper"
+      references={[
+        { title: 'First year fix', year: 2025, warnings: [{ error_type: 'year', ref_year_correct: 2024 }] },
+        { title: 'Second year fix', year: 2025, warnings: [{ warning_type: 'year', actual_value: 2024 }] },
+        { title: 'Author fix', authors: ['Correct Author'], errors: [{
+          error_type: 'author', ref_authors_correct: 'Correct Author',
+          error_details: 'Author 2 mismatch:\n cited: Wrong Author\n actual: Correct Author',
+        }] },
+        { title: 'Unresolved venue', warnings: [{ warning_type: 'venue', warning_details: 'Review manually' }] },
+      ]} />)
+    fireEvent.click(screen.getByTitle('Export results'))
+    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'corrections-only' } })
+    fireEvent.click(screen.getByText(/BibTeX/))
+    const output = vi.mocked(downloadAsFile).mock.lastCall[0]
+    expect(output.match(/^@/gm)).toHaveLength(3)
+    expect(output).toContain('Author fix')
+    expect(output).toContain('Correct Author')
+    expect(output).not.toContain('Unresolved venue')
+  })
+
+  it.each([/Markdown \(/, /Plain Text \(/, /CSV \(/, /JSONL \(/])(
+    'exports corrected citations rather than an error report through %s', label => {
+      render(<StatsSection stats={{ total_refs: 2 }} isComplete paperTitle="Test"
+        references={[
+          { title: 'Fixed paper', year: 2020, status: 'error',
+            errors: [{ error_type: 'year', ref_year_correct: 2024, error_details: 'Wrong year finding' }] },
+          { title: 'Clean enriched paper', doi: '10.1234/added',
+            original_reference: { title: 'Clean enriched paper' }, errors: [], warnings: [] },
+        ]} />)
+      fireEvent.click(screen.getByTitle('Export results'))
+      fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'corrections-only' } })
+      fireEvent.click(screen.getByText(label))
+      const [content, filename] = vi.mocked(downloadAsFile).mock.lastCall
+      expect(content).toContain('Fixed paper')
+      expect(content).toContain('2024')
+      expect(content).not.toContain('Clean enriched paper')
+      expect(content).not.toContain('Wrong year finding')
+      expect(content).not.toContain('RefChecker Report')
+      expect(filename).toContain('-corrections-only.')
+    },
+  )
+  it('shows an explicit empty state rather than downloading an empty corrections file', () => {
+    vi.mocked(downloadAsFile).mockClear()
+    render(<StatsSection stats={{ total_refs: 1 }} isComplete
+      references={[{ title: 'Clean paper', status: 'verified', errors: [], warnings: [] }]} />)
+    fireEvent.click(screen.getByTitle('Export results'))
+    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'corrections-only' } })
+    fireEvent.click(screen.getByText(/BibTeX/))
+    expect(screen.getByRole('status')).toHaveTextContent('No verified corrections')
+    expect(downloadAsFile).not.toHaveBeenCalled()
+  })
+
+  it('exports only references with verified fixes in corrections-only mode', () => {
+    const references = [
+      { title: 'Incorrect year paper', authors: ['A. Author'], year: 2020, status: 'error',
+        errors: [{ error_type: 'year', actual_value: '2024' }], warnings: [] },
+      { title: 'Clean paper', status: 'verified', errors: [], warnings: [] },
+    ]
+    render(<StatsSection stats={{ total_refs: 2 }} isComplete references={references} paperTitle="Test" />)
+    fireEvent.click(screen.getByTitle('Export results'))
+    const selects = screen.getAllByRole('combobox')
+    fireEvent.change(selects[0], { target: { value: 'corrections-only' } })
+    fireEvent.click(screen.getByText(/BibTeX/))
+    const content = vi.mocked(downloadAsFile).mock.lastCall[0]
+    expect(content).toContain('Incorrect year paper')
+    expect(content).toContain('2024')
+    expect(content).not.toContain('Clean paper')
+  })
+})
 
 vi.mock('../../utils/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -159,8 +238,8 @@ describe('HealthBadge counts agree with StatsSection chip counts (R16)', () => {
     // badge ("N references with warnings only") — both rows now read
     // "references with <issue>", so the error title appears on the row-2
     // chip too; assert at least one carrier shows the badge's count.
-    const errChips = screen.getAllByTitle(/references? with errors/i)
-    const warnChip = screen.getByTitle(/references? with warnings only/i)
+    const errChips = screen.getAllByTitle(/references? with (an error|errors)/i)
+    const warnChip = screen.getByTitle(/references? with (a warning|warnings) only/i)
     expect(errChips.some(c => within(c).queryByText(String(errFromBadge)))).toBe(true)
     expect(within(warnChip).getByText(String(warnFromBadge))).toBeTruthy()
   })
@@ -198,7 +277,7 @@ describe('HealthBadge counts agree with StatsSection chip counts (R16)', () => {
         paperSource="https://example.com/unverified"
       />
     )
-    const errChips = screen.getAllByTitle(/references? with errors/i)
+    const errChips = screen.getAllByTitle(/references? with (an error|errors)/i)
     expect(errChips.some(c => within(c).queryByText(String(errFromBadge)))).toBe(true)
   })
 
@@ -238,7 +317,7 @@ describe('HealthBadge counts agree with StatsSection chip counts (R16)', () => {
         paperSource="https://example.com/halluc"
       />
     )
-    const errChips = screen.getAllByTitle(/references? with errors/i)
+    const errChips = screen.getAllByTitle(/references? with (an error|errors)/i)
     expect(errChips.some(c => within(c).queryByText(String(errFromBadge)))).toBe(true)
   })
 })
@@ -286,8 +365,8 @@ describe('HealthBadge and StatsSection share one canonical summary (R48)', () =>
     )
     // Report-card chips read the same canonical buckets.
     const verChip = screen.getByTitle(/references? fully verified/i)
-    const warnChip = screen.getByTitle(/references? with warnings only/i)
-    const errChips = screen.getAllByTitle(/references? with errors/i)
+    const warnChip = screen.getByTitle(/references? with (a warning|warnings) only/i)
+    const errChips = screen.getAllByTitle(/references? with (an error|errors)/i)
     expect(within(verChip).getByText(String(verFromBadge))).toBeTruthy()
     expect(within(warnChip).getByText(String(warnFromBadge))).toBeTruthy()
     expect(errChips.some(c => within(c).queryByText(String(errFromBadge)))).toBe(true)
@@ -379,6 +458,143 @@ describe('StatsSection hallucination count', () => {
     )
 
     expect(screen.queryByTitle(/likely hallucinated/i)).toBeNull()
+  })
+})
+
+// Z3 (BUTTON_DESIGN §1.0/§4.7/§1.3, R33/R52): the "Filter by issue" chips must
+// read as part of the action-control family — the ONE 8px radius (never
+// 9999px / rounded-full), and click-state stability (no scale/shadow/ring that
+// reflows the chip on hover or select). They are toggles, so they expose
+// aria-pressed for assistive tech.
+describe('StatsSection filter chips follow the control design system (Z3)', () => {
+  const references = [
+    makeRef('error', { errors: [{ error_type: 'author', message: 'author mismatch' }] }),
+    makeRef('error', { errors: [{ error_type: 'title', message: 'title mismatch' }] }),
+    makeRef('warning', { warnings: [{ message: 'venue differs' }] }),
+    makeRef('verified'),
+  ]
+
+  it('renders 8px-radius, aria-pressed chips with no scale/shadow hover geometry', () => {
+    render(
+      <StatsSection
+        stats={{ total_refs: 4, processed_refs: 4 }}
+        isComplete={true}
+        references={references}
+        paperTitle="Filter Chip Paper"
+        paperSource="https://example.com/chips"
+      />
+    )
+    // The toggle filter chips are the buttons carrying aria-pressed.
+    const chips = screen.getAllByRole('button').filter(b => b.hasAttribute('aria-pressed'))
+    expect(chips.length).toBeGreaterThan(0)
+    for (const chip of chips) {
+      // The ONE radius — never the old pill 9999px.
+      expect(chip.style.borderRadius).toBe('var(--control-radius)')
+      expect(chip.className).not.toMatch(/rounded-full/)
+      // No geometry/shadow change on state (R52): only colours transition.
+      expect(chip.className).not.toMatch(/scale-/)
+      expect(chip.className).not.toMatch(/shadow/)
+      // Resting (unselected) toggle state is exposed honestly.
+      expect(chip.getAttribute('aria-pressed')).toBe('false')
+    }
+  })
+})
+
+// Applying a filter inserts the "Filtered: …" chip into the header's
+// right-hand control group. That used to widen the group enough to wrap it
+// onto its own row — where `justify-between` left-aligns a lone item — so the
+// Export button jumped across and down the header. Its position must not
+// depend on whether a filter is active.
+describe('StatsSection export control stays anchored when a filter is applied', () => {
+  const renderWithFilter = (statusFilter) => {
+    useCheckStore.getState().statusFilter = statusFilter
+    const references = [
+      makeRef('error', { errors: [{ error_type: 'author', message: 'author mismatch' }] }),
+      makeRef('verified'),
+    ]
+    const utils = render(
+      <StatsSection
+        stats={{ total_refs: 2, processed_refs: 2 }}
+        isComplete={true}
+        references={references}
+        paperTitle="Anchored Paper"
+        paperSource="https://example.com/anchored"
+      />
+    )
+    const exportBtn = screen.getByTitle('Export results')
+    const group = exportBtn.closest('div').parentElement
+    const headerRow = exportBtn.closest('.justify-between')
+    return { ...utils, exportBtn, group, headerRow }
+  }
+
+  afterEach(() => {
+    // The mocked store is shared across the file — leave it clean.
+    useCheckStore.getState().statusFilter = []
+  })
+
+  it('leaves the header layout unchanged whether or not a filter is active', () => {
+    const plainRun = renderWithFilter([])
+    const plain = {
+      group: plainRun.group.className,
+      header: plainRun.headerRow.className,
+      lastChild: plainRun.group.lastElementChild === plainRun.exportBtn.closest('div'),
+    }
+    expect(screen.queryByTitle(/clear all active filters/i)).toBeNull()
+    plainRun.unmount()
+
+    const filtered = renderWithFilter(['error', 'warning', 'suggestion'])
+    // The chip really is present, so this is a like-for-like comparison.
+    expect(screen.getByTitle(/clear all active filters/i)).toBeTruthy()
+    expect(filtered.group.className).toBe(plain.group)
+    expect(filtered.headerRow.className).toBe(plain.header)
+    // Export is still the final control on the row, so the chip is added to
+    // its left and cannot displace it from the right edge.
+    expect(filtered.group.lastElementChild === filtered.exportBtn.closest('div')).toBe(true)
+    expect(plain.lastChild).toBe(true)
+  })
+
+  it('pins the control group against wrapping and shrinking', () => {
+    const { group, headerRow } = renderWithFilter(['error'])
+    // A wrapping header row is what let the group drop to a second line.
+    expect(headerRow.className).not.toMatch(/\bflex-wrap\b/)
+    // A shrinkable group would let the chip squeeze the button instead.
+    expect(group.className).toMatch(/\bflex-shrink-0\b/)
+    // Top-aligned, so a wrapping left-hand group can't re-centre the button.
+    expect(headerRow.className).toMatch(/\bitems-start\b/)
+  })
+})
+
+// A chip label is a count noun, so it must agree with the number beside it —
+// "1 Suggestion", not "1 Suggestions". Status chips ("Unverified") are
+// adjectives and must NOT gain an "s".
+describe('StatsSection filter chip labels agree with their counts', () => {
+  it('uses singular labels at a count of 1 and plural above it', () => {
+    const references = [
+      makeRef('error', { errors: [{ error_type: 'author', message: 'author mismatch' }] }),
+      makeRef('warning', { warnings: [{ message: 'venue differs' }] }),
+      makeRef('warning', { warnings: [{ message: 'year differs' }] }),
+      makeRef('verified', { suggestions: [{ message: 'add a DOI' }] }),
+      makeRef('unverified'),
+    ]
+    render(
+      <StatsSection
+        stats={{ total_refs: 5, processed_refs: 5 }}
+        isComplete={true}
+        references={references}
+        paperTitle="Plural Paper"
+        paperSource="https://example.com/plural"
+      />
+    )
+    const chipText = screen.getAllByRole('button')
+      .filter(b => b.hasAttribute('aria-pressed'))
+      .map(b => b.textContent)
+
+    expect(chipText).toContain('1Error')
+    expect(chipText).toContain('2Warnings')
+    expect(chipText).toContain('1Suggestion')
+    // Adjectival status chip: never pluralized.
+    expect(chipText).toContain('1Unverified')
+    expect(chipText.join('|')).not.toMatch(/1Suggestions|1Errors|1Unverifieds/)
   })
 })
 

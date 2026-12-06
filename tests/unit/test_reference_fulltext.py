@@ -89,9 +89,11 @@ def test_fulltext_capped_to_chat_grounding_budget(monkeypatch):
     assert text is not None and len(text) == rf._MAX_FULLTEXT_CHARS
 
     # The cap must match the backend chat grounding budget it is documented to
-    # mirror, so the two bounds can't silently drift apart.
-    from backend.article_chat import MAX_GROUNDING_CHARS
-    assert rf._MAX_FULLTEXT_CHARS == MAX_GROUNDING_CHARS
+    # mirror, so the two bounds can't silently drift apart. Skip cleanly when
+    # the (desktop-only) backend package isn't present — this util ships in the
+    # core library independently of the FastAPI backend.
+    article_chat = pytest.importorskip("backend.article_chat")
+    assert rf._MAX_FULLTEXT_CHARS == article_chat.MAX_GROUNDING_CHARS
 
 
 def test_arxiv_reference_resolves_pdf_url_without_network():

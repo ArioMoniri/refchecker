@@ -545,14 +545,24 @@ class ReferenceExtractor:
 
 def create_llm_provider(provider_name: str, config: Dict[str, Any]) -> Optional[LLMProvider]:
     """Factory function to create LLM provider instances"""
-    from .providers import OpenAIProvider, AnthropicProvider, GoogleProvider, AzureProvider, vLLMProvider
+    from .providers import (
+        AnthropicProvider,
+        AzureProvider,
+        ChatGPTProvider,
+        GoogleProvider,
+        LiteLLMProvider,
+        OpenAIProvider,
+        vLLMProvider,
+    )
     
     providers = {
         "openai": OpenAIProvider,
+        "chatgpt": ChatGPTProvider,
         "anthropic": AnthropicProvider,
         "google": GoogleProvider,
         "azure": AzureProvider,
         "vllm": vLLMProvider,
+        "litellm": LiteLLMProvider,
     }
     
     if provider_name not in providers:

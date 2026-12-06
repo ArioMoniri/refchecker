@@ -10,10 +10,16 @@ import {
   exportResultsAsRIS,
   exportDiffAsMarkdown,
   exportDiffAsCsv,
+  exportCorrectionsOnly,
+  applyReferenceCorrections,
+  asCitedReference,
+  hasReferenceCorrection,
   sortReferencesForExport,
   REFERENCE_SORT_MODES,
   filterIssuesForStyle,
-  downloadAsFile
+  downloadAsFile,
+  plural,
+  countLabel
 } from '../../utils/formatters'
 import { buildReferenceSummary } from '../../utils/referenceStatus'
 
@@ -95,6 +101,11 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
   // 'corrected' = apply every verifier suggestion before exporting
   // 'diff' = side-by-side original-vs-corrected listing
   const [exportMode, setExportMode] = useState('original')
+  const [exportMessage, setExportMessage] = useState('')
+  // Hovered filter chip id. Tracked in state (not imperative DOM writes) so a
+  // chip never keeps a stale hover fill when the selection changes under the
+  // cursor.
+  const [hoveredChip, setHoveredChip] = useState(null)
   const exportMenuRef = useRef(null)
 
   // Close export menu when clicking outside
@@ -108,7 +119,10 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  // All filter types including verified
+  // All filter types including verified.
+  // `noun` marks the count nouns ("1 Error" / "2 Errors"); filters without one
+  // are adjectives describing the reference ("1 Unverified") and never
+  // pluralize, so they carry only a fixed label.
   const allFilters = {
     verified: {
       id: 'verified',
@@ -119,18 +133,21 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
     error: {
       id: 'error',
       label: 'Errors',
+      noun: 'Error',
       color: 'var(--color-error)',
       bgColor: 'var(--color-error-bg)',
     },
     warning: {
       id: 'warning',
       label: 'Warnings',
+      noun: 'Warning',
       color: 'var(--color-warning)',
       bgColor: 'var(--color-warning-bg)',
     },
     suggestion: {
       id: 'suggestion',
       label: 'Suggestions',
+      noun: 'Suggestion',
       color: 'var(--color-suggestion)',
       bgColor: 'var(--color-suggestion-bg)',
     },
@@ -243,7 +260,10 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
   // Export handlers
   const handleExport = (format) => {
     setShowExportMenu(false)
-    const sortedRefs = sortReferencesForExport(references, sortMode)
+    setExportMessage('')
+    const sortedRefs = sortReferencesForExport(
+      exportMode === 'original' ? references.map(asCitedReference) : references, sortMode,
+    )
 
     // 'diff' mode short-circuits format: there are only two file shapes
     // (markdown and csv) that make sense for a side-by-side report.
@@ -258,17 +278,25 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
 
     // 'corrected' mode rewrites each ref with the verifier's accepted
     // suggestion before formatting in the chosen style.
-    const correctedRefs = exportMode === 'corrected'
-      ? sortedRefs.map(r => {
-          const c = r.corrected_reference
-          if (!c || typeof c !== 'object') return r
-          const next = { ...r }
-          for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-            if (c[k] != null && c[k] !== '') next[k] = c[k]
-          }
-          return next
-        })
-      : sortedRefs
+    const correctedRefs = exportMode === 'corrected' || exportMode === 'corrections-only'
+      ? (exportMode === 'corrections-only' ? sortedRefs.filter(hasReferenceCorrection) : sortedRefs)
+          .map(applyReferenceCorrections)
+      : sortedRefs.map(asCitedReference)
+    if (exportMode === 'corrections-only' && correctedRefs.length === 0) {
+      setExportMessage('No verified corrections are available to export.')
+      return
+    }
+    if (exportMode === 'corrections-only') {
+      const fileTypes = {
+        markdown: ['md', 'text/markdown'], text: ['txt', 'text/plain'],
+        bibtex: ['bib', 'application/x-bibtex'], ris: ['ris', 'application/x-research-info-systems'],
+        jsonl: ['jsonl', 'application/x-ndjson'], csv: ['csv', 'text/csv'],
+      }
+      const [extension, mime] = fileTypes[format]
+      downloadAsFile(exportCorrectionsOnly(sortedRefs, format),
+        `${baseFilename}-corrections-only.${extension}`, mime)
+      return
+    }
     const data = { paperTitle, paperSource, stats, references: correctedRefs }
 
     switch (format) {
@@ -301,9 +329,16 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
         borderColor: 'var(--color-border)',
       }}
     >
-      {/* Header row */}
-      <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
-        <div className="flex items-center gap-3 flex-wrap">
+      {exportMessage && <p role="status" className="text-sm mb-2">{exportMessage}</p>}
+      {/* Header row. The right-hand controls are anchored: the left group takes
+          the slack and wraps within itself, and the right group never shrinks
+          or wraps to its own line. Without this, activating a filter widened
+          the right group enough to wrap it below the title (where
+          justify-between left-aligns it), so the Export button jumped. Items
+          are top-aligned so the button also can't drift vertically when the
+          left group wraps to a second line. */}
+      <div className="flex items-start justify-between mb-3 gap-2">
+        <div className="flex items-center gap-3 flex-wrap min-w-0 flex-1">
           <h3
             className="font-semibold text-sm"
             style={{ color: 'var(--color-text-primary)' }}
@@ -327,13 +362,13 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
           <PerStageChip stats={stats} references={references} />
         </div>
         {/* Right side controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-shrink-0">
           {/* Filter indicator — single 'Clear filters' chip whenever any
               of the multi-select Summary chips is active. */}
           {isFilterActive && (
             <button
               onClick={() => useCheckStore.getState().clearStatusFilter()}
-              className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium transition-opacity hover:opacity-80"
+              className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium transition-opacity hover:opacity-80 min-w-0 max-w-[220px]"
               style={{
                 backgroundColor: 'var(--color-bg-tertiary)',
                 color: 'var(--color-text-primary)',
@@ -341,10 +376,12 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
               }}
               title="Clear all active filters"
             >
-              <span>
+              {/* Capped and truncated: with four or five filters active the
+                  label would otherwise crowd out the left-hand badges. */}
+              <span className="truncate">
                 Filtered: {statusFilter.join(', ')}
               </span>
-              <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg className="w-3 h-3 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M18 6L6 18M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </button>
@@ -362,6 +399,13 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
               style={{ 
                 backgroundColor: isComplete ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
                 color: isComplete ? 'white' : 'var(--color-text-muted)',
+                // Reserve the same 1px top/bottom border box the bordered
+                // "Filtered:" chip occupies so the header row height is constant
+                // whether or not a filter is active — otherwise selecting a
+                // filter makes that chip (the tallest header element) appear and
+                // shifts the whole Summary box down ~1px. Transparent so the
+                // button's own look is unchanged.
+                border: '1px solid transparent',
               }}
               title={isComplete ? 'Export results' : 'Export available when check completes'}
             >
@@ -398,6 +442,7 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
                     >
                       <option value="original">Original bibliography (as cited)</option>
                       <option value="corrected">Corrected bibliography (verifier-fixed)</option>
+                      <option value="corrections-only">Corrections only (verifier-fixed entries)</option>
                       <option value="diff">Side-by-side diff (cited vs corrected)</option>
                     </select>
                   </div>
@@ -477,24 +522,14 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
         {/* Verified */}
         <button
           onClick={() => handleFilterClick('verified')}
-          className={`flex items-center gap-1 px-2 py-1 rounded transition-all cursor-pointer hover:scale-105 hover:shadow-sm ${
-            isVerifiedSelected ? 'ring-1 shadow-sm' : ''
-          }`}
+          className="flex items-center gap-1 px-2 py-1 rounded border transition-colors cursor-pointer"
           style={{ 
-            backgroundColor: isVerifiedSelected ? 'var(--color-success-bg)' : 'transparent',
-            ringColor: 'var(--color-success)',
+            backgroundColor: (isVerifiedSelected || hoveredChip === 'verified') ? 'var(--color-success-bg)' : 'transparent',
+            borderColor: isVerifiedSelected ? 'var(--color-success)' : 'transparent',
           }}
-          onMouseEnter={(e) => {
-            if (!isVerifiedSelected) {
-              e.currentTarget.style.backgroundColor = 'var(--color-success-bg)'
-            }
-          }}
-          onMouseLeave={(e) => {
-            if (!isVerifiedSelected) {
-              e.currentTarget.style.backgroundColor = 'transparent'
-            }
-          }}
-          title={`${refsVerified} reference${refsVerified === 1 ? '' : 's'} fully verified`}
+          onMouseEnter={() => setHoveredChip('verified')}
+          onMouseLeave={() => setHoveredChip(prev => (prev === 'verified' ? null : prev))}
+          title={`${countLabel(refsVerified, 'reference')} fully verified`}
         >
           <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
             <circle cx="12" cy="12" r="10" fill="var(--color-success)" />
@@ -507,24 +542,16 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
         <button
           onClick={() => handleFilterClick('error')}
           disabled={refsWithErrors === 0}
-          className={`flex items-center gap-1 px-2 py-1 rounded transition-all ${
-            refsWithErrors > 0 ? 'cursor-pointer hover:scale-105 hover:shadow-sm' : 'cursor-default opacity-50'
-          } ${isErrorSelected ? 'ring-1 shadow-sm' : ''}`}
+          className={`flex items-center gap-1 px-2 py-1 rounded border transition-colors ${
+            refsWithErrors > 0 ? 'cursor-pointer' : 'cursor-default opacity-50'
+          }`}
           style={{ 
-            backgroundColor: isErrorSelected ? 'var(--color-error-bg)' : 'transparent',
-            ringColor: 'var(--color-error)',
+            backgroundColor: (isErrorSelected || (refsWithErrors > 0 && hoveredChip === 'error')) ? 'var(--color-error-bg)' : 'transparent',
+            borderColor: isErrorSelected ? 'var(--color-error)' : 'transparent',
           }}
-          onMouseEnter={(e) => {
-            if (refsWithErrors > 0 && !isErrorSelected) {
-              e.currentTarget.style.backgroundColor = 'var(--color-error-bg)'
-            }
-          }}
-          onMouseLeave={(e) => {
-            if (refsWithErrors > 0 && !isErrorSelected) {
-              e.currentTarget.style.backgroundColor = 'transparent'
-            }
-          }}
-          title={refsWithErrors > 0 ? `${refsWithErrors} reference${refsWithErrors === 1 ? '' : 's'} with errors` : 'No references with errors'}
+          onMouseEnter={() => setHoveredChip('error')}
+          onMouseLeave={() => setHoveredChip(prev => (prev === 'error' ? null : prev))}
+          title={refsWithErrors > 0 ? `${countLabel(refsWithErrors, 'reference')} with ${plural(refsWithErrors, 'an error', 'errors')}` : 'No references with errors'}
         >
           <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
             <circle cx="12" cy="12" r="10" fill="var(--color-error)" />
@@ -538,24 +565,16 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
         <button
           onClick={() => handleFilterClick('warning')}
           disabled={refsWithWarningsOnly === 0}
-          className={`flex items-center gap-1 px-2 py-1 rounded transition-all ${
-            refsWithWarningsOnly > 0 ? 'cursor-pointer hover:scale-105 hover:shadow-sm' : 'cursor-default opacity-50'
-          } ${isWarningSelected ? 'ring-1 shadow-sm' : ''}`}
+          className={`flex items-center gap-1 px-2 py-1 rounded border transition-colors ${
+            refsWithWarningsOnly > 0 ? 'cursor-pointer' : 'cursor-default opacity-50'
+          }`}
           style={{ 
-            backgroundColor: isWarningSelected ? 'var(--color-warning-bg)' : 'transparent',
-            ringColor: 'var(--color-warning)',
+            backgroundColor: (isWarningSelected || (refsWithWarningsOnly > 0 && hoveredChip === 'warning')) ? 'var(--color-warning-bg)' : 'transparent',
+            borderColor: isWarningSelected ? 'var(--color-warning)' : 'transparent',
           }}
-          onMouseEnter={(e) => {
-            if (refsWithWarningsOnly > 0 && !isWarningSelected) {
-              e.currentTarget.style.backgroundColor = 'var(--color-warning-bg)'
-            }
-          }}
-          onMouseLeave={(e) => {
-            if (refsWithWarningsOnly > 0 && !isWarningSelected) {
-              e.currentTarget.style.backgroundColor = 'transparent'
-            }
-          }}
-          title={refsWithWarningsOnly > 0 ? `${refsWithWarningsOnly} reference${refsWithWarningsOnly === 1 ? '' : 's'} with warnings only` : 'No references with warnings only'}
+          onMouseEnter={() => setHoveredChip('warning')}
+          onMouseLeave={() => setHoveredChip(prev => (prev === 'warning' ? null : prev))}
+          title={refsWithWarningsOnly > 0 ? `${countLabel(refsWithWarningsOnly, 'reference')} with ${plural(refsWithWarningsOnly, 'a warning', 'warnings')} only` : 'No references with warnings only'}
         >
           <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
             <path d="M12 2L2 20h20L12 2z" fill="var(--color-warning)" />
@@ -569,24 +588,14 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
         {refsWithSuggestionsOnly > 0 && (
           <button
             onClick={() => handleFilterClick('suggestion')}
-            className={`flex items-center gap-1 px-2 py-1 rounded transition-all cursor-pointer hover:scale-105 hover:shadow-sm ${
-              isSuggestionSelected ? 'ring-1 shadow-sm' : ''
-            }`}
+            className="flex items-center gap-1 px-2 py-1 rounded border transition-colors cursor-pointer"
             style={{
-              backgroundColor: isSuggestionSelected ? 'var(--color-suggestion-bg)' : 'transparent',
-              ringColor: 'var(--color-suggestion)',
+              backgroundColor: (isSuggestionSelected || hoveredChip === 'suggestion') ? 'var(--color-suggestion-bg)' : 'transparent',
+              borderColor: isSuggestionSelected ? 'var(--color-suggestion)' : 'transparent',
             }}
-            onMouseEnter={(e) => {
-              if (!isSuggestionSelected) {
-                e.currentTarget.style.backgroundColor = 'var(--color-suggestion-bg)'
-              }
-            }}
-            onMouseLeave={(e) => {
-              if (!isSuggestionSelected) {
-                e.currentTarget.style.backgroundColor = 'transparent'
-              }
-            }}
-            title={`${refsWithSuggestionsOnly} reference${refsWithSuggestionsOnly === 1 ? '' : 's'} with suggestions only`}
+            onMouseEnter={() => setHoveredChip('suggestion')}
+            onMouseLeave={() => setHoveredChip(prev => (prev === 'suggestion' ? null : prev))}
+            title={`${countLabel(refsWithSuggestionsOnly, 'reference')} with ${plural(refsWithSuggestionsOnly, 'a suggestion', 'suggestions')} only`}
           >
             <svg className="w-3.5 h-3.5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" style={{ color: 'var(--color-suggestion)' }}>
               <path d="M11 3a1 1 0 10-2 0v1a1 1 0 102 0V3zM15.657 5.757a1 1 0 00-1.414-1.414l-.707.707a1 1 0 001.414 1.414l.707-.707zM18 10a1 1 0 01-1 1h-1a1 1 0 110-2h1a1 1 0 011 1zM5.05 6.464A1 1 0 106.464 5.05l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM5 10a1 1 0 01-1 1H3a1 1 0 110-2h1a1 1 0 011 1zM8 16v-1h4v1a2 2 0 11-4 0zM12 14c.015-.34.208-.646.477-.859a4 4 0 10-4.954 0c.27.213.462.519.476.859h4.002z" />
@@ -599,24 +608,14 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
         {refsUnverified > 0 && (
           <button
             onClick={() => handleFilterClick('unverified')}
-            className={`flex items-center gap-1 px-2 py-1 rounded transition-all cursor-pointer hover:scale-105 hover:shadow-sm ${
-              isUnverifiedSelected ? 'ring-1 shadow-sm' : ''
-            }`}
+            className="flex items-center gap-1 px-2 py-1 rounded border transition-colors cursor-pointer"
             style={{ 
-              backgroundColor: isUnverifiedSelected ? 'var(--color-bg-tertiary)' : 'transparent',
-              ringColor: 'var(--color-text-muted)',
+              backgroundColor: (isUnverifiedSelected || hoveredChip === 'unverified') ? 'var(--color-bg-tertiary)' : 'transparent',
+              borderColor: isUnverifiedSelected ? 'var(--color-text-muted)' : 'transparent',
             }}
-            onMouseEnter={(e) => {
-              if (!isUnverifiedSelected) {
-                e.currentTarget.style.backgroundColor = 'var(--color-bg-tertiary)'
-              }
-            }}
-            onMouseLeave={(e) => {
-              if (!isUnverifiedSelected) {
-                e.currentTarget.style.backgroundColor = 'transparent'
-              }
-            }}
-            title={`${refsUnverified} reference${refsUnverified === 1 ? '' : 's'} could not be verified`}
+            onMouseEnter={() => setHoveredChip('unverified')}
+            onMouseLeave={() => setHoveredChip(prev => (prev === 'unverified' ? null : prev))}
+            title={`${countLabel(refsUnverified, 'reference')} could not be verified`}
           >
             <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
               <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />
@@ -630,24 +629,14 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
         {refsHallucinated > 0 && (
           <button
             onClick={() => handleFilterClick('hallucination')}
-            className={`flex items-center gap-1 px-2 py-1 rounded transition-all cursor-pointer hover:scale-105 hover:shadow-sm ${
-              isHallucinationSelected ? 'ring-1 shadow-sm' : ''
-            }`}
+            className="flex items-center gap-1 px-2 py-1 rounded border transition-colors cursor-pointer"
             style={{ 
-              backgroundColor: isHallucinationSelected ? 'var(--color-hallucination-bg)' : 'transparent',
-              ringColor: 'var(--color-hallucination)',
+              backgroundColor: (isHallucinationSelected || hoveredChip === 'hallucination') ? 'var(--color-hallucination-bg)' : 'transparent',
+              borderColor: isHallucinationSelected ? 'var(--color-hallucination)' : 'transparent',
             }}
-            onMouseEnter={(e) => {
-              if (!isHallucinationSelected) {
-                e.currentTarget.style.backgroundColor = 'var(--color-hallucination-bg)'
-              }
-            }}
-            onMouseLeave={(e) => {
-              if (!isHallucinationSelected) {
-                e.currentTarget.style.backgroundColor = 'transparent'
-              }
-            }}
-            title={`${refsHallucinated} reference${refsHallucinated === 1 ? '' : 's'} likely hallucinated`}
+            onMouseEnter={() => setHoveredChip('hallucination')}
+            onMouseLeave={() => setHoveredChip(prev => (prev === 'hallucination' ? null : prev))}
+            title={`${countLabel(refsHallucinated, 'reference')} likely hallucinated`}
           >
             <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
               <circle cx="12" cy="12" r="10" fill="var(--color-hallucination)" />
@@ -676,37 +665,39 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
           </span>
           {issueFilters.filter(f => f.value > 0).map(filter => {
             const isSelected = statusFilter.includes(filter.id)
+            // Count nouns agree with the number ("1 Suggestion" / "2
+            // Suggestions"); adjectival filters ("Unverified") never change.
+            const chipLabel = filter.noun ? plural(filter.value, filter.noun, filter.label) : filter.label
+            const chipTitle = filter.noun
+              ? `${countLabel(filter.value, 'reference')} with ${filter.value === 1 ? 'a ' : ''}${chipLabel.toLowerCase()}`
+              : `${countLabel(filter.value, `${chipLabel.toLowerCase()} reference`)}`
             return (
               <button
                 key={filter.id}
+                type="button"
                 onClick={() => handleFilterClick(filter.id)}
-                className={`group flex items-center gap-1 px-2 py-0.5 rounded-full text-xs transition-all cursor-pointer border hover:scale-105 hover:shadow-sm ${
-                  isSelected ? 'ring-1 shadow-sm' : ''
-                }`}
-                style={{ 
-                  backgroundColor: isSelected ? filter.bgColor : 'transparent',
-                  borderColor: isSelected ? filter.color : 'var(--color-border)',
+                aria-pressed={isSelected}
+                // Filter chips read as part of the action-control family
+                // (BUTTON_DESIGN §1.0/§4.7 / R33): the ONE 8px radius, never
+                // 9999px. Click-state stability (R52/§1.3): selecting or
+                // hovering swaps ONLY the background/border colour — never
+                // scale, shadow, or a ring box — so the chip never reflows or
+                // jumps under the cursor. The 1px border is always present.
+                className="group flex items-center gap-1 px-2 py-0.5 transition-colors cursor-pointer border rc-control"
+                style={{
+                  fontSize: '14px',
+                  lineHeight: '1.25rem',
+                  borderRadius: 'var(--control-radius)',
+                  backgroundColor: (isSelected || hoveredChip === `issue:${filter.id}`) ? filter.bgColor : 'transparent',
+                  borderColor: (isSelected || hoveredChip === `issue:${filter.id}`) ? filter.color : 'var(--color-border)',
                   color: filter.color,
-                  '--hover-bg': filter.bgColor,
-                  '--hover-border': filter.color,
-                  ringColor: isSelected ? filter.color : undefined,
                 }}
-                onMouseEnter={(e) => {
-                  if (!isSelected) {
-                    e.currentTarget.style.backgroundColor = filter.bgColor
-                    e.currentTarget.style.borderColor = filter.color
-                  }
-                }}
-                onMouseLeave={(e) => {
-                  if (!isSelected) {
-                    e.currentTarget.style.backgroundColor = 'transparent'
-                    e.currentTarget.style.borderColor = 'var(--color-border)'
-                  }
-                }}
-                title={`${filter.value} reference${filter.value === 1 ? '' : 's'} with ${filter.label.toLowerCase()}`}
+                onMouseEnter={() => setHoveredChip(`issue:${filter.id}`)}
+                onMouseLeave={() => setHoveredChip(prev => (prev === `issue:${filter.id}` ? null : prev))}
+                title={chipTitle}
               >
-                <span className="font-bold">{filter.value}</span>
-                <span>{filter.label}</span>
+                <span className="font-semibold">{filter.value}</span>
+                <span>{chipLabel}</span>
               </button>
             )
           })}

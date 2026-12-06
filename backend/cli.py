@@ -159,7 +159,7 @@ examples:
   refchecker-webui check --paper ./paper.pdf --json
   refchecker-webui check --paper ./refs.bib --check-retractions --suggest-missing
   refchecker-webui check --paper 2406.01234 --check-hallucinations \\
-      --llm-provider anthropic --llm-model claude-3-5-sonnet-latest
+      --llm-provider anthropic --llm-model claude-sonnet-4-6
   refchecker-webui check --paper ./paper.pdf --ai-detection api \\
       --ai-detection-consent --ai-detection-key $PANGRAM_KEY
   refchecker-webui check --paper ./paper.pdf --ai-detection local \\
@@ -234,7 +234,7 @@ def build_check_parser(subparsers=None):
     # --- LLM extraction / verification config ------------------------------
     parser.add_argument(
         "--llm-provider", default="anthropic",
-        choices=["anthropic", "openai", "google", "azure", "vllm"],
+        choices=["anthropic", "openai", "chatgpt", "google", "azure", "vllm", "litellm"],
         help="LLM provider for reference extraction (default: anthropic; mirrors the web default)",
     )
     parser.add_argument("--llm-model", default=None,
@@ -265,7 +265,7 @@ def build_check_parser(subparsers=None):
                         help="Run the LLM hallucination check on each reference "
                              "(needs a hallucination-capable provider/model/key)")
     parser.add_argument("--hallucination-provider", default=None,
-                        choices=["openai", "anthropic", "google", "azure"],
+                        choices=["openai", "chatgpt", "anthropic", "google", "azure", "litellm"],
                         help="Provider for the hallucination check (defaults to --llm-provider when capable)")
     parser.add_argument("--hallucination-model", default=None,
                         help="Model for the hallucination check (defaults to the provider's default)")
@@ -300,7 +300,7 @@ def build_check_parser(subparsers=None):
     parser.add_argument("--ai-detection-consent", action="store_true",
                         help="Explicit consent to run AI-text detection (REQUIRED with --ai-detection)")
     parser.add_argument("--ai-detection-service", default="pangram",
-                        help="External AI-detection service for --ai-detection api (default: pangram)")
+                        help="External AI-detection service for --ai-detection api: pangram, gptzero or assetfeed (default: pangram)")
     parser.add_argument("--ai-detection-key", default=None,
                         help="API key for the external AI-detection service")
     parser.add_argument("--detectors", default=None, metavar="key1,key2",
@@ -508,10 +508,31 @@ def _build_checker(args):
     # default path). An empty list keeps the byte-for-byte default behaviour.
     selected_detectors = getattr(args, "_selected_detectors", None) or []
 
+    extraction_api_key = args.llm_api_key
+    hallucination_api_key = args.hallucination_api_key
+    if not args.no_llm and args.llm_provider == "chatgpt" and not extraction_api_key:
+        from refchecker.llm.chatgpt_auth import get_access_token, login_interactive
+        try:
+            extraction_api_key = get_access_token("local")
+        except Exception:
+            login_interactive("local")
+            extraction_api_key = get_access_token("local")
+    if (
+        args.check_hallucinations
+        and (args.hallucination_provider or args.llm_provider) == "chatgpt"
+        and not hallucination_api_key
+    ):
+        from refchecker.llm.chatgpt_auth import get_access_token, login_interactive
+        try:
+            hallucination_api_key = get_access_token("local")
+        except Exception:
+            login_interactive("local")
+            hallucination_api_key = get_access_token("local")
+
     return ProgressRefChecker(
         llm_provider=args.llm_provider,
         llm_model=args.llm_model,
-        api_key=args.llm_api_key,
+        api_key=extraction_api_key,
         endpoint=args.llm_endpoint,
         use_llm=(not args.no_llm),
         progress_callback=progress_callback,
@@ -526,7 +547,7 @@ def _build_checker(args):
             args.hallucination_provider if args.check_hallucinations else None
         ),
         hallucination_model=(args.hallucination_model if args.check_hallucinations else None),
-        hallucination_api_key=(args.hallucination_api_key if args.check_hallucinations else None),
+        hallucination_api_key=(hallucination_api_key if args.check_hallucinations else None),
         hallucination_endpoint=(args.hallucination_endpoint if args.check_hallucinations else None),
         ai_detection_enabled=ai_enabled,
         ai_detection_backend=(args.ai_detection or "local"),
@@ -679,6 +700,8 @@ def _print_human_report(output):
         score = ai.get("score")
         print(f"AI-text detection (advisory): band={band} score={score} "
               f"backend={ai.get('backend')}")
+        if ai.get("summary"):
+            print(f"  {ai['summary']}")
         # Multi-detector compare (R61): show each detector's OWN verdict — no
         # synthetic ensemble; an uninstalled detector shows no score.
         multi = ai.get("multi")

@@ -4,10 +4,11 @@ The LLM receives the full reference metadata plus all validation errors
 detected by the checkers, and determines whether the reference is likely
 fabricated (LIKELY), genuine (UNLIKELY), or unclear (UNCERTAIN).
 
-Supports any configured LLM provider (OpenAI, Anthropic, Google, Azure,
-vLLM).  When using OpenAI without a custom endpoint, the verifier uses
+Supports any configured LLM provider (OpenAI, ChatGPT, Anthropic, Google,
+Azure, vLLM, LiteLLM).  When using OpenAI without a custom endpoint, the verifier uses
 the Responses API with the ``web_search_preview`` tool so the LLM can
-search the web during its assessment.  For other providers the verifier
+search the web during its assessment.  LiteLLM passes ``web_search_options``
+for models it knows can search.  For other providers the verifier
 falls back to plain chat completions.
 """
 
@@ -47,6 +48,9 @@ def _record_hallucination_usage(provider: str, model: str, response) -> None:
         if provider == 'anthropic':
             from refchecker.llm.providers import _track_anthropic_usage
             _track_anthropic_usage(response, model)
+        elif provider == 'litellm':
+            from refchecker.llm.providers import _track_litellm_usage
+            _track_litellm_usage(response, model)
         elif provider in ('google', 'gemini'):
             from refchecker.llm.providers import _track_google_usage
             _track_google_usage(response, model)
@@ -380,7 +384,7 @@ def _build_validation_summary_static(error_entry: dict) -> str:
 class LLMHallucinationVerifier:
     """LLM-based hallucination verifier.
 
-    Supports OpenAI, Anthropic, Google, Azure, and vLLM providers.
+    Supports OpenAI, ChatGPT, Anthropic, Google, Azure, vLLM, and LiteLLM providers.
     When using OpenAI (without a custom endpoint), the Responses API with
     ``web_search_preview`` is used so the LLM can verify references against
     the live web.  All other providers use a standard chat completion.
@@ -399,12 +403,23 @@ class LLMHallucinationVerifier:
         # Resolve provider — fall back to 'openai' if not specified
         self.provider = (provider or 'openai').lower()
         self.api_key = api_key or resolve_api_key(self.provider)
-        self.endpoint = endpoint or resolve_endpoint(self.provider)
+        if not self.api_key and self.provider == 'chatgpt':
+            try:
+                from refchecker.llm.chatgpt_auth import get_access_token
+                self.api_key = get_access_token('local')
+            except Exception as exc:
+                logger.debug('ChatGPT account is not connected: %s', exc)
+        self.endpoint = None if self.provider == 'chatgpt' else (
+            endpoint or resolve_endpoint(self.provider)
+        )
         self.model = model or self._DEFAULT_MODELS.get(self.provider, DEFAULT_HALLUCINATION_MODELS['openai'])
         self.client = None
         self._use_responses_api = False
+        self._litellm_web_search = False
 
-        if not self.api_key:
+        # LiteLLM can run on the provider's own env credentials (or none, for
+        # local models), so a missing key is not fatal there.
+        if not self.api_key and self.provider != 'litellm':
             logger.debug('No API key for hallucination verifier (provider=%s)', self.provider)
             return
 
@@ -413,6 +428,8 @@ class LLMHallucinationVerifier:
                 self._init_anthropic()
             elif self.provider == 'google':
                 self._init_google()
+            elif self.provider == 'litellm':
+                self._init_litellm()
             else:
                 # OpenAI, Azure, vLLM all use the OpenAI client
                 self._init_openai()
@@ -442,8 +459,9 @@ class LLMHallucinationVerifier:
             # reason — the OpenAI client accepts a scalar seconds value too.
             kwargs['timeout'] = 60.0
         self.client = openai.OpenAI(**kwargs)
-        # Use Responses API (with web_search_preview) only for vanilla OpenAI
-        if not self.endpoint and self.provider == 'openai':
+        # Use Responses API (with web_search_preview) for vanilla OpenAI and
+        # for the mandatory SIWC Responses API path.
+        if not self.endpoint and self.provider in ('openai', 'chatgpt'):
             self._use_responses_api = True
         logger.debug(
             'Hallucination verifier initialized (provider=%s, model=%s, web_search=%s)',
@@ -484,12 +502,43 @@ class LLMHallucinationVerifier:
     def available(self) -> bool:
         return self.client is not None
 
+    def _init_litellm(self) -> None:
+        from refchecker.llm.providers import import_litellm
+        litellm = import_litellm()
+        self.client = litellm
+        # LiteLLM knows which models can search (Anthropic, Gemini, OpenAI
+        # search models, xAI, Perplexity, ...). Models it has no metadata for,
+        # e.g. behind a custom endpoint, go straight to plain chat.
+        try:
+            self._litellm_web_search = bool(litellm.supports_web_search(model=self.model))
+        except Exception:
+            self._litellm_web_search = False
+        logger.debug(
+            'Hallucination verifier initialized (provider=litellm, model=%s, web_search=%s)',
+            self.model, self._litellm_web_search,
+        )
+
     # ------------------------------------------------------------------
     # OpenAI call paths
     # ------------------------------------------------------------------
 
     def _call_openai_with_web_search(self, system_prompt: str, user_prompt: str) -> tuple:
         """OpenAI Responses API with web_search_preview tool."""
+        if self.provider == 'chatgpt':
+            from refchecker.llm.chatgpt_auth import get_access_token, stream_responses_call
+
+            self.api_key = get_access_token('local')
+            self.client.api_key = self.api_key
+            text, response, web_urls = stream_responses_call(
+                self.client,
+                model=self.model,
+                instructions=system_prompt,
+                input_text=user_prompt,
+                tools=[{'type': 'web_search_preview'}],
+            )
+            _record_hallucination_usage('chatgpt', self.model, response)
+            return text, web_urls
+
         # R04: the web-search Responses call can be slow — give it a longer
         # per-call budget (90s) than the client default, but still bounded so
         # it cannot hang indefinitely.
@@ -606,6 +655,72 @@ class LLMHallucinationVerifier:
             if getattr(block, 'type', '') == 'text':
                 text += getattr(block, 'text', '')
         return text.strip(), []
+
+    # ------------------------------------------------------------------
+    # LiteLLM call paths
+    # ------------------------------------------------------------------
+
+    def _call_litellm_with_web_search(self, system_prompt: str, user_prompt: str) -> tuple:
+        """LiteLLM chat completion with ``web_search_options``.
+
+        LiteLLM maps the option onto each provider's native search tool.
+        Anthropic evidence remains in ``provider_specific_fields`` rather
+        than OpenAI-style ``url_citation`` annotations.
+        """
+        from refchecker.llm.providers import litellm_call_kwargs
+        resp = self.client.completion(
+            messages=[
+                {'role': 'system', 'content': system_prompt},
+                {'role': 'user', 'content': user_prompt},
+            ],
+            max_tokens=1024,
+            web_search_options={'search_context_size': 'medium'},
+            timeout=90.0,
+            **litellm_call_kwargs(self.model, self.api_key, self.endpoint),
+        )
+        _record_hallucination_usage('litellm', self.model, resp)
+
+        message = resp.choices[0].message
+        web_urls: List[str] = []
+        seen_urls: set = set()
+
+        def add_url(citation) -> None:
+            url = citation.get('url', '') if isinstance(citation, dict) else getattr(citation, 'url', '')
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                web_urls.append(url)
+
+        for ann in getattr(message, 'annotations', None) or []:
+            citation = ann.get('url_citation') if isinstance(ann, dict) else getattr(ann, 'url_citation', None)
+            add_url(citation)
+
+        fields = getattr(message, 'provider_specific_fields', None) or {}
+        for citations in fields.get('citations') or []:
+            for citation in citations:
+                add_url(citation)
+        for block in fields.get('web_search_results') or []:
+            results = block.get('content') or []
+            if isinstance(results, list):
+                for result in results:
+                    add_url(result)
+
+        return (message.content or '').strip(), web_urls
+
+    def _call_litellm_chat(self, system_prompt: str, user_prompt: str) -> tuple:
+        """LiteLLM chat completion without web search."""
+        from refchecker.llm.providers import litellm_call_kwargs
+        resp = self.client.completion(
+            messages=[
+                {'role': 'system', 'content': system_prompt},
+                {'role': 'user', 'content': user_prompt},
+            ],
+            max_tokens=300,
+            temperature=0.0,
+            timeout=60.0,
+            **litellm_call_kwargs(self.model, self.api_key, self.endpoint),
+        )
+        _record_hallucination_usage('litellm', self.model, resp)
+        return (resp.choices[0].message.content or '').strip(), []
 
     # ------------------------------------------------------------------
     # Google call paths
@@ -767,6 +882,25 @@ class LLMHallucinationVerifier:
                     raise
                 logger.debug('Google web search failed, falling back to chat: %s', exc)
                 return self._call_google_chat(system_prompt, user_prompt)
+
+        if self.provider == 'litellm':
+            if self._litellm_web_search:
+                try:
+                    return self._call_litellm_with_web_search(system_prompt, user_prompt)
+                except Exception as exc:
+                    if isinstance(exc, self.client.UnsupportedParamsError) and 'web_search_options' in str(exc):
+                        self._litellm_web_search = False
+                        logger.warning('LiteLLM route does not support web_search_options; disabling web search: %s', exc)
+                    if not _fallback_allowed():
+                        logger.debug('LiteLLM web search failed and call budget exhausted; not chaining chat fallback: %s', exc)
+                        raise
+                    logger.warning('LiteLLM web search failed, falling back to chat: %s', exc)
+            return self._call_litellm_chat(system_prompt, user_prompt)
+
+        # ChatGPT plan usage supports only the streaming Responses API and
+        # cannot fall back to Chat Completions.
+        if self.provider == 'chatgpt':
+            return self._call_openai_with_web_search(system_prompt, user_prompt)
 
         # OpenAI, Azure, vLLM
         if self._use_responses_api:

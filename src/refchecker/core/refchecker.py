@@ -56,9 +56,18 @@ from refchecker.utils.text_utils import (clean_author_name, clean_title, clean_t
                        calculate_title_similarity, normalize_arxiv_url, deduplicate_urls,
                        display_reference_value,
                        compare_authors)
-from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
+from refchecker.utils.url_utils import (
+    construct_semantic_scholar_url,
+    extract_arxiv_id_from_url,
+    normalize_arxiv_id,
+)
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.config_validator import ConfigValidator
+from refchecker.utils.reference_fixups import (
+    VENUE_TAIL_QUOTES,
+    fixup_reference_fields,
+    strip_citation_tail_from_venue,
+)
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 from refchecker.core.parallel_processor import ParallelReferenceProcessor  
@@ -75,16 +84,29 @@ def get_llm_api_key_interactive(provider: str) -> str:
     then prompting interactively if not found.
     
     Args:
-        provider: LLM provider name (openai, anthropic, google, azure, vllm)
+        provider: LLM provider name (openai, chatgpt, anthropic, google, azure, vllm, litellm)
     
     Returns:
         API key string or None if not available
     """
     from refchecker.config.settings import _PROVIDER_ENV_VARS, resolve_api_key
 
-    # vLLM doesn't need an API key
-    if provider == 'vllm':
+    # vLLM doesn't need an API key; LiteLLM reads the provider's own
+    # credentials (ANTHROPIC_API_KEY, AWS_*, ...) from the environment.
+    if provider in ('vllm', 'litellm'):
         return None
+    if provider == 'chatgpt':
+        from refchecker.llm.chatgpt_auth import (
+            ChatGPTAuthError,
+            get_access_token,
+            login_interactive,
+        )
+        try:
+            return get_access_token('local')
+        except ChatGPTAuthError:
+            print("\nOpening your browser to continue with ChatGPT...")
+            login_interactive('local')
+            return get_access_token('local')
 
     # Check environment variables via shared resolver
     api_key = resolve_api_key(provider)
@@ -165,7 +187,7 @@ def setup_logging(debug_mode=False, level=None):
     
     # Suppress HTTP client logs (openai uses httpx) unless debug mode
     if not debug_mode:
-        for noisy_logger in ('httpx', 'httpcore', 'openai'):
+        for noisy_logger in ('httpx', 'httpcore', 'openai', 'LiteLLM'):
             logging.getLogger(noisy_logger).setLevel(logging.WARNING)
     
     # Get logger for this module
@@ -219,7 +241,14 @@ def resolve_input_spec(input_spec):
             )
         return None, expanded_spec
 
-    return spec, None
+    paper_id = normalize_arxiv_id(spec)
+    if paper_id:
+        return paper_id, None
+
+    raise ValueError(
+        "Paper input must be an HTTP(S) paper URL, a valid arXiv ID, "
+        "or a supported local file; paper-title search is not supported."
+    )
 
 
 def load_paper_specs_from_file(list_path):
@@ -1178,7 +1207,11 @@ class ArxivReferenceChecker:
         
         # Check if it's a URL
         is_url = file_path.startswith('http')
-        return LocalFilePaper(file_path, is_url=is_url, metadata=url_metadata)
+        paper = LocalFilePaper(file_path, is_url=is_url, metadata=url_metadata)
+        if not is_url and file_path.lower().endswith('.pdf') and os.path.isfile(file_path) and not paper.authors:
+            from refchecker.utils.paper_metadata import extract_pdf_paper_authors
+            paper.authors = [author["name"] for author in extract_pdf_paper_authors(file_path)]
+        return paper
 
     def get_api_performance_summary(self):
         """
@@ -3233,77 +3266,25 @@ class ArxivReferenceChecker:
             - url: URL of the paper if found, None otherwise
             - verified_data: The verified paper data from the verification service, None if not found
         """
-        # Apply post-parse fixups (handles cached refs from earlier runs
-        # that may have venue-as-title, author-as-title, etc.)
-        self._fixup_reference_fields(reference)
-        # All verification logic (ArXiv ID checks, re-verification, URL
-        # fallbacks) is inside the hybrid checker so every code path gets
-        # identical results.
+        # Post-parse fixups (venue-as-title, author-as-title, citation tail in
+        # the venue) are applied inside verify_reference_standard so the paths
+        # that call it directly get them too.
         return self.verify_reference_standard(source_paper, reference)
 
     def _fixup_reference_fields(self, reference):
         """Correct common field-swap errors in parsed references in-place.
 
-        These errors arise when the LLM puts fields in the wrong order
-        (or from cached results parsed before the fix was applied).
+        Delegates to the shared implementation so the CLI, WebUI and bulk
+        paths apply identical corrections.
         """
-        title = reference.get('title', '') or ''
-        authors = reference.get('authors', []) or []
-        venue = reference.get('venue', '') or ''
+        fixup_reference_fields(reference)
 
-        # --- Venue-as-title ---
-        _venue_patterns = [
-            r'^Proceedings of the\b',
-            r'^Proc\.\s',
-            r'^Journal of [A-Z]',
-            r'^Transactions on\b',
-            r'^Advances in\s+Neural Information Processing',
-            r'^International Conference on\b',
-            r'^Annual Meeting of\b',
-            r'^IEEE/CVF\b',
-            r'^ACM\s+(SIGKDD|SIGMOD|SIGIR|SIGCHI|SIGPLAN|SIGGRAPH)\b',
-        ]
-        if title and any(re.search(p, title, re.IGNORECASE) for p in _venue_patterns):
-            combined_authors = (' '.join(authors) if isinstance(authors, list) else str(authors)) if authors else ''
-            if combined_authors and len(combined_authors) > 10:
-                reference['venue'] = title
-                reference['title'] = combined_authors
-                reference['authors'] = []
-            elif venue and len(venue) > 10:
-                reference['title'], reference['venue'] = venue, title
-            else:
-                reference['venue'] = title
-                reference['title'] = ''
+    _VENUE_TAIL_QUOTES = VENUE_TAIL_QUOTES
 
-        # --- Author-list-as-title ---
-        title = reference.get('title', '') or ''
-        authors = reference.get('authors', []) or []
-        if title and not authors:
-            words = title.split()
-            if len(words) >= 8:
-                capitalized = sum(1 for w in words if w[0].isupper() and w.isalpha())
-                _title_words = {'the', 'a', 'an', 'for', 'and', 'with', 'via',
-                                'from', 'is', 'are', 'of', 'in', 'on', 'to',
-                                'by', 'all', 'you', 'we', 'it', 'its', 'as',
-                                'or', 'not', 'can', 'how', 'do', 'at', 'no',
-                                'learning', 'model', 'network', 'data',
-                                'analysis', 'method', 'approach', 'based',
-                                'neural', 'deep', 'training', 'using',
-                                'towards', 'evaluation', 'efficient',
-                                'language', 'generation', 'detection',
-                                'beyond', 'what', 'why', 'when', 'where'}
-                if len(words) > 0 and capitalized / len(words) > 0.8 and not any(w.lower() in _title_words for w in words):
-                    reference['authors'] = [title]
-                    reference['title'] = ''
+    def _strip_citation_tail_from_venue(self, reference):
+        """Reduce a venue that swallowed the citation tail to the venue itself."""
+        strip_citation_tail_from_venue(reference)
 
-        # --- Citation-string-as-title ---
-        title = reference.get('title', '') or ''
-        if title:
-            _cit_pattern = r'\b\d{1,4}\s*[\(:]?\s*\d{1,4}\s*[\)]?\s*:\s*\d{1,4}\s*[-–]\s*\d{1,4}\b'
-            if re.search(_cit_pattern, title):
-                m = re.search(r'\.\s*([A-Z][^.]{15,}?)\.\s*[a-z]', title)
-                if m:
-                    reference['title'] = m.group(1).strip()
 
     # ------------------------------------------------------------------
     # ArXiv re-verification fallback for wrong DB matches
@@ -3583,6 +3564,11 @@ class ArxivReferenceChecker:
         checks, re-verification, and URL fallbacks) lives in the hybrid
         checker so CLI, WebUI, and bulk paths get identical results.
         """
+        # Post-parse fixups live here rather than in verify_reference because
+        # the hallucination recheck and seen-refs paths call this method
+        # directly; running them once here keeps every path identical.
+        self._fixup_reference_fields(reference)
+
         # GitHub references bypass the hybrid checker
         github_result = self.verify_github_reference(reference)
         if github_result:
@@ -7828,8 +7814,8 @@ def main():
                         help="Report format (default: json)")
     
     # LLM configuration arguments
-    parser.add_argument("--llm-provider", type=str, choices=["openai", "anthropic", "google", "azure", "vllm"],
-                        help="Enable LLM with specified provider (openai, anthropic, google, azure, vllm)")
+    parser.add_argument("--llm-provider", type=str, choices=["openai", "chatgpt", "anthropic", "google", "azure", "vllm", "litellm"],
+                        help="Enable LLM with specified provider (openai, chatgpt, anthropic, google, azure, vllm, litellm)")
     parser.add_argument("--llm-model", type=str,
                         help="LLM model to use (overrides default for the provider)")
     parser.add_argument("--llm-endpoint", type=str,
@@ -7841,7 +7827,7 @@ def main():
     parser.add_argument("--llm-max-chunk-workers", type=int,
                         help="Maximum number of workers for parallel LLM chunk processing (default: 4)")
     parser.add_argument("--hallucination-provider", type=str,
-                        choices=["openai", "anthropic", "google", "azure"],
+                        choices=["openai", "chatgpt", "anthropic", "google", "azure", "litellm"],
                         help="Separate LLM provider for hallucination checking (defaults to --llm-provider if it supports hallucination)")
     parser.add_argument("--hallucination-model", type=str,
                         help="Model to use for hallucination checking (defaults to provider's default)")
@@ -7937,7 +7923,7 @@ def main():
     if args.llm_provider:
         # Get API key interactively if needed for LLM provider
         api_key = get_llm_api_key_interactive(args.llm_provider)
-        if api_key is None and args.llm_provider != 'vllm':
+        if api_key is None and args.llm_provider not in ('vllm', 'litellm'):
             print(f"Error: API key is required for {args.llm_provider} provider.")
             return 1
         
@@ -7960,7 +7946,7 @@ def main():
         # Handle separate hallucination provider
         if args.hallucination_provider:
             h_api_key = get_llm_api_key_interactive(args.hallucination_provider)
-            if h_api_key is None:
+            if h_api_key is None and args.hallucination_provider != 'litellm':
                 print(f"Error: API key is required for hallucination provider {args.hallucination_provider}.")
                 return 1
             llm_config['hallucination_provider'] = args.hallucination_provider

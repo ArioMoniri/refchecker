@@ -5,11 +5,13 @@ import { useDocViewerStore } from '../../stores/useDocViewerStore'
 import { useShallow } from 'zustand/react/shallow'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
+import { countLabel } from '../../utils/formatters'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import { VerticalZoomControls, FindBar } from '../common/ViewerControls'
 import Button from '../common/Button'
 import ShareModal from '../Modals/ShareModal'
 import DocumentViewer from './DocumentViewer'
+import PaperAuthors from './PaperAuthors'
 
 // API base URL for thumbnails - use empty string to use relative URLs via Vite proxy
 const API_BASE = ''
@@ -41,6 +43,17 @@ const _BAND_HL = {
 // Returns [] for no target so callers can render nothing without branching.
 function buildCitationViewerSpans(citationTarget) {
   if (!citationTarget?.text) return []
+  if (citationTarget.kind === 'ref-entry') {
+    const entry = {
+      quote: citationTarget.text, kind: 'ref-entry',
+      refId: citationTarget.refId, refTitle: citationTarget.refTitle,
+      label: citationTarget.label,
+    }
+    // Source LaTeX and extracted citation formatting may not match the PDF.
+    return citationTarget.refTitle && citationTarget.refTitle !== citationTarget.text
+      ? [entry, { ...entry, quote: citationTarget.refTitle, label: 'Bibliography entry (title match)' }]
+      : [entry]
+  }
   const hasRefTitle = !!citationTarget.refTitle
   const spans = [{
     quote: citationTarget.text,
@@ -66,8 +79,14 @@ function buildCitationViewerSpans(citationTarget) {
 // It locates and highlights AI-flagged passages on the native pages and supports
 // Find. The inline-citation → reference-list jump (R28/R29/R30) lives in the
 // native pdf.js stack (DocumentViewer → NativePdfViewer), NOT here.
-function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, onClose }) {
-  const [pageCount, setPageCount] = useState(null)
+function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, initialPageCount, onClose }) {
+  const [pageImageFailed, setPageImageFailed] = useState(false)
+  // Seeded from the parent's prefetched probe when available so the overlay
+  // opens directly in its final layout instead of rendering the fit-to-height
+  // single image first and then jumping to the full-width multi-page column.
+  const [pageCount, setPageCount] = useState(
+    typeof initialPageCount === 'number' ? initialPageCount : null
+  )
   const [activePage, setActivePage] = useState(0)
   const [highlights, setHighlights] = useState({}) // pageIndex -> [{rects,band,score,reason,key}]
   const [findHl, setFindHl] = useState({})         // pageIndex -> [rects] for the query
@@ -97,9 +116,13 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, onCl
 
   useEffect(() => {
     let cancelled = false
-    setPageCount(null)
+    const seeded = typeof initialPageCount === 'number'
+    // Keep the seeded count so the first paint is already the final layout;
+    // only fall back to the "probing" state when the parent had no prefetch.
+    if (!seeded) setPageCount(null)
     setActivePage(0)
     if (!checkId || checkId === -1) return undefined
+    if (seeded) return undefined
     ;(async () => {
       try {
         const res = await fetch(`${API_BASE}/api/preview/${checkId}/page-count`, {
@@ -114,7 +137,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, onCl
       }
     })()
     return () => { cancelled = true }
-  }, [checkId])
+  }, [checkId, initialPageCount])
 
   // Locate AI-flagged passages on the native pages (PyMuPDF search -> rects),
   // so we can overlay real highlights on the page images with hover AI data.
@@ -263,6 +286,12 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, onCl
 
   const multiPage = pageCount && pageCount > 1
 
+  if (pageImageFailed) {
+    return <DocumentViewer checkId={checkId} spans={(aiDetection?.spans || [])
+      .filter(span => span?.quote).map(span => ({ ...span, band: span.band || aiDetection?.band }))}
+      notice="Page images could not be loaded. Showing the document viewer instead." onClose={onClose} />
+  }
+
   return (
     <div
       className="fixed inset-0 z-50"
@@ -366,18 +395,33 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, onCl
         style={{ scrollBehavior: 'smooth' }}
         onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
       >
-        {multiPage ? (
+        {pageCount === null ? (
+          // Still probing the page count. Rendering the single fit-to-height
+          // image here and then swapping to the full-width multi-page column
+          // caused a visible "open small, then jump to fill window" flash.
+          <div className="w-full h-full flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
+            <div
+              className="w-8 h-8 rounded-full border-2 border-white/25 border-t-white/80 animate-spin"
+              role="status"
+              aria-label="Loading document"
+            />
+          </div>
+        ) : multiPage ? (
           <div
             className="flex flex-col items-center gap-3 py-8 px-4"
             onClick={(e) => e.stopPropagation()}
           >
             {Array.from({ length: pageCount }, (_, i) => (
               <div key={i} ref={(el) => { pageRefs.current[i] = el }} data-page-index={i}
-                style={{ position: 'relative', ...imgStyle, height: 'auto', lineHeight: 0 }}>
+                style={{ position: 'relative', width: `${Math.round(zoom * 90)}vw`, height: 'auto', lineHeight: 0 }}>
                 <img
                   src={`${API_BASE}/api/preview/${checkId}/page/${i}`}
                   alt={`Page ${i + 1} of ${pageCount}`}
                   loading="lazy"
+                  onError={() => {
+                    logger.warn('ThumbnailOverlay', 'PDF page preview failed; opening native document viewer', { checkId, pageIndex: i })
+                    setPageImageFailed(true)
+                  }}
                   style={{ display: 'block', width: '100%', height: 'auto' }}
                   className="rounded-lg shadow-2xl bg-white"
                 />
@@ -438,8 +482,11 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, onCl
               style={imgStyle}
               className="rounded-lg shadow-2xl"
               onError={(e) => {
-                if (previewUrl && thumbnailUrl && e.target.src !== thumbnailUrl) {
+                if (previewUrl && thumbnailUrl && e.target.getAttribute('src') !== thumbnailUrl) {
                   e.target.src = thumbnailUrl
+                } else {
+                  logger.warn('ThumbnailOverlay', 'Paper preview failed; opening document viewer', { checkId })
+                  setPageImageFailed(true)
                 }
               }}
             />
@@ -789,9 +836,19 @@ export default function StatusSection() {
     displayStatus = selectedCheck.status || 'idle'
     displayTitle = selectedCheck.custom_label || selectedCheck.paper_title
     displaySource = selectedCheck.paper_source
-    displayTotalRefs = selectedCheck.total_refs || 0
-    displayProcessedRefs = selectedCheck.processed_refs || 0
-    displayProgress = displayTotalRefs > 0 ? (displayProcessedRefs / displayTotalRefs) * 100 : 0
+    // total_refs can be an early estimate that's smaller than the real
+    // (post de-dup/merge) processed count. Reconcile the total up to processed
+    // and clamp the displayed processed + progress so the bar never exceeds
+    // 100% ("28/23 · 122%"). REAL DATA ONLY — no fabricated references.
+    {
+      const rawTotal = selectedCheck.total_refs || 0
+      const rawProcessed = selectedCheck.processed_refs || 0
+      displayTotalRefs = Math.max(rawTotal, rawProcessed)
+      displayProcessedRefs = Math.min(rawProcessed, displayTotalRefs)
+    }
+    displayProgress = displayTotalRefs > 0
+      ? Math.min((displayProcessedRefs / displayTotalRefs) * 100, 100)
+      : 0
     displayLlmProvider = selectedCheck.llm_provider
     displayLlmModel = selectedCheck.llm_model
     displayHallucinationProvider = selectedCheck.hallucination_provider
@@ -805,20 +862,26 @@ export default function StatusSection() {
       if (displayProcessedRefs > 0 && displayProcessedRefs >= displayTotalRefs && displayTotalRefs > 0) {
         displayMessage = 'Finishing hallucination check...'
       } else if (displayProcessedRefs > 0) {
-        displayMessage = `Processed ${displayProcessedRefs} of ${displayTotalRefs} references...`
+        displayMessage = `Processed ${displayProcessedRefs} of ${countLabel(displayTotalRefs, 'reference')}...`
       } else if (displayTotalRefs > 0) {
-        displayMessage = `Found ${displayTotalRefs} references, starting verification...`
+        displayMessage = `Found ${countLabel(displayTotalRefs, 'reference')}, starting verification...`
       } else {
         displayMessage = 'Extracting references...'
       }
     } else if (displayStatus === 'completed') {
-      displayMessage = `Completed • ${displayTotalRefs} references checked`
+      displayMessage = `Completed • ${countLabel(displayTotalRefs, 'reference')} checked`
     } else if (displayStatus === 'cancelled') {
       displayMessage = 'Check cancelled'
     } else if (displayStatus === 'error') {
       displayMessage = 'Check failed'
     }
   }
+
+  // Final defensive clamp: the progress bar must never render past 100%,
+  // regardless of which path (live WebSocket stats or persisted history)
+  // produced displayProgress. Guards against a stale early total_refs estimate
+  // that lagged behind processed_refs.
+  displayProgress = Math.min(Math.max(displayProgress || 0, 0), 100)
 
   // Determine the source type - prefer selectedCheck, fall back to checkStore for current session
   const displaySourceType = selectedCheck?.source_type || (isCurrentSessionCheck ? checkStoreSourceType : null)
@@ -844,6 +907,11 @@ export default function StatusSection() {
   const [showThumbnailOverlay, setShowThumbnailOverlay] = useState(false)
   const [showShare, setShowShare] = useState(false)
   const [previewUrl, setPreviewUrl] = useState(null)
+  // Prefetched page count for the thumbnail overlay. Probing it up-front lets
+  // the overlay paint its final (multi-page, full-window) layout on the very
+  // first frame instead of opening at the fit-to-height single-image size and
+  // then visibly jumping once the probe resolves.
+  const [previewPageCount, setPreviewPageCount] = useState(null)
   const [citationTarget, setCitationTarget] = useState(null)
 
   // R02 (O3): a ReferenceCard can request "show this citation context in the
@@ -883,6 +951,7 @@ export default function StatusSection() {
     if (!selectedCheckId || selectedCheckId === -1) {
       setThumbnailUrl(null)
       setPreviewUrl(null)
+      setPreviewPageCount(null)
       setThumbnailError(false)
       return
     }
@@ -890,6 +959,7 @@ export default function StatusSection() {
     // Reset state for new check
     setThumbnailUrl(null)
     setPreviewUrl(null)
+    setPreviewPageCount(null)
     setThumbnailError(false)
     setThumbnailLoading(true)
     
@@ -899,6 +969,26 @@ export default function StatusSection() {
     // Set the high-resolution preview URL for overlay
     setPreviewUrl(`${API_BASE}/api/preview/${selectedCheckId}?phase=${thumbnailRetryPhase}`)
     
+  }, [selectedCheckId, thumbnailRetryPhase])
+
+  // Prefetch the page count so the overlay opens straight into its final layout.
+  useEffect(() => {
+    if (!selectedCheckId || selectedCheckId === -1) return undefined
+    let cancelled = false
+    ;(async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/preview/${selectedCheckId}/page-count`, {
+          credentials: 'include',
+        })
+        if (cancelled) return
+        if (!res.ok) { setPreviewPageCount(0); return }
+        const data = await res.json()
+        if (!cancelled) setPreviewPageCount(Number(data?.count || 0))
+      } catch {
+        if (!cancelled) setPreviewPageCount(0)
+      }
+    })()
+    return () => { cancelled = true }
   }, [selectedCheckId, thumbnailRetryPhase])
 
   // Thumbnail component showing actual PDF first page
@@ -1344,6 +1434,11 @@ export default function StatusSection() {
               </button>
             )}
           </div>
+          {isViewingCheck && (
+            isCompleted || isCancelled || (isInProgress && displayTotalRefs > 0)
+          ) && (
+            <PaperAuthors key={selectedCheckId} checkId={selectedCheckId} />
+          )}
           {/* Hide source info for pasted text since it shows the file path or text content */}
           {sourceInfo && thumbnailInfo?.type !== 'text' && (
             <p 
@@ -1536,6 +1631,7 @@ export default function StatusSection() {
       {showThumbnailOverlay && (previewUrl || thumbnailUrl) && (
         <ThumbnailOverlay
           checkId={selectedCheckId}
+          initialPageCount={previewPageCount}
           previewUrl={previewUrl}
           thumbnailUrl={thumbnailUrl}
           aiDetection={selectedCheck?.ai_detection || (isCurrentSessionCheck ? checkStoreAiDetection : null)}
@@ -1569,4 +1665,4 @@ export default function StatusSection() {
 // Exported for unit tests (R28). Co-located with the component per the project's
 // existing pattern (see ExploreGraphView).
 // eslint-disable-next-line react-refresh/only-export-components
-export { buildCitationViewerSpans }
+export { buildCitationViewerSpans, ThumbnailOverlay }

@@ -50,14 +50,30 @@ services:
         value: http://grobid:8070
 
       # --- Local Semantic Scholar database (optional, improves speed) ---
+      # If the file doesn't exist yet the server bootstraps it in the
+      # background, then keeps it current on REFCHECKER_DB_REFRESH_INTERVAL_HOURS.
+      # Until the first build finishes, checks use the (slower) remote S2 API.
       - key: REFCHECKER_DB_PATH
         value: /data/semantic_scholar.db
+      - key: REFCHECKER_DB_REFRESH_INTERVAL_HOURS
+        value: "24"
       - key: SEMANTIC_SCHOLAR_API_KEY
+        sync: false                  # Required to build/refresh the local DB
+
+      # --- Paperclip secondary verification tier (optional) ---
+      - key: PAPERCLIP_API_KEY
         sync: false                  # Set in Render dashboard
     disk:
       name: refchecker-data
       mountPath: /data
-      sizeGB: 100                    # Fits ~90 GB slim DB ($25/month on Render)
+      sizeGB: 150                    # The ~90 GB slim DB plus headroom for the
+                                     # incremental catch-up, which rewrites rows
+                                     # in place and needs free space to land a
+                                     # diff before the old pages are released.
+                                     # 100 GB left only ~5 GB free and stalled
+                                     # the refresh. Dataset shards are ingested
+                                     # and deleted one at a time, so the shards
+                                     # themselves need little room.
 
     healthCheckPath: /api/health
 

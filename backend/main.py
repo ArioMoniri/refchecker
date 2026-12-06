@@ -2,7 +2,9 @@
 FastAPI application for RefChecker Web UI
 """
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import asyncio
+import html
 import time
 import uuid
 import os
@@ -22,12 +24,14 @@ from pydantic.fields import FieldInfo
 from pydantic import BaseModel
 import logging
 from refchecker.__version__ import __version__
-from refchecker.utils.database_config import DATABASE_BUILD_DEPENDENCIES, DATABASE_FILE_ALIASES, DATABASE_LABELS, DATABASE_UPDATE_ORDER, resolve_database_paths
+from refchecker.utils.database_config import DATABASE_BUILD_DEPENDENCIES, DATABASE_FILE_ALIASES, DATABASE_LABELS, DATABASE_UPDATE_ORDER, resolve_database_paths, resolve_database_update_paths
 
 # Fix Windows encoding issues with Unicode characters (e.g., Greek letters in paper titles).
 # Skip this when running under pytest so we don't replace pytest's capture streams, which can
-# lead to closed-file errors during teardown.
-if sys.platform == 'win32' and not os.environ.get("PYTEST_CURRENT_TEST"):
+# lead to closed-file errors during teardown. PYTEST_CURRENT_TEST is not set while pytest is
+# importing this module, so check for the imported pytest module as well; without that the
+# replaced wrapper is garbage collected, closes pytest's capture file, and aborts the run.
+if sys.platform == 'win32' and not os.environ.get("PYTEST_CURRENT_TEST") and "pytest" not in sys.modules:
     import io
     if hasattr(sys.stdout, "buffer"):
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
@@ -35,9 +39,11 @@ if sys.platform == 'win32' and not os.environ.get("PYTEST_CURRENT_TEST"):
         sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
 import aiosqlite
+from . import admin_insights
 from .database import db, get_data_dir, get_logs_dir
 from .websocket_manager import manager, presence
 from .refchecker_wrapper import ProgressRefChecker
+from .reference_status import classify_verification_result, split_errors_and_warnings
 from .models import CheckRequest, CheckHistoryItem
 from .concurrency import init_limiter, get_limiter, set_default_max_concurrent, DEFAULT_MAX_CONCURRENT
 from .cites_refs import fetch_cites_and_refs, normalize_mode as _normalize_overlap_mode
@@ -52,6 +58,10 @@ from .auth import (
     get_google_auth_url,
     get_github_auth_url,
     get_microsoft_auth_url,
+    get_chatgpt_auth_url,
+    exchange_chatgpt_code,
+    CHATGPT_STATE_COOKIE,
+    COOKIE_SECURE,
     exchange_google_code,
     exchange_github_code,
     exchange_microsoft_code,
@@ -88,9 +98,14 @@ from .usage_tracking import (
     infer_bibliography_source_kind,
     infer_paper_identity,
     infer_source_host,
+    rotate_usage_log_if_oversized,
     utcnow_sqlite,
 )
-from refchecker.utils.url_utils import validate_remote_fetch_url
+from refchecker.utils.url_utils import (
+    extract_arxiv_id_from_url,
+    normalize_arxiv_id,
+    validate_remote_fetch_url,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -98,7 +113,11 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 
-if sys.platform == 'win32' and not os.environ.get("PYTEST_CURRENT_TEST"):
+if sys.platform == 'win32' and not os.environ.get("PYTEST_CURRENT_TEST") and "pytest" not in sys.modules:
+    # PYTEST_CURRENT_TEST alone is not enough: it is unset while pytest is
+    # importing this module, and rebinding handlers onto pytest's capture
+    # stream leaves them pointing at a temp file pytest later closes, which
+    # crashes the whole run at teardown.
     loggers = [logging.getLogger()]
     loggers.extend(
         logger_obj
@@ -149,6 +168,39 @@ def _private_artifact_headers(extra_headers: Optional[Dict[str, str]] = None) ->
     if extra_headers:
         headers.update(extra_headers)
     return headers
+
+
+S2_BOOTSTRAP_MIN_FREE_GB = int(os.environ.get("REFCHECKER_S2_MIN_FREE_GB", "95"))
+DEFAULT_DB_REFRESH_INTERVAL_HOURS = 24.0
+# Semantic Scholar publishes weekly; a snapshot older than this means the
+# refreshes are not landing, whatever the refresh logs say.
+S2_SNAPSHOT_STALE_DAYS = 30.0
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    """Read a boolean env var ('1/true/yes/on' vs '0/false/no/off')."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _db_refresh_interval_seconds() -> Optional[float]:
+    """Interval between automatic local-DB refreshes; None disables the loop.
+
+    Refreshes used to run once per process start only, so a deployment that
+    stays up for weeks (the normal case on Render) never picked up new
+    Semantic Scholar releases.
+    """
+    raw = os.environ.get("REFCHECKER_DB_REFRESH_INTERVAL_HOURS")
+    try:
+        hours = float(raw) if raw is not None and raw.strip() else DEFAULT_DB_REFRESH_INTERVAL_HOURS
+    except ValueError:
+        logger.warning("Invalid REFCHECKER_DB_REFRESH_INTERVAL_HOURS=%r; using default", raw)
+        hours = DEFAULT_DB_REFRESH_INTERVAL_HOURS
+    if hours <= 0:
+        return None
+    return hours * 3600.0
 
 
 def _resolve_semantic_scholar_db_path(path_value: Optional[str]) -> Optional[Path]:
@@ -257,6 +309,24 @@ def _read_semantic_scholar_db_snapshot(db_path: Optional[Path]) -> Optional[str]
         return None
 
 
+def _snapshot_age_days(snapshot: Optional[str]) -> Optional[float]:
+    """Days since the S2 release the local DB last finished ingesting.
+
+    Release ids are dates ("2026-08-05"), so this is the honest answer to
+    "is the database actually being updated?" -- the file's mtime is not,
+    since any failed refresh or schema touch bumps it.
+    """
+    if not snapshot:
+        return None
+    try:
+        released = datetime.strptime(snapshot.strip(), "%Y-%m-%d").replace(
+            tzinfo=timezone.utc
+        )
+    except (ValueError, AttributeError):
+        return None
+    return max(0.0, (datetime.now(timezone.utc) - released).total_seconds() / 86400.0)
+
+
 async def _get_configured_semantic_scholar_db_path() -> Optional[Path]:
     """Return the configured local Semantic Scholar DB path, if any."""
     configured_path = (
@@ -306,6 +376,71 @@ async def _get_configured_database_paths() -> Dict[str, str]:
     return filtered
 
 
+async def _get_planned_s2_bootstrap_path() -> Optional[Path]:
+    """Return where the S2 DB *should* live when it is configured but missing.
+
+    ``_get_configured_database_paths()`` drops paths that don't exist yet, which
+    means a deployment that declares ``REFCHECKER_DB_PATH`` on an empty disk
+    (the Render blueprint does exactly this) never schedules the refresh that
+    would create the DB — so every check silently falls back to the remote
+    Semantic Scholar API forever. The CLI has no such gap: ``--update-databases``
+    plans missing files via ``resolve_database_update_paths()``. This restores
+    that parity for the server paths, for S2 only: the other databases are
+    heavy opt-in builds driven from the admin UI.
+    """
+    if not _env_flag("REFCHECKER_DB_AUTO_BOOTSTRAP", default=True):
+        return None
+
+    configured = (
+        os.environ.get("REFCHECKER_DB_PATH")
+        or os.environ.get("REFCHECKER_DATABASE_DIRECTORY")
+        or await db.get_setting("db_path")
+        or None
+    )
+    if not configured:
+        return None
+
+    planned = resolve_database_update_paths(explicit_paths={"s2": configured}).get("s2")
+    if not planned:
+        candidate = Path(configured).expanduser()
+        # A configured *file* path that doesn't exist yet is still the operator's
+        # declared intent; resolve_database_update_paths() only plans directories.
+        if candidate.suffix.lower() == ".db":
+            planned = str(candidate)
+    if not planned:
+        return None
+
+    planned_path = Path(planned).expanduser()
+    if planned_path.is_file():
+        return None
+    return planned_path
+
+
+def _has_room_for_s2_bootstrap(db_path: Path) -> bool:
+    """Refuse to start a full S2 download that obviously cannot fit on disk.
+
+    The finished database is ~90GB and the downloader ingests one compressed
+    archive at a time, so the requirement is the database plus a few GB of
+    working room -- not the database plus the whole compressed dataset, which
+    is what an up-front download of every archive would have needed.
+    """
+    try:
+        target_dir = db_path.parent
+        target_dir.mkdir(parents=True, exist_ok=True)
+        free_gb = shutil.disk_usage(target_dir).free / 1e9
+    except OSError as e:
+        logger.warning("Could not check free disk space for %s: %s", db_path, e)
+        return False
+    if free_gb < S2_BOOTSTRAP_MIN_FREE_GB:
+        logger.error(
+            "Skipping Semantic Scholar bootstrap for %s: only %.1fGB free, need at least %dGB. "
+            "Checks will fall back to the remote Semantic Scholar API (slower).",
+            db_path, free_gb, S2_BOOTSTRAP_MIN_FREE_GB,
+        )
+        return False
+    return True
+
+
 async def _get_configured_cache_dir() -> Optional[str]:
     """Return the configured shared cache directory, if any."""
     configured_dir = os.environ.get('REFCHECKER_CACHE_DIR') or await db.get_setting("cache_dir")
@@ -319,14 +454,127 @@ async def _run_semantic_scholar_refresh_subprocess(db_path: Path) -> None:
     await _run_database_refresh_subprocess('s2', db_path)
 
 
+# Last refresh attempt per database, so operators can answer "is the local DB
+# actually being maintained?" from the admin API instead of digging in logs.
+_DB_REFRESH_STATE: Dict[str, Dict[str, object]] = {}
+
+# Staging dirs renamed with this prefix are already condemned by a previous
+# sweep and are deleted unconditionally on the next startup.
+_ORPHAN_SWEEP_PREFIX = "orphan-sweep-"
+
+
+def _record_refresh_result(db_name: str, status: str, detail: Optional[str]) -> None:
+    state = _DB_REFRESH_STATE.setdefault(db_name, {})
+    state["status"] = status
+    state["finished_at"] = time.time()
+    state["detail"] = detail
+    state.setdefault("started_at", None)
+    state.setdefault("db_path", None)
+
+
+def _sweep_orphaned_refresh_tmpdirs() -> None:
+    """Delete orphaned staging dirs left in DB directories by killed refreshes.
+
+    The database builders stage downloads in tempfile.TemporaryDirectory(dir=
+    db_parent); Python only removes those on graceful exit, so a build killed
+    by a restart or crash strands a multi-GB tmp* dir on the data disk. Enough
+    restarts fill the disk completely, which then breaks SQLite (disk I/O
+    error) and takes the whole service down.
+
+    Blocking: callers on the event loop must run this via asyncio.to_thread so
+    a slow network disk cannot delay the server from accepting connections.
+    """
+    candidates = {get_data_dir(), get_data_dir() / "databases"}
+    env_db_dir = os.environ.get("REFCHECKER_DATABASE_DIRECTORY")
+    if env_db_dir:
+        candidates.add(Path(env_db_dir))
+    for root in candidates:
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            is_condemned = entry.name.startswith(_ORPHAN_SWEEP_PREFIX)
+            if not is_condemned and not entry.name.startswith("tmp"):
+                continue
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                # No refresh subprocess is running yet at startup, so a
+                # staging dir here is orphaned; the age guard only protects
+                # refreshes launched outside this process (e.g. the CLI).
+                # Dirs already renamed by a previous sweep skip the guard:
+                # a partial rmtree refreshes mtime, so an age check alone
+                # would keep re-deferring them on a fast restart loop and
+                # never reclaim the disk.
+                target = Path(entry.path)
+                if not is_condemned:
+                    age = time.time() - entry.stat(follow_symlinks=False).st_mtime
+                    if age < 1800:
+                        continue
+                    target = target.with_name(f"{_ORPHAN_SWEEP_PREFIX}{entry.name}")
+                    os.rename(entry.path, target)
+                # Deliberately no rglob size walk here: on a multi-GB staging
+                # dir that walk costs more than the delete and delays startup.
+                before = shutil.disk_usage(root).free
+                shutil.rmtree(target, ignore_errors=True)
+                reclaimed = max(0, shutil.disk_usage(root).free - before)
+                logger.warning(
+                    f"Removed orphaned refresh staging dir {target} "
+                    f"({reclaimed / 1e9:.2f}GB reclaimed)"
+                )
+            except OSError as e:
+                logger.warning(f"Could not remove staging dir {entry.path}: {e}")
+
+
+async def _sweep_orphaned_refresh_tmpdirs_async() -> None:
+    """Run the orphaned staging dir sweep off the event loop."""
+    try:
+        await asyncio.to_thread(_sweep_orphaned_refresh_tmpdirs)
+    except Exception as e:
+        logger.warning(f"Orphaned staging dir sweep failed: {e}")
+
+
+def _collect_data_dir_entry_sizes(data_dir: Path) -> List[Tuple[int, str]]:
+    """Size every top-level entry in the data dir (blocking; run in a thread)."""
+    sizes: List[Tuple[int, str]] = []
+    try:
+        entries = list(os.scandir(data_dir))
+    except OSError:
+        return sizes
+    for entry in entries:
+        try:
+            if entry.is_file(follow_symlinks=False):
+                size = entry.stat(follow_symlinks=False).st_size
+            elif entry.is_dir(follow_symlinks=False):
+                size = sum(
+                    f.stat(follow_symlinks=False).st_size
+                    for f in Path(entry.path).rglob("*") if f.is_file()
+                )
+            else:
+                continue
+            sizes.append((size, entry.name))
+        except OSError:
+            continue
+    return sizes
+
+
 async def _run_database_refresh_subprocess(db_name: str, db_path: Path) -> None:
     """Refresh a configured local database in a background subprocess when supported."""
     repo_root = Path(__file__).resolve().parent.parent
     script_path = repo_root / "scripts" / "update_local_database.py"
     if not script_path.is_file():
         logger.error(f"Local database refresh script not found: {script_path}")
+        _record_refresh_result(db_name, "failed", "refresh script not found")
         return
 
+    _DB_REFRESH_STATE[db_name] = {
+        "status": "running",
+        "started_at": time.time(),
+        "finished_at": None,
+        "detail": None,
+        "db_path": str(db_path),
+    }
     command = [
         sys.executable,
         str(script_path),
@@ -362,7 +610,10 @@ async def _run_database_refresh_subprocess(db_name: str, db_path: Path) -> None:
         db_path,
         log_path,
     )
-    log_handle = log_path.open("ab", buffering=0)
+    # "wb", not "ab": these logs previously appended across runs forever and
+    # reached gigabytes on disk-backed deployments; only the latest run's
+    # output is needed for debugging.
+    log_handle = log_path.open("wb", buffering=0)
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=str(repo_root),
@@ -390,13 +641,16 @@ async def _run_database_refresh_subprocess(db_name: str, db_path: Path) -> None:
                 )
                 process.kill()
                 await process.wait()
+        _record_refresh_result(db_name, "cancelled", "refresh cancelled")
         raise
     finally:
         log_handle.close()
     if return_code == 0:
         logger.info(f"Background {DATABASE_LABELS.get(db_name, db_name)} refresh completed successfully for {db_path}")
+        _record_refresh_result(db_name, "success", None)
         return
     logger.error(f"Background {DATABASE_LABELS.get(db_name, db_name)} refresh failed for {db_path} with exit code {return_code}")
+    _record_refresh_result(db_name, "failed", f"exit code {return_code}")
 
 
 async def _schedule_semantic_scholar_refresh() -> Optional[asyncio.Task]:
@@ -416,7 +670,38 @@ async def _schedule_semantic_scholar_refresh() -> Optional[asyncio.Task]:
 async def _schedule_database_refreshes() -> Dict[str, asyncio.Task]:
     """Schedule non-blocking refreshes for all discovered local databases."""
     db_paths = await _get_configured_database_paths()
+
+    # A configured-but-missing S2 DB is the operator asking for a local DB on a
+    # blank disk. Without this the refresh is never scheduled, the DB is never
+    # created, and every check silently uses the (much slower) remote S2 API.
+    if "s2" not in db_paths:
+        bootstrap_path = await _get_planned_s2_bootstrap_path()
+        if bootstrap_path and _has_room_for_s2_bootstrap(bootstrap_path):
+            logger.warning(
+                "Local Semantic Scholar DB %s does not exist yet; starting a full bootstrap download. "
+                "Checks use the remote Semantic Scholar API until it completes.",
+                bootstrap_path,
+            )
+            db_paths = {**db_paths, "s2": str(bootstrap_path)}
+
     tasks: Dict[str, asyncio.Task] = {}
+
+    if "s2" in db_paths and not os.environ.get("SEMANTIC_SCHOLAR_API_KEY"):
+        # The datasets API answers 401 without a key, so every refresh below
+        # will fail instantly and the snapshot will silently rot.
+        logger.warning(
+            "SEMANTIC_SCHOLAR_API_KEY is not set — the Semantic Scholar datasets "
+            "API requires it, so the local S2 database at %s cannot be built or "
+            "updated and will grow stale.",
+            db_paths["s2"],
+        )
+
+    # Every refresh stages multi-GB downloads onto the same data disk, so running
+    # them concurrently multiplies the peak free space required and makes them
+    # compete for the same I/O. On a disk sized for the Semantic Scholar database
+    # alone that is how the disk fills. Refreshes therefore take turns; the
+    # dependency ordering below still decides who goes first.
+    refresh_gate = asyncio.Lock()
 
     async def run_with_dependencies(
         db_name: str,
@@ -436,7 +721,8 @@ async def _schedule_database_refreshes() -> Dict[str, asyncio.Task]:
                     db_name,
                     exc,
                 )
-        await _run_database_refresh_subprocess(db_name, Path(db_path))
+        async with refresh_gate:
+            await _run_database_refresh_subprocess(db_name, Path(db_path))
 
     scheduled_names = set()
     for db_name in DATABASE_UPDATE_ORDER:
@@ -476,13 +762,36 @@ async def _schedule_database_refreshes() -> Dict[str, asyncio.Task]:
     return tasks
 
 
+async def _database_refresh_loop() -> None:
+    """Refresh local databases at startup and then on a repeating interval.
+
+    Previously refreshes ran exactly once per process start, so a server that
+    stays up (the normal case for a hosted deployment) never picked up new
+    Semantic Scholar releases — the local DB silently drifted months behind.
+    """
+    interval = _db_refresh_interval_seconds()
+    while True:
+        tasks = await _schedule_database_refreshes()
+        if tasks:
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
+        if interval is None:
+            logger.info("Automatic local database refreshes are disabled; not rescheduling")
+            return
+        logger.info("Next local database refresh in %.1f hours", interval / 3600.0)
+        await asyncio.sleep(interval)
+
+
 def _ensure_allowed_web_llm_provider(provider_name: Optional[str]) -> None:
-    """Reject web-only providers that are unsafe in multi-user deployments."""
+    """Reject web-only providers that are unsafe in multi-user deployments.
+
+    LiteLLM falls back to whatever provider credentials the server process
+    has in its environment, so it stays local-only like vLLM.
+    """
     normalized = (provider_name or "").strip().lower()
-    if is_multiuser_mode() and normalized == "vllm":
+    if is_multiuser_mode() and normalized in {"vllm", "chatgpt", "litellm"}:
         raise HTTPException(
             status_code=403,
-            detail="vLLM is only supported in single-user local deployments",
+            detail=f"{provider_name} is only supported in single-user local deployments",
         )
 
 
@@ -503,12 +812,37 @@ def _normalize_llm_provider_name(provider_name: Optional[str]) -> str:
     return "google" if normalized == "gemini" else normalized
 
 
+def _chatgpt_credential_owner(user_id: Optional[int]) -> str:
+    """Return the local OSS credential profile."""
+    return "local"
+
+
+def _annotate_chatgpt_configs(
+    configs: list[Dict[str, Any]],
+    user_id: Optional[int],
+) -> list[Dict[str, Any]]:
+    """Mark ChatGPT configs usable only when this user has an OAuth session."""
+    from refchecker.llm.chatgpt_auth import public_status
+
+    status = public_status(_chatgpt_credential_owner(user_id))
+    annotated: list[Dict[str, Any]] = []
+    for config in configs:
+        enriched = dict(config)
+        if _normalize_llm_provider_name(enriched.get("provider")) == "chatgpt":
+            enriched["has_key"] = status["connected"]
+            enriched["oauth_connected"] = status["connected"]
+            enriched["key_source"] = "chatgpt" if status["connected"] else None
+            enriched["account_email"] = status.get("email")
+        annotated.append(enriched)
+    return annotated
+
+
 def _env_llm_config_for_provider(provider_name: str) -> Optional[Dict[str, Any]]:
     """Return non-secret metadata for a provider configured via server env vars."""
     from refchecker.config.settings import DEFAULT_EXTRACTION_MODELS, resolve_api_key, resolve_endpoint
 
     provider = _normalize_llm_provider_name(provider_name)
-    if provider == "vllm" or provider not in DEFAULT_EXTRACTION_MODELS:
+    if provider in ("vllm", "litellm") or provider not in DEFAULT_EXTRACTION_MODELS:
         return None
     if not resolve_api_key(provider):
         return None
@@ -628,7 +962,23 @@ async def _resolve_llm_config_for_request(
         else:
             logger.warning(f"LLM config {llm_config_id} not found")
 
-    if not effective_api_key and provider:
+    _ensure_allowed_web_llm_provider(provider)
+
+    if not effective_api_key and provider == "chatgpt":
+        from refchecker.llm.chatgpt_auth import get_access_token
+
+        try:
+            effective_api_key = await asyncio.to_thread(
+                get_access_token,
+                _chatgpt_credential_owner(user_id),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=401,
+                detail=f"Connect a ChatGPT account before using this configuration: {exc}",
+            ) from exc
+
+    if not effective_api_key and provider and provider != "chatgpt":
         effective_api_key = await _reuse_provider_key_for_new_config(
             provider=provider,
             user_id=user_id,
@@ -637,12 +987,13 @@ async def _resolve_llm_config_for_request(
     if provider:
         from refchecker.config.settings import resolve_api_key, resolve_endpoint
 
-        if not effective_api_key:
+        if not effective_api_key and provider != "chatgpt":
             effective_api_key = resolve_api_key(provider)
         if not endpoint:
             endpoint = resolve_endpoint(provider)
+    if provider == "chatgpt":
+        endpoint = None
 
-    _ensure_allowed_web_llm_provider(provider)
     if require_hallucination_capable:
         _ensure_hallucination_capable_provider(provider)
 
@@ -655,7 +1006,7 @@ async def _reuse_provider_key_for_new_config(
     user_id: Optional[int],
 ) -> Optional[str]:
     """Return an existing same-provider key for single-user config creation."""
-    if is_multiuser_mode():
+    if is_multiuser_mode() or provider.strip().lower() == "litellm":
         return None
 
     configs = await db.get_llm_configs(user_id=user_id)
@@ -1015,9 +1366,42 @@ class TeamMemberAdd(BaseModel):
 
 
 # Create FastAPI app
+db_degraded = False
+
+
 async def _run_startup_tasks() -> None:
     """Initialize persistent services used by the API."""
-    await db.init_db()
+    global db_degraded
+    # Deliberately not awaited: reclaiming a multi-GB staging dir on a slow
+    # network disk must not delay the server from accepting connections, or
+    # Render's health check fails and restarts the instance mid-sweep.
+    asyncio.create_task(_sweep_orphaned_refresh_tmpdirs_async())
+    try:
+        await db.init_db()
+        db_degraded = False
+    except Exception as e:
+        db_degraded = True
+        # A crash here turns a degraded data disk (full, bad WAL sidecars)
+        # into a total outage: Render kills the instance, and SSH/Shell need
+        # a running instance, so the disk can't even be inspected. Stay up
+        # in degraded mode instead — /api/health has no DB dependency.
+        logger.error(f"Database initialization failed, continuing in degraded mode: {e}")
+        try:
+            data_dir = get_data_dir()
+            usage = shutil.disk_usage(data_dir)
+            logger.error(
+                f"Disk usage for {data_dir}: "
+                f"total={usage.total / 1e9:.1f}GB used={usage.used / 1e9:.1f}GB "
+                f"free={usage.free / 1e9:.1f}GB"
+            )
+            # Walking every file under the data dir is slow enough to trip the
+            # platform health check on its own, so keep it off the event loop.
+            sizes = await asyncio.to_thread(_collect_data_dir_entry_sizes, data_dir)
+            for size, name in sorted(sizes, reverse=True)[:15]:
+                logger.error(f"  {size / 1e9:>8.2f}GB  {name}")
+        except Exception as diag_err:
+            logger.error(f"Could not read disk usage for diagnostics: {diag_err}")
+    rotate_usage_log_if_oversized()
     logger.info(f"Usage telemetry log file: {get_usage_log_path()}")
     # Persist LLM token/cost counters across process restarts
     try:
@@ -1095,17 +1479,23 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"Failed to start GROBID: {e}")
 
-    refresh_tasks = await _schedule_database_refreshes()
-    app.state.database_refresh_tasks = refresh_tasks
-    app.state.semantic_scholar_refresh_task = refresh_tasks.get("s2")
+    if db_degraded:
+        # The refreshes download multi-GB snapshots onto the same disk the
+        # degraded DB lives on; running them now can consume the very space
+        # an operator (or the startup sweep) just freed for recovery.
+        logger.warning("Skipping background database refreshes: DB is degraded")
+        refresh_loop_task = None
+    else:
+        refresh_loop_task = asyncio.create_task(
+            _database_refresh_loop(), name="db-refresh-loop"
+        )
+    app.state.database_refresh_loop_task = refresh_loop_task
     try:
         yield
     finally:
-        for task in refresh_tasks.values():
-            if not task.done():
-                task.cancel()
-        if refresh_tasks:
-            await asyncio.gather(*refresh_tasks.values(), return_exceptions=True)
+        if refresh_loop_task is not None and not refresh_loop_task.done():
+            refresh_loop_task.cancel()
+            await asyncio.gather(refresh_loop_task, return_exceptions=True)
 
 
 app = FastAPI(title="RefChecker Web UI API", version="1.0.0", lifespan=lifespan)
@@ -1322,6 +1712,7 @@ _EXCHANGE_FNS = {
     "google": (get_google_auth_url, exchange_google_code),
     "github": (get_github_auth_url, exchange_github_code),
     "microsoft": (get_microsoft_auth_url, exchange_microsoft_code),
+    "chatgpt": (get_chatgpt_auth_url, exchange_chatgpt_code),
 }
 
 
@@ -1371,6 +1762,7 @@ async def get_auth_config(current_user: UserInfo = Depends(require_user)):
             "google": has("GOOGLE_CLIENT_ID") and has("GOOGLE_CLIENT_SECRET"),
             "github": has("GITHUB_CLIENT_ID") and has("GITHUB_CLIENT_SECRET"),
             "microsoft": has("MS_CLIENT_ID") and has("MS_CLIENT_SECRET"),
+            "chatgpt": has("CHATGPT_CLIENT_ID"),
         },
     }
 
@@ -1385,6 +1777,9 @@ class _AuthConfigRequest(BaseModel):
     github_client_secret: Optional[str] = None
     ms_client_id: Optional[str] = None
     ms_client_secret: Optional[str] = None
+    chatgpt_client_id: Optional[str] = None
+    chatgpt_client_secret: Optional[str] = None
+    chatgpt_redirect_uri: Optional[str] = None
 
 
 @app.put("/api/auth/config")
@@ -1409,14 +1804,18 @@ async def set_auth_config(payload: _AuthConfigRequest, current_user: UserInfo = 
     setk("GITHUB_CLIENT_SECRET", payload.github_client_secret)
     setk("MS_CLIENT_ID", payload.ms_client_id)
     setk("MS_CLIENT_SECRET", payload.ms_client_secret)
+    setk("CHATGPT_CLIENT_ID", payload.chatgpt_client_id)
+    setk("CHATGPT_CLIENT_SECRET", payload.chatgpt_client_secret)
+    setk("CHATGPT_REDIRECT_URI", payload.chatgpt_redirect_uri)
 
     has_provider = any([
         existing.get("GOOGLE_CLIENT_ID") and existing.get("GOOGLE_CLIENT_SECRET"),
         existing.get("GITHUB_CLIENT_ID") and existing.get("GITHUB_CLIENT_SECRET"),
         existing.get("MS_CLIENT_ID") and existing.get("MS_CLIENT_SECRET"),
+        existing.get("CHATGPT_CLIENT_ID"),
     ])
     if payload.multiuser and not has_provider:
-        raise HTTPException(status_code=400, detail="Enabling accounts needs at least one provider's client id + secret")
+        raise HTTPException(status_code=400, detail="Enabling accounts needs a configured OAuth provider (ChatGPT requires a registered Client ID).")
 
     lines = [
         "# RefChecker multi-user / OAuth config — written by Settings -> Enable accounts & Teams.",
@@ -1474,7 +1873,16 @@ async def auth_login(provider: str, request: Request):
         provider=provider,
         payload={"multiuser": is_multiuser_mode()},
     )
-    return RedirectResponse(url=url_fn(request))
+    url = url_fn(request)
+    response = RedirectResponse(url=url)
+    if provider == "chatgpt":
+        from urllib.parse import parse_qs, urlparse
+        oauth_state = parse_qs(urlparse(url).query)["state"][0]
+        response.set_cookie(
+            CHATGPT_STATE_COOKIE, oauth_state, httponly=True,
+            secure=COOKIE_SECURE, samesite="lax", max_age=600, path="/api/auth",
+        )
+    return response
 
 
 @app.get("/api/auth/callback/{provider}")
@@ -1487,6 +1895,12 @@ async def auth_callback(
 ):
     """Handle OAuth callback: exchange code, set cookie, redirect to SITE_URL."""
     site = SITE_URL or "/"
+    def login_redirect(url):
+        response = RedirectResponse(url=url)
+        if provider == "chatgpt":
+            response.delete_cookie(CHATGPT_STATE_COOKIE, path="/api/auth")
+        return response
+
     entry = _EXCHANGE_FNS.get(provider)
     if not entry:
         await _log_usage_event_safe(
@@ -1496,7 +1910,7 @@ async def auth_callback(
             status_code=404,
             reason_code="unknown_provider",
         )
-        return RedirectResponse(url=f"{site}?auth_error=unknown_provider")
+        return login_redirect(f"{site}?auth_error=unknown_provider")
 
     if error or not code or not state:
         await _log_usage_event_safe(
@@ -1506,8 +1920,10 @@ async def auth_callback(
             status_code=400,
             reason_code=error or "missing_code",
         )
-        return RedirectResponse(url=f"{site}?auth_error={error or 'missing_code'}")
-    if not _validate_oauth_state(state, provider):
+        return login_redirect(f"{site}?auth_error={error or 'missing_code'}")
+    # ChatGPT consumes its state during exchange to validate PKCE, nonce,
+    # and the browser-bound cookie. Other providers keep their existing flow.
+    if provider != "chatgpt" and not _validate_oauth_state(state, provider):
         await _log_usage_event_safe(
             "auth.login_failed",
             connection=request,
@@ -1515,7 +1931,7 @@ async def auth_callback(
             status_code=400,
             reason_code="invalid_state",
         )
-        return RedirectResponse(url=f"{site}?auth_error=invalid_state")
+        return login_redirect(f"{site}?auth_error=invalid_state")
 
     _, exchange_fn = entry
     user_data = await exchange_fn(code, request)
@@ -1527,7 +1943,7 @@ async def auth_callback(
             status_code=502,
             reason_code="exchange_failed",
         )
-        return RedirectResponse(url=f"{site}?auth_error=exchange_failed")
+        return login_redirect(f"{site}?auth_error=exchange_failed")
 
     user_id = await db.create_or_update_user(**user_data)
     await _log_usage_event_safe(
@@ -1540,7 +1956,7 @@ async def auth_callback(
         payload={"is_admin": bool((await db.get_user_by_id(user_id) or {}).get("is_admin"))},
     )
     token = create_access_token(user_id, user_data.get("email"), user_data.get("name"))
-    response = RedirectResponse(url=site)
+    response = login_redirect(site)
     set_auth_cookie(response, token)
     return response
 
@@ -1972,7 +2388,9 @@ async def start_check(
         use_llm = _form_default_value(use_llm)
         api_key = _form_default_value(api_key)
         hallucination_api_key = _form_default_value(hallucination_api_key)
-        paperclip_api_key = _form_default_value(paperclip_api_key)
+        paperclip_api_key = await _resolve_paperclip_api_key(
+            _form_default_value(paperclip_api_key)
+        )
         ai_detection_enabled = _form_default_value(ai_detection_enabled)
         ai_detection_backend = _form_default_value(ai_detection_backend)
         ai_detection_api_key = _form_default_value(ai_detection_api_key)
@@ -2070,12 +2488,32 @@ async def start_check(
             paper_title = "Pasted Text"
             input_bytes = len(normalized_text.encode("utf-8"))
         elif source_type == "url":
-            parsed_source = urlparse(source_value or "")
-            if parsed_source.scheme or parsed_source.netloc:
+            raw_source = (source_value or "").strip()
+            parsed_source = urlparse(raw_source)
+            scheme = (parsed_source.scheme or "").lower()
+            if scheme in ("http", "https"):
+                # Genuine remote URL — enforce SSRF protections before the
+                # core fetches it.
                 try:
-                    validate_remote_fetch_url(source_value)
+                    validate_remote_fetch_url(raw_source)
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
+            elif scheme and extract_arxiv_id_from_url(raw_source) is None:
+                # A non-empty, non-HTTP(S) URL scheme that isn't a recognized
+                # arXiv identifier. urlparse reads "arXiv:2303.18223" as
+                # scheme="arxiv", so bare/prefixed arXiv IDs must be allowed
+                # through to the core resolver (which the CLI/bulk paths also
+                # accept). Genuine unsupported schemes (file:, ftp:, gopher:, …)
+                # are still refused to preserve SSRF/LFI protection.
+                raise HTTPException(status_code=400, detail="Only HTTP(S) URLs are supported")
+            elif not scheme and normalize_arxiv_id(raw_source) is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Enter an HTTP(S) paper URL or valid arXiv ID; "
+                        "paper-title search is not supported."
+                    ),
+                )
             paper_title = source_value
             input_bytes = len((source_value or "").encode("utf-8"))
 
@@ -2610,15 +3048,23 @@ async def get_check_detail(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-async def _render_check_html(check_id: int, current_user: UserInfo) -> tuple[str, str]:
+async def _render_check_html(check_id: int, current_user: UserInfo, *,
+                             include: Optional[str] = None,
+                             corrections: bool = False,
+                             summary: Any = None) -> tuple[str, str]:
     """Resolve a check and render it to standalone HTML. Returns (title, html).
 
     Team-aware read (R26): a member of the team a check is shared with can export
     it, mirroring the shared-check detail view (renders only the already-shared
-    references + verdicts, no owner-only raw assets)."""
+    references + verdicts, no owner-only raw assets).
+
+    The report options are honoured here so a published link matches what the
+    share dialog was configured to produce, exactly as the download does."""
     check = await _get_accessible_check_or_404(check_id, current_user)
-    from backend.export import serialize_check_to_html
-    html_str = serialize_check_to_html(check)
+    from backend.export import serialize_check_to_html, parse_sections
+    html_str = serialize_check_to_html(
+        check, corrections=corrections,
+        sections=parse_sections(include), summary=summary)
     title = check.get("paper_title") or check.get("custom_label") or f"refchecker-{check_id}"
     return title, html_str
 
@@ -2646,6 +3092,12 @@ class _PublishRequest(BaseModel):
     adapter: str = "github_gist"   # 'github_gist'
     token: str = ""                 # caller-supplied PAT (gist scope)
     public: bool = False
+    # The share dialog's report options. Publishing used to ignore these and
+    # always emit the full default report, so unchecking a section (or asking
+    # for suggested corrections) silently had no effect on a published link.
+    include: Optional[str] = None
+    corrections: bool = False
+    summary: Optional[Dict[str, Any]] = None
 
 
 @app.get("/api/check/{check_id}/health")
@@ -3182,7 +3634,9 @@ async def publish_check(check_id: int, req: _PublishRequest,
     # per-adapter try/except — so any failure surfaced as a raw, detail-leaking
     # 500 for EVERY share type. Wrap it into a stable, generic 500.
     try:
-        title, html_str = await _render_check_html(check_id, current_user)
+        title, html_str = await _render_check_html(
+            check_id, current_user, include=req.include,
+            corrections=req.corrections, summary=req.summary)
     except HTTPException:
         raise
     except Exception as e:
@@ -3203,7 +3657,11 @@ async def publish_check(check_id: int, req: _PublishRequest,
                 raise HTTPException(status_code=404, detail="Check not found")
             from backend import export as _export
             try:
-                pdf_bytes = await asyncio.to_thread(_export.render_check_to_pdf, check)
+                pdf_bytes = await asyncio.to_thread(
+                    _export.render_check_to_pdf, check,
+                    corrections=req.corrections,
+                    sections=_export.parse_sections(req.include),
+                    summary=req.summary)
             except _export.PdfEngineUnavailableError as e:
                 # No PDF engine in this bundle: quick-link needs a PDF, so tell
                 # the user to use Publish-to-web or download HTML/MD instead.
@@ -4200,6 +4658,22 @@ async def get_paper_text(check_id: int, current_user: UserInfo = Depends(require
             else:
                 text = _read_textfile(paper_source)
 
+        # 1b) Pasted text / .bib / .bbl / .tex (source_type == 'text'). The body
+        #     is saved to a temp file (read it) — or, for an inline paste, IS the
+        #     stored string. Without this the DocumentViewer fell through to the
+        #     cached-PDF lookup below (no PDF exists for a structured/text
+        #     source) and showed "the original document text isn't available".
+        if not (text or "").strip() and source_type == 'text' and paper_source:
+            if os.path.exists(paper_source):
+                if paper_source.lower().endswith('.pdf'):
+                    text = await asyncio.to_thread(_extract_pdf_text_cli_style, paper_source, None)
+                    fmt = "pdf"
+                else:
+                    text = _read_textfile(paper_source)
+            elif len(paper_source) > 200:
+                # The pasted content was stored inline rather than as a file path.
+                text = paper_source
+
         # 2) URL / DOI input — reuse the PDF cached during the check.
         if not (text or "").strip() and paper_source:
             try:
@@ -4474,6 +4948,7 @@ async def start_batch_check(
         semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(
             request.semantic_scholar_api_key
         )
+        paperclip_api_key = await _resolve_paperclip_api_key(request.paperclip_api_key)
 
         llm_provider, llm_model, effective_api_key, endpoint = await _resolve_llm_config_for_request(
             user_id=user_id,
@@ -4504,6 +4979,20 @@ async def start_batch_check(
             )
 
         valid_urls = [u.strip() for u in request.urls if u.strip()]
+        invalid_sources = [
+            source
+            for source in valid_urls
+            if not source.lower().startswith(("http://", "https://"))
+            and normalize_arxiv_id(source) is None
+        ]
+        if invalid_sources:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Invalid paper source: {invalid_sources[0]}. Enter HTTP(S) "
+                    "paper URLs or valid arXiv IDs; paper-title search is not supported."
+                ),
+            )
 
         # Pre-acquire one slot per URL to enforce per-user rate limit atomically
         slots_needed = len(valid_urls)
@@ -4545,7 +5034,7 @@ async def start_batch_check(
                 "llm_provider": llm_provider if request.use_llm else None,
                 "llm_model": llm_model if request.use_llm else None,
                 "semantic_scholar_key_present": bool(semantic_scholar_api_key),
-                "paperclip_key_present": bool(request.paperclip_api_key),
+                "paperclip_key_present": bool(paperclip_api_key),
             },
         )
 
@@ -4616,7 +5105,7 @@ async def start_batch_check(
                     ai_detection_service=request.ai_detection_service,
                     ai_detection_detectors=getattr(request, 'ai_detection_detectors', None),
                     detection_mode=getattr(request, 'detection_mode', 'both'),
-                    paperclip_api_key=request.paperclip_api_key,
+                    paperclip_api_key=paperclip_api_key,
                 )
             )
             active_checks[session_id] = {
@@ -4756,6 +5245,7 @@ async def start_batch_check_files(
         semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(
             semantic_scholar_api_key
         )
+        paperclip_api_key = await _resolve_paperclip_api_key(paperclip_api_key)
 
         llm_provider, llm_model, effective_api_key, endpoint = await _resolve_llm_config_for_request(
             user_id=user_id,
@@ -5000,7 +5490,7 @@ async def get_batch_llm_usage(
             continue
         agg["input_tokens"] += int(snap.get("input_tokens") or 0)
         agg["output_tokens"] += int(snap.get("output_tokens") or 0)
-        agg["cost_usd"] += float(snap.get("cost_usd") or 0.0)
+        agg["cost_usd"] = usage_tracker.add_cost_usd(agg["cost_usd"], snap.get("cost_usd", 0.0))
         agg["calls"] += int(snap.get("calls") or 0)
         for flow, sub in (snap.get("by_flow") or {}).items():
             fb = agg["by_flow"].setdefault(flow, {
@@ -5008,7 +5498,7 @@ async def get_batch_llm_usage(
             })
             fb["input_tokens"] += int(sub.get("input_tokens") or 0)
             fb["output_tokens"] += int(sub.get("output_tokens") or 0)
-            fb["cost_usd"] += float(sub.get("cost_usd") or 0.0)
+            fb["cost_usd"] = usage_tracker.add_cost_usd(fb["cost_usd"], sub.get("cost_usd", 0.0))
             fb["calls"] += int(sub.get("calls") or 0)
         for model, sub in (snap.get("by_model") or {}).items():
             mb = agg["by_model"].setdefault(model, {
@@ -5016,10 +5506,10 @@ async def get_batch_llm_usage(
             })
             mb["input_tokens"] += int(sub.get("input_tokens") or 0)
             mb["output_tokens"] += int(sub.get("output_tokens") or 0)
-            mb["cost_usd"] += float(sub.get("cost_usd") or 0.0)
+            mb["cost_usd"] = usage_tracker.add_cost_usd(mb["cost_usd"], sub.get("cost_usd", 0.0))
         if snap.get("cost_usd") or snap.get("input_tokens") or snap.get("output_tokens"):
             agg["per_check"][cid] = {
-                "cost_usd": snap.get("cost_usd") or 0.0,
+                "cost_usd": snap.get("cost_usd", 0.0),
                 "input_tokens": snap.get("input_tokens") or 0,
                 "output_tokens": snap.get("output_tokens") or 0,
                 "calls": snap.get("calls") or 0,
@@ -5279,13 +5769,94 @@ async def update_check_label(
 
 # LLM Configuration endpoints
 
+
+@app.get("/api/chatgpt/status")
+async def chatgpt_status(current_user: UserInfo = Depends(require_user)):
+    """Return the current user's non-secret ChatGPT connection state."""
+    from refchecker.llm.chatgpt_auth import public_status
+
+    _ensure_allowed_web_llm_provider("chatgpt")
+    user_id = get_user_id_filter(current_user)
+    return public_status(_chatgpt_credential_owner(user_id))
+
+
+@app.post("/api/chatgpt/auth/start")
+async def start_chatgpt_auth(
+    request: Request,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Start OpenAI's OSS loopback PKCE flow for this RefChecker user."""
+    from refchecker.llm.chatgpt_auth import start_authorization
+
+    _ensure_allowed_web_llm_provider("chatgpt")
+    user_id = get_user_id_filter(current_user)
+    port = request.url.port or 80
+    redirect_uri = f"http://127.0.0.1:{port}/api/chatgpt/auth/callback"
+    try:
+        authorization_url = start_authorization(
+            _chatgpt_credential_owner(user_id),
+            redirect_uri,
+        )
+        return Response(
+            content=json.dumps({"authorization_url": authorization_url}),
+            media_type="application/json",
+            headers=_private_artifact_headers(),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/chatgpt/auth/callback")
+async def complete_chatgpt_auth(request: Request):
+    """Complete the browser callback; the OAuth state identifies its user."""
+    from refchecker.llm.chatgpt_auth import complete_authorization
+
+    params = {key: value for key, value in request.query_params.items()}
+    try:
+        status = await asyncio.to_thread(complete_authorization, params)
+        email = html.escape(status.get("email") or "your ChatGPT account")
+        heading = "ChatGPT connected"
+        message = f"RefChecker can now use {email}. You can close this window."
+        event = "chatgpt:connected"
+        status_code = 200
+    except Exception as exc:
+        heading = "ChatGPT connection failed"
+        message = html.escape(str(exc))
+        event = "chatgpt:error"
+        status_code = 400
+    body = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>{heading}</title>
+<style>body{{font:16px system-ui;max-width:42rem;margin:4rem auto;padding:0 1rem}}</style>
+</head><body><h1>{heading}</h1><p>{message}</p>
+<script>if(window.opener)window.opener.postMessage({json.dumps(event)}, "*");</script>
+</body></html>"""
+    return HTMLResponse(
+        body,
+        status_code=status_code,
+        headers=_private_artifact_headers(),
+    )
+
+
+@app.delete("/api/chatgpt/auth")
+async def disconnect_chatgpt(current_user: UserInfo = Depends(require_user)):
+    """Revoke the current user's renewable ChatGPT session."""
+    from refchecker.llm.chatgpt_auth import disconnect
+
+    _ensure_allowed_web_llm_provider("chatgpt")
+    user_id = get_user_id_filter(current_user)
+    revoked = await asyncio.to_thread(
+        disconnect,
+        _chatgpt_credential_owner(user_id),
+    )
+    return {"connected": False, "remote_revoked": revoked}
+
 @app.get("/api/llm-configs")
 async def get_llm_configs(current_user: UserInfo = Depends(require_user)):
     """Get all LLM configurations (API keys are not returned)"""
     try:
         user_id = get_user_id_filter(current_user)
         configs = await db.get_llm_configs(user_id=user_id)
-        return _merge_env_llm_configs(configs)
+        return _annotate_chatgpt_configs(_merge_env_llm_configs(configs), user_id)
     except Exception as e:
         logger.error(f"Error getting LLM configs: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -5331,7 +5902,7 @@ async def create_llm_config(
             "is_default": False,
             "has_key": bool(store_key),
         }
-        return _merge_env_llm_configs([created])[0]
+        return _annotate_chatgpt_configs(_merge_env_llm_configs([created]), user_id)[0]
     except HTTPException:
         raise
     except Exception as e:
@@ -5383,7 +5954,8 @@ async def update_llm_config(
         if success:
             # Get updated config
             updated = await db.get_llm_configs(user_id=user_id)
-            updated_config = next((c for c in _merge_env_llm_configs(updated) if c["id"] == config_id), None)
+            merged = _annotate_chatgpt_configs(_merge_env_llm_configs(updated), user_id)
+            updated_config = next((c for c in merged if c["id"] == config_id), None)
             return updated_config or {"id": config_id, "message": "Updated"}
         else:
             raise HTTPException(status_code=404, detail="Config not found")
@@ -5448,13 +6020,16 @@ async def validate_llm_config(
     Returns success or error message.
     """
     _ensure_allowed_web_llm_provider(config.provider)
+    user_id = get_user_id_filter(current_user)
 
     # Map providers to their required packages
     PROVIDER_PACKAGES = {
         "anthropic": ("anthropic", "pip install anthropic"),
         "openai": ("openai", "pip install openai"),
+        "chatgpt": ("openai", "pip install openai"),
         "google": ("google.genai", "pip install google-genai"),
         "gemini": ("google.genai", "pip install google-genai"),
+        "litellm": ("litellm", "pip install 'academic-refchecker[litellm]'"),
     }
     
     # Check if required package is installed for this provider
@@ -5480,8 +6055,18 @@ async def validate_llm_config(
         llm_config = {}
         if config.model:
             llm_config['model'] = config.model
-        if config.api_key:
-            llm_config['api_key'] = config.api_key
+        effective_api_key = config.api_key
+        if provider_lower == "chatgpt" and not effective_api_key:
+            from refchecker.llm.chatgpt_auth import get_access_token
+            try:
+                effective_api_key = await asyncio.to_thread(
+                    get_access_token,
+                    _chatgpt_credential_owner(user_id),
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
+        if effective_api_key:
+            llm_config['api_key'] = effective_api_key
         if config.endpoint:
             llm_config['endpoint'] = config.endpoint
         
@@ -5556,12 +6141,33 @@ class SemanticScholarKeyValidate(BaseModel):
 
 
 async def _resolve_semantic_scholar_api_key(api_key: Optional[str]) -> Optional[str]:
-    """Use per-request browser keys first, then the single-user stored key."""
+    """Use per-request browser keys first, then env, then the single-user stored key.
+
+    Like the env-provided LLM keys, a SEMANTIC_SCHOLAR_API_KEY on the server
+    serves every session in multi-user mode."""
     if api_key:
         return api_key
+    env_api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY")
+    if env_api_key:
+        return env_api_key
     if is_multiuser_mode():
         return None
     return await db.get_setting("semantic_scholar_api_key")
+
+
+async def _resolve_paperclip_api_key(api_key: Optional[str]) -> Optional[str]:
+    """Use per-request browser keys first, then env, then the single-user stored key.
+
+    Like the env-provided LLM keys, a PAPERCLIP_API_KEY on the server serves
+    every session in multi-user mode."""
+    if api_key:
+        return api_key
+    env_api_key = os.getenv("PAPERCLIP_API_KEY")
+    if env_api_key:
+        return env_api_key
+    if is_multiuser_mode():
+        return None
+    return await db.get_setting("paperclip_api_key")
 
 
 @app.post("/api/settings/semantic-scholar/validate")
@@ -5599,8 +6205,27 @@ async def validate_semantic_scholar_key(
         
         if response.status_code == 200:
             return {"valid": True, "message": "API key is valid"}
-        elif response.status_code == 401 or response.status_code == 403:
+        elif response.status_code == 401:
             raise HTTPException(status_code=400, detail="Invalid API key")
+        elif response.status_code == 403:
+            # S2 fronts its API with AWS API Gateway, which answers 403
+            # ForbiddenException for a key that is syntactically fine but not
+            # currently active on a usage plan. In practice that means the key
+            # was revoked (S2 prunes unused keys), regenerated, or has not
+            # finished activating yet — NOT that the user mistyped it. Saying
+            # "Invalid API key" here sends people off hunting for a typo that
+            # isn't there, so be explicit about what to check instead.
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Semantic Scholar rejected this key (HTTP 403). The key format looks "
+                    "fine, so it is most likely not active: newly issued keys can take up "
+                    "to a day to start working, and S2 revokes keys that go unused or that "
+                    "have been regenerated. Verify the current key on your S2 account page, "
+                    "or request a new one at semanticscholar.org/product/api. RefChecker "
+                    "works without this key — it just runs slower."
+                ),
+            )
         elif response.status_code == 429:
             # Rate limited but key is valid
             return {"valid": True, "message": "API key is valid (rate limited)"}
@@ -5626,6 +6251,14 @@ async def validate_semantic_scholar_key(
 async def get_semantic_scholar_key_status(current_user: UserInfo = Depends(require_user)):
     """Return Semantic Scholar API key storage status for the current mode."""
     if is_multiuser_mode():
+        # Like the env-provided LLM keys, a server SEMANTIC_SCHOLAR_API_KEY
+        # serves every session; browser keys still override per request.
+        if os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
+            return {
+                "has_key": True,
+                "storage": "environment",
+                "message": "Semantic Scholar API key provided by the server environment and used for all sessions",
+            }
         return {
             "has_key": False,
             "storage": "browser-only",
@@ -5686,6 +6319,14 @@ class PaperclipKeyUpdate(BaseModel):
 async def get_paperclip_key_status(current_user: UserInfo = Depends(require_user)):
     """Return Paperclip API key storage status."""
     if is_multiuser_mode():
+        # Like the env-provided LLM keys, a server PAPERCLIP_API_KEY serves
+        # every session; browser keys still override per request.
+        if os.getenv("PAPERCLIP_API_KEY"):
+            return {
+                "has_key": True,
+                "storage": "environment",
+                "message": "Paperclip API key provided by the server environment and used for all sessions",
+            }
         return {
             "has_key": False,
             "storage": "browser-only",
@@ -6129,6 +6770,91 @@ async def get_admin_activity(
     except Exception as e:
         logger.error(f"Error getting admin activity: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/admin/insights/overview")
+async def get_admin_insights_overview(
+    days: int = 30,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Fleet-wide usage totals, a daily series, and headline breakdowns.
+
+    `days=0` means all time.
+    """
+    _require_admin(current_user)
+    try:
+        return await admin_insights.get_overview(db.db_path, days=days)
+    except Exception as e:
+        logger.error(f"Error building admin overview: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/admin/insights/users")
+async def get_admin_insights_users(
+    days: int = 0,
+    limit: int = 100,
+    active_only: bool = False,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Per-user activity rollup, busiest first."""
+    _require_admin(current_user)
+    try:
+        return await admin_insights.get_users(
+            db.db_path, days=days, limit=limit, active_only=active_only
+        )
+    except Exception as e:
+        logger.error(f"Error building admin user rollup: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/admin/insights/papers")
+async def get_admin_insights_papers(
+    days: int = 0,
+    limit: int = 100,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Every paper checked, most recently checked first, with its latest stats."""
+    _require_admin(current_user)
+    try:
+        return await admin_insights.get_papers(db.db_path, days=days, limit=limit)
+    except Exception as e:
+        logger.error(f"Error building admin paper rollup: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/admin/insights/users/{user_id}/sessions")
+async def get_admin_insights_user_sessions(
+    user_id: int,
+    days: int = 0,
+    gap_minutes: int = admin_insights.DEFAULT_SESSION_GAP_MINUTES,
+    current_user: UserInfo = Depends(require_user),
+):
+    """One user's checks grouped into sessions (sittings), newest first."""
+    _require_admin(current_user)
+    try:
+        return await admin_insights.get_user_sessions(
+            db.db_path, user_id=user_id, days=days, gap_minutes=gap_minutes
+        )
+    except Exception as e:
+        logger.error(f"Error building admin session view: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/admin/insights/checks/{check_id}")
+async def get_admin_insights_check(
+    check_id: int,
+    current_user: UserInfo = Depends(require_user),
+):
+    """A single check with its per-reference results, regardless of owner."""
+    _require_admin(current_user)
+    try:
+        detail = await admin_insights.get_check_detail(db.db_path, check_id)
+    except Exception as e:
+        logger.error(f"Error loading admin check detail: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Check not found")
+    return detail
 
 
 @app.delete("/api/admin/cache")
@@ -6862,28 +7588,18 @@ async def verify_single_reference(
 
     # Assemble a verified result on top of the existing ref so the row
     # keeps its id/index but picks up the new status/errors/url.
-    sanitized = []
-    for err in (errors or []):
-        e_type = err.get('error_type') or err.get('warning_type') or err.get('info_type')
-        details = err.get('error_details') or err.get('warning_details') or err.get('info_details')
-        if not e_type and not details:
-            continue
-        sanitized.append({"error_type": e_type, "error_details": details})
-
-    has_error = any((s.get('error_type') and s.get('error_type') != 'unverified') for s in sanitized)
-    if verified_data and not has_error:
-        status = "verified"
-    elif verified_data:
-        status = "warning"
-    elif sanitized:
-        status = "unverified"
-    else:
-        status = "unverified"
+    # Use the same classifier as the batch path (backend/reference_status.py):
+    # this endpoint used to fold warning_type into error_type, which made
+    # status="error" unreachable (a real author mismatch was shown as a mild
+    # warning) while simultaneously putting warnings in `errors`, so the
+    # status icon contradicted the row's own status.
+    status, sanitized = classify_verification_result(dict(target), verified_data, errors, url)
+    ref_errors, ref_warnings = split_errors_and_warnings(sanitized)
 
     updated = dict(target)
     updated["status"] = status
-    updated["errors"] = [s for s in sanitized if s.get('error_type') and s.get('error_type') != 'unverified']
-    updated["warnings"] = []  # warnings come back through error_type for now
+    updated["errors"] = ref_errors
+    updated["warnings"] = ref_warnings
     updated["verified_url"] = url
     if verified_data:
         # Surface the canonical metadata in dedicated `verified_*` fields
@@ -8606,6 +9322,53 @@ class _AuthorProfileRequest(BaseModel):
     openalex_id: Optional[str] = None    # OpenAlex author id (A…) — fallback for non-S2 authors
 
 
+@app.get("/api/check/{check_id}/authors")
+async def paper_authors(check_id: int, current_user: UserInfo = Depends(require_user)):
+    """Resolve and persist the checked paper's authors for the header cards.
+
+    This is display-only enrichment, including for individual papers in a
+    batch. Reference checking and its results are unchanged across paths.
+    """
+    check = await _get_owned_check_or_404(check_id, current_user)
+    metadata = check.get("paper_metadata")
+    import time as _time
+    if (metadata and metadata.get("available")
+            and 0 <= _time.time() - metadata.get("profiles_fetched_at", 0) < _AUTHOR_PROFILE_TTL):
+        return metadata
+    from refchecker.utils.paper_metadata import resolve_paper_authors
+
+    identity = infer_paper_identity(
+        check.get("paper_source"),
+        paper_title=check.get("paper_title"),
+        source_type=check.get("source_type"),
+    )
+    identifier_type = check.get("paper_identifier_type") or identity.get("paper_identifier_type")
+    identifier = check.get("paper_identifier_value") or identity.get("paper_identifier_value")
+    try:
+        if not metadata or not metadata.get("available"):
+            cache_dir = await _get_configured_cache_dir()
+            pdf_path = await _resolve_pdf_path_for_check(check, cache_dir)
+            metadata = await asyncio.to_thread(
+                resolve_paper_authors,
+                check.get("paper_title") or "",
+                doi=identifier if identifier_type == "doi" else None,
+                arxiv_id=identifier if identifier_type == "arxiv" else None,
+                cache_dir=cache_dir,
+                semantic_scholar_api_key=await _resolve_semantic_scholar_api_key(None),
+                pdf_path=pdf_path,
+            )
+        if metadata.get("available"):
+            metadata = await _preload_paper_author_profiles(metadata, current_user)
+            if not await db.update_check_paper_metadata(check_id, metadata):
+                raise HTTPException(status_code=404, detail="Check no longer exists.")
+        return metadata
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Paper author lookup failed for check %s: %s", check_id, exc, exc_info=True)
+        raise HTTPException(status_code=502, detail="Unable to look up this paper's authors. Please retry.")
+
+
 # Module-level TTL cache for S2 author profiles — the hover tooltip can fire
 # many times for the same author across a bibliography; this keeps us well
 # under S2's per-IP rate limit. {author_id: (fetched_monotonic, payload)}
@@ -8613,74 +9376,213 @@ _AUTHOR_PROFILE_CACHE: dict = {}
 _AUTHOR_PROFILE_TTL = 6 * 60 * 60  # 6 hours
 
 
+async def _preload_paper_author_profiles(metadata: dict, current_user: UserInfo) -> dict:
+    """Hydrate cards before hover, using the same profile APIs as cited authors."""
+    import time as _time
+    semaphore = asyncio.Semaphore(3)
+
+    async def hydrate(author):
+        entry = dict(author)
+        async with semaphore:
+            has_id = entry.get("s2_author_id") or entry.get("openalex_id")
+            profile = await author_profile(
+                _AuthorProfileRequest(
+                    author_id=entry.get("s2_author_id"), openalex_id=entry.get("openalex_id"),
+                ),
+                current_user,
+            ) if has_id else {"available": False}
+            # The name+paper lookup is also how S2-only cards obtain ORCID.
+            if not entry.get("orcid") and not profile.get("orcid") and metadata.get("title"):
+                found = await author_find(
+                    _AuthorFindRequest(
+                        name=entry["name"], title=metadata["title"], year=metadata.get("year"),
+                    ),
+                    current_user,
+                )
+                if found.get("available"):
+                    for field in ("openalex_id", "orcid"):
+                        if found.get(field) and not entry.get(field):
+                            entry[field] = found[field]
+                    profile = _merge_author_profiles(
+                        profile if profile.get("available") else None, found,
+                    )
+            if profile.get("orcid") and not entry.get("orcid"):
+                entry["orcid"] = profile["orcid"]
+            if not profile.get("available"):
+                logger.info("No author profile available while preloading %s", entry.get("name"))
+            entry["profile"] = profile
+            entry["profile_lookup_complete"] = True
+        return entry
+
+    authors = await asyncio.gather(*(hydrate(author) for author in metadata.get("authors", [])))
+    return {**metadata, "authors": authors, "profiles_fetched_at": _time.time()}
+
+
+async def _noop_none() -> None:
+    """An awaitable placeholder so ``gather`` can keep a fixed shape when only
+    one of the two author ids is known."""
+    return None
+
+
+async def _fetch_s2_author(author_id: str) -> Optional[Dict[str, Any]]:
+    """Semantic Scholar author record: the richest source (adds recent papers).
+
+    Note S2 publishes no i10-index, which is why OpenAlex is consulted
+    alongside it rather than only as a fallback. Soft-fails to None so one
+    provider being down never sinks the other's data.
+    """
+    import httpx
+
+    try:
+        api_key = await _resolve_semantic_scholar_api_key(None)
+        headers = {"x-api-key": api_key} if api_key else {}
+        fields = "name,affiliations,paperCount,citationCount,hIndex,homepage,papers.title,papers.year"
+        url = f"https://api.semanticscholar.org/graph/v1/author/{author_id}"
+        async with httpx.AsyncClient() as client:
+            r = await client.get(url, params={"fields": fields}, headers=headers, timeout=10.0)
+        if r.status_code != 200:
+            return None
+        d = r.json() or {}
+    except Exception as e:
+        logger.debug("s2 author fetch failed for %s: %s", author_id, e)
+        return None
+    papers = [
+        {"title": p.get("title"), "year": p.get("year")}
+        for p in (d.get("papers") or [])
+        if p.get("title")
+    ]
+    papers.sort(key=lambda p: (p.get("year") or 0), reverse=True)
+    return {
+        "available": True,
+        "name": d.get("name"),
+        "affiliations": d.get("affiliations") or [],
+        "paperCount": d.get("paperCount"),
+        "citationCount": d.get("citationCount"),
+        "hIndex": d.get("hIndex"),
+        "homepage": d.get("homepage"),
+        "papers": papers[:5],
+        "source": "semantic_scholar",
+        "metricsSource": "semantic_scholar" if d.get("hIndex") is not None else None,
+    }
+
+
+async def _fetch_openalex_author(openalex_id: str) -> Optional[Dict[str, Any]]:
+    """OpenAlex author record — the only free source here that publishes an
+    i10-index (``summary_stats.i10_index``), alongside h-index and ORCID.
+    Soft-fails to None so a bad response never breaks the hover card."""
+    import httpx
+
+    try:
+        vid = openalex_id if openalex_id.startswith("A") else str(openalex_id).rsplit("/", 1)[-1]
+        async with httpx.AsyncClient() as client:
+            r = await client.get(f"https://api.openalex.org/authors/{vid}", timeout=10.0)
+        if r.status_code != 200:
+            return None
+        d = r.json() or {}
+    except Exception as e:
+        logger.debug("openalex author fetch failed for %s: %s", openalex_id, e)
+        return None
+    ss = d.get("summary_stats") or {}
+    insts = [
+        i.get("display_name")
+        for i in (d.get("last_known_institutions") or [])
+        if isinstance(i, dict) and i.get("display_name")
+    ]
+    if not insts:
+        for aff in (d.get("affiliations") or [])[:2]:
+            nm = ((aff or {}).get("institution") or {}).get("display_name")
+            if nm:
+                insts.append(nm)
+    orcid = d.get("orcid") or (d.get("ids") or {}).get("orcid")
+    if isinstance(orcid, str):
+        orcid = orcid.rsplit("/", 1)[-1]
+    return {
+        "available": True,
+        "name": d.get("display_name"),
+        "affiliations": insts,
+        "paperCount": d.get("works_count"),
+        "citationCount": d.get("cited_by_count"),
+        "hIndex": ss.get("h_index"),
+        "i10Index": ss.get("i10_index"),
+        "homepage": None,
+        "orcid": orcid if isinstance(orcid, str) else None,
+        "papers": [],
+        "source": "openalex",
+        "metricsSource": "openalex" if ss.get("h_index") is not None else None,
+    }
+
+
+def _merge_author_profiles(
+    primary: Optional[Dict[str, Any]],
+    openalex: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Combine the Semantic Scholar profile with OpenAlex's extra metrics.
+
+    Semantic Scholar stays authoritative for everything it reports, so the
+    numbers already on screen do not shift when OpenAlex is consulted. OpenAlex
+    only fills gaps — most importantly the i10-index, which S2 does not publish.
+
+    The two are computed over *different corpora*, so an h-index from one and an
+    i10-index from the other are not strictly comparable. Rather than silently
+    mixing them, each metric is labelled with the source it came from
+    (``metricsSource`` / ``i10Source``) and the UI says so on hover.
+    """
+    if not primary:
+        return openalex or {"available": False}
+    if not openalex:
+        return primary
+
+    merged = dict(primary)
+    for key in ("i10Index", "orcid"):
+        if merged.get(key) is None and openalex.get(key) is not None:
+            merged[key] = openalex[key]
+    for key in ("hIndex", "paperCount", "citationCount", "homepage"):
+        if merged.get(key) is None and openalex.get(key) is not None:
+            merged[key] = openalex[key]
+            merged["metricsSource"] = merged.get("metricsSource") or "openalex"
+    if not merged.get("affiliations") and openalex.get("affiliations"):
+        merged["affiliations"] = openalex["affiliations"]
+    if merged.get("i10Index") is not None:
+        merged["i10Source"] = "openalex"
+    return merged
+
+
 @app.post("/api/authors/profile")
 async def author_profile(req: _AuthorProfileRequest, current_user: UserInfo = Depends(require_user)):
-    """Fetch an enriched Semantic Scholar author profile for the hover card:
-    affiliation, paper/citation counts, h-index, homepage, and a few recent
+    """Fetch an enriched author profile for the hover card: affiliation,
+    paper/citation counts, h-index, i10-index, homepage, and a few recent
     papers. Cached (6h TTL) and soft-failing — returns {available: False} on
     any error so the tooltip simply falls back to the basic identifiers.
+
+    Semantic Scholar and OpenAlex are queried together when both ids are known:
+    S2 has the richer record but publishes no i10-index, and OpenAlex is the
+    only free source here that does. Neither is Google Scholar, which offers no
+    API — see the ``i10Source`` note in :func:`_merge_author_profiles`.
     """
     import time as _time
     author_id = (req.author_id or "").strip()
     oa_id = (req.openalex_id or "").strip()
-    cache_key = author_id or (f"oa:{oa_id}" if oa_id else "")
-    if not cache_key:
+    # Both ids participate in the key: the same S2 author asked for with and
+    # without an OpenAlex id yields different payloads (i10-index present or not).
+    cache_key = f"{author_id}|{oa_id}"
+    if not (author_id or oa_id):
         return {"available": False}
     # Serve from cache when fresh.
     cached = _AUTHOR_PROFILE_CACHE.get(cache_key)
     if cached and (_time.monotonic() - cached[0]) < _AUTHOR_PROFILE_TTL:
         return cached[1]
 
-    import httpx
     payload = {"available": False}
     try:
-        if author_id:
-            # Semantic Scholar author API (richest: + recent papers).
-            api_key = await _resolve_semantic_scholar_api_key(None)
-            headers = {"x-api-key": api_key} if api_key else {}
-            fields = "name,affiliations,paperCount,citationCount,hIndex,homepage,papers.title,papers.year"
-            url = f"https://api.semanticscholar.org/graph/v1/author/{author_id}"
-            async with httpx.AsyncClient() as client:
-                r = await client.get(url, params={"fields": fields}, headers=headers, timeout=10.0)
-            if r.status_code == 200:
-                d = r.json() or {}
-                papers = [{"title": p.get("title"), "year": p.get("year")}
-                          for p in (d.get("papers") or []) if p.get("title")]
-                papers.sort(key=lambda p: (p.get("year") or 0), reverse=True)
-                payload = {
-                    "available": True, "name": d.get("name"),
-                    "affiliations": d.get("affiliations") or [],
-                    "paperCount": d.get("paperCount"), "citationCount": d.get("citationCount"),
-                    "hIndex": d.get("hIndex"), "homepage": d.get("homepage"),
-                    "papers": papers[:5], "source": "semantic_scholar",
-                }
-        elif oa_id:
-            # OpenAlex /authors fallback for authors with no S2 id — supplies
-            # h-index / citations / works-count / ORCID for the hover.
-            vid = oa_id if oa_id.startswith("A") else str(oa_id).rsplit("/", 1)[-1]
-            async with httpx.AsyncClient() as client:
-                r = await client.get(f"https://api.openalex.org/authors/{vid}", timeout=10.0)
-            if r.status_code == 200:
-                d = r.json() or {}
-                ss = d.get("summary_stats") or {}
-                insts = [i.get("display_name") for i in (d.get("last_known_institutions") or [])
-                         if isinstance(i, dict) and i.get("display_name")]
-                if not insts:
-                    for aff in (d.get("affiliations") or [])[:2]:
-                        nm = ((aff or {}).get("institution") or {}).get("display_name")
-                        if nm:
-                            insts.append(nm)
-                orcid = d.get("orcid") or (d.get("ids") or {}).get("orcid")
-                if isinstance(orcid, str):
-                    orcid = orcid.rsplit("/", 1)[-1]
-                payload = {
-                    "available": True, "name": d.get("display_name"),
-                    "affiliations": insts,
-                    "paperCount": d.get("works_count"), "citationCount": d.get("cited_by_count"),
-                    "hIndex": ss.get("h_index"), "homepage": None,
-                    "orcid": orcid if isinstance(orcid, str) else None,
-                    "papers": [], "source": "openalex",
-                }
+        # Concurrent so adding the i10-index lookup does not double hover latency.
+        primary, openalex = await asyncio.gather(
+            _fetch_s2_author(author_id) if author_id else _noop_none(),
+            _fetch_openalex_author(oa_id) if oa_id else _noop_none(),
+            return_exceptions=True,
+        )
+        primary = primary if isinstance(primary, dict) else None
+        openalex = openalex if isinstance(openalex, dict) else None
+        payload = _merge_author_profiles(primary, openalex)
     except Exception as e:
         logger.debug("author_profile fetch failed for %s: %s", cache_key, e)
         payload = {"available": False}
@@ -8856,38 +9758,25 @@ async def author_find(req: _AuthorFindRequest,
 
 
 async def _fetch_openalex_author_metrics(short_id: str) -> Dict[str, Any]:
-    """Fetch h-index / citations / works-count / ORCID / affiliations + recent
-    papers for a resolved OpenAlex author id. Returns {} on any failure so the
-    caller still reports the (corroborated) id without metrics."""
-    import httpx
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(f"https://api.openalex.org/authors/{short_id}")
-        if r.status_code != 200:
-            return {}
-        d = r.json() or {}
-        ss = d.get("summary_stats") or {}
-        insts = [i.get("display_name") for i in (d.get("last_known_institutions") or [])
-                 if isinstance(i, dict) and i.get("display_name")]
-        if not insts:
-            for aff in (d.get("affiliations") or [])[:2]:
-                nm = ((aff or {}).get("institution") or {}).get("display_name")
-                if nm:
-                    insts.append(nm)
-        orcid = d.get("orcid") or (d.get("ids") or {}).get("orcid")
-        if isinstance(orcid, str):
-            orcid = orcid.rsplit("/", 1)[-1]
-        return {
-            "affiliations": insts,
-            "paperCount": d.get("works_count"),
-            "citationCount": d.get("cited_by_count"),
-            "hIndex": ss.get("h_index"),
-            "homepage": None,
-            "orcid": orcid if isinstance(orcid, str) else None,
-            "papers": [],
-        }
-    except Exception:
+    """Metric fields for a resolved OpenAlex author id, reusing the same
+    extraction as the author-profile endpoint so both paths report identical
+    numbers (including the i10-index). Returns {} on any failure so the caller
+    still reports the (corroborated) id without metrics."""
+    d = await _fetch_openalex_author(short_id)
+    if not d:
         return {}
+    return {
+        "affiliations": d.get("affiliations") or [],
+        "paperCount": d.get("paperCount"),
+        "citationCount": d.get("citationCount"),
+        "hIndex": d.get("hIndex"),
+        "i10Index": d.get("i10Index"),
+        "i10Source": "openalex" if d.get("i10Index") is not None else None,
+        "metricsSource": d.get("metricsSource"),
+        "homepage": None,
+        "orcid": d.get("orcid"),
+        "papers": [],
+    }
 
 
 @app.get("/api/references/seen")
@@ -9155,6 +10044,7 @@ _STATIC_MODEL_FALLBACK = {
     "openai": [
         "gpt-4.1", "gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "o3", "o3-mini", "o1", "o1-mini",
     ],
+    "chatgpt": ["gpt-6.1-sol"],
     "anthropic": [
         "claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5",
         "claude-3-7-sonnet-latest", "claude-3-5-sonnet-latest", "claude-3-5-haiku-latest",
@@ -9169,6 +10059,12 @@ _STATIC_MODEL_FALLBACK = {
     "vllm": [
         "meta-llama/Llama-3.3-70B-Instruct", "meta-llama/Llama-3.1-8B-Instruct",
         "mistralai/Mistral-7B-Instruct-v0.3", "Qwen/Qwen2.5-7B-Instruct",
+    ],
+    # LiteLLM ids are "<provider>/<model>"; any id LiteLLM supports can be typed in.
+    "litellm": [
+        "anthropic/claude-sonnet-4-6", "openai/gpt-4.1", "gemini/gemini-2.5-flash",
+        "bedrock/us.anthropic.claude-sonnet-4-6-v1:0", "vertex_ai/gemini-2.5-pro",
+        "azure/gpt-4.1", "mistral/mistral-large-latest", "ollama/llama3.1",
     ],
 }
 
@@ -9186,6 +10082,7 @@ async def list_llm_models(req: _ListModelsRequest, current_user: UserInfo = Depe
     provider = (req.provider or "").lower().strip()
     if provider in ("gemini",):
         provider = "google"
+    _ensure_allowed_web_llm_provider(provider)
     api_key = (req.api_key or "").strip() or None
     endpoint = (req.endpoint or "").strip() or None
     if not api_key or not endpoint:
@@ -9198,7 +10095,17 @@ async def list_llm_models(req: _ListModelsRequest, current_user: UserInfo = Depe
     models: list[str] = []
     error: Optional[str] = None
     try:
-        if provider == "openai" and api_key:
+        if provider == "chatgpt":
+            from refchecker.llm.chatgpt_auth import list_models
+
+            user_id = get_user_id_filter(current_user)
+            catalog = await asyncio.to_thread(
+                list_models,
+                _chatgpt_credential_owner(user_id),
+            )
+            models = [entry["slug"] for entry in catalog]
+            source = "live"
+        elif provider == "openai" and api_key:
             import httpx
             r = await asyncio.to_thread(
                 httpx.get, "https://api.openai.com/v1/models",
@@ -9349,6 +10256,135 @@ async def trigger_database_download(req: _DBDownloadRequest, current_user: UserI
         "started": started,
         "directory": str(target_dir),
         "openalex_min_year": req.openalex_min_year,
+    }
+
+
+def _describe_data_disk(statuses: List[Dict[str, object]]) -> Optional[Dict[str, object]]:
+    """Free space on the disk holding the local databases, plus refresh leftovers.
+
+    A refresh killed part-way (a redeploy, or the process being restarted) leaves
+    its staging directory behind; enough of those and the disk fills, at which
+    point every later refresh fails too. Neither is visible without shell access.
+    """
+    directory = None
+    for entry in statuses:
+        path = entry.get("path")
+        if path:
+            directory = os.path.dirname(str(path)) or "."
+            break
+    if not directory or not os.path.isdir(directory):
+        return None
+
+    try:
+        usage = shutil.disk_usage(directory)
+    except OSError as e:
+        logger.warning("Could not read disk usage for %s: %s", directory, e)
+        return None
+
+    staging = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                name = entry.name
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                if name.startswith("tmp") or name.startswith(_ORPHAN_SWEEP_PREFIX):
+                    staging.append(name)
+    except OSError as e:
+        logger.warning("Could not scan %s for refresh staging dirs: %s", directory, e)
+
+    return {
+        "path": directory,
+        "total_bytes": usage.total,
+        "free_bytes": usage.free,
+        "used_bytes": usage.used,
+        "orphaned_staging_dirs": sorted(staging),
+    }
+
+
+@app.get("/api/databases/status")
+async def get_local_database_status(current_user: UserInfo = Depends(require_user)):
+    """Report whether the local reference DBs actually exist and are current.
+
+    Answers "is this deployment really using the local Semantic Scholar DB, and
+    is it being kept up to date?" — previously only inferable from server logs,
+    and not visible at all in multi-user mode where the db_path setting is
+    hidden. `active` is what a check run would actually use right now.
+    """
+    _require_admin(current_user)
+
+    def _describe(db_name: str, path_str: Optional[str], exists: bool) -> Dict[str, object]:
+        info: Dict[str, object] = {
+            "database": db_name,
+            "label": DATABASE_LABELS.get(db_name, db_name),
+            "path": path_str,
+            "exists": exists,
+            "size_bytes": None,
+            "modified_at": None,
+            "snapshot": None,
+            "last_refresh": _DB_REFRESH_STATE.get(db_name),
+        }
+        if not (exists and path_str):
+            return info
+        try:
+            stat = os.stat(path_str)
+            info["size_bytes"] = stat.st_size
+            info["modified_at"] = stat.st_mtime
+        except OSError as e:
+            logger.warning("Could not stat local %s DB %s: %s", db_name, path_str, e)
+        if db_name == "s2":
+            info["snapshot"] = _read_semantic_scholar_db_snapshot(Path(path_str))
+            # No snapshot recorded means the builder has not finished a pass,
+            # so the file is a partial ingest and misses are not trustworthy.
+            info["ingest_complete"] = info["snapshot"] is not None
+            age_days = _snapshot_age_days(info["snapshot"])
+            info["snapshot_age_days"] = age_days
+            # S2 publishes weekly, so a snapshot older than a month means the
+            # refreshes are not landing, regardless of what the logs claim.
+            info["snapshot_stale"] = (
+                age_days is not None and age_days > S2_SNAPSHOT_STALE_DAYS
+            )
+            # The datasets API answers 401 without a key, so a missing key means
+            # every refresh fails on the first request no matter what else is
+            # healthy. This is the single most common reason a snapshot rots.
+            info["api_key_configured"] = bool(
+                os.environ.get("SEMANTIC_SCHOLAR_API_KEY")
+            )
+        return info
+
+    active_paths = await _get_configured_database_paths()
+    targets = [(db_name, path, True) for db_name, path in sorted(active_paths.items())]
+
+    # Surface a configured-but-missing S2 DB explicitly — that is exactly the
+    # state in which every check silently falls back to the remote S2 API.
+    if "s2" not in active_paths:
+        planned = await _get_planned_s2_bootstrap_path()
+        configured = (
+            os.environ.get("REFCHECKER_DB_PATH")
+            or os.environ.get("REFCHECKER_DATABASE_DIRECTORY")
+            or await db.get_setting("db_path")
+        )
+        targets.insert(0, ("s2", str(planned) if planned else configured, False))
+
+    # stat()/sqlite reads hit a multi-GB file on a network disk — off-loop.
+    statuses = await asyncio.to_thread(
+        lambda: [_describe(name, path, exists) for name, path, exists in targets]
+    )
+
+    # A refresh needs room to stage a download beside a database that already
+    # fills most of the disk, so free space is the first thing to check when
+    # refreshes stop landing — and it is otherwise only visible over SSH.
+    disk = await asyncio.to_thread(_describe_data_disk, statuses)
+
+    return {
+        "databases": statuses,
+        "disk": disk,
+        "active": sorted(active_paths.keys()),
+        "using_local_s2": "s2" in active_paths,
+        "refresh_interval_hours": (
+            (_db_refresh_interval_seconds() or 0) / 3600.0 or None
+        ),
+        "auto_bootstrap_enabled": _env_flag("REFCHECKER_DB_AUTO_BOOTSTRAP", default=True),
     }
 
 

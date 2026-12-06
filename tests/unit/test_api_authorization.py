@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import sqlite3
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -239,6 +240,57 @@ def test_single_user_llm_config_update_validates_model_with_stored_key(tmp_path,
     assert stored["model"] == "claude-sonnet-4-6"
 
 
+@pytest.mark.parametrize("provider,expected_key", [
+    ("litellm", None),
+    ("anthropic", "stored-key"),
+])
+def test_single_user_config_creation_only_reuses_vendor_specific_keys(
+    auth_db, monkeypatch, provider, expected_key,
+):
+    api_main, db = auth_db
+    monkeypatch.setattr(api_main, "is_multiuser_mode", lambda: False)
+    monkeypatch.setattr(api_main, "_validate_llm_connection_or_raise", AsyncMock())
+    _run(db.create_llm_config(
+        name="Existing", provider=provider, model="openai/gpt-4.1", api_key="stored-key",
+    ))
+
+    created = _run(api_main.create_llm_config(
+        api_main.LLMConfigCreate(
+            name="New", provider=provider, model="anthropic/claude-sonnet-4-6",
+        ),
+        api_main.UserInfo(id=0, name="Local User", provider="local", is_admin=True),
+    ))
+
+    stored = _run(db.get_llm_config_by_id(created["id"]))
+    assert stored["api_key"] == expected_key
+
+
+@pytest.mark.parametrize("request_key", [None, "explicit-key"])
+def test_single_user_litellm_request_does_not_reuse_another_configs_key(
+    auth_db, monkeypatch, request_key,
+):
+    api_main, db = auth_db
+    monkeypatch.setattr(api_main, "is_multiuser_mode", lambda: False)
+    keyless_id = _run(db.create_llm_config(
+        name="Anthropic environment", provider="litellm", model="anthropic/claude-sonnet-4-6",
+    ))
+    keyed_id = _run(db.create_llm_config(
+        name="OpenAI explicit", provider="litellm", model="openai/gpt-4.1", api_key="stored-key",
+    ))
+
+    resolved = _run(api_main._resolve_llm_config_for_request(
+        user_id=None, use_llm=True, llm_config_id=keyless_id,
+        llm_provider="litellm", llm_model=None, api_key=request_key,
+    ))
+    assert resolved[:3] == ("litellm", "anthropic/claude-sonnet-4-6", request_key)
+
+    keyed = _run(api_main._resolve_llm_config_for_request(
+        user_id=None, use_llm=True, llm_config_id=keyed_id,
+        llm_provider="litellm", llm_model=None, api_key=None,
+    ))
+    assert keyed[:3] == ("litellm", "openai/gpt-4.1", "stored-key")
+
+
 def test_multiuser_rejects_vllm_config_creation_and_validation(auth_db):
     api_main, _db = auth_db
     owner = _run(_create_user(api_main, _db, "owner-vllm"))
@@ -254,6 +306,24 @@ def test_multiuser_rejects_vllm_config_creation_and_validation(auth_db):
         _run(api_main.validate_llm_config(
             api_main.LLMConfigValidate(provider="vllm", endpoint="http://localhost:8000"),
             owner,
+        ))
+    assert exc.value.status_code == 403
+
+
+def test_multiuser_rejects_chatgpt_plan_login(auth_db):
+    api_main, db = auth_db
+    user = _run(_create_user(api_main, db, "chatgpt-user"))
+
+    with pytest.raises(HTTPException) as exc:
+        _run(api_main.chatgpt_status(user))
+
+    assert exc.value.status_code == 403
+    assert "single-user local" in exc.value.detail
+
+    with pytest.raises(HTTPException) as exc:
+        _run(api_main.list_llm_models(
+            api_main._ListModelsRequest(provider="chatgpt"),
+            user,
         ))
     assert exc.value.status_code == 403
 
@@ -365,9 +435,10 @@ def test_single_user_preferences_persist_for_local_user(tmp_path, monkeypatch):
     assert _run(temp_db.get_user_preference(0, "citation_format")) == "apa"
 
 
-def test_multiuser_semantic_scholar_keys_are_browser_only(auth_db):
+def test_multiuser_semantic_scholar_keys_are_browser_only(auth_db, monkeypatch):
     """Semantic Scholar keys are managed in browser storage in multi-user mode."""
     api_main, db = auth_db
+    monkeypatch.delenv("SEMANTIC_SCHOLAR_API_KEY", raising=False)
     owner = _run(_create_user(api_main, db, "owner-ss"))
 
     status = _run(api_main.get_semantic_scholar_key_status(owner))
@@ -390,8 +461,46 @@ def test_multiuser_semantic_scholar_keys_are_browser_only(auth_db):
     assert status3["has_key"] is False
 
 
+def test_multiuser_semantic_scholar_key_resolves_from_environment(auth_db, monkeypatch):
+    api_main, db = auth_db
+    monkeypatch.setenv("SEMANTIC_SCHOLAR_API_KEY", "env-ss-key")
+
+    assert _run(api_main._resolve_semantic_scholar_api_key(None)) == "env-ss-key"
+    assert _run(api_main._resolve_semantic_scholar_api_key("browser-key")) == "browser-key"
+
+    # Like env LLM keys, the shared server key is surfaced to every session.
+    owner = _run(_create_user(api_main, db, "owner-ss-env"))
+    status = _run(api_main.get_semantic_scholar_key_status(owner))
+    assert status["has_key"] is True
+    assert status["storage"] == "environment"
+
+
+def test_multiuser_paperclip_key_resolves_from_environment(auth_db, monkeypatch):
+    api_main, db = auth_db
+    monkeypatch.setenv("PAPERCLIP_API_KEY", "env-pc-key")
+
+    assert _run(api_main._resolve_paperclip_api_key(None)) == "env-pc-key"
+    assert _run(api_main._resolve_paperclip_api_key("browser-key")) == "browser-key"
+
+    owner = _run(_create_user(api_main, db, "owner-pc-env"))
+    status = _run(api_main.get_paperclip_key_status(owner))
+    assert status["has_key"] is True
+    assert status["storage"] == "environment"
+
+
+def test_multiuser_paperclip_key_skips_database_without_environment(auth_db, monkeypatch):
+    api_main, db = auth_db
+    monkeypatch.delenv("PAPERCLIP_API_KEY", raising=False)
+
+    # A leftover single-user database key must not leak into multi-user sessions.
+    _run(db.set_setting("paperclip_api_key", "db-pc-key"))
+    assert _run(api_main._resolve_paperclip_api_key(None)) is None
+    assert _run(api_main._resolve_paperclip_api_key("browser-key")) == "browser-key"
+
+
 def test_single_user_semantic_scholar_key_is_stored_in_database(tmp_path, monkeypatch):
     monkeypatch.delenv("REFCHECKER_MULTIUSER", raising=False)
+    monkeypatch.delenv("SEMANTIC_SCHOLAR_API_KEY", raising=False)
     monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_api_authorization")
     api_main = importlib.import_module("backend.main")
     api_main = importlib.reload(api_main)
@@ -424,6 +533,42 @@ def test_single_user_semantic_scholar_key_is_stored_in_database(tmp_path, monkey
     delete_result = _run(api_main.delete_semantic_scholar_key(local_user))
     assert delete_result["has_key"] is False
     assert _run(temp_db.has_setting("semantic_scholar_api_key")) is False
+
+
+def test_single_user_semantic_scholar_environment_key_precedes_database(tmp_path, monkeypatch):
+    monkeypatch.delenv("REFCHECKER_MULTIUSER", raising=False)
+    monkeypatch.setenv("SEMANTIC_SCHOLAR_API_KEY", "env-ss-key")
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_api_authorization_single_user_semantic_scholar_env")
+    api_main = importlib.import_module("backend.main")
+    api_main = importlib.reload(api_main)
+    temp_db = Database(str(tmp_path / "local-ss-env.db"))
+    _run(temp_db.init_db())
+    monkeypatch.setattr(api_main, "db", temp_db)
+
+    _run(temp_db.set_setting("semantic_scholar_api_key", "db-ss-key"))
+
+    assert _run(api_main._resolve_semantic_scholar_api_key(None)) == "env-ss-key"
+    assert _run(api_main._resolve_semantic_scholar_api_key("browser-key")) == "browser-key"
+
+
+def test_single_user_paperclip_key_resolves_env_then_database(tmp_path, monkeypatch):
+    monkeypatch.delenv("REFCHECKER_MULTIUSER", raising=False)
+    monkeypatch.delenv("PAPERCLIP_API_KEY", raising=False)
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_api_authorization_single_user_paperclip")
+    api_main = importlib.import_module("backend.main")
+    api_main = importlib.reload(api_main)
+    temp_db = Database(str(tmp_path / "local-pc.db"))
+    _run(temp_db.init_db())
+    monkeypatch.setattr(api_main, "db", temp_db)
+
+    assert _run(api_main._resolve_paperclip_api_key(None)) is None
+
+    _run(temp_db.set_setting("paperclip_api_key", "db-pc-key"))
+    assert _run(api_main._resolve_paperclip_api_key(None)) == "db-pc-key"
+
+    monkeypatch.setenv("PAPERCLIP_API_KEY", "env-pc-key")
+    assert _run(api_main._resolve_paperclip_api_key(None)) == "env-pc-key"
+    assert _run(api_main._resolve_paperclip_api_key("browser-key")) == "browser-key"
 
 
 def _create_local_reference_db(path, *, with_snapshot=False):
@@ -611,8 +756,9 @@ def test_env_llm_config_resolution_prefers_request_key(auth_db, monkeypatch):
     assert override_key == "browser-override"
 
 
-def test_multiuser_rejects_server_side_paperclip_key_storage(auth_db):
+def test_multiuser_rejects_server_side_paperclip_key_storage(auth_db, monkeypatch):
     api_main, db = auth_db
+    monkeypatch.delenv("PAPERCLIP_API_KEY", raising=False)
     owner = _run(_create_user(api_main, db, "owner-paperclip-browser"))
 
     status = _run(api_main.get_paperclip_key_status(owner))

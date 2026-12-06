@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, memo } from 'react'
+import { createPortal } from 'react-dom'
 import {
   normalizeAuthors,
   hasEtAlSentinel,
@@ -9,6 +10,7 @@ import {
   CITATION_STYLE_DEFAULTS,
   copyToClipboard,
   displayReferenceValue,
+  countLabel,
 } from '../../utils/formatters'
 import {
   getEffectiveReferenceStatus,
@@ -28,6 +30,8 @@ import {
 import ReferenceEnrichmentStrip from './ReferenceEnrichmentStrip'
 import AdditionalInfoBar from './AdditionalInfoBar'
 import ArticleAssistant from '../MainPanel/ArticleAssistant'
+import { consolidateCacheWarnings } from '../../utils/referenceWarnings'
+import { googleScholarProfileUrl } from '../../utils/authorLinks'
 
 // Click handler that routes link clicks through Tauri's shell plugin when
 // running inside the desktop app. Belt-and-braces alongside the global
@@ -272,6 +276,17 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   // Always use the original index for consistent numbering, even when filtered
   const numberToShow = typeof index === 'number' ? index : (typeof displayIndex === 'number' ? displayIndex : 0)
   const assessment = reference.hallucination_assessment || {}
+  const originalReference = reference.original_reference
+  const originalText = originalReference && (
+    originalReference.raw_text || originalReference.raw ||
+    [
+      normalizeAuthors(originalReference.authors).join(', '),
+      originalReference.title,
+      displayReferenceValue(originalReference.venue),
+      displayReferenceValue(originalReference.year),
+      originalReference.cited_url || originalReference.url,
+    ].filter(Boolean).join('. ')
+  )
   const foundMetadataMatchesCitation = llmFoundMetadataMatchesCitation(reference)
 
   // R04 FE safety net: if a ref sits in the hallucination "checking" state
@@ -329,6 +344,15 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   // "View in document": ask the preview overlay to locate + highlight this
   // citation context on the native PDF page (same machinery as AI highlights).
   const requestCitation = useDocViewerStore(s => s.requestCitation)
+  const viewBibliographyEntry = () => {
+    const title = originalReference?.title || reference.title || ''
+    const text = originalText || title
+    if (!text) return
+    requestCitation({
+      text, label: 'Original bibliography entry', kind: 'ref-entry',
+      refId: String(reference.id ?? numberToShow), refTitle: title,
+    })
+  }
   const viewContextInDoc = (ctx, i) => {
     // Locate the WHOLE referenced sentence (with its surrounding before/after
     // when present) and colour the highlight by this reference's check status,
@@ -623,7 +647,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   // is a known abbreviation of the database venue, the venue warning
   // is a false positive. Suppression runs at render time, so flipping
   // the style dropdown re-evaluates instantly.
-  const displayWarnings = baseDisplayWarnings.filter(w => {
+  const displayWarnings = consolidateCacheWarnings(baseDisplayWarnings).filter(w => {
     // Drop content-free warnings. A warning with no details, no cited/actual
     // values, and no usable type renders as a meaningless "Unknown mismatch"
     // on an otherwise cleanly-verified reference — that's the confusing badge
@@ -686,38 +710,6 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               style={{ color: 'var(--color-text-primary)' }}
             >
               {reference.title || reference.cited_url || 'Unknown Title'}
-              {(reference.is_inline_cited || (reference.citation_contexts?.length > 0)) && (() => {
-                // R37: co-locate the two distinct citation signals.
-                //  - "Used N× in this paper": how many times THIS paper cites
-                //    the reference inline (local, from the body text).
-                //  - "· N citations": how many times the reference is cited
-                //    across the LITERATURE (from enrichment.cited_by_count).
-                // The literature pill is real-data gated — it only renders when
-                // a real count resolved, so nothing is fabricated.
-                const inlineUses = reference.citation_count || reference.citation_contexts?.length || 0
-                const litCount = reference.enrichment?.cited_by_count
-                const hasLitCount = typeof litCount === 'number'
-                return (
-                  <span
-                    title={`Used ${inlineUses || 1}× in this paper — mentioned inline in this paper's body text`}
-                    className="inline-flex items-center gap-1 align-middle ml-1.5 px-1.5 py-0.5 rounded text-xs font-medium"
-                    style={{ color: 'var(--color-accent, #3b82f6)', background: 'rgba(59,130,246,0.14)', verticalAlign: 'middle' }}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-1.1 14.2l-3.6-3.6 1.4-1.4 2.2 2.2 4.9-4.9 1.4 1.4-6.3 6.3z" />
-                    </svg>
-                    Used {inlineUses > 0 ? inlineUses : 1}× in this paper
-                    {hasLitCount && (
-                      <span
-                        title="Times cited across the literature (OpenAlex/S2)"
-                        style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}
-                      >
-                        {' · '}{litCount.toLocaleString()} citations
-                      </span>
-                    )}
-                  </span>
-                )
-              })()}
             </div>
 
             {/* Export button */}
@@ -765,6 +757,48 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             </div>
           </div>
 
+          {/* Citation-signal pill — always on its own line below the title.
+              R37: co-locates the two distinct citation signals.
+               - "Used N× in this paper": how many times THIS paper cites
+                 the reference inline (local, from the body text).
+               - "· N citations": how many times the reference is cited
+                 across the LITERATURE (from enrichment.cited_by_count).
+              The literature count is real-data gated — it only renders when
+              a real count resolved, so nothing is fabricated. */}
+          {(reference.is_inline_cited || (reference.citation_contexts?.length > 0)) && (() => {
+            const inlineUses = reference.citation_count || reference.citation_contexts?.length || 0
+            const litCount = reference.enrichment?.cited_by_count
+            const hasLitCount = typeof litCount === 'number'
+            return (
+              <div className="mt-1">
+                <span
+                  title={`Used ${inlineUses || 1}× in this paper — mentioned inline in this paper's body text`}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium"
+                  style={{ color: 'var(--color-accent, #3b82f6)', background: 'rgba(59,130,246,0.14)' }}
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-1.1 14.2l-3.6-3.6 1.4-1.4 2.2 2.2 4.9-4.9 1.4 1.4-6.3 6.3z" />
+                  </svg>
+                  Used {inlineUses > 0 ? inlineUses : 1}× in this paper
+                  {hasLitCount && (
+                    <span
+                      title="Times cited across the literature (OpenAlex/S2)"
+                      style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}
+                    >
+                      {' · '}{countLabel(litCount, 'citation')}
+                    </span>
+                  )}
+                </span>
+              </div>
+            )
+          })()}
+
+          {originalText && (
+            <details className="mt-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+              <summary className="cursor-pointer">Original reference (as extracted)</summary>
+              <div className="mt-1 whitespace-pre-wrap break-words">{originalText}</div>
+            </details>
+          )}
           {/* When a non-default citation style is picked, render the
               reference once in that style and hide the duplicated
               structured rows below. With Plain text (ACM) selected
@@ -812,7 +846,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               text (ACM). With APA / IEEE / BibTeX / etc. picked, the
               styled preview block above already contains all this. */}
           {(activeFormat === 'plaintext' || !activeFormat) && (
-            <>
+            <div className="mt-1 space-y-1">
               {/* Authors — per-name hover surfaces ORCID + OpenAlex
                   profile links when the enrichment payload has them.
                   Falls back to a plain comma-joined string when no
@@ -871,7 +905,229 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                   </a>
                 </div>
               )}
-            </>
+            </div>
+          )}
+
+          {/* Per-reference Chat & Summarize — placed in the reference area,
+              above the Verification section. Grounded on THIS reference (its
+              title / identifiers / abstract / claim) rather than the host
+              paper. Reuses the grounded chat backend via the shared
+              ArticleAssistant in reference mode; it self-omits when there's no
+              real reference text to ground on (no fabrication) and honestly
+              states when it can only use the abstract/title.
+
+              Gated on `activeCheckId` (the live selected check, falling back to
+              the ref's own last_seen_check_id) rather than ONLY
+              last_seen_check_id — the latter is unset for the current article's
+              freshly-checked refs, which wrongly hid the button. */}
+          {activeCheckId > 0 && (
+            <div className="mt-3">
+              <ArticleAssistant
+                checkId={activeCheckId}
+                reference={reference}
+                label="Chat about this reference"
+              />
+            </div>
+          )}
+
+          {(reference.citation_contexts?.length > 0 || reference.citation_context ||
+            (selectedCheckId > 0 && (originalText || reference.title))) && (
+            <section aria-label="In this paper">
+              <div className="my-3 flex items-center gap-3">
+                <span className="text-xs uppercase tracking-wide font-medium" style={{ color: 'var(--color-text-primary)' }}>
+                  In this paper
+                </span>
+                <div className="flex-1 border-t" style={{ borderColor: 'var(--color-border)' }} />
+              </div>
+
+              {!(reference.citation_contexts?.length > 0 || reference.citation_context) && (
+                <div className="mb-2 text-sm" style={{ color: 'var(--color-warning)' }}>
+                  <span className="font-bold">Context warning:</span>{' '}
+                  No citation context was located. This may be an uncited reference or a text-extraction limitation.
+                </div>
+              )}
+
+              {/* Citation context — the actual passage(s) in the paper body
+                  where this reference is cited. v0.7.67: collapsed by
+                  default behind a `▶ Context (N×)` toggle, then renders one
+                  SEPARATE box per occurrence (up to 3) with the citation
+                  marker highlighted so the user can spot misattributions at
+                  a glance. Falls back to the legacy single-string
+                  `citation_context` field when the backend hasn't populated
+                  the new array yet. */}
+              {(reference.citation_contexts?.length > 0 || reference.citation_context) && (
+                <div className="flex mb-1" style={{ minWidth: 0 }}>
+                  <span
+                    className="flex-shrink-0"
+                    style={{ color: 'var(--color-text-secondary)', width: '120px' }}
+                  >
+                    {/* Toggle row — header label + arrow indicator. Whole
+                        row is the click target so users can hit either the
+                        arrow OR the label. Mimics the native <details>
+                        affordance without relying on browser styling. */}
+                    <button
+                      type="button"
+                      onClick={() => setContextOpen((v) => !v)}
+                      aria-expanded={contextOpen}
+                      title={contextOpen ? 'Hide citation contexts' : 'Show citation contexts'}
+                      className="hover:opacity-70 transition-opacity"
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        padding: 0,
+                        margin: 0,
+                        cursor: 'pointer',
+                        color: 'var(--color-text-secondary)',
+                        font: 'inherit',
+                        textAlign: 'left',
+                        width: '100%',
+                      }}
+                    >
+                      <span style={{ display: 'inline-block', width: '0.9em' }}>
+                        {contextOpen ? '▼' : '▶'}
+                      </span>
+                      {' '}
+                      {reference.citation_count > 1
+                        ? `Context (${reference.citation_count}×)`
+                        : 'Context'}
+                    </button>
+                  </span>
+                  <div
+                    style={{
+                      flex: '1 1 auto',
+                      minWidth: 0,
+                      overflowWrap: 'anywhere',
+                    }}
+                  >
+                    {contextOpen && (
+                      reference.citation_contexts?.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          {reference.citation_contexts.slice(0, 3).map((ctx, i) => {
+                            // Split sentence at marker for inline bold
+                            // without dangerouslySetInnerHTML.
+                            const marker = ctx.marker || ''
+                            const sent = ctx.sentence || ''
+                            const markerRange = findCitationMarkerRange(sent, marker)
+                            const markerAt = markerRange ? markerRange.start : -1
+                            const markerEnd = markerRange ? markerRange.end : -1
+                            const markerText = markerRange ? sent.slice(markerAt, markerEnd) : marker
+                            const head = markerRange ? sent.slice(0, markerAt) : sent
+                            const tail = markerRange ? sent.slice(markerEnd) : ''
+                            return (
+                              <div
+                                key={i}
+                                style={{
+                                  color: 'var(--color-text-primary)',
+                                  background: 'var(--color-bg-secondary)',
+                                  border: '1px solid var(--color-border, #d4d4d8)',
+                                  borderLeft: '3px solid var(--color-accent, #3b82f6)',
+                                  borderRadius: 6,
+                                  padding: '8px 10px',
+                                  boxShadow: '0 1px 0 rgba(0,0,0,0.03)',
+                                }}
+                                title="Sentence around the citation marker in the source paper"
+                              >
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    marginBottom: 5,
+                                    color: 'var(--color-text-muted)',
+                                    fontSize: '0.72rem',
+                                    fontStyle: 'normal',
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.04em',
+                                  }}
+                                >
+                                  <span>Excerpt {i + 1}</span>
+                                  {marker && (
+                                    <span
+                                      style={{
+                                        color: 'var(--color-accent, #3b82f6)',
+                                        background: 'var(--color-bg-tertiary)',
+                                        border: '1px solid var(--color-border, #d4d4d8)',
+                                        borderRadius: 999,
+                                        padding: '0 6px',
+                                        textTransform: 'none',
+                                        letterSpacing: 0,
+                                      }}
+                                    >
+                                      {marker}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); viewContextInDoc(ctx, i) }}
+                                    title="Open this passage in the document and highlight it"
+                                    className="hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
+                                    style={{
+                                      marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4,
+                                      background: 'none', border: '1px solid var(--color-border, #d4d4d8)',
+                                      borderRadius: 999, padding: '1px 8px', cursor: 'pointer',
+                                      color: 'var(--color-accent, #3b82f6)', textTransform: 'none', letterSpacing: 0,
+                                    }}
+                                  >
+                                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3h7v7" /><path d="M10 14L21 3" /><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" /></svg>
+                                    View in document
+                                  </button>
+                                </div>
+                                <div style={{ fontStyle: 'italic', lineHeight: 1.55 }}>
+                                  {ctx.before && (
+                                    <span style={{ color: 'var(--color-text-muted)' }}>
+                                      {ctx.before}{' '}
+                                    </span>
+                                  )}
+                                  <span>
+                                    {head}
+                                  </span>
+                                  {markerRange && (
+                                    <span
+                                      style={{
+                                        fontStyle: 'normal',
+                                        fontWeight: 700,
+                                        color: 'var(--color-accent, #3b82f6)',
+                                      }}
+                                    >
+                                      {markerText}
+                                    </span>
+                                  )}
+                                  <span>{tail}</span>
+                                  {ctx.after && (
+                                    <span style={{ color: 'var(--color-text-muted)' }}>
+                                      {' '}{ctx.after}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <span
+                          style={{ color: 'var(--color-text)', fontStyle: 'italic' }}
+                          title="Sentence around the citation marker in the source paper"
+                        >
+                          {reference.citation_context}
+                        </span>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {selectedCheckId > 0 && (originalText || reference.title) && (
+                <div>
+                  <button
+                    onClick={viewBibliographyEntry}
+                    className="mt-2 text-xs cursor-pointer underline"
+                    style={{ color: 'var(--color-accent)' }}
+                  >
+                    View bibliography entry in paper
+                  </button>
+                </div>
+              )}
+            </section>
           )}
 
           {/* Divider before verification results */}
@@ -880,7 +1136,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             displayWarnings.length > 0 ||
             reference.status === 'unverified') && (
             <div className="my-3 flex items-center gap-3">
-              <span className="text-xs uppercase tracking-wide font-medium" style={{ color: 'var(--color-text-muted)' }}>
+              <span className="text-xs uppercase tracking-wide font-medium" style={{ color: 'var(--color-text-primary)' }}>
                 Verification
               </span>
               <div className="flex-1 border-t" style={{ borderColor: 'var(--color-border)' }} />
@@ -898,173 +1154,6 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               <span style={{ color: 'var(--color-text)' }}>
                 {matchedDatabase}
               </span>
-            </div>
-          )}
-
-          {/* Citation context — the actual passage(s) in the paper body
-              where this reference is cited. v0.7.67: collapsed by
-              default behind a `▶ Context (N×)` toggle, then renders one
-              SEPARATE box per occurrence (up to 3) with the citation
-              marker highlighted so the user can spot misattributions at
-              a glance. Falls back to the legacy single-string
-              `citation_context` field when the backend hasn't populated
-              the new array yet. */}
-          {(reference.citation_contexts?.length > 0 || reference.citation_context) && (
-            <div className="flex mb-1" style={{ minWidth: 0 }}>
-              <span
-                className="flex-shrink-0"
-                style={{ color: 'var(--color-text-secondary)', width: '120px' }}
-              >
-                {/* Toggle row — header label + arrow indicator. Whole
-                    row is the click target so users can hit either the
-                    arrow OR the label. Mimics the native <details>
-                    affordance without relying on browser styling. */}
-                <button
-                  type="button"
-                  onClick={() => setContextOpen((v) => !v)}
-                  aria-expanded={contextOpen}
-                  title={contextOpen ? 'Hide citation contexts' : 'Show citation contexts'}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    padding: 0,
-                    margin: 0,
-                    cursor: 'pointer',
-                    color: 'var(--color-text-secondary)',
-                    font: 'inherit',
-                    textAlign: 'left',
-                    width: '100%',
-                  }}
-                >
-                  <span style={{ display: 'inline-block', width: '0.9em' }}>
-                    {contextOpen ? '▼' : '▶'}
-                  </span>
-                  {' '}
-                  {reference.citation_count > 1
-                    ? `Context (${reference.citation_count}×)`
-                    : 'Context'}
-                </button>
-              </span>
-              <div
-                style={{
-                  flex: '1 1 auto',
-                  minWidth: 0,
-                  overflowWrap: 'anywhere',
-                }}
-              >
-                {contextOpen && (
-                  reference.citation_contexts?.length > 0 ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {reference.citation_contexts.slice(0, 3).map((ctx, i) => {
-                        // Split sentence at marker for inline bold
-                        // without dangerouslySetInnerHTML.
-                        const marker = ctx.marker || ''
-                        const sent = ctx.sentence || ''
-                        const markerRange = findCitationMarkerRange(sent, marker)
-                        const markerAt = markerRange ? markerRange.start : -1
-                        const markerEnd = markerRange ? markerRange.end : -1
-                        const markerText = markerRange ? sent.slice(markerAt, markerEnd) : marker
-                        const head = markerRange ? sent.slice(0, markerAt) : sent
-                        const tail = markerRange ? sent.slice(markerEnd) : ''
-                        return (
-                          <div
-                            key={i}
-                            style={{
-                              color: 'var(--color-text-primary)',
-                              background: 'var(--color-bg-secondary)',
-                              border: '1px solid var(--color-border, #d4d4d8)',
-                              borderLeft: '3px solid var(--color-accent, #3b82f6)',
-                              borderRadius: 6,
-                              padding: '8px 10px',
-                              boxShadow: '0 1px 0 rgba(0,0,0,0.03)',
-                            }}
-                            title="Sentence around the citation marker in the source paper"
-                          >
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 6,
-                                marginBottom: 5,
-                                color: 'var(--color-text-muted)',
-                                fontSize: '0.72rem',
-                                fontStyle: 'normal',
-                                textTransform: 'uppercase',
-                                letterSpacing: '0.04em',
-                              }}
-                            >
-                              <span>Excerpt {i + 1}</span>
-                              {marker && (
-                                <span
-                                  style={{
-                                    color: 'var(--color-accent, #3b82f6)',
-                                    background: 'var(--color-bg-tertiary)',
-                                    border: '1px solid var(--color-border, #d4d4d8)',
-                                    borderRadius: 999,
-                                    padding: '0 6px',
-                                    textTransform: 'none',
-                                    letterSpacing: 0,
-                                  }}
-                                >
-                                  {marker}
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                onClick={(e) => { e.stopPropagation(); viewContextInDoc(ctx, i) }}
-                                title="Open this passage in the document and highlight it"
-                                style={{
-                                  marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4,
-                                  background: 'none', border: '1px solid var(--color-border, #d4d4d8)',
-                                  borderRadius: 999, padding: '1px 8px', cursor: 'pointer',
-                                  color: 'var(--color-accent, #3b82f6)', textTransform: 'none', letterSpacing: 0,
-                                }}
-                              >
-                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3h7v7" /><path d="M10 14L21 3" /><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" /></svg>
-                                View in document
-                              </button>
-                            </div>
-                            <div style={{ fontStyle: 'italic', lineHeight: 1.55 }}>
-                              {ctx.before && (
-                                <span style={{ color: 'var(--color-text-muted)' }}>
-                                  {ctx.before}{' '}
-                                </span>
-                              )}
-                              <span>
-                                {head}
-                              </span>
-                              {markerRange && (
-                                <span
-                                  style={{
-                                    fontStyle: 'normal',
-                                    fontWeight: 700,
-                                    color: 'var(--color-accent, #3b82f6)',
-                                  }}
-                                >
-                                  {markerText}
-                                </span>
-                              )}
-                              <span>{tail}</span>
-                              {ctx.after && (
-                                <span style={{ color: 'var(--color-text-muted)' }}>
-                                  {' '}{ctx.after}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ) : (
-                    <span
-                      style={{ color: 'var(--color-text)', fontStyle: 'italic' }}
-                      title="Sentence around the citation marker in the source paper"
-                    >
-                      {reference.citation_context}
-                    </span>
-                  )
-                )}
-              </div>
             </div>
           )}
 
@@ -1090,7 +1179,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             return filteredUrls.map((urlObj, i) => (
               <div
                 key={i}
-                className="flex gap-2"
+                className="flex mb-1"
                 style={{ minWidth: 0 }}
               >
                 <span
@@ -1126,27 +1215,6 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           <ReferenceEnrichmentStrip enrichment={reference.enrichment} />
           {/* Additional Info: abstract / claim / preprint / full text + Add to Library */}
           <AdditionalInfoBar reference={reference} checkId={activeCheckId} />
-
-          {/* Per-reference Chat & Summarize. Grounded on THIS reference (its
-              title / identifiers / abstract / claim) rather than the host
-              paper. Reuses the existing grounded chat backend via the shared
-              ArticleAssistant component in reference mode — it self-omits when
-              there's no real reference text to ground on (no fabrication), and
-              honestly states when it can only use the abstract/title.
-
-              Gated on `activeCheckId` (the live selected check, falling back to
-              the ref's own last_seen_check_id) rather than ONLY
-              last_seen_check_id — the latter is unset for the current article's
-              freshly-checked refs, which wrongly hid the button. */}
-          {activeCheckId > 0 && (
-            <div className="mt-3 pt-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
-              <ArticleAssistant
-                checkId={activeCheckId}
-                reference={reference}
-                label="Chat about this reference"
-              />
-            </div>
-          )}
 
           {/* Unverified message */}
           {reference.status === 'unverified' && (
@@ -1219,22 +1287,30 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
 
           {/* Warnings */}
           {displayWarnings.map((warning, i) => {
-            const parsedDetails = parseErrorDetails(warning.error_details)
+            // Warnings reach us under two field-name conventions: the verifier's
+            // native {error_type, error_details} and the recheck/core variant
+            // {warning_type, warning_details}. The suppression filter above reads
+            // BOTH, so a warning carrying only the warning_* names slips through
+            // here and — if we only read error_* — renders as a meaningless
+            // "Unknown mismatch" that hides its real text. Normalize both.
+            const wType = warning.error_type || warning.warning_type
+            const wDetails = warning.error_details || warning.warning_details
+            const parsedDetails = parseErrorDetails(wDetails)
             const hasParsedCitedActual = parsedDetails?.cited || parsedDetails?.actual
 
-            // Extract version annotation from error_type if present
+            // Extract version annotation from the type if present
             const extractVersionAnnotation = (type) => {
               if (!type) return null
               const match = type.match(/\(v\d+\s+vs\s+v\d+\s+update\)/i)
               return match ? match[0] : null
             }
 
-            const versionAnnotation = extractVersionAnnotation(warning.error_type)
+            const versionAnnotation = extractVersionAnnotation(wType)
 
-            // Use prefix from error_details and append version annotation if present
+            // Use prefix from details and append version annotation if present
             const baseText = (hasParsedCitedActual && typeof parsedDetails?.prefix === 'string')
               ? parsedDetails.prefix.replace(/:$/, '')
-              : (warning.error_details || `${formatWarningType(warning.error_type)} mismatch`)
+              : (wDetails || (wType ? `${formatWarningType(wType)} mismatch` : 'Mismatch'))
 
             const warningText = versionAnnotation && baseText && !baseText.includes(versionAnnotation)
               ? `${baseText} ${versionAnnotation}`
@@ -1348,6 +1424,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               </div>
             </div>
           ))}
+
+
         </div>
       </div>
     </div>
@@ -1366,6 +1444,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     prev.status === next.status &&
     prev.title === next.title &&
     prev.authors === next.authors &&
+    prev.original_reference === next.original_reference &&
     prev.year === next.year &&
     prev.venue === next.venue &&
     prev.hallucination_check_pending === next.hallucination_check_pending &&
@@ -1388,32 +1467,78 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
  * Falls back gracefully when no enrichment was returned (e.g. the
  * ref verified via DBLP only and has no author IDs).
  */
-function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
+// Names beyond this count almost never fit in two lines regardless of
+// measurement; also used as the sole signal in environments without a real
+// layout engine (e.g. jsdom in unit tests, where scrollHeight is always 0).
+const AUTHORS_FALLBACK_CAP = 10
+
+export function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
   const citedList = normalizeAuthors(authors)
   // Hooks MUST run before any early return (rules-of-hooks). If a reference's
   // authors momentarily go empty (e.g. during Re-verify / Suggest / Remove),
   // an early return here would skip the useState below and flip the hook count,
   // crashing the whole tree with React #310 (blank page).
-  const [showAll, setShowAll] = useState(false)
-  // R09: when the cited list was truncated (ends in an "et al." sentinel)
-  // OR the enriched author list is strictly longer than what was cited,
-  // offer to swap the cited list for the full enriched author list.
-  const [showEnriched, setShowEnriched] = useState(false)
+  // R09/R-row-wrap: the card ALWAYS displays the reference as it was
+  // extracted from the paper — that is the thing being checked, and the
+  // Verification section below reports what the matched record actually says.
+  // Silently substituting the database's author list here made the card
+  // contradict its own error ("cited: F. Li" while the header read "Fan
+  // Yang"). The fuller, DB-resolved list is still available, but only behind
+  // an explicit, labelled toggle.
+  const [expanded, setExpanded] = useState(false)
+  const [showResolved, setShowResolved] = useState(false)
+  const [needsExpand, setNeedsExpand] = useState(false)
+  const measureRef = useRef(null)
 
   // Real enriched names from the resolved author records (sentinels already
-  // can't appear here — these are DB-resolved people). Drives the "et al.
-  // (show N authors)" expand control.
+  // can't appear here — these are DB-resolved people).
   const enrichedNames = (Array.isArray(enrichedAuthors) ? enrichedAuthors : [])
     .map(a => (a && typeof a.name === 'string' ? a.name.trim() : ''))
     .filter(Boolean)
   const etAlSentinel = hasEtAlSentinel(authors)
   const canExpandEnriched = enrichedNames.length > citedList.length
-  const offerEtAlExpand = (etAlSentinel || canExpandEnriched) && enrichedNames.length > 0
+  // Is there a fuller resolved list worth offering as an opt-in?
+  const hasFullerEnriched = (etAlSentinel || canExpandEnriched) && enrichedNames.length > 0
 
-  // The list actually rendered: the enriched full list when expanded,
-  // otherwise the cited (possibly truncated) list.
-  const list = (showEnriched && offerEtAlExpand) ? enrichedNames : citedList
-  if (citedList.length === 0 && !offerEtAlExpand) return null
+  // Nothing was extracted at all → there is no cited text to contradict, so
+  // fall back to the resolved names rather than showing an empty line (still
+  // labelled as coming from the matched record).
+  const citedEmpty = citedList.length === 0 && enrichedNames.length > 0
+  const showingResolved = (showResolved && hasFullerEnriched) || citedEmpty
+  const list = showingResolved ? enrichedNames : citedList
+
+  // Measure whether the full name list wraps beyond two lines at its actual
+  // rendered width, and only offer a show-more/less toggle in that case.
+  // jsdom (unit tests) has no real layout engine, so scrollHeight/lineHeight
+  // are always 0 there; fall back to a conservative name-count heuristic so
+  // pathologically long author lists still collapse sensibly in that case.
+  useEffect(() => {
+    const measure = () => {
+      const el = measureRef.current
+      if (!el) return
+      const cs = window.getComputedStyle(el)
+      const lineHeight = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) * 1.4) || 0
+      const fullHeight = el.scrollHeight
+      if (!fullHeight || !lineHeight) {
+        setNeedsExpand(list.length > AUTHORS_FALLBACK_CAP)
+        return
+      }
+      setNeedsExpand(fullHeight > lineHeight * 2 + 1)
+    }
+    measure()
+    let ro
+    if (typeof ResizeObserver !== 'undefined' && measureRef.current) {
+      ro = new ResizeObserver(measure)
+      ro.observe(measureRef.current)
+    }
+    window.addEventListener('resize', measure)
+    return () => {
+      if (ro) ro.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list.join('|')])
+
   if (list.length === 0) return null
 
   // Normalise a name fragment: lowercase, strip diacritics, strip
@@ -1465,6 +1590,8 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
   })()
 
   const lookupEnrichment = (display) => {
+    const exact = (enrichedAuthors || []).find(a => a?.name?.trim() === display.trim())
+    if (exact) return exact
     const lower = norm(display)
     if (!lower) return null
     if (enrichmentByKey.has(lower)) return enrichmentByKey.get(lower)
@@ -1485,20 +1612,36 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
     return null
   }
 
-  // Cap at 10 visible names; an overflow list is expandable to reveal ALL
-  // authors (replaces the old static " et al.").  (showAll is declared above,
-  // before the early return, to satisfy rules-of-hooks.)
-  const CAP = 10
-  const overflow = list.length > CAP
-  const visible = (showAll || !overflow) ? list : list.slice(0, CAP)
+  // The full list is always rendered (never sliced) — when it wraps beyond
+  // two rows, a CSS line-clamp visually collapses it and the show-more/less
+  // button (below) reveals/hides the remainder without losing any authors.
   return (
-    <div style={{ color: 'var(--color-text-secondary)' }}>
-      {visible.map((name, i) => {
+    <div style={{ color: 'var(--color-text-secondary)', position: 'relative' }}>
+      {/* Hidden clone used solely to measure whether the full list wraps
+          beyond two lines at the actual rendered width (see effect above). */}
+      <span
+        ref={measureRef}
+        aria-hidden="true"
+        style={{
+          position: 'absolute', top: 0, left: 0, right: 0,
+          visibility: 'hidden', pointerEvents: 'none', zIndex: -1,
+          whiteSpace: 'normal',
+        }}
+      >
+        {/* Masked placeholder (not the real names) so text queries (incl.
+            accessibility-tree-based test queries) never match this hidden
+            measurement clone twice; keeps commas/spaces for word-wrap parity. */}
+        {list.join(', ').replace(/[^\s,]/g, 'x')}
+      </span>
+      <span style={needsExpand && !expanded ? {
+        display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+      } : undefined}>
+      {list.map((name, i) => {
         const e = lookupEnrichment(name)
-        const profileHref = e?.orcid
-          ? `https://orcid.org/${e.orcid}`
-          : e?.openalex_id
-            ? `https://openalex.org/${e.openalex_id}`
+        const profileHref = e?.openalex_id
+          ? `https://openalex.org/${e.openalex_id}`
+          : e?.orcid
+            ? `https://orcid.org/${e.orcid}`
             : e?.s2_author_id
               ? `https://www.semanticscholar.org/author/${e.s2_author_id}`
               : null
@@ -1525,33 +1668,59 @@ function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear }) {
         return (
           <span key={`${name}-${i}`}>
             <AuthorChip name={name} display={name} e={e} href={href} onClickHref={handle} tooltipFallback={tooltip} paperTitle={paperTitle} paperYear={paperYear} />
-            {i < visible.length - 1 ? ', ' : ''}
+            {i < list.length - 1 ? ', ' : ''}
           </span>
         )
       })}
-      {overflow && !showAll && (
-        <button type="button" onClick={() => setShowAll(true)}
-          className="ml-1 underline" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
-          title="Show all authors">, +{list.length - CAP} more</button>
+      {/* The citation's own "et al." truncation is part of what was extracted,
+          so keep it visible — dropping it made a truncated citation look like
+          a complete one-author list. */}
+      {!showingResolved && etAlSentinel && (
+        <span style={{ color: 'var(--color-text-muted)' }}>, et al.</span>
       )}
-      {overflow && showAll && (
-        <button type="button" onClick={() => setShowAll(false)}
-          className="ml-1 underline" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}>show less</button>
-      )}
-      {/* R09: "et al." → expand to the full enriched author list. Only shown
-          when the cited list was truncated (or the enriched list is longer)
-          AND we actually have real enriched names to reveal — never fabricated. */}
-      {offerEtAlExpand && !showEnriched && (
-        <button type="button" onClick={() => { setShowEnriched(true); setShowAll(false) }}
-          className="ml-1 underline" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
-          title="Show the full author list resolved from the matched record">
-          {' '}et al. (show {enrichedNames.length} authors)
+      </span>
+      {/* Show-more/less only appears when the displayed list actually wraps
+          beyond two rows (measured above) — short lists never get a button. */}
+      {needsExpand && !expanded && (
+        <button type="button" onClick={() => setExpanded(true)}
+          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+          title="Show the rest of this author list">
+          {' '}show more
         </button>
       )}
-      {offerEtAlExpand && showEnriched && (
-        <button type="button" onClick={() => { setShowEnriched(false); setShowAll(false) }}
-          className="ml-1 underline" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}>show less</button>
+      {needsExpand && expanded && (
+        <button type="button" onClick={() => setExpanded(false)}
+          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}>show less</button>
       )}
+      {/* Opt-in swap to the matched record's full author list. Kept explicit
+          (and labelled) so the card never silently shows corrected data in
+          place of what the paper actually cited. */}
+      {showingResolved ? (
+        <>
+          <span className="ml-1" style={{ color: 'var(--color-text-muted)', fontSize: '0.85em' }}>
+            (from matched record)
+          </span>
+          {!citedEmpty && (
+            <button type="button"
+              onClick={() => { setShowResolved(false); setExpanded(false) }}
+              className="ml-1 underline hover:opacity-70 transition-opacity"
+              style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+              title="Show the authors exactly as they were cited in the paper">
+              show as cited
+            </button>
+          )}
+        </>
+      ) : hasFullerEnriched ? (
+        <button type="button"
+          onClick={() => { setShowResolved(true); setExpanded(false) }}
+          className="ml-1 underline hover:opacity-70 transition-opacity"
+          style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+          title="Show the full author list resolved from the matched record">
+          {canExpandEnriched
+            ? `show all ${enrichedNames.length} author${enrichedNames.length === 1 ? '' : 's'}`
+            : 'show matched authors'}
+        </button>
+      ) : null}
     </div>
   )
 }
@@ -1569,6 +1738,16 @@ const _authorProfileCache = new Map()
 // R10: session cache of name+title -> resolved (or missed) ID-less author
 // lookups, so clicking "Find profile" again for the same author/paper is free.
 const _authorFindCache = new Map()
+
+// Names the corpus a metric was computed over. h-index and i10-index may come
+// from different providers, and the numbers differ between them (and from
+// Google Scholar, which publishes no API), so the tooltip says which is which
+// instead of presenting them as one comparable set.
+function _metricSourceLabel(source) {
+  if (source === 'semantic_scholar') return ' (Semantic Scholar)'
+  if (source === 'openalex') return ' (OpenAlex)'
+  return ''
+}
 
 // Initials from a display name ("H.B. Guruprasad" -> "HG", "Jane Doe" -> "JD").
 function _authorInitials(name) {
@@ -1627,13 +1806,22 @@ function ProfileLinkIcon({ icon }) {
   )
 }
 
+// Fixed WIDTH for the author hover card. The card fills in from several async
+// sources, so sizing it to its content made its width drift from author to
+// author and re-flow as data landed. Height is deliberately NOT fixed: the
+// sections genuinely vary (plenty of authors have no recent-work list), and
+// reserving room for the tallest layout left a large blank gap on every card
+// that didn't fill it. The growth that a variable height would otherwise cause
+// is addressed by loading the profile before the card opens (see onEnter).
+const HOVER_CARD_W = 360
+// Typical loaded height, used only to decide which way to open. It doesn't
+// constrain the card — it just beats guessing at a minimum.
+const HOVER_CARD_TYPICAL_H = 260
+
 function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, paperYear }) {
   const [open, setOpen] = useState(false)
-  // R11: pinned keeps the popover open off-hover until explicitly dismissed
-  // (×, outside-click, or Escape) and switches it to the larger, fully-scrollable
-  // panel that shows the COMPLETE recent-papers list (no slice(0,3) cap).
-  const [pinned, setPinned] = useState(false)
-  const [profile, setProfile] = useState(() => _authorProfileCache.get(e?.s2_author_id || (e?.openalex_id ? `oa:${e.openalex_id}` : '')) || null)
+  const [profile, setProfile] = useState(() => e?.profile
+    || _authorProfileCache.get(`${e?.s2_author_id || ''}|${e?.openalex_id || ''}`) || null)
   // R10 (A3): an author with NO id (no s2_author_id / openalex_id) can't load a
   // profile. The "Find profile" action resolves one on demand from the bare
   // name + the citing paper's title/year — and only when the backend confirms
@@ -1645,23 +1833,32 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
   const wrapperRef = useRef(null)
   const popoverRef = useRef(null)
   const enterTimer = useRef(null)
+  const prefetchTimer = useRef(null)
   const leaveTimer = useRef(null)
   // Popover placement so it always fits + scrolls even when the author sits low
   // on the page. Measured from the anchor's viewport rect: open UPWARD when
   // there's more room above, and cap maxHeight to the ACTUAL available space so
   // the lower part is never clipped below the viewport. Recomputed whenever the
   // popover opens, on scroll, and on resize (real geometry — no guessing).
-  const [placement, setPlacement] = useState({ dir: 'down', maxHeight: '70vh' })
+  // Rendered via a portal (see below) with `position: fixed` coordinates so an
+  // ancestor reference card's `overflow: hidden`/`auto` can never clip it —
+  // previously the popover was an absolutely-positioned DOM child of the
+  // author chip, so opening upward near the top of a card sliced the top of
+  // the card off (avatar/name/pin controls hidden behind the card boundary).
+  const [placement, setPlacement] = useState({ dir: 'down', maxHeight: '70vh', left: 0, top: 0, bottom: 0 })
 
   // Lazily pull the richer Semantic Scholar profile the first time the card
   // opens for an author that has an S2 id. Soft-fails to the basic card.
   const loadProfile = () => {
     const s2 = e?.s2_author_id
     const oa = e?.openalex_id
-    const key = s2 || (oa ? `oa:${oa}` : null)
+    // Both ids go in the key and the request: S2 carries the richer record but
+    // publishes no i10-index, so OpenAlex is queried alongside it rather than
+    // only when S2 is missing.
+    const key = s2 || oa ? `${s2 || ''}|${oa || ''}` : null
     if (!key || profile) return
     if (_authorProfileCache.has(key)) { setProfile(_authorProfileCache.get(key)); return }
-    fetchAuthorProfile(s2 ? { author_id: s2 } : { openalex_id: oa })
+    fetchAuthorProfile({ author_id: s2 || null, openalex_id: oa || null })
       .then(res => {
         const data = res?.data || { available: false }
         _authorProfileCache.set(key, data)
@@ -1670,10 +1867,13 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       .catch(() => { /* keep basic card */ })
   }
 
-  // R10 (A3): on-demand name/title resolution for an ID-less author. Calls the
+  // Name/title resolution against OpenAlex, which is what surfaces an ORCID for
+  // an author whose enrichment record carries none. Calls the
   // corroboration-gated backend; a confident hit becomes the popover profile,
   // a miss flips to a quiet "no confident match". Real-data gated end-to-end —
   // nothing is shown unless the backend confirmed a single matching author.
+  // Runs automatically when the card opens (see the effect below); the cache
+  // keeps a re-hover free, and a miss is remembered so it never re-requests.
   const runFindProfile = () => {
     if (findState === 'loading' || findState === 'found') return
     const fkey = `${name}|${paperTitle || ''}`
@@ -1694,57 +1894,87 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       .catch(() => { setFindState('miss') })
   }
 
-  // 250ms hover delay so brushing past names doesn't flash the popover.
+  // 250ms hover delay so brushing past names doesn't flash the popover. The
+  // profile fetch starts earlier, at 100ms: it overlaps the remaining delay so
+  // a deliberate hover usually opens the card already populated, at its final
+  // height, instead of visibly growing a beat later. 100ms is still long enough
+  // that sweeping the pointer across a list of names fetches nothing.
   const onEnter = () => {
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
     if (!e) return
+    prefetchTimer.current = setTimeout(() => { loadProfile() }, 100)
     enterTimer.current = setTimeout(() => { setOpen(true); loadProfile() }, 250)
   }
-  const onLeave = () => {
+  // Allow crossing the gap from the author link to the interactive hover card.
+  const scheduleClose = () => {
     if (enterTimer.current) { clearTimeout(enterTimer.current); enterTimer.current = null }
-    // R11: when pinned, leaving the chip must NOT close the popover.
-    if (pinned) return
-    leaveTimer.current = setTimeout(() => setOpen(false), 120)
+    if (prefetchTimer.current) { clearTimeout(prefetchTimer.current); prefetchTimer.current = null }
+    if (leaveTimer.current) clearTimeout(leaveTimer.current)
+    // 180ms is enough to cross the small gap between the name and the popover.
+    leaveTimer.current = setTimeout(() => { setOpen(false) }, 180)
   }
-  // R11: pin the popover open (stays open off-hover). Clears any pending
-  // hover-leave close, opens immediately, and loads the rich profile.
-  const pin = () => {
-    if (!e) return
+  const onLeave = scheduleClose
+  const closeCard = () => {
     if (enterTimer.current) { clearTimeout(enterTimer.current); enterTimer.current = null }
+    if (prefetchTimer.current) { clearTimeout(prefetchTimer.current); prefetchTimer.current = null }
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
-    setOpen(true)
-    setPinned(true)
-    loadProfile()
+    setOpen(false)
   }
-  const closePinned = () => { setPinned(false); setOpen(false) }
 
-  // R11: while pinned, dismiss on outside-click (mousedown) or Escape — mirrors
-  // the export-menu outside-click pattern elsewhere in this file.
+  // Safety net: a `mouseleave` can be missed entirely (pointer moved very fast,
+  // the anchor re-rendered/scrolled out from under the cursor, the window lost
+  // focus), which is what leaves a popover stranded on screen. While it is
+  // open, watch the real pointer position and close as soon as it is over
+  // neither the author name nor the popover.
   useEffect(() => {
-    if (!pinned) return undefined
+    if (!open) return undefined
+    const isInside = (target) => (
+      (wrapperRef.current && wrapperRef.current.contains(target)) ||
+      (popoverRef.current && popoverRef.current.contains(target))
+    )
+    const onMove = (ev) => { if (!isInside(ev.target)) scheduleClose() }
+    // Pointer left the document/window entirely.
+    const onWindowOut = () => scheduleClose()
+    document.addEventListener('mousemove', onMove, true)
+    window.addEventListener('blur', onWindowOut)
+    document.addEventListener('mouseleave', onWindowOut)
+    return () => {
+      document.removeEventListener('mousemove', onMove, true)
+      window.removeEventListener('blur', onWindowOut)
+      document.removeEventListener('mouseleave', onWindowOut)
+    }
+  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Dismiss the hover card on outside-click or Escape too.
+  useEffect(() => {
+    if (!open) return undefined
     const onDown = (ev) => {
       const inAnchor = wrapperRef.current && wrapperRef.current.contains(ev.target)
       const inPop = popoverRef.current && popoverRef.current.contains(ev.target)
-      if (!inAnchor && !inPop) closePinned()
+      if (!inAnchor && !inPop) closeCard()
     }
-    const onKey = (ev) => { if (ev.key === 'Escape') closePinned() }
+    const onKey = (ev) => { if (ev.key === 'Escape') closeCard() }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
     }
-  }, [pinned])
+  }, [open])
 
   useEffect(() => () => {
     if (enterTimer.current) clearTimeout(enterTimer.current)
+    if (prefetchTimer.current) clearTimeout(prefetchTimer.current)
     if (leaveTimer.current) clearTimeout(leaveTimer.current)
   }, [])
 
   // Decide whether to open the popover up or down, and how tall it may be, from
   // the real available space around the anchor. Caps maxHeight to min(70vh,
   // space − margin) so the popover's own overflowY:'auto' actually scrolls the
-  // overflow instead of it falling off-screen unreachable.
+  // overflow instead of it falling off-screen unreachable. Also computes the
+  // viewport-fixed left/top|bottom coordinates the portal-rendered popover
+  // anchors to (see render below) — this is what keeps the card from being
+  // clipped by an ancestor reference card's overflow.
   useEffect(() => {
     if (!open) return
     const GAP = 8       // matches marginTop/marginBottom on the popover
@@ -1755,15 +1985,28 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       if (!el) return
       const rect = el.getBoundingClientRect()
       const vh = window.innerHeight || document.documentElement.clientHeight || 0
+      const vw = window.innerWidth || document.documentElement.clientWidth || 0
       const spaceBelow = vh - rect.bottom - GAP - MARGIN
       const spaceAbove = rect.top - GAP - MARGIN
       const cap70 = Math.round(vh * 0.7)
-      // Open upward only when there's clearly more room above AND below is
-      // genuinely cramped — otherwise prefer the default downward placement.
-      const openUp = spaceBelow < MIN_H && spaceAbove > spaceBelow
+      // Open upward only when the card genuinely doesn't fit below AND there's
+      // more room above — otherwise prefer the default downward placement. Now
+      // that the card has a known fixed height, that's the exact threshold
+      // rather than a guessed minimum, so it stops being clamped and scrolled
+      // below when it would have fitted whole above.
+      const openUp = spaceBelow < HOVER_CARD_TYPICAL_H && spaceAbove > spaceBelow
       const avail = openUp ? spaceAbove : spaceBelow
       const maxH = Math.max(MIN_H, Math.min(cap70, avail))
-      setPlacement({ dir: openUp ? 'up' : 'down', maxHeight: `${maxH}px` })
+      // Clamp left so a popover anchored near the right edge doesn't run off
+      // the viewport.
+      const left = Math.max(MARGIN, Math.min(rect.left, vw - HOVER_CARD_W - MARGIN))
+      setPlacement({
+        dir: openUp ? 'up' : 'down',
+        maxHeight: `${maxH}px`,
+        left,
+        top: openUp ? null : rect.bottom + GAP,
+        bottom: openUp ? vh - rect.top + GAP : null,
+      })
     }
     compute()
     window.addEventListener('scroll', compute, true)
@@ -1781,15 +2024,43 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
   // after the backend confirmed a single matching author.
   const effectiveProfile = (profile?.available ? profile : null) || foundProfile || profile
   // R36: honour an ORCID surfaced by the fetched S2/OpenAlex profile too,
-  // not just the one carried on the enrichment record `e`. Real-data gated:
-  // resolves to a real id or null, never a guess.
-  const resolvedOrcid = (effectiveProfile?.available && effectiveProfile?.orcid) || e?.orcid || null
+  // not just the one carried on the enrichment record `e`. A corroborated
+  // found profile counts as well: Semantic Scholar's author API returns no
+  // ORCID at all, so for an S2-only author the name/title lookup is the ONLY
+  // way one ever resolves. Real-data gated: resolves to a real id or null,
+  // never a guess.
+  const resolvedOrcid = (effectiveProfile?.available && effectiveProfile?.orcid)
+    || (foundProfile?.available && foundProfile?.orcid)
+    || e?.orcid
+    || null
   const orcidUrl = resolvedOrcid ? `https://orcid.org/${resolvedOrcid}` : null
+
+  // Resolve the ORCID automatically when the card opens rather than making the
+  // reader click "Find profile" for it. Two cases reach here:
+  //   * an ID-less author, where the lookup is the whole profile; and
+  //   * an author with only a Semantic Scholar id, whose by-id profile can
+  //     never carry an ORCID because S2 doesn't publish one.
+  // Gated on `paperTitle` because the backend corroborates the name against a
+  // work with this title — without it the lookup would have to guess, so it is
+  // simply not made. Deliberately waits for the by-id profile to land first, so
+  // an author whose ORCID arrives that way costs no extra request. Results
+  // (including misses) are cached per name+title, so re-hovering is free.
+  useEffect(() => {
+    if (!open || !e || !paperTitle) return
+    if (e.profile_lookup_complete) return
+    if (resolvedOrcid) return
+    if (!idLess && !profile) return
+    runFindProfile()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, e, paperTitle, resolvedOrcid, idLess, profile])
+
   // Fold a found OpenAlex id (R10) into the profile links so the resolved
   // author's OpenAlex page is reachable even though `e` carried no id.
   const resolvedOpenalexId = e?.openalex_id || (foundProfile?.available ? foundProfile.openalex_id : null) || null
   const openalexUrl = resolvedOpenalexId ? `https://openalex.org/${resolvedOpenalexId}` : null
   const s2Url = e?.s2_author_id ? `https://www.semanticscholar.org/author/${e.s2_author_id}` : null
+  const scholarProfileUrl = googleScholarProfileUrl(e, effectiveProfile, profile, foundProfile)
+  const preferredHref = openalexUrl || href
 
   return (
     <span
@@ -1798,23 +2069,13 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       onMouseLeave={onLeave}
       style={{ position: 'relative', display: 'inline-block' }}
     >
-      {href ? (
+      {preferredHref ? (
         <a
-          href={href}
+          href={preferredHref}
           target="_blank"
           rel="noopener noreferrer"
-          onClick={(ev) => {
-            // R11: a plain left-click on an enriched name pins the popover open
-            // instead of navigating; modifier-clicks (open-in-new-tab etc.)
-            // still follow the profile link.
-            if (e && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey && ev.button === 0) {
-              ev.preventDefault()
-              pin()
-              return
-            }
-            onClickHref(ev)
-          }}
-          title={!e ? tooltipFallback : 'Click to pin this author card open'}
+          onClick={openalexUrl ? handleExternalClick(openalexUrl) : onClickHref}
+          title={open ? undefined : (!e ? tooltipFallback : 'Hover for author details; click to open profile')}
           style={{
             color: 'var(--color-text-secondary)',
             textDecorationColor: 'var(--color-link, #3b82f6)',
@@ -1828,9 +2089,8 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
         </a>
       ) : (
         <span
-          title={tooltipFallback || undefined}
-          onClick={e ? pin : undefined}
-          style={e ? { cursor: 'pointer' } : undefined}
+          title={open ? undefined : (tooltipFallback || undefined)}
+          style={e ? { cursor: 'help' } : undefined}
         >
           {name}
         </span>
@@ -1845,7 +2105,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
         const affs = (ep?.available && Array.isArray(ep.affiliations) && ep.affiliations.length)
           ? ep.affiliations
           : (Array.isArray(e.institutions) ? e.institutions : [])
-        const hasMetrics = ep?.available && (ep.paperCount != null || ep.citationCount != null || ep.hIndex != null)
+        const hasMetrics = ep?.available && (ep.paperCount != null || ep.citationCount != null || ep.hIndex != null || ep.i10Index != null)
         const loading = (!!e.s2_author_id || !!e.openalex_id) && !profile
         const fmt = (n) => (typeof n === 'number' ? n.toLocaleString() : n)
         const chip = (label, val, title) => (
@@ -1855,38 +2115,41 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             <span style={{ fontSize: 10, color: 'var(--color-text-muted)' }}>{label}</span>
           </span>
         )
-        const scholarUrl = `https://scholar.google.com/scholar?q=${encodeURIComponent(dispName)}`
+        const scholarUrl = scholarProfileUrl || `https://scholar.google.com/scholar?q=${encodeURIComponent(dispName)}`
         const profileLinks = [
           orcidUrl && { label: 'ORCID', url: orcidUrl, icon: 'orcid' },
           openalexUrl && { label: 'OpenAlex', url: openalexUrl, icon: 'openalex' },
           s2Url && { label: 'Semantic Scholar', url: s2Url, icon: 'semanticscholar' },
-          // Google Scholar has no author API — this is an honest name SEARCH
-          // (not a claimed profile), always available.
           { label: 'Google Scholar', url: scholarUrl, icon: 'googlescholar' },
         ].filter(Boolean)
-        return (
+        return createPortal((
         <div
           ref={popoverRef}
-          role={pinned ? 'dialog' : 'tooltip'}
-          aria-label={pinned ? `${dispName} — author details` : undefined}
+          role="tooltip"
           className="rounded-xl text-xs"
           style={{
-            position: 'absolute', left: 0, zIndex: 60,
-            // Flip up/down based on real available space (see the placement
-            // effect) so the card never opens into a clipped region when the
-            // author sits low on the page.
+            // Rendered via a portal into document.body with viewport-fixed
+            // coordinates (computed in the placement effect from the
+            // anchor's real getBoundingClientRect) so an ancestor reference
+            // card's overflow:hidden/auto can never clip the card, even when
+            // it opens upward right at a card's top edge.
+            position: 'fixed', left: placement.left, zIndex: 1000,
             ...(placement.dir === 'up'
-              ? { bottom: '100%', marginBottom: 8 }
-              : { top: '100%', marginTop: 8 }),
-            // R11: the pinned panel is larger (wider + taller) so the full
-            // recent-papers list has room to scroll.
-            minWidth: pinned ? 360 : 300,
-            maxWidth: pinned ? 460 : 380,
-            // Cap height to the ACTUAL space available (min(70vh, space−margin))
-            // and scroll the overflow — the body used to clip below the viewport
-            // when the author had lots of recent papers.
-            maxHeight: pinned ? '80vh' : placement.maxHeight,
-            overflowX: 'hidden', overflowY: 'auto', overscrollBehavior: 'contain',
+              ? { bottom: placement.bottom ?? 8 }
+              : { top: placement.top ?? 8 }),
+            // Fixed width so the card doesn't change shape from author to
+            // author, and so nothing re-flows sideways as data lands. Height
+            // follows the content: reserving room for the tallest possible
+            // layout left a dead gap under every card without a recent-work
+            // list.
+            width: HOVER_CARD_W,
+            // Caps to the ACTUAL space available (min(70vh, space−margin))
+            // so the body is never clipped below the viewport; the inner body
+            // scrolls whatever doesn't fit.
+            maxHeight: placement.maxHeight,
+            // Column layout so the footer can sit at the bottom edge rather
+            // than floating mid-card above the reserved space.
+            display: 'flex', flexDirection: 'column', overflow: 'hidden',
             background: 'var(--color-bg-primary)',
             border: '1px solid var(--color-border)',
             color: 'var(--color-text-primary)',
@@ -1896,8 +2159,11 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
           onMouseEnter={onEnter}
           onMouseLeave={onLeave}
         >
-          {/* Header: avatar + name + affiliation. Pin (⤢) / close (×) controls
-              sit top-right so the popover can be promoted to a persistent panel. */}
+          {/* Scrolling body. Owns the overflow so the footer below stays put
+              and so a fixed-height card with sparse content leaves its blank
+              space at the bottom rather than between sections. */}
+          <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', overscrollBehavior: 'contain' }}>
+          {/* Header: avatar + name + affiliation. */}
           <div className="flex items-start gap-2.5 px-3 pt-3 pb-2.5">
             <span className="flex-shrink-0 inline-flex items-center justify-center rounded-full"
               style={{ width: 36, height: 36, background: avatarBg, color: '#fff', fontWeight: 700, fontSize: 13 }}>
@@ -1906,37 +2172,36 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             <div className="min-w-0 flex-1">
               <div className="flex items-start gap-2">
                 <div style={{ fontWeight: 600, lineHeight: 1.25, flex: 1, minWidth: 0 }}>{dispName}</div>
-                {pinned ? (
-                  <button type="button" onClick={closePinned} aria-label="Close author card"
+                  <button type="button" onClick={closeCard} aria-label="Close author card"
                     title="Close"
+                    className="hover:bg-black/10 dark:hover:bg-white/10 transition-colors rounded"
                     style={{ flexShrink: 0, lineHeight: 1, fontSize: 16, padding: '0 2px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)' }}>
                     ×
                   </button>
-                ) : (
-                  <button type="button" onClick={pin} aria-label="Pin author card open"
-                    title="Pin open"
-                    style={{ flexShrink: 0, lineHeight: 1, fontSize: 13, padding: '0 2px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)' }}>
-                    ⤢
-                  </button>
-                )}
               </div>
               {affs.length > 0 && (
                 <div className="truncate" style={{ color: 'var(--color-text-muted)', fontSize: 11, marginTop: 1 }}>
                   {affs.slice(0, 2).join(' · ')}
                 </div>
               )}
-              {/* Author standing — h-index + total citations from the fetched
-                  Semantic Scholar / OpenAlex profile. Real-data gated: each
-                  metric renders only when the profile actually carries it, so
-                  the line disappears entirely when neither is known (no
-                  invented numbers). Surfaced inline in the header so the
-                  h-index is visible immediately, alongside the metric chips. */}
-              {ep?.available && (ep.hIndex != null || ep.citationCount != null) && (
+              {/* Author standing — h-index, i10-index and total citations from
+                  the fetched Semantic Scholar / OpenAlex profile. Real-data
+                  gated: each metric renders only when the profile actually
+                  carries it, so the line disappears entirely when none is known
+                  (no invented numbers). Surfaced inline in the header so the
+                  indices are visible immediately, alongside the metric chips. */}
+              {ep?.available && (ep.hIndex != null || ep.i10Index != null || ep.citationCount != null) && (
                 <div style={{ color: 'var(--color-text-secondary)', fontSize: 11, marginTop: 2 }}>
                   {ep.hIndex != null && (
-                    <span title="h-index">h-index <span style={{ fontWeight: 700 }}>{fmt(ep.hIndex)}</span></span>
+                    <span title={`h-index${_metricSourceLabel(ep.metricsSource)}`}>h-index <span style={{ fontWeight: 700 }}>{fmt(ep.hIndex)}</span></span>
                   )}
-                  {ep.hIndex != null && ep.citationCount != null && (
+                  {ep.hIndex != null && ep.i10Index != null && (
+                    <span style={{ color: 'var(--color-text-muted)' }}> · </span>
+                  )}
+                  {ep.i10Index != null && (
+                    <span title={`i10-index${_metricSourceLabel(ep.i10Source)} — publications with at least 10 citations`}>i10 <span style={{ fontWeight: 700 }}>{fmt(ep.i10Index)}</span></span>
+                  )}
+                  {(ep.hIndex != null || ep.i10Index != null) && ep.citationCount != null && (
                     <span style={{ color: 'var(--color-text-muted)' }}> · </span>
                   )}
                   {ep.citationCount != null && (
@@ -1947,32 +2212,36 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             </div>
           </div>
 
-          {/* Metric chips */}
+          {/* Metric chips. h-index and i10-index can come from different
+              corpora (S2 publishes no i10-index), so each names its source in
+              the tooltip rather than implying the pair is comparable. Neither
+              is Google Scholar, which has no API. */}
           {hasMetrics && (
             <div className="flex gap-1.5 px-3 pb-2.5">
               {ep.paperCount != null && chip('papers', fmt(ep.paperCount), 'Publications')}
               {ep.citationCount != null && chip('citations', fmt(ep.citationCount), 'Total citations')}
-              {ep.hIndex != null && chip('h-index', ep.hIndex, 'h-index')}
+              {ep.hIndex != null && chip('h-index', ep.hIndex, `h-index${_metricSourceLabel(ep.metricsSource)}`)}
+              {ep.i10Index != null && chip('i10-index', ep.i10Index, `i10-index${_metricSourceLabel(ep.i10Source)} — publications with at least 10 citations`)}
             </div>
           )}
 
           {/* R10 (A3): ID-less author resolution. An author with no s2/openalex
-              id can't load a by-id profile, so offer a corroboration-gated
-              "Find profile" lookup (name + this paper's title). A confident hit
-              flows into `effectiveProfile` above and renders real metrics; a
-              miss shows a quiet "no confident match" — never a fabricated
-              profile. Hidden once a profile has been resolved by id or by find. */}
+              id can't load a by-id profile, so a corroboration-gated lookup
+              (name + this paper's title) runs automatically when the card
+              opens. A confident hit flows into `effectiveProfile` above and
+              renders real metrics; a miss shows a quiet "no confident match" —
+              never a fabricated profile. Only the ID-less case reports its
+              progress here: for an author who already has a profile, the
+              lookup is just a background attempt at a missing ORCID, and
+              announcing "no confident match" under a populated card would
+              misdescribe what failed. */}
           {idLess && !(foundProfile?.available) && (
             <div className="px-3 pb-2.5" style={{ fontSize: 11 }}>
               {findState === 'idle' && (
-                <button type="button" onClick={runFindProfile}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md"
-                  title={paperTitle ? 'Look up this author on OpenAlex, corroborated by this paper' : 'A paper title is required to find this author confidently'}
-                  disabled={!paperTitle}
-                  style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-accent)', cursor: paperTitle ? 'pointer' : 'not-allowed', opacity: paperTitle ? 1 : 0.6, border: 'none' }}>
-                  <ProfileLinkIcon icon="openalex" />
-                  Find profile
-                </button>
+                <span style={{ color: 'var(--color-text-muted)' }}
+                  title="Resolving an author by name alone needs the citing paper's title to corroborate against. Without one, nothing is looked up rather than risk attaching the wrong person.">
+                  No paper title to search by
+                </span>
               )}
               {findState === 'loading' && (
                 <span style={{ color: 'var(--color-text-muted)' }}>Searching for a confident match…</span>
@@ -2006,18 +2275,18 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             </div>
           )}
 
-          {/* Recent papers. R11: the hover popover shows the top 3; the pinned
-              panel shows the COMPLETE list (the outer container scrolls). */}
+          {/* The complete recent-work list stays accessible in the scrollable card. */}
           {ep?.available && Array.isArray(ep.papers) && ep.papers.length > 0 && (
             <div className="px-3 pb-2.5">
               <div style={{ color: 'var(--color-text-muted)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 4 }}>
-                Recent work{pinned && ep.papers.length > 1 ? ` (${ep.papers.length})` : ''}
+                Recent work{ep.papers.length > 1 ? ` (${ep.papers.length})` : ''}
               </div>
               <div className="space-y-1.5">
-                {(pinned ? ep.papers : ep.papers.slice(0, 3)).map((p, i) => (
-                  <div key={i} className="leading-snug" style={{ color: 'var(--color-text-secondary)' }}>
-                    {p.title}{p.year ? <span style={{ color: 'var(--color-text-muted)' }}> · {p.year}</span> : null}
-                  </div>
+                {ep.papers.map((p, i) => (
+                    <div key={i} className="leading-snug flex items-baseline" title={p.title} style={{ color: 'var(--color-text-secondary)' }}>
+                      <span className="truncate min-w-0">{p.title}</span>
+                      {p.year ? <span className="flex-shrink-0" style={{ color: 'var(--color-text-muted)' }}>&nbsp;· {p.year}</span> : null}
+                    </div>
                 ))}
               </div>
             </div>
@@ -2026,11 +2295,12 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
           {loading && (
             <div className="px-3 pb-2.5" style={{ color: 'var(--color-text-muted)' }}>Loading profile…</div>
           )}
+          </div>
 
           {/* Footer: profile links */}
           {(profileLinks.length > 0 || (ep?.available && ep.homepage)) && (
             <div className="flex items-center gap-2 flex-wrap px-3 py-2"
-              style={{ borderTop: '1px solid var(--color-border)', background: 'var(--color-bg-secondary)' }}>
+              style={{ borderTop: '1px solid var(--color-border)', background: 'var(--color-bg-secondary)', flexShrink: 0 }}>
               {ep?.available && ep.homepage && (
                 <a href={ep.homepage} target="_blank" rel="noopener noreferrer"
                   onClick={(ev) => { if (isTauri()) { ev.preventDefault(); openExternal(ep.homepage) } }}
@@ -2051,7 +2321,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             </div>
           )}
         </div>
-        )
+        ), document.body)
       })()}
     </span>
   )
@@ -2102,11 +2372,22 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
   }
   const vpOnEnter = () => {
     if (vpLeave.current) { clearTimeout(vpLeave.current); vpLeave.current = null }
-    vpEnter.current = setTimeout(() => { setVpOpen(true); loadVenue() }, 280)
+    if (vpEnter.current) clearTimeout(vpEnter.current)
+    if (!vpOpen) {
+      vpEnter.current = setTimeout(() => {
+        vpEnter.current = null
+        setVpOpen(true)
+        loadVenue()
+      }, 280)
+    }
   }
   const vpOnLeave = () => {
     if (vpEnter.current) { clearTimeout(vpEnter.current); vpEnter.current = null }
-    vpLeave.current = setTimeout(() => setVpOpen(false), 150)
+    if (vpLeave.current) clearTimeout(vpLeave.current)
+    vpLeave.current = setTimeout(() => {
+      vpLeave.current = null
+      setVpOpen(false)
+    }, 150)
   }
   useEffect(() => () => {
     if (vpEnter.current) clearTimeout(vpEnter.current)
@@ -2162,7 +2443,7 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
   // (OpenAlex /sources + DOAJ guidelines) is NOT being shown — otherwise two
   // banners stack on hover. Mirrors the per-author hover, which suppresses the
   // native title once its rich profile card is available.
-  const richPopoverShown = vpOpen && vp && vp.available
+  const richPopoverShown = vpOpen && vp
   const nativeTitle = richPopoverShown ? undefined : title
   const href = venueOpenalexId ? `https://openalex.org/${venueOpenalexId}` : null
   const handle = (ev) => {
@@ -2199,7 +2480,7 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
         </span>
       )}
       {vpOpen && vp && vp.available && (
-        <div role="tooltip" onMouseEnter={vpOnEnter} onMouseLeave={vpOnLeave} className="rounded-xl text-xs"
+        <div role="tooltip" className="rounded-xl text-xs"
           style={{ position: 'absolute', top: '100%', left: 0, marginTop: 6, zIndex: 60, minWidth: 260, maxWidth: 360, maxHeight: '60vh', overflowY: 'auto', background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)', boxShadow: '0 12px 40px rgba(0,0,0,0.28)', padding: '10px 12px', whiteSpace: 'normal' }}>
           <div style={{ fontWeight: 700, marginBottom: 3 }}>{vp.display_name}</div>
           {vp.publisher && <div style={{ color: 'var(--color-text-muted)' }}>Publisher: {vp.publisher}</div>}
@@ -2231,7 +2512,7 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
         </div>
       )}
       {vpOpen && vp && vp.available === false && (
-        <div role="tooltip" onMouseEnter={vpOnEnter} onMouseLeave={vpOnLeave}
+        <div role="tooltip"
           style={{ position: 'absolute', top: '100%', left: 0, marginTop: 6, zIndex: 60, maxWidth: 280, background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', color: 'var(--color-text-muted)', boxShadow: '0 8px 24px rgba(0,0,0,0.22)', padding: '8px 10px', borderRadius: 10, fontSize: 11 }}>
           No additional journal metadata found for this venue.
         </div>

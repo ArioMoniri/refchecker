@@ -51,6 +51,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   const loginWithGoogle = useAuthStore(state => state.loginWithGoogle)
   const loginWithGithub = useAuthStore(state => state.loginWithGithub)
   const loginWithMicrosoft = useAuthStore(state => state.loginWithMicrosoft)
+  const loginWithChatGPT = useAuthStore(state => state.loginWithChatGPT)
   const authLogout = useAuthStore(state => state.logout)
 
   // AI-generated-text detection (opt-in, client preference + local model mgmt)
@@ -89,12 +90,18 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   const [pcIsSaving, setPcIsSaving] = useState(false)
   const [pcError, setPcError] = useState(null)
   const [pcServerHasKey, setPcServerHasKey] = useState(false)
+  const [pcKeyStorage, setPcKeyStorage] = useState(null)
   const [ssIsSaving, setSsIsSaving] = useState(false)
   const [ssIsValidating, setSsIsValidating] = useState(false)
   const [ssError, setSsError] = useState(null)
   const [ssServerHasKey, setSsServerHasKey] = useState(false)
+  const [ssKeyStorage, setSsKeyStorage] = useState(null)
   const ssHasKey = hasKey('semantic_scholar') || ssServerHasKey
   const pcHasKey = hasKey('paperclip') || pcServerHasKey
+  // Server env keys ("environment" storage) serve all sessions, like env
+  // LLM keys — users can override with a browser key but not remove them.
+  const ssEnvKey = ssKeyStorage === 'environment'
+  const pcEnvKey = pcKeyStorage === 'environment'
 
   // Local DB path state
   const [dbPathLocal, setDbPathLocal] = useState(settings.db_path?.value || '')
@@ -244,6 +251,27 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   const [dbBuildStarting, setDbBuildStarting] = useState(false)
   const [dbBuildError, setDbBuildError] = useState(null)
 
+  // Admin view of the local reference databases. In multi-user mode db_path is
+  // hidden entirely, which left admins with no way to see whether the local S2
+  // database exists or how far behind its snapshot had fallen.
+  const [dbStatus, setDbStatus] = useState(null)
+  const [dbStatusError, setDbStatusError] = useState(null)
+  const showDbStatus = multiuser && authUser?.is_admin
+
+  useEffect(() => {
+    if (!isSettingsOpen || !showDbStatus) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const { data } = await api.getDatabaseStatus()
+        if (!cancelled) { setDbStatus(data); setDbStatusError(null) }
+      } catch (err) {
+        if (!cancelled) setDbStatusError(err?.response?.data?.detail || err?.message || 'unavailable')
+      }
+    })()
+    return () => { cancelled = true }
+  }, [isSettingsOpen, showDbStatus])
+
   // Sync local db path when settings are fetched from the server
   useEffect(() => {
     if (settings.db_path?.value !== undefined) {
@@ -388,21 +416,26 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     }
   }
 
-  // Load SS key status from server on mount
-  useEffect(() => {
+  // Load SS key status from server on mount. In multi-user mode the server
+  // reports has_key when a shared environment key serves all sessions.
+  const refreshSsKeyStatus = () => {
     api.getSemanticScholarKeyStatus().then(res => {
       setSsServerHasKey(res.data.has_key)
+      setSsKeyStorage(res.data.storage || null)
     }).catch(() => {})
-  }, [])
+  }
+  useEffect(refreshSsKeyStatus, [])
 
-  // Same for Paperclip — server tells us whether a local key is on file.
-  // In multi-user mode the endpoint returns browser-only/no server key,
-  // while useKeyStore tracks the user's browser-cached key.
-  useEffect(() => {
+  // Same for Paperclip — server tells us whether a shared key is on file
+  // (single-user database key, or a server environment key in multi-user
+  // mode), while useKeyStore tracks the user's browser-cached key.
+  const refreshPcKeyStatus = () => {
     api.getPaperclipKeyStatus().then(res => {
       setPcServerHasKey(res.data.has_key)
+      setPcKeyStorage(res.data.storage || null)
     }).catch(() => {})
-  }, [])
+  }
+  useEffect(refreshPcKeyStatus, [])
 
   // Close on escape key
   useEffect(() => {
@@ -462,7 +495,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
 
       if (multiuser) {
         setKey('semantic_scholar', ssApiKey.trim())
-        setSsServerHasKey(false)
+        refreshSsKeyStatus()
         logger.info('SettingsPanel', 'SS API key saved to browser key cache')
       } else {
         await api.setSemanticScholarKey(ssApiKey.trim())
@@ -488,7 +521,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     try {
       if (multiuser) {
         deleteKey('semantic_scholar')
-        setSsServerHasKey(false)
+        refreshSsKeyStatus()
       } else {
         await api.deleteSemanticScholarKey()
         deleteKey('semantic_scholar')
@@ -524,7 +557,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       setPcError(null)
       if (multiuser) {
         setKey('paperclip', pcApiKey.trim())
-        setPcServerHasKey(false)
+        refreshPcKeyStatus()
       } else {
         await api.setPaperclipKey(pcApiKey.trim())
         deleteKey('paperclip')
@@ -547,11 +580,12 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     try {
       if (multiuser) {
         deleteKey('paperclip')
+        refreshPcKeyStatus()
       } else {
         await api.deletePaperclipKey()
         deleteKey('paperclip')
+        setPcServerHasKey(false)
       }
-      setPcServerHasKey(false)
       setPcIsEditing(false)
       setPcApiKey('')
       setPcError(null)
@@ -575,7 +609,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     const rs = aiDetection.runtimeStatus
     const backend = aiDetection.backend
     const fmtMB = (b) => (b ? `${(b / (1024 * 1024)).toFixed(0)} MB` : '')
-    const aiKeyName = aiDetection.service // 'pangram' | 'gptzero'
+    const aiKeyName = aiDetection.service // 'pangram' | 'gptzero' | 'assetfeed'
     const accent = 'var(--color-accent, #3b82f6)'
     return (
       <div className="space-y-4">
@@ -956,7 +990,15 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               >
                 <option value="pangram">Pangram</option>
                 <option value="gptzero">GPTZero</option>
+                <option value="assetfeed">AssetFeed</option>
               </select>
+              {aiDetection.service === 'assetfeed' && (
+                <p className="mt-1 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                  English text only. The overall score covers at most approximately the first 3,000 words,
+                  not necessarily the full manuscript. Checks use credits; USD cost depends on your plan
+                  and is shown as unknown in the usage meter.
+                </p>
+              )}
             </div>
             <div>
               <div className="font-medium mb-1" style={{ color: 'var(--color-text-primary)' }}>API key</div>
@@ -1089,6 +1131,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               ['distil-labs/distil-ai-slop-detector', 'https://github.com/distil-labs/distil-ai-slop-detector'],
               ['Pangram', 'https://www.pangram.com'],
               ['GPTZero', 'https://gptzero.me'],
+              ['AssetFeed', 'https://assetfeed.com/ai-content-detector'],
             ].map(([label, url]) => (
               <button
                 key={url}
@@ -1117,6 +1160,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     google: { label: 'Continue with Google', login: loginWithGoogle },
     github: { label: 'Continue with GitHub', login: loginWithGithub },
     microsoft: { label: 'Continue with Microsoft', login: loginWithMicrosoft },
+    chatgpt: { label: 'Continue with ChatGPT', login: loginWithChatGPT },
   }
 
   const renderAccountsSection = () => {
@@ -1208,7 +1252,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         >
           <strong style={{ color: 'var(--color-text-primary)' }}>You're in single-user mode.</strong>{' '}
           This desktop build runs locally with no account — all your checks stay on this machine.
-          Sign-in (Google / GitHub / Microsoft) and Teams are <strong>opt-in</strong> and require enabling
+          Sign-in (Google / GitHub / Microsoft / ChatGPT) and Teams are <strong>opt-in</strong> and require enabling
           multi-user mode on the server, so they're hidden by default.
         </div>
 
@@ -1408,6 +1452,105 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           }}
         />
       </div>
+      )}
+
+      {/* Local reference database status (multi-user admins only). The db_path
+          editor below is single-user-only, so without this an admin on a
+          hosted deployment has no way to tell whether the local Semantic
+          Scholar database is present or how stale its snapshot is. */}
+      {showDbStatus && (
+        <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
+          <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+            Local Reference Databases
+          </div>
+          <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            Local lookups avoid the Semantic Scholar API and are far faster.
+          </div>
+          {dbStatusError && (
+            <div className="text-xs mt-2" style={{ color: 'var(--color-error, #ef4444)' }}>
+              Could not load database status: {dbStatusError}
+            </div>
+          )}
+          {dbStatus && (
+            <div className="mt-2 space-y-2">
+              {dbStatus.databases.map((entry) => (
+                <div
+                  key={entry.database}
+                  className="text-xs rounded-lg border p-2"
+                  style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}
+                >
+                  <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+                    {entry.label} — {entry.exists ? 'present' : 'missing'}
+                    {entry.exists && entry.size_bytes
+                      ? ` (${(entry.size_bytes / 1e9).toFixed(1)} GB)`
+                      : ''}
+                  </div>
+                  <div className="mt-0.5 break-all">{entry.path || 'not configured'}</div>
+                  {entry.exists && entry.snapshot && (
+                    <div
+                      className="mt-0.5"
+                      style={{
+                        color: entry.snapshot_stale
+                          ? 'var(--color-error, #ef4444)'
+                          : 'var(--color-text-secondary)',
+                      }}
+                    >
+                      Snapshot {entry.snapshot}
+                      {entry.snapshot_age_days != null
+                        ? ` (${Math.round(entry.snapshot_age_days)} days old${entry.snapshot_stale ? ' — not updating' : ''})`
+                        : ''}
+                    </div>
+                  )}
+                  {entry.exists && entry.ingest_complete === false && (
+                    <div className="mt-0.5" style={{ color: 'var(--color-warning, #f59e0b)' }}>
+                      Ingest incomplete — lookups still fall back to the API
+                    </div>
+                  )}
+                  {entry.api_key_configured === false && (
+                    <div className="mt-0.5" style={{ color: 'var(--color-error, #ef4444)' }}>
+                      SEMANTIC_SCHOLAR_API_KEY is not set — the datasets API
+                      rejects every refresh without it
+                    </div>
+                  )}
+                  {entry.last_refresh?.status && (
+                    <div
+                      className="mt-0.5"
+                      style={{
+                        color: entry.last_refresh.status === 'failed'
+                          ? 'var(--color-error, #ef4444)'
+                          : 'var(--color-text-secondary)',
+                      }}
+                    >
+                      Last refresh: {entry.last_refresh.status}
+                      {entry.last_refresh.detail ? ` (${entry.last_refresh.detail})` : ''}
+                    </div>
+                  )}
+                </div>
+              ))}
+              <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                {dbStatus.refresh_interval_hours
+                  ? `Refreshing every ${dbStatus.refresh_interval_hours} h`
+                  : 'Automatic refresh disabled'}
+              </div>
+              {dbStatus.disk && (
+                <div
+                  className="text-xs"
+                  style={{
+                    color: dbStatus.disk.free_bytes < 5e9
+                      ? 'var(--color-error, #ef4444)'
+                      : 'var(--color-text-secondary)',
+                  }}
+                >
+                  Disk {(dbStatus.disk.free_bytes / 1e9).toFixed(1)} GB free of{' '}
+                  {(dbStatus.disk.total_bytes / 1e9).toFixed(0)} GB
+                  {dbStatus.disk.orphaned_staging_dirs?.length > 0
+                    ? ` — ${dbStatus.disk.orphaned_staging_dirs.length} leftover refresh staging dir(s)`
+                    : ''}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Local Database Directory (single-user only, rendered when setting exists in API response) */}
@@ -1845,7 +1988,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </div>
             {multiuser && (
               <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-                Encrypted in this browser cache for the local web interface and not saved on the server.
+                {ssEnvKey
+                  ? 'A server-provided key is active for all users. A key you set here is encrypted in this browser cache and overrides it for your checks.'
+                  : 'Encrypted in this browser cache for the local web interface and not saved on the server.'}
               </div>
             )}
           </div>
@@ -1858,7 +2003,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               >
                 {ssHasKey ? 'Edit' : 'Set'}
               </button>
-              {ssHasKey && (
+              {(multiuser ? hasKey('semantic_scholar') : ssHasKey) && (
                 <button
                   onClick={handleSsDelete}
                   disabled={ssIsSaving}
@@ -1940,7 +2085,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 style={{ color: 'var(--color-link, #3b82f6)' }}
               >paperclip.gxl.ai/keys</a>.
               {' '}The next check picks it up automatically.
-              {multiuser && ' Stored in this browser only.'}
+              {multiuser && (pcEnvKey
+                ? ' A server-provided key is active for all users; a key you set here is stored in this browser only and overrides it for your checks.'
+                : ' Stored in this browser only.')}
             </div>
           </div>
           {!pcIsEditing && (
@@ -1952,7 +2099,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               >
                 {pcHasKey ? 'Edit' : 'Set'}
               </button>
-              {pcHasKey && (
+              {(multiuser ? hasKey('paperclip') : pcHasKey) && (
                 <button
                   onClick={handlePcDelete}
                   disabled={pcIsSaving}
@@ -2060,14 +2207,17 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               <button
                 key={item.id}
                 onClick={() => setActiveSection(item.id)}
-                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer"
+                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer text-left"
                 style={{
                   backgroundColor: activeSection === item.id ? 'var(--color-bg-tertiary)' : 'transparent',
                   color: activeSection === item.id ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
                 }}
               >
-                {item.icon}
-                {item.label}
+                {/* Icon never shrinks; the label takes the rest and stays
+                    LEFT-aligned even when it wraps to two lines (e.g. "Accounts
+                    & Teams") instead of reading centered. */}
+                <span className="flex-none flex items-center">{item.icon}</span>
+                <span className="flex-1 text-left leading-snug">{item.label}</span>
               </button>
             ))}
           </nav>
@@ -2087,9 +2237,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         {/* Right Content */}
         <div className="flex-1 flex flex-col min-w-0">
           {/* Header */}
-          <div className="px-6 py-4 border-b" style={{ borderColor: 'var(--color-border)' }}>
-            <h2 className="text-lg font-semibold" style={{ color: 'var(--color-text-primary)' }}>
-              {activeSection}
+          <div className="px-6 py-4 border-b text-left" style={{ borderColor: 'var(--color-border)' }}>
+            {/* Use the nav LABEL (e.g. "Accounts & Teams") not the section id
+                ("Accounts"), so the header matches the sidebar entry. */}
+            <h2 className="text-lg font-semibold text-left" style={{ color: 'var(--color-text-primary)' }}>
+              {navItems.find((n) => n.id === activeSection)?.label || activeSection}
             </h2>
           </div>
 

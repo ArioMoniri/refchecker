@@ -107,6 +107,46 @@ def decrypt_secret(value: Optional[str]) -> Optional[str]:
         except Exception:
             pass
     return value
+
+
+def current_verification_logic_version() -> int:
+    """Version of the checking logic that produced a cached verdict.
+
+    Read from the shared core so every path agrees on the value. Imported
+    lazily because ``backend.database`` is loaded during startup, before the
+    ``src`` tree is guaranteed to be on ``sys.path``. Falls back to 0 — a
+    version that never matches anything stored — so a broken import makes the
+    cache abstain rather than silently replay results of unknown vintage.
+    """
+    try:
+        from refchecker.core.verification_logic_version import VERIFICATION_LOGIC_VERSION
+        return int(VERIFICATION_LOGIC_VERSION)
+    except Exception:
+        logger.debug("Could not read the verification logic version; treating cache as stale")
+        return 0
+
+
+def cached_result_is_current(row: Any) -> bool:
+    """True if a cached verification row was produced by the current logic.
+
+    Rows written before the stamp existed have ``logic_version`` NULL and are
+    always stale: the fixes made since then would otherwise never reach any
+    reference the app had already seen.
+    """
+    try:
+        stored = row["logic_version"]
+    except (KeyError, IndexError, TypeError):
+        # Column missing entirely (older schema, or a SELECT that didn't ask
+        # for it) — can't prove the row is current, so don't trust it.
+        return False
+    if stored is None:
+        return False
+    try:
+        return int(stored) == current_verification_logic_version()
+    except (TypeError, ValueError):
+        return False
+
+
 def get_data_dir() -> Path:
     """Get platform-appropriate user data directory for refchecker.
     
@@ -256,12 +296,26 @@ def _get_effective_reference_status(ref: Dict[str, Any], is_complete: bool) -> s
     return "verified"
 
 
-def _compute_reference_buckets_from_results(results: List[Dict[str, Any]], is_complete: bool) -> Dict[str, int]:
+def _compute_reference_buckets_from_results(
+    results: List[Dict[str, Any]],
+    is_complete: bool,
+    stored_total_refs: Optional[int] = None,
+) -> Dict[str, int]:
     """Compute summary counters from stored check results.
 
     This mirrors ``web-ui/src/utils/referenceStatus.js`` so history cards and
     the selected-check Summary render the same numbers even if persisted
     aggregate columns are stale from an older run.
+
+    ``processed_refs`` is the count of distinct, non-pending reference results
+    actually present in ``results``. The persisted ``total_refs`` column is an
+    EARLY estimate (taken right after the first extraction); de-dup / merge /
+    re-extraction can land MORE references than that estimate, which made
+    ``processed_refs`` exceed ``total_refs`` and the UI render >100% ("28/23 ·
+    122%"). We therefore also return a reconciled ``total_refs`` that is never
+    below ``processed_refs`` — the real final count — so progress can never
+    overshoot. When ``stored_total_refs`` is None we fall back to
+    ``processed_refs`` as the total.
     """
     errors_count = 0
     warnings_count = 0
@@ -323,8 +377,19 @@ def _compute_reference_buckets_from_results(results: List[Dict[str, Any]], is_co
         if effective_status in {"verified", "suggestion"}:
             refs_verified += 1
 
+    processed_refs = len(latest_results_by_index)
+    # Reconcile the total against the REAL processed count so progress never
+    # exceeds 100%. The stored total is an early extraction estimate; the
+    # actual reference set can be larger after de-dup/merge/re-extraction.
+    try:
+        _stored_total = int(stored_total_refs) if stored_total_refs is not None else 0
+    except (TypeError, ValueError):
+        _stored_total = 0
+    reconciled_total_refs = max(_stored_total, processed_refs)
+
     return {
-        "processed_refs": len(latest_results_by_index),
+        "processed_refs": processed_refs,
+        "total_refs": reconciled_total_refs,
         "errors_count": errors_count,
         "warnings_count": warnings_count,
         "suggestions_count": suggestions_count,
@@ -470,7 +535,8 @@ class Database:
                     first_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
                     last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
                     last_seen_check_id INTEGER,
-                    last_seen_paper_title TEXT
+                    last_seen_paper_title TEXT,
+                    logic_version INTEGER
                 )
             """)
             await db.execute("CREATE INDEX IF NOT EXISTS idx_vri_doi ON verified_reference_identity(doi)")
@@ -481,6 +547,9 @@ class Database:
             for ddl in (
                 "ALTER TABLE verified_reference_identity ADD COLUMN last_seen_check_id INTEGER",
                 "ALTER TABLE verified_reference_identity ADD COLUMN last_seen_paper_title TEXT",
+                # NULL on existing rows, which is exactly right: they were
+                # written by older checking logic and must be re-verified.
+                "ALTER TABLE verified_reference_identity ADD COLUMN logic_version INTEGER",
             ):
                 try:
                     await db.execute(ddl)
@@ -616,6 +685,8 @@ class Database:
             await db.execute("ALTER TABLE check_history ADD COLUMN source_type TEXT DEFAULT 'url'")
         if "custom_label" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN custom_label TEXT")
+        if "paper_metadata_json" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN paper_metadata_json TEXT")
         if "suggestions_count" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN suggestions_count INTEGER DEFAULT 0")
         if "refs_with_errors" not in columns:
@@ -722,12 +793,12 @@ class Database:
         their stored ``results_json``.
         """
         async with db.execute(
-            "SELECT id, status, results_json FROM check_history WHERE results_json IS NOT NULL AND results_json != ''"
+            "SELECT id, status, total_refs, results_json FROM check_history WHERE results_json IS NOT NULL AND results_json != ''"
         ) as cursor:
             rows = await cursor.fetchall()
 
         for row in rows:
-            check_id, status, raw_results = row
+            check_id, status, stored_total, raw_results = row
             if not raw_results:
                 continue
             try:
@@ -739,11 +810,13 @@ class Database:
             buckets = _compute_reference_buckets_from_results(
                 parsed,
                 is_complete=status in {"completed", "cancelled", "error"},
+                stored_total_refs=stored_total,
             )
             await db.execute(
                 """
                 UPDATE check_history
-                   SET errors_count = ?,
+                   SET total_refs = ?,
+                       errors_count = ?,
                        warnings_count = ?,
                        suggestions_count = ?,
                        unverified_count = ?,
@@ -755,6 +828,7 @@ class Database:
                  WHERE id = ?
                 """,
                 (
+                    buckets["total_refs"],
                     buckets["errors_count"],
                     buckets["warnings_count"],
                     buckets["suggestions_count"],
@@ -1063,7 +1137,10 @@ class Database:
                             buckets = _compute_reference_buckets_from_results(
                                 parsed_results,
                                 is_complete=item.get('status') in {'completed', 'cancelled', 'error'},
+                                stored_total_refs=item.get('total_refs'),
                             )
+                            # buckets carries a reconciled total_refs (>= processed_refs)
+                            # so the sidebar card never renders "59/43".
                             item.update(buckets)
                     history.append(item)
                 return history
@@ -1102,13 +1179,19 @@ class Database:
                 row = await cursor.fetchone()
                 if row:
                     result = dict(row)
+                    if result.get('paper_metadata_json'):
+                        result['paper_metadata'] = json.loads(result['paper_metadata_json'])
                     # Parse JSON results
                     if result['results_json']:
                         result['results'] = json.loads(result['results_json'])
                         if isinstance(result['results'], list) and result['results']:
+                            # Pass the stored total so the recompute reconciles it
+                            # up to the real processed count (never < processed_refs),
+                            # keeping the selected-check Summary <= 100%.
                             result.update(_compute_reference_buckets_from_results(
                                 result['results'],
                                 is_complete=result.get('status') in {'completed', 'cancelled', 'error'},
+                                stored_total_refs=result.get('total_refs'),
                             ))
                     if result.get('issue_type_counts_json'):
                         result['issue_type_counts'] = json.loads(result['issue_type_counts_json'])
@@ -1158,6 +1241,17 @@ class Database:
             )
             await db.commit()
             return True
+
+    async def update_check_paper_metadata(self, check_id: int, metadata: Dict[str, Any]) -> bool:
+        """Persist resolved paper authors separately from reference results."""
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("PRAGMA busy_timeout=5000")
+            cursor = await db.execute(
+                "UPDATE check_history SET paper_metadata_json = ? WHERE id = ?",
+                (json.dumps(metadata), check_id),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
 
     async def create_pending_check(self,
                                     paper_title: str,
@@ -1625,9 +1719,13 @@ class Database:
             if not isinstance(results, list):
                 results = []
 
-            buckets = _compute_reference_buckets_from_results(results, is_complete=True)
+            buckets = _compute_reference_buckets_from_results(
+                results, is_complete=True, stored_total_refs=row["total_refs"],
+            )
             terminal_status = "completed" if buckets["processed_refs"] > 0 else "error"
-            total_refs = int(row["total_refs"] or 0) or buckets["processed_refs"]
+            # Reconciled total never sits below the real processed count, so a
+            # finalized orphan can't persist "processed > total" (>100% progress).
+            total_refs = buckets["total_refs"]
 
             from datetime import timezone as _tz
             completed_at = datetime.now(_tz.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -2301,6 +2399,10 @@ class Database:
         
         Key is based on: title, authors (sorted), year, venue, url
         All normalized to lowercase and stripped.
+
+        The checking-logic version is folded in as well, so results produced by
+        superseded logic simply stop being addressable rather than replaying a
+        verdict that later fixes have changed.
         """
         import hashlib
         
@@ -2314,7 +2416,10 @@ class Database:
         url = (reference.get('url') or '').strip().lower()
         
         # Create a deterministic string from reference fields
-        cache_input = f"title:{title}|authors:{authors_str}|year:{year}|venue:{venue}|url:{url}"
+        cache_input = (
+            f"logic:{current_verification_logic_version()}|title:{title}"
+            f"|authors:{authors_str}|year:{year}|venue:{venue}|url:{url}"
+        )
         
         # Hash it for a fixed-length key
         return hashlib.sha256(cache_input.encode('utf-8')).hexdigest()
@@ -2626,8 +2731,8 @@ class Database:
                     (identity_key, title, authors, year, doi, arxiv_id, venue,
                      verified_url, matched_db, status, result_json,
                      times_seen, first_seen, last_seen,
-                     last_seen_check_id, last_seen_paper_title)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?)
+                     last_seen_check_id, last_seen_paper_title, logic_version)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?)
                 ON CONFLICT(identity_key) DO UPDATE SET
                     title = excluded.title,
                     authors = excluded.authors,
@@ -2637,6 +2742,7 @@ class Database:
                     matched_db = excluded.matched_db,
                     status = excluded.status,
                     result_json = excluded.result_json,
+                    logic_version = excluded.logic_version,
                     times_seen = verified_reference_identity.times_seen + 1,
                     last_seen = CURRENT_TIMESTAMP,
                     last_seen_check_id = COALESCE(excluded.last_seen_check_id, verified_reference_identity.last_seen_check_id),
@@ -2656,10 +2762,34 @@ class Database:
                     result_json,
                     check_id,
                     paper_title,
+                    current_verification_logic_version(),
                 ),
             )
             await db.commit()
         return ident
+
+    @staticmethod
+    def _cached_citation_year_matches(ref: Dict[str, Any], result: Dict[str, Any]) -> bool:
+        original = result.get("original_reference")
+        if not isinstance(original, dict):
+            original = result
+        return len({
+            str(item.get("year") or "").strip()
+            for item in (ref, original, result)
+        }) == 1
+
+    @staticmethod
+    def _different_version_kinds(first: Optional[str], second: Optional[str]) -> bool:
+        def kind(identity: Optional[str]) -> Optional[str]:
+            identity = identity or ""
+            if identity.startswith(("arxiv:", "doi:10.48550/arxiv.")):
+                return "preprint"
+            if identity.startswith("doi:"):
+                return "publication"
+            return None
+
+        first_kind, second_kind = kind(first), kind(second)
+        return bool(first_kind and second_kind and first_kind != second_kind)
 
     async def lookup_verified_reference(self, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Return the cached identity record for a reference, or None."""
@@ -2675,11 +2805,19 @@ class Database:
             row = await cursor.fetchone()
             if row is None:
                 return None
+            if not cached_result_is_current(row):
+                # Produced by superseded checking logic — re-verify instead of
+                # replaying a verdict that known fixes have since changed.
+                return None
             data = dict(row)
             try:
                 data["result"] = json.loads(data.get("result_json") or "{}")
             except Exception:
                 data["result"] = {}
+            # A work identity does not identify the citation's year. Reuse
+            # only the verdict for the same year; otherwise run shared checks.
+            if not self._cached_citation_year_matches(ref, data["result"]):
+                return None
             return data
 
     async def find_verified_by_fuzzy(self, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -2691,7 +2829,7 @@ class Database:
         looser lookup hits when:
           - normalized-title prefix (60 chars) matches a cached entry
           - first-author surname matches that entry
-          - year is identical OR within ±1
+          - year is identical and the citation version is compatible
 
         Returns the cached entry's full row + its `result` JSON so the
         caller can short-circuit the LLM and network checks entirely.
@@ -2734,6 +2872,8 @@ class Database:
             parts = s.split()
             return parts[-1].lower() if parts else ""
         ref_surname = _first_surname(ref_authors_str)
+        ref_doi = (ref.get("doi") or "").strip().lower()
+        ref_ident = self.reference_identity_key(ref)
         try:
             ref_year = int(ref.get("year")) if ref.get("year") else None
         except Exception:
@@ -2746,7 +2886,7 @@ class Database:
                     """
                     SELECT identity_key, title, authors, year, doi, arxiv_id, venue,
                            verified_url, matched_db, status, result_json,
-                           times_seen
+                           times_seen, logic_version
                     FROM verified_reference_identity
                     WHERE LOWER(title) LIKE ?
                     LIMIT 25
@@ -2761,6 +2901,12 @@ class Database:
         best = None
         best_score = 0
         for r in rows:
+            if not cached_result_is_current(r):
+                # Superseded checking logic — don't let a stale verdict
+                # short-circuit verification.
+                continue
+            if self._different_version_kinds(ref_ident, r["identity_key"]):
+                continue
             cached_surname = _first_surname(r["authors"] or "")
             try:
                 cached_year = int(r["year"]) if r["year"] else None
@@ -2778,23 +2924,10 @@ class Database:
             if cached_doi_raw and ref_doi and cached_doi_raw != ref_doi:
                 continue
             score = 1
-            # Year exact match is the strongest signal; ±1 is acceptable
-            # for accepted-vs-published year drift.
-            if cached_year is not None and ref_year is not None:
-                if cached_year == ref_year:
-                    score += 2
-                elif abs(cached_year - ref_year) == 1:
-                    score += 1
-                else:
-                    # Year is way off — likely a different paper with
-                    # similar title (review of the same topic, etc.).
-                    continue
-            elif cached_year != ref_year:
-                # One side has year, the other doesn't — accept with
-                # lower confidence but only when there's a DOI or arXiv
-                # on the cached side to anchor the identity.
-                if not (r["doi"] or r["arxiv_id"]):
-                    continue
+            if cached_year != ref_year:
+                continue
+            if cached_year is not None:
+                score += 2
             # Verified status > unverified status in the tiebreak.
             if r["status"] == "verified":
                 score += 1
@@ -2808,9 +2941,68 @@ class Database:
             data["result"] = json.loads(data.get("result_json") or "{}")
         except Exception:
             data["result"] = {}
+        if not self._cached_citation_year_matches(ref, data["result"]):
+            return None
         data.pop("result_json", None)
         data["_fuzzy_match_score"] = best_score
         return data
+
+    @staticmethod
+    def _author_names(value: Any) -> List[str]:
+        """Normalize an authors value into a plain list of names.
+
+        Cached rows store authors as JSON (``'["K. Meng", "D. Bau"]'``) while a
+        live reference carries a real list or a comma-joined string. Comparing
+        those two shapes directly made ``"K. Meng"`` look different from
+        ``K. Meng`` — the JSON quoting and brackets were treated as part of the
+        surname, so the first-author guard fired on every single cached ref.
+        """
+        import json as _json
+
+        if value is None:
+            return []
+        if isinstance(value, (list, tuple)):
+            items = list(value)
+        else:
+            text = str(value).strip()
+            if not text:
+                return []
+            items = None
+            if text.startswith("["):
+                try:
+                    parsed = _json.loads(text)
+                    if isinstance(parsed, list):
+                        items = parsed
+                except (ValueError, TypeError):
+                    items = None
+            if items is None:
+                items = re.split(r"[,;]| and ", text)
+
+        names = []
+        for item in items:
+            name = str(item or "").strip().strip('"\'[]')
+            name = re.sub(r"\s+", " ", name).strip()
+            if name:
+                names.append(name)
+        return names
+
+    @staticmethod
+    def _first_author_surname(names: List[str]) -> str:
+        """Return the lowercased surname of the first author, or ''.
+
+        Handles both ``"K. Meng"`` and ``"Meng, K."`` and ignores any
+        punctuation so quoting differences never register as a real mismatch.
+        """
+        if not names:
+            return ""
+        first = names[0]
+        # "Meng, K." — surname leads when the entry itself contains a comma.
+        if "," in first:
+            candidate = first.split(",")[0]
+        else:
+            candidate = first.split()[-1] if first.split() else ""
+        candidate = re.sub(r"[^A-Za-z\u00C0-\u024F\-']", "", candidate)
+        return candidate.lower()
 
     async def cross_check_seen_refs(self, ref: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Cross-reference a cited ref against the Seen-Refs cache.
@@ -2858,11 +3050,9 @@ class Database:
                 rows = await cursor.fetchall()
         except Exception:
             return []
-        ref_authors = ref.get("authors") or []
-        if isinstance(ref_authors, list):
-            ref_authors_str = ", ".join(a for a in ref_authors if a)
-        else:
-            ref_authors_str = str(ref_authors or "")
+        ref_author_names = self._author_names(ref.get("authors"))
+        ref_authors_str = ", ".join(ref_author_names)
+        ref_first_surname = self._first_author_surname(ref_author_names)
         ref_doi = (ref.get("doi") or "").strip().lower()
         ref_arxiv = (ref.get("arxiv_id") or "").strip().lower()
         ref_year = str(ref.get("year") or "").strip()
@@ -2872,6 +3062,8 @@ class Database:
             if ident_self and cached_ident == ident_self:
                 # Same identity — handled by the regular cache-hit
                 # path, not a discrepancy.
+                continue
+            if self._different_version_kinds(ident_self, cached_ident):
                 continue
             diffs: List[Dict[str, str]] = []
             # DOI mismatch is the strongest signal — if the same title
@@ -2886,19 +3078,21 @@ class Database:
             cached_year = str(r["year"] or "").strip()
             if cached_year and ref_year and cached_year != ref_year:
                 diffs.append({"field": "year", "cached": r["year"], "cited": ref.get("year")})
-            cached_authors = (r["authors"] or "").strip().lower()
-            if cached_authors and ref_authors_str and cached_authors != ref_authors_str.lower():
-                # Only flag if the FIRST author's surname differs —
-                # author-order / et-al / formatting differences shouldn't
-                # trigger noise. Pull the first surname of each side.
-                def _first_surname(s: str) -> str:
-                    s = (s or "").split(",")[0].split(";")[0].strip()
-                    parts = s.split()
-                    return parts[-1].lower() if parts else ""
-                if _first_surname(r["authors"] or "") != _first_surname(ref_authors_str):
+            # Only flag if the FIRST author's surname differs — author-order,
+            # et-al truncation and formatting differences shouldn't trigger
+            # noise. Both sides are normalized first: cached rows hold JSON,
+            # live refs hold a list or a joined string.
+            cached_author_names = self._author_names(r["authors"])
+            if cached_author_names and ref_author_names:
+                cached_first_surname = self._first_author_surname(cached_author_names)
+                if (
+                    cached_first_surname
+                    and ref_first_surname
+                    and cached_first_surname != ref_first_surname
+                ):
                     diffs.append({
                         "field": "authors",
-                        "cached": (r["authors"] or "")[:120],
+                        "cached": ", ".join(cached_author_names)[:120],
                         "cited": ref_authors_str[:120],
                     })
             cached_venue = (r["venue"] or "").strip().lower()

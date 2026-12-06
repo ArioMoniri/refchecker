@@ -44,78 +44,38 @@ jobs:
         git config --local user.email "action@github.com"
         git config --local user.name "GitHub Action"
     
-    - name: Sync version with git tags
-      run: |
-        # Get the latest git tag (globally, not just reachable from HEAD)
-        latest_tag=$(git tag --sort=-v:refname | head -1)
-        latest_tag=${latest_tag:-v1.2.47}
-        latest_version=${latest_tag#v}
-        
-        # Read current version from __version__.py
-        current_version=$(python -c "import sys; sys.path.insert(0, 'src'); from refchecker.__version__ import __version__; print(__version__)")
-        
-        # If git tag version is newer than __version__.py, update __version__.py
-        if [ "$latest_version" != "$current_version" ]; then
-          echo "Syncing __version__.py ($current_version) with git tag ($latest_version)"
-          sed -i "s/__version__ = \".*\"/__version__ = \"$latest_version\"/" src/refchecker/__version__.py
-          
-          # Commit the sync if needed
-          if git diff --quiet src/refchecker/__version__.py; then
-            echo "No version sync needed"
-          else
-            git add src/refchecker/__version__.py
-            git commit -m "Sync version with git tag v$latest_version"
-            git push
-          fi
-        else
-          echo "Version already in sync: $current_version"
-        fi
-    
-    - name: Increment version
-      id: increment_version
-      run: |
-        # Get the latest git tag (globally, not just reachable from HEAD)
-        latest_tag=$(git tag --sort=-v:refname | head -1)
-        latest_tag=${latest_tag:-v1.2.47}
-        echo "Latest git tag: $latest_tag"
-        
-        # Extract version number from tag (remove 'v' prefix if present)
-        latest_version=${latest_tag#v}
-        echo "Latest version from git: $latest_version"
-        
-        # Read current version from __version__.py
-        current_version=$(python -c "import sys; sys.path.insert(0, 'src'); from refchecker.__version__ import __version__; print(__version__)")
-        echo "Current version in __version__.py: $current_version"
-        
-        # Use the higher version as the base
-        if [ "$latest_version" != "$current_version" ]; then
-          echo "Version mismatch detected. Using git tag version as base."
-          base_version=$latest_version
-        else
-          base_version=$current_version
-        fi
-        
-        # Parse version parts (assuming semantic versioning: major.minor.patch)
-        IFS='.' read -r major minor patch <<< "$base_version"
-        
-        # Increment patch version
-        new_patch=$((patch + 1))
-        new_version="${major}.${minor}.${new_patch}"
-        
-        echo "New version: $new_version"
-        
-        # Update __version__.py
-        sed -i "s/__version__ = \".*\"/__version__ = \"$new_version\"/" src/refchecker/__version__.py
-        
-        # Set output for later steps
-        echo "new_version=$new_version" >> $GITHUB_OUTPUT
-        echo "current_version=$base_version" >> $GITHUB_OUTPUT
-    
     - name: Commit version bump
+      id: commit_version
       run: |
-        git add src/refchecker/__version__.py
-        git commit -m "Bump version to ${{ steps.increment_version.outputs.new_version }}"
-        git push
+        # Queued runs can start from stale event SHAs. Refresh and recompute
+        # inside the retry loop so every version write uses the same guard.
+        for attempt in 1 2 3 4 5; do
+          git fetch origin "$GITHUB_REF_NAME" --tags
+          git switch --detach "origin/$GITHUB_REF_NAME"
+
+          current_version=$(python -c "import runpy; print(runpy.run_path('src/refchecker/__version__.py')['__version__'])")
+          latest_tag=$(git tag --list 'v[0-9]*' --sort=-v:refname | sed -n '1p')
+          latest_version=${latest_tag#v}
+          base_version=$(printf '%s\n' "${latest_version:-$current_version}" "$current_version" | sort -V | tail -1)
+          IFS='.' read -r major minor patch <<< "$base_version"
+          new_version="${major}.${minor}.$((patch + 1))"
+          sed -i "s/__version__ = \".*\"/__version__ = \"$new_version\"/" src/refchecker/__version__.py
+
+          git add src/refchecker/__version__.py
+          git diff --cached --quiet || git commit -m "Bump version to $new_version"
+
+          if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then
+            echo "new_version=$new_version" >> "$GITHUB_OUTPUT"
+            echo "current_version=$base_version" >> "$GITHUB_OUTPUT"
+            echo "Pushed version $new_version on attempt $attempt"
+            exit 0
+          fi
+
+          echo "Push rejected; syncing with origin and retrying (attempt $attempt)"
+        done
+
+        echo "::error::Could not push the version bump after 5 attempts"
+        exit 1
     
     - name: Run build script
       run: |
@@ -131,19 +91,19 @@ jobs:
     
     - name: Create GitHub Release
       run: |
-        gh release create "v${{ steps.increment_version.outputs.new_version }}" \
-          --title "Release v${{ steps.increment_version.outputs.new_version }}" \
-          --notes "Automated release v${{ steps.increment_version.outputs.new_version }}
+        gh release create "v${{ steps.commit_version.outputs.new_version }}" \
+          --title "Release v${{ steps.commit_version.outputs.new_version }}" \
+          --notes "Automated release v${{ steps.commit_version.outputs.new_version }}
         
-        Previous version: v${{ steps.increment_version.outputs.current_version }}
+        Previous version: v${{ steps.commit_version.outputs.current_version }}
         
         Changes:
-        - Auto-incremented version from ${{ steps.increment_version.outputs.current_version }} to ${{ steps.increment_version.outputs.new_version }}"
+        - Auto-incremented version from ${{ steps.commit_version.outputs.current_version }} to ${{ steps.commit_version.outputs.new_version }}"
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     outputs:
-      version: ${{ steps.increment_version.outputs.new_version }}
+      version: ${{ steps.commit_version.outputs.new_version }}
 
   # Build and publish Docker images to GitHub Container Registry
   docker-build-publish:
@@ -160,15 +120,15 @@ jobs:
         ref: main  # Get the latest code after version bump
     
     - name: Set up QEMU
-      uses: docker/setup-qemu-action@v3
+      uses: docker/setup-qemu-action@v4
       with:
         platforms: linux/amd64,linux/arm64
     
     - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v3
+      uses: docker/setup-buildx-action@v4
     
     - name: Log in to GitHub Container Registry
-      uses: docker/login-action@v3
+      uses: docker/login-action@v4
       with:
         registry: ghcr.io
         username: ${{ github.actor }}
@@ -176,15 +136,55 @@ jobs:
     
     - name: Extract metadata for Docker
       id: meta
-      uses: docker/metadata-action@v5
+      uses: docker/metadata-action@v6
       with:
         images: ghcr.io/${{ github.repository }}
         tags: |
           type=raw,value=latest
           type=raw,value=${{ needs.test-and-release.outputs.version }}
     
+    # GHCR intermittently returns HTTP 403 "secondary rate limit" while pushing.
+    # The build itself is cached, so retrying only re-runs the export/push.
     - name: Build and push standard image (multi-arch)
-      uses: docker/build-push-action@v5
+      id: docker_push_1
+      continue-on-error: true
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: ./Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Wait before push retry 1
+      if: steps.docker_push_1.outcome == 'failure'
+      run: sleep 120
+
+    - name: Build and push standard image (retry 1)
+      id: docker_push_2
+      if: steps.docker_push_1.outcome == 'failure'
+      continue-on-error: true
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: ./Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Wait before push retry 2
+      if: steps.docker_push_1.outcome == 'failure' && steps.docker_push_2.outcome == 'failure'
+      run: sleep 300
+
+    - name: Build and push standard image (retry 2)
+      if: steps.docker_push_1.outcome == 'failure' && steps.docker_push_2.outcome == 'failure'
+      uses: docker/build-push-action@v7
       with:
         context: .
         file: ./Dockerfile
