@@ -33,6 +33,8 @@ from backend.database import get_data_dir
 from backend.reference_status import classify_verification_result, split_errors_and_warnings
 
 from refchecker.utils.text_utils import extract_latex_references
+from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
+from refchecker.utils.extraction_status import build_extraction_status
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.services.pdf_processor import PDFProcessor
@@ -2413,7 +2415,7 @@ class ProgressRefChecker:
                 set_extraction_method('text')
                 
                 # Check if the pasted text is LaTeX thebibliography format (.bbl)
-                if '\\begin{thebibliography}' in paper_text and '\\bibitem' in paper_text:
+                if is_compiled_latex_bibliography(paper_text):
                     logger.info("Detected LaTeX thebibliography format in pasted text")
                     # Use the BibTeX extraction method instead
                     refs_result = await self._extract_references_from_bibtex(paper_text)
@@ -2594,6 +2596,16 @@ class ProgressRefChecker:
                 # paper_text is live here; it is dropped from the return dict.
                 # Explicit gate (mirrors the with-references path) so the intent
                 # is clear; _run_ai_detection also self-gates internally.
+                # Shared (CLI/bulk/WebUI) extraction-failure status. AI-only runs
+                # skip reference checking on purpose, so they are not failures.
+                if self.detection_mode == "ai_only":
+                    extraction_status = {}
+                else:
+                    extraction_status = build_extraction_status(
+                        0,
+                        extraction_method=extraction_method,
+                        llm_available=bool(self.llm),
+                    )
                 no_ref_detection = None
                 if self.ai_detection_enabled and self.detection_mode != "references":
                     try:
@@ -2612,12 +2624,14 @@ class ProgressRefChecker:
                     "extraction_method": extraction_method,
                     "message": detail_msg,
                     "check_id": self.check_id,
+                    **extraction_status,
                 })
                 no_ref_result = {
                     "paper_title": paper_title,
                     "paper_source": paper_source,
                     "extraction_method": extraction_method,
                     "bibliography_source_kind": bibliography_source_kind,
+                    **extraction_status,
                     "references": [],
                     "summary": {
                         "total_refs": 0,
@@ -3368,7 +3382,7 @@ class ProgressRefChecker:
                     logger.warning(f"llm-only extraction failed, falling back to cascade: {e}")
             
             # Check if this is LaTeX thebibliography format (e.g., from .bbl files)
-            if '\\begin{thebibliography}' in bibtex_content and '\\bibitem' in bibtex_content:
+            if is_compiled_latex_bibliography(bibtex_content):
                 logger.info("Detected LaTeX thebibliography format from .bbl file")
                 # Use extract_latex_references for .bbl format
                 refs = await asyncio.to_thread(extract_latex_references, bibtex_content, None)

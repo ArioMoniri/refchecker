@@ -26,10 +26,13 @@ from refchecker.core.hallucination_policy import (
     should_defer_likely_to_llm,
 )
 from refchecker.utils.arxiv_utils import get_bibtex_content
+from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
+from refchecker.utils.extraction_status import is_extraction_failure_record
 from refchecker.utils.text_utils import (
     detect_latex_bibliography_format,
     display_reference_value,
     extract_latex_references,
+    validate_parsed_references,
 )
 
 logger = logging.getLogger(__name__)
@@ -444,6 +447,12 @@ def _print_bulk_reference_block(error_entry: Dict[str, Any], ref_idx: int, total
 
 def _print_bulk_reference_block_unlocked(error_entry: Dict[str, Any], ref_idx: int, total_refs: int) -> None:
     """Print a bulk reference block while the caller holds _PRINT_LOCK."""
+    if is_extraction_failure_record(error_entry):
+        details = error_entry.get('error_details', '') or ''
+        if not details.lower().startswith('reference extraction failed'):
+            details = f'Reference extraction failed: {details}'
+        _safe_print_labeled('❌', details)
+        return
     ref_title = error_entry.get('ref_title', 'Untitled')
     ref_authors = error_entry.get('ref_authors_cited', '')
     ref_year = display_reference_value(error_entry.get('ref_year_cited', ''))
@@ -796,6 +805,7 @@ def _process_bulk_paper_job(
                 checker.fatal_error_message = f'Could not find paper with ID: {resolved_paper_id}'
                 paper_id = resolved_paper_id
                 title = resolved_paper_id
+                _record_bulk_extraction_failure(checker, None, job)
                 return _build_bulk_result(checker, job, paper_id, title, start_time), []
         else:
             paper = checker._create_local_file_paper(local_path)
@@ -818,7 +828,11 @@ def _process_bulk_paper_job(
             bibliography = extract_bibliography_bulk(checker, paper, debug_mode=debug_mode, extraction_batcher=extraction_batcher)
             cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
             phase_times['extract_bib'] = time.perf_counter() - _t
-        if checker.fatal_error:
+        if checker.fatal_error or not bibliography:
+            # No references for this paper: record it explicitly (shared record
+            # layout with the CLI path) and let the run continue with the next paper.
+            _record_bulk_extraction_failure(checker, paper, job)
+            checker.total_papers_processed = 1
             return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url), []
 
         if len(bibliography) > 1:
@@ -916,7 +930,21 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
     )
 
 
+def _record_bulk_extraction_failure(checker: Any, paper: Any, job: BulkPaperJob) -> None:
+    """Add the shared ``extraction_failed`` record for a paper with no references."""
+    try:
+        checker.record_extraction_failure(
+            paper,
+            reason=getattr(checker, 'fatal_error_message', None),
+            input_spec=job.input_spec,
+        )
+    except Exception as exc:  # recording must never abort the bulk run
+        logger.error('Could not record extraction failure for %s: %s', job.input_spec, exc)
+
+
 def _reset_worker_state(checker: Any) -> None:
+    checker.extraction_failures = []
+    checker.last_bibliography_extraction_method = None
     checker.fatal_error = False
     checker.fatal_error_message = None
     checker.last_download_error = None
@@ -945,7 +973,23 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
 
     bibtex_content = get_bibtex_content(paper)
     if bibtex_content:
-        return parse_references_bulk(checker, bibtex_content, extraction_batcher)
+        references = parse_references_bulk(checker, bibtex_content, extraction_batcher)
+        if references:
+            checker.last_bibliography_extraction_method = (
+                'bbl' if is_compiled_latex_bibliography(bibtex_content) else 'bib'
+            )
+            return references
+        if (
+            getattr(paper, 'is_latex', False)
+            or getattr(paper, 'is_bibtex', False)
+            or getattr(paper, 'is_text_refs', False)
+        ):
+            return references
+        # Same fallback order as the CLI path: an unusable source bibliography
+        # falls through to the paper's PDF text.
+        logger.warning('Source bibliography for %s yielded no references; falling back to PDF text', paper_id)
+        checker.fatal_error = False
+        checker.fatal_error_message = None
 
     if hasattr(paper, 'is_text_refs') and paper.is_text_refs:
         try:
@@ -1072,22 +1116,70 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
         )
         return []
 
+    # Compiled LaTeX bibliographies (.bbl thebibliography / biblatex datalists)
+    # are parsed deterministically, exactly as the CLI path does.
+    latex_references: List[Dict[str, Any]] = []
+    if is_compiled_latex_bibliography(bibliography_text):
+        try:
+            latex_references = extract_latex_references(bibliography_text, None) or []
+        except Exception as exc:
+            logger.warning('Deterministic LaTeX bibliography parsing failed: %s', exc)
+            latex_references = []
+        if latex_references:
+            validation = validate_parsed_references(latex_references)
+            if validation['is_valid'] or not checker.llm_extractor:
+                return latex_references
+
     if checker.llm_extractor:
         references = extraction_batcher.extract_references(checker, bibliography_text)
+        if latex_references:
+            # Low-quality deterministic parse: keep the LLM result only if better.
+            if references and (
+                validate_parsed_references(references)['quality_score']
+                > validate_parsed_references(latex_references)['quality_score']
+            ):
+                return references
+            return latex_references
         if references:
             return references
+        deterministic = _parse_references_deterministic(checker, bibliography_text)
+        if deterministic:
+            return deterministic
         _set_reference_extraction_fatal(
             checker,
             _zero_reference_message(bibliography_text, 'LLM extraction'),
         )
         return []
 
+    deterministic = _parse_references_deterministic(checker, bibliography_text)
+    if deterministic:
+        return deterministic
+
     _set_reference_extraction_fatal(
         checker,
-        'Reference extraction failed because no LLM extractor is configured '
-        f'(bibliography_text_chars={len(bibliography_text)}). Configure an LLM extractor or use GROBID fallback for PDF inputs.',
+        'Reference extraction failed: deterministic parsing produced zero references and '
+        f'no LLM extractor is configured (bibliography_text_chars={len(bibliography_text)}). '
+        'Configure an LLM extractor or use GROBID fallback for PDF inputs.',
     )
     return []
+
+
+def _parse_references_deterministic(checker: Any, bibliography_text: str) -> List[Dict[str, Any]]:
+    """No-LLM parsing through the shared core parsers (BibTeX, heuristic plain text)."""
+    saved_extractor = checker.llm_extractor
+    fatal_before = checker.fatal_error
+    checker.llm_extractor = None
+    try:
+        references = checker.parse_references(bibliography_text) or []
+    except Exception as exc:
+        logger.warning('Deterministic reference parsing failed: %s', exc)
+        references = []
+    finally:
+        checker.llm_extractor = saved_extractor
+    # parse_references flags a fatal error when nothing was parsed; the bulk
+    # caller decides (it may still have a GROBID fallback to try).
+    checker.fatal_error = fatal_before
+    return references
 
 
 def _zero_reference_message(bibliography_text: str, method: str) -> str:
@@ -1584,6 +1676,9 @@ def _apply_bulk_results(root_checker: Any, results: Sequence[BulkPaperResult]) -
     root_checker.errors = []
     for result in results:
         root_checker.errors.extend(result.errors)
+    root_checker.extraction_failures = [
+        entry for entry in root_checker.errors if is_extraction_failure_record(entry)
+    ]
     root_checker.single_paper_mode = False
     root_checker.current_paper_info = None
     root_checker.fatal_error = False
