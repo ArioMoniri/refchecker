@@ -5002,6 +5002,16 @@ def extract_latex_references(text, file_path=None):  # pylint: disable=unused-ar
                 references.append(special_ref)
                 continue
 
+            # Letter commands written "\L ukasz" / "\o{}" would lose their letter in
+            # the generic command stripping below; brace them ("{\L}ukasz") first.
+            content = re.sub(
+                r'\\(L|l|O|o|AA|aa|AE|ae|OE|oe|ss|i|j)(?:\{\}|\s+(?=[A-Za-z])|(?![A-Za-z]))',
+                lambda m: {'L': 'L', 'l': 'l', 'O': 'O', 'o': 'o', 'AA': 'A', 'aa': 'a',
+                           'AE': 'AE', 'ae': 'ae', 'OE': 'OE', 'oe': 'oe', 'ss': 'ss',
+                           'i': 'i', 'j': 'j'}[m.group(1)],
+                content,
+            )
+
             ref = {
                 'raw_text': '',
                 'title': '',

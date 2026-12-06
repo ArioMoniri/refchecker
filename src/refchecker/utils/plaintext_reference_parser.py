@@ -210,6 +210,8 @@ def looks_like_author_list(text: str) -> bool:
     if not text or len(text) > 1500:
         return False
     text = re.sub(r',?\s*\(?eds?\.?\)?$', '', text, flags=re.I)
+    # "John Jumper et al" - et al. without a separating comma
+    text = re.sub(r'(?<=[^\s,])\s+(?:et\.?\s*al\.?|and others)$', ', et al', text, flags=re.I)
     pieces = _split_author_pieces(text)
     if not pieces:
         return False
@@ -281,17 +283,25 @@ def _merge_surname_first_pieces(pieces: List[str], original: str) -> List[str]:
         tokens = [t for t in piece.split() if t.lower() not in _NAME_PARTICLES]
         return len(tokens) == 1 and not _is_initials(tokens[0])
 
+    dotted = bool(re.search(r'\b[A-Z]\.', original))
+
+    def given(piece):
+        # the list's final period is stripped before splitting: "Parmar, N" -> "N."
+        if dotted and re.fullmatch(r'(?:[A-Z\u00c0-\u00de]\.[\s-]*)*[A-Z\u00c0-\u00de]', piece):
+            return piece + '.'
+        return piece
+
     # "Author, A., Author, B." - every second piece is initials
     odd_initials = sum(1 for p in pieces[1::2] if initials_only(p))
     even_words = sum(1 for p in pieces[0::2] if not initials_only(p))
     if len(pieces) % 2 == 0 and odd_initials == len(pieces) // 2 and even_words == len(pieces) // 2:
-        return [f'{pieces[i + 1]} {pieces[i]}' for i in range(0, len(pieces), 2)]
+        return [f'{given(pieces[i + 1])} {pieces[i]}' for i in range(0, len(pieces), 2)]
     if odd_initials >= max(1, (len(pieces) // 2) - 1) and odd_initials >= 1 and initials_only(pieces[1]):
         # tolerate a dangling piece (e.g. truncated list)
         merged, i = [], 0
         while i < len(pieces):
             if i + 1 < len(pieces) and initials_only(pieces[i + 1]) and not initials_only(pieces[i]):
-                merged.append(f'{pieces[i + 1]} {pieces[i]}')
+                merged.append(f'{given(pieces[i + 1])} {pieces[i]}')
                 i += 2
             else:
                 merged.append(pieces[i])
@@ -446,23 +456,40 @@ def _find_author_boundary(text: str) -> Tuple[int, bool]:
             continue
         tokens = prefix.split()
         last = tokens[-1] if tokens else ''
-        if _is_initials(last) and len(last.replace('.', '')) <= 2:
+        if _is_initials(last) and (len(last.replace('.', '')) <= 2 or '.' in last):
             previous = tokens[-2] if len(tokens) >= 2 else ''
             comma_form = previous.endswith(',')
             best_weak = end
             if comma_form:
                 rest = text[end:].lstrip()
                 # "Smith, J. Deep learning" - strong when a non-name follows
+                # (a bare initial such as "D" in "C. D. Manning" may still be a name)
                 first_sentence = re.split(r'[.?!]\s', rest, 1)[0]
-                if not looks_like_author_list(first_sentence):
+                if not looks_like_author_list(first_sentence) and \
+                        not _prefix_may_grow_into_author_list(first_sentence):
                     return end, True
             continue
         if re.search(r'\bet\.?\s*al$', prefix, re.I) or last.lower() in ('others',):
             return end, True
         return end, True
-    if best_weak >= 0:
+    if best_weak >= 0 and not _is_given_first_list(text[:best_weak]):
         return best_weak, True
     return -1, False
+
+
+_GIVEN_FIRST_PIECE_RE = re.compile(
+    r"^(?:[A-Z\u00c0-\u00de]\.[\s-]*)+(?:(?:van|von|de|del|der|den|la|le|di|da)\s+)*"
+    r"[A-Z\u00c0-\u00de][\w'\u2019-]+$"
+)
+
+
+def _is_given_first_list(prefix: str) -> bool:
+    """True for ``D. Wecker, M. B. Hastings`` lists (initials precede the surname).
+
+    In that style a prefix ending in an initial ("..., and M.") is never the end
+    of the author list, so such a boundary must not be used as a fallback.
+    """
+    return any(_GIVEN_FIRST_PIECE_RE.match(piece) for piece in _split_author_pieces(prefix))
 
 
 def _prefix_may_grow_into_author_list(prefix: str) -> bool:
@@ -497,6 +524,10 @@ def _split_title_venue(rest: str) -> Tuple[str, str]:
             if not re.match(r'[A-Z][a-z]', after):
                 continue
         return title, after
+    # "Title, In: Proceedings of X" / "Title, in Proc. X" without a sentence break
+    in_venue = re.search(r'[,.]\s+In:?\s+(?=[A-Z])', rest)
+    if in_venue and in_venue.start() >= 8:
+        return rest[:in_venue.start()], rest[in_venue.end():]
     return rest, ''
 
 
