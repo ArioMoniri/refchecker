@@ -260,7 +260,26 @@ export **Markdown / PDF / DOCX**, export an animated **video** walkthrough (WebM
 and export **RIS** (with the verifier's *corrected* metadata) for Zotero /
 EndNote / Mendeley / Rayyan / Papers / RefWorks. The interactive share surface is
 web/desktop only; from the CLI use `academic-refchecker --report-file` /
-`--report-format {json,jsonl,csv,text}` for machine-readable reports.
+`--report-format {json,jsonl,csv,text,ris}` for machine-readable reports.
+
+**Send to Zotero.** The Export menu's *Send to Zotero (one-click)* adds the
+bibliography straight to a Zotero desktop app running on the same computer
+(into the collection currently selected in Zotero). It always sends the
+verifier-*corrected* metadata — the same entries the *Corrected bibliography*
+RIS export writes — never a value that was flagged as wrong. If Zotero is not
+running, or RefChecker is hosted on another machine (multi-user deployments
+never attempt it), the same entries are downloaded as a `.ris` file to import
+instead. No Zotero account or API key is involved: the backend only relays to
+Zotero's local connector on `127.0.0.1:23119`.
+
+Path parity: the one-click push is a **web/desktop-only affordance** — it is
+transport to an app on the user's machine, not checking logic. The CLI and the
+bulk runner reach Zotero through the shared core instead:
+`--report-file refs.ris --report-format ris` writes an RIS file of the
+verifier-corrected entries (Zotero: *File → Import*). As with every CLI report
+it covers the references that had a finding; references that could not be
+verified or were flagged as likely hallucinated are left out, because there is
+no trustworthy metadata to import for them.
 
 ### Live token / $ telemetry
 
