@@ -1,0 +1,554 @@
+"""Regression tests for verification/matching accuracy.
+
+Every case here reproduces a false finding measured on a labelled set of
+real references (correct citations reported as errors, wrong candidate
+records, API failures reported as "not found").  No network access: the
+records are small fixtures shaped like the real API answers.
+"""
+
+import threading
+from unittest.mock import patch
+
+import pytest
+
+from refchecker.checkers.crossref import CrossRefReferenceChecker
+from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+from refchecker.checkers.openalex import OpenAlexReferenceChecker
+from refchecker.checkers.semantic_scholar import NonArxivReferenceChecker
+from refchecker.utils.error_utils import known_version_years, validate_year
+from refchecker.utils.text_utils import (
+    _deglue_concatenated_author_names,
+    calculate_title_similarity,
+    compare_authors,
+    find_best_match,
+    is_derivative_work_title,
+)
+
+SIMILARITY_THRESHOLD = 0.8
+
+
+# --------------------------------------------------------------------------
+# Candidate selection
+# --------------------------------------------------------------------------
+
+class TestDerivativeWorkTitles:
+    @pytest.mark.parametrize('found', [
+        'Correction: Initial sequencing and analysis of the human genome',
+        'Erratum: Initial sequencing and analysis of the human genome',
+        'Review of "Initial sequencing and analysis of the human genome"',
+        'Comment on "Initial sequencing and analysis of the human genome"',
+        'Initial sequencing and analysis of the human genome (Corrigendum)',
+    ])
+    def test_notice_about_the_cited_work_is_derivative(self, found):
+        cited = 'Initial sequencing and analysis of the human genome'
+        assert is_derivative_work_title(cited, found)
+
+    def test_same_title_is_not_derivative(self):
+        cited = 'Initial sequencing and analysis of the human genome'
+        assert not is_derivative_work_title(cited, cited)
+
+    def test_citation_of_the_notice_itself_is_not_derivative(self):
+        title = 'Correction: Initial sequencing and analysis of the human genome'
+        assert not is_derivative_work_title(title, title)
+
+    def test_review_of_in_cited_title_is_respected(self):
+        # A paper legitimately titled "A review of ..." cited as such.
+        title = 'A review of deep learning for medical imaging'
+        assert not is_derivative_work_title(title, title)
+
+
+class TestFindBestMatch:
+    def test_original_preferred_over_correction(self):
+        cited = 'Initial sequencing and analysis of the human genome'
+        correction = {
+            'title': 'Correction: Initial sequencing and analysis of the human genome',
+            'publication_year': 2001,
+            'author': [{'given': 'Eric S.', 'family': 'Lander'}],
+        }
+        original = {
+            'title': 'Initial sequencing and analysis of the human genome',
+            'publication_year': 2001,
+            'author': [{'given': 'Eric S.', 'family': 'Lander'}],
+        }
+        best, _score = find_best_match([correction, original], cited, 2001, ['Lander, Eric S.'])
+        assert best is original
+
+    def test_lone_correction_is_not_accepted_as_the_cited_work(self):
+        cited = 'Initial sequencing and analysis of the human genome'
+        correction = {
+            'title': 'Correction: Initial sequencing and analysis of the human genome',
+            'publication_year': 2001,
+        }
+        _best, score = find_best_match([correction], cited, 2001, ['Lander, Eric S.'])
+        assert score < SIMILARITY_THRESHOLD
+
+    def test_exact_title_and_first_author_survive_large_year_gap(self):
+        # A reprint / later edition, or a citation with a badly wrong year:
+        # the work is found and the YEAR is reported, instead of "not found".
+        cited = 'A mathematical theory of communication'
+        record = {
+            'title': 'A Mathematical Theory of Communication',
+            'publication_year': 1948,
+            'authorships': [{'author': {'display_name': 'Claude E. Shannon'}}],
+        }
+        best, score = find_best_match([record], cited, 1963, ['Shannon, Claude E.'])
+        assert best is record
+        assert score >= SIMILARITY_THRESHOLD
+
+    def test_large_year_gap_without_author_agreement_still_penalised(self):
+        cited = 'A mathematical theory of communication'
+        record = {
+            'title': 'A Mathematical Theory of Communication',
+            'publication_year': 1948,
+            'authorships': [{'author': {'display_name': 'Someone Else'}}],
+        }
+        _best, score = find_best_match([record], cited, 1990, ['Shannon, Claude E.'])
+        assert score < SIMILARITY_THRESHOLD
+
+
+def test_same_words_in_different_order_is_not_a_title_match():
+    # Bag-of-words overlap made these two different books a 0.85 "match",
+    # and the textbook was then reported with the other book's authors.
+    score = calculate_title_similarity(
+        'Reinforcement Learning: An Introduction',
+        'An Introduction to Deep Reinforcement Learning',
+    )
+    assert score < SIMILARITY_THRESHOLD
+
+
+def test_reordered_subtitle_still_matches():
+    score = calculate_title_similarity(
+        'Attention is all you need',
+        'Attention Is All You Need.',
+    )
+    assert score >= 0.95
+
+
+# --------------------------------------------------------------------------
+# Author comparison
+# --------------------------------------------------------------------------
+
+class TestGluedAuthorNames:
+    GLUED = ['PedregosaFabian', 'VaroquauxGaël', 'GramfortAlexandre', 'MichelVincent']
+
+    def test_deglue_restores_given_family_order(self):
+        assert _deglue_concatenated_author_names(self.GLUED)[:2] == [
+            'Fabian Pedregosa', 'Gaël Varoquaux',
+        ]
+
+    def test_ordinary_camel_case_surnames_untouched(self):
+        names = ['Yann LeCun', 'Ryan McDonald', 'Geoffrey Hinton']
+        assert _deglue_concatenated_author_names(names) == names
+
+    def test_short_lists_untouched(self):
+        names = ['LeCun', 'McDonald']
+        assert _deglue_concatenated_author_names(names) == names
+
+    def test_compare_authors_accepts_glued_record(self):
+        cited = ['Pedregosa, Fabian', 'Varoquaux, Gael', 'Gramfort, Alexandre', 'Michel, Vincent']
+        match, message = compare_authors(cited, [{'name': n} for n in self.GLUED])
+        assert match, message
+
+
+# --------------------------------------------------------------------------
+# Year: any known version of the matched work
+# --------------------------------------------------------------------------
+
+RESNET_S2 = {
+    'title': 'Deep Residual Learning for Image Recognition',
+    'year': 2015,
+    'publicationDate': '2015-12-10',
+    'venue': 'Computer Vision and Pattern Recognition',
+    'externalIds': {'ArXiv': '1512.03385', 'DOI': '10.1109/cvpr.2016.90'},
+}
+VIT_S2 = {
+    'title': 'An Image is Worth 16x16 Words',
+    'year': 2020,
+    'publicationDate': '2020-10-22',
+    'venue': 'International Conference on Learning Representations',
+    'externalIds': {'ArXiv': '2010.11929'},
+}
+
+
+class TestKnownVersionYears:
+    def test_doi_year_and_preprint_year(self):
+        years = known_version_years(RESNET_S2, 'CVPR')
+        assert {2015, 2016} <= years
+
+    def test_published_year_after_preprint_needs_published_citation(self):
+        assert 2021 in known_version_years(VIT_S2, 'ICLR')
+        assert 2021 not in known_version_years(VIT_S2, 'arXiv preprint arXiv:2010.11929')
+        assert 2021 not in known_version_years(VIT_S2, None)
+
+    def test_unrelated_number_in_doi_is_not_a_year(self):
+        record = {'year': 2015, 'externalIds': {'DOI': '10.1000/abc.1999.123'}}
+        assert known_version_years(record) == {2015}
+
+    def test_non_record_input(self):
+        assert known_version_years(None) == set()
+
+    def test_published_year_of_preprint_dated_record_is_not_flagged(self):
+        context = {'record': RESNET_S2, 'cited_venue': 'CVPR'}
+        assert validate_year(2016, 2015, use_flexible_validation=True, context=context) is None
+
+    def test_year_outside_every_version_still_flagged(self):
+        context = {'record': RESNET_S2, 'cited_venue': 'CVPR'}
+        warning = validate_year(2019, 2015, use_flexible_validation=True, context=context)
+        assert warning is not None
+        assert warning.get('warning_type') == 'year'
+        assert '2019' in warning['warning_details'] and '2015' in warning['warning_details']
+
+    def test_without_record_behaviour_is_unchanged(self):
+        warning = validate_year(2016, 2015, use_flexible_validation=True, context={})
+        assert warning is not None and warning.get('warning_type') == 'year'
+
+
+# --------------------------------------------------------------------------
+# A failed lookup is "could not check", never "not found"
+# --------------------------------------------------------------------------
+
+REFERENCE = {
+    'title': 'A mathematical theory of communication',
+    'authors': ['Shannon, Claude E.'],
+    'year': 1963,
+}
+
+OPENALEX_WORK = {
+    'id': 'https://openalex.org/W1',
+    'doi': None,
+    'title': 'A Mathematical Theory of Communication',
+    'display_name': 'A Mathematical Theory of Communication',
+    'publication_year': 1948,
+    'authorships': [{'author': {'display_name': 'Claude E. Shannon'}}],
+    'primary_location': {
+        'landing_page_url': 'https://example.org/shannon',
+        'source': {'display_name': 'Bell System Technical Journal'},
+    },
+    'open_access': {'is_oa': False},
+    'locations': [],
+    'ids': {'openalex': 'https://openalex.org/W1'},
+}
+
+CROSSREF_WORK = {
+    'DOI': '10.1002/j.1538-7305.1948.tb01338.x',
+    'title': ['A Mathematical Theory of Communication'],
+    'author': [{'given': 'Claude E.', 'family': 'Shannon'}],
+    'container-title': ['Bell System Technical Journal'],
+    'published-print': {'date-parts': [[1948, 7]]},
+    'URL': 'https://doi.org/10.1002/j.1538-7305.1948.tb01338.x',
+    'type': 'journal-article',
+}
+
+
+class TestOpenAlexLookup:
+    def test_failed_search_is_reported_as_api_failure(self, monkeypatch):
+        checker = OpenAlexReferenceChecker()
+
+        def failing_search(query, year=None, limit=5):
+            checker._note_lookup_failure('title search: rate limited or unavailable')
+            return []
+
+        monkeypatch.setattr(checker, '_search_works_uncached', failing_search)
+        data, errors, url = checker.verify_reference(dict(REFERENCE))
+        assert data is None and url is None
+        assert [e.get('error_type') for e in errors] == ['api_failure']
+        assert 'OpenAlex API failed' in errors[0]['error_details']
+
+    def test_empty_answer_is_plain_not_found(self, monkeypatch):
+        checker = OpenAlexReferenceChecker()
+        monkeypatch.setattr(checker, '_search_works_uncached', lambda *a, **k: [])
+        assert checker.verify_reference(dict(REFERENCE)) == (None, [], None)
+
+    def test_failed_search_is_not_cached_as_no_results(self, monkeypatch):
+        checker = OpenAlexReferenceChecker()
+        checker.cache_dir = '/nonexistent-cache-dir'
+        stored = []
+
+        def failing_search(query, year=None, limit=5):
+            checker._note_lookup_failure('title search: rate limited or unavailable')
+            return []
+
+        monkeypatch.setattr(checker, '_search_works_uncached', failing_search)
+        monkeypatch.setattr('refchecker.utils.cache_utils.cached_api_response', lambda *a, **k: None)
+        monkeypatch.setattr('refchecker.utils.cache_utils.cache_api_response', lambda *a, **k: stored.append(a))
+        assert checker.search_works('some title', 2020) == []
+        assert stored == []
+
+        monkeypatch.setattr(checker, '_search_works_uncached', lambda *a, **k: [])
+        assert checker.search_works('some title', 2020) == []
+        assert len(stored) == 1
+
+    def test_failure_state_is_per_thread(self):
+        checker = OpenAlexReferenceChecker()
+        checker._reset_lookup_failures()
+        worker = threading.Thread(target=lambda: checker._note_lookup_failure('other reference'))
+        worker.start()
+        worker.join()
+        assert checker._lookup_failure_count() == 0
+
+    def test_title_search_retried_without_year_filter(self, monkeypatch):
+        checker = OpenAlexReferenceChecker()
+        calls = []
+
+        def search(query, year=None, limit=5):
+            calls.append(year)
+            return [] if year else [dict(OPENALEX_WORK)]
+
+        monkeypatch.setattr(checker, 'search_works', search)
+        data, errors, _url = checker.verify_reference(dict(REFERENCE))
+        assert calls == [1963, None]
+        assert data is not None
+        # The wrong year is REPORTED (with both years) instead of hiding the work.
+        year_notes = [e for e in errors if e.get('warning_type') == 'year']
+        assert len(year_notes) == 1
+        assert '1963' in year_notes[0]['warning_details'] and '1948' in year_notes[0]['warning_details']
+        assert not [e for e in errors if e.get('error_type')]
+
+    def test_match_exposes_common_record_fields(self, monkeypatch):
+        checker = OpenAlexReferenceChecker()
+        monkeypatch.setattr(checker, 'search_works', lambda *a, **k: [dict(OPENALEX_WORK)])
+        reference = dict(REFERENCE, year=1948)
+        data, errors, _url = checker.verify_reference(reference)
+        assert errors == []
+        assert data['authors'] == [{'name': 'Claude E. Shannon'}]
+        assert data['year'] == 1948
+        assert data['venue'] == 'Bell System Technical Journal'
+
+
+class TestCrossRefLookup:
+    def test_failed_search_is_reported_as_api_failure(self, monkeypatch):
+        checker = CrossRefReferenceChecker()
+
+        def failing_search(*args, **kwargs):
+            checker._note_lookup_failure('title search: rate limited or unavailable')
+            return []
+
+        monkeypatch.setattr(checker, '_search_works_uncached', failing_search)
+        monkeypatch.setattr(checker, '_search_works_bibliographic_uncached', failing_search)
+        data, errors, url = checker.verify_reference(dict(REFERENCE))
+        assert data is None and url is None
+        assert [e.get('error_type') for e in errors] == ['api_failure']
+        assert 'CrossRef API failed' in errors[0]['error_details']
+
+    def test_empty_answer_is_plain_not_found(self, monkeypatch):
+        checker = CrossRefReferenceChecker()
+        monkeypatch.setattr(checker, '_search_works_uncached', lambda *a, **k: [])
+        monkeypatch.setattr(checker, '_search_works_bibliographic_uncached', lambda *a, **k: [])
+        assert checker.verify_reference(dict(REFERENCE)) == (None, [], None)
+
+    def test_title_search_retried_without_year_filter(self, monkeypatch):
+        checker = CrossRefReferenceChecker()
+        calls = []
+
+        def search(query, year=None, limit=5):
+            calls.append(year)
+            return [] if year else [dict(CROSSREF_WORK)]
+
+        monkeypatch.setattr(checker, 'search_works', search)
+        data, errors, _url = checker.verify_reference(dict(REFERENCE))
+        assert calls[:2] == [1963, None]
+        assert data is not None and data.get('year') == 1948
+        assert 'year' in [e.get('warning_type') for e in errors]
+        assert not [e for e in errors if e.get('error_type')]
+
+
+# --------------------------------------------------------------------------
+# Semantic Scholar: per-thread failure flags, suspect single-record matches
+# --------------------------------------------------------------------------
+
+GAN_REFERENCE = {
+    'title': 'Generative adversarial nets',
+    'authors': ['Goodfellow, Ian', 'Pouget-Abadie, Jean', 'Mirza, Mehdi'],
+    'year': 2014,
+    'venue': 'Advances in Neural Information Processing Systems',
+}
+GAN_JUNK_RECORD = {
+    'paperId': 'junk',
+    'title': 'Generative adversarial nets',
+    'year': 2018,
+    'venue': '',
+    'authors': [{'name': 'A. Unrelated'}, {'name': 'B. Person'}],
+    'externalIds': {'CorpusId': 1},
+    'url': 'https://www.semanticscholar.org/paper/junk',
+}
+GAN_REAL_RECORD = {
+    'paperId': 'real',
+    'title': 'Generative Adversarial Nets',
+    'year': 2014,
+    'venue': 'Neural Information Processing Systems',
+    'authors': [
+        {'name': 'I. Goodfellow'}, {'name': 'Jean Pouget-Abadie'}, {'name': 'Mehdi Mirza'},
+    ],
+    'externalIds': {'CorpusId': 2},
+    'url': 'https://www.semanticscholar.org/paper/real',
+}
+
+
+class TestSemanticScholarMatching:
+    def test_failure_flags_are_per_thread(self):
+        checker = NonArxivReferenceChecker()
+        checker._api_failed = False
+        checker._failure_reason = None
+
+        def other_reference():
+            checker._api_failed = True
+            checker._failure_reason = 'rate_limited_or_timeout'
+
+        worker = threading.Thread(target=other_reference)
+        worker.start()
+        worker.join()
+        assert checker._api_failed is False
+        assert checker._failure_reason is None
+
+    def test_no_cited_author_in_record(self):
+        check = NonArxivReferenceChecker._no_cited_author_in_record
+        assert check(['Goodfellow, Ian'], [{'name': 'A. Unrelated'}])
+        assert not check(['Goodfellow, Ian'], [{'name': 'I. Goodfellow'}])
+        # Nothing to compare: not evidence of a wrong record.
+        assert not check([], [{'name': 'A. Unrelated'}])
+        assert not check(['et al'], [{'name': 'A. Unrelated'}])
+        assert not check(['Goodfellow, Ian'], [])
+
+    def test_title_match_by_other_authors_replaced_by_search_result(self, monkeypatch):
+        checker = NonArxivReferenceChecker()
+        monkeypatch.setattr(checker, 'match_paper_by_title', lambda *_a, **_k: dict(GAN_JUNK_RECORD))
+        monkeypatch.setattr(
+            checker, 'search_paper',
+            lambda *_a, **_k: [dict(GAN_JUNK_RECORD), dict(GAN_REAL_RECORD)],
+        )
+        data, errors, _url = checker.verify_reference(dict(GAN_REFERENCE))
+        assert data is not None and data.get('paperId') == 'real'
+        assert not [e for e in errors if e.get('error_type') == 'author']
+        assert not [e for e in errors if e.get('warning_type') == 'year']
+
+    def test_title_match_kept_when_search_has_nothing_better(self, monkeypatch):
+        checker = NonArxivReferenceChecker()
+        monkeypatch.setattr(checker, 'match_paper_by_title', lambda *_a, **_k: dict(GAN_JUNK_RECORD))
+        monkeypatch.setattr(checker, 'search_paper', lambda *_a, **_k: [dict(GAN_JUNK_RECORD)])
+        data, errors, _url = checker.verify_reference(dict(GAN_REFERENCE))
+        # A genuinely wrong author list is still reported.
+        assert data is not None and data.get('paperId') == 'junk'
+        assert [e for e in errors if e.get('error_type') == 'author']
+
+
+# --------------------------------------------------------------------------
+# Hybrid checker: second opinion, wrong-paper guard, OpenReview failures
+# --------------------------------------------------------------------------
+
+class _Stub:
+    def __init__(self, result):
+        self.result = result
+        self.calls = 0
+
+    def verify_reference(self, reference):
+        self.calls += 1
+        return self.result
+
+
+def _hybrid(**checkers):
+    with patch.object(EnhancedHybridReferenceChecker, '_initialize_checker', return_value=None):
+        checker = EnhancedHybridReferenceChecker(
+            enable_openalex=False, enable_crossref=False, enable_arxiv_citation=False,
+        )
+    for name in ('local_db', 'semantic_scholar', 'crossref', 'openalex', 'dblp',
+                 'acl_anthology', 'paperclip', 'openreview', 'arxiv_citation',
+                 'official_proceedings', 'institutional_reports'):
+        setattr(checker, name, checkers.get(name))
+    return checker
+
+
+ATLAS_REFERENCE = {
+    'title': 'Observation of a new particle in the search for the Standard Model Higgs boson '
+             'with the ATLAS detector at the LHC',
+    'authors': ['Aad, G.', 'et al'],
+    'year': 2012,
+    'venue': 'Physics Letters B',
+}
+ATLAS_DISPUTED = (
+    {'title': ATLAS_REFERENCE['title'], 'year': 2012, 'paperId': 'partial',
+     'authors': [{'name': 'R. Aben'}, {'name': 'L. J. Beemster'}]},
+    [{'error_type': 'author', 'error_details': 'Author 1 mismatch',
+      'ref_authors_correct': 'R. Aben, L. J. Beemster'}],
+    'https://www.semanticscholar.org/paper/partial',
+)
+ATLAS_AGREEING = (
+    {'title': ATLAS_REFERENCE['title'], 'year': 2012, 'doi': '10.1016/j.physletb.2012.08.020',
+     'authors': [{'name': 'G. Aad'}, {'name': 'T. Abajyan'}]},
+    [],
+    'https://doi.org/10.1016/j.physletb.2012.08.020',
+)
+
+
+class TestHybridSecondOpinion:
+    def test_agreeing_source_wins_over_disputed_first_match(self):
+        checker = _hybrid(semantic_scholar=_Stub(ATLAS_DISPUTED), openalex=_Stub(ATLAS_AGREEING))
+        result, _incomplete = checker._verify_non_arxiv_parallel(dict(ATLAS_REFERENCE), [], [])
+        data, errors, url = result
+        assert errors == []
+        assert url == ATLAS_AGREEING[2]
+
+    def test_disputed_match_reported_when_no_source_agrees(self):
+        checker = _hybrid(semantic_scholar=_Stub(ATLAS_DISPUTED), openalex=_Stub((None, [], None)))
+        result, _incomplete = checker._verify_non_arxiv_parallel(dict(ATLAS_REFERENCE), [], [])
+        data, errors, url = result
+        assert url == ATLAS_DISPUTED[2]
+        assert [e.get('error_type') for e in errors] == ['author']
+
+    def test_clean_first_match_does_not_consult_other_sources(self):
+        openalex = _Stub(ATLAS_DISPUTED)
+        checker = _hybrid(semantic_scholar=_Stub(ATLAS_AGREEING), openalex=openalex)
+        result, _incomplete = checker._verify_non_arxiv_parallel(dict(ATLAS_REFERENCE), [], [])
+        assert result[1] == []
+        assert openalex.calls == 0
+
+    def test_identifier_anchored_dispute_is_reported_directly(self):
+        # The citation's own DOI selected the record: the author error stands.
+        reference = dict(ATLAS_REFERENCE, doi='10.1016/j.physletb.2012.08.020')
+        anchored = (
+            dict(ATLAS_DISPUTED[0], externalIds={'DOI': '10.1016/j.physletb.2012.08.020'}),
+            ATLAS_DISPUTED[1],
+            ATLAS_DISPUTED[2],
+        )
+        openalex = _Stub(ATLAS_AGREEING)
+        checker = _hybrid(semantic_scholar=_Stub(anchored), openalex=openalex)
+        result, _incomplete = checker._verify_non_arxiv_parallel(reference, [], [])
+        assert [e.get('error_type') for e in result[1]] == ['author']
+        assert openalex.calls == 0
+
+
+def test_wrong_paper_guard_counts_non_latin_author_names():
+    checker = _hybrid()
+    record = {'title': 'GAN（Generative Adversarial Nets）', 'year': 2017,
+              'authors': [{'name': '柴田 淳司'}]}
+    assert checker._is_wrong_paper_match(dict(GAN_REFERENCE), record, [], 'openalex')
+
+
+def test_wrong_paper_guard_keeps_matching_record():
+    checker = _hybrid()
+    assert not checker._is_wrong_paper_match(dict(GAN_REFERENCE), dict(GAN_REAL_RECORD), [], 'semantic_scholar')
+
+
+class _OpenReviewStub:
+    def __init__(self, result):
+        self.result = result
+
+    def verify_reference_by_search(self, reference):
+        return self.result
+
+
+def test_unreadable_openreview_search_hit_is_a_failed_lookup_not_a_verdict():
+    result = (None, [{'error_type': 'unverified', 'error_details': 'Paper not found on OpenReview'}],
+              'https://openreview.net/forum?id=abc')
+    checker = _hybrid(openreview=_OpenReviewStub(result))
+    data, errors, url, success, failure_type, detail = checker._try_openreview_search(dict(GAN_REFERENCE))
+    assert not success
+    assert data is None and errors == [] and url is None
+    assert failure_type == 'other'
+    assert 'could not be retrieved' in detail
+
+
+def test_openreview_search_match_still_returned():
+    result = ({'title': 'Generative adversarial nets'}, [], 'https://openreview.net/forum?id=abc')
+    checker = _hybrid(openreview=_OpenReviewStub(result))
+    data, errors, url, success, failure_type, _detail = checker._try_openreview_search(dict(GAN_REFERENCE))
+    assert success and data and failure_type == 'none'
