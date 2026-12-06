@@ -238,7 +238,14 @@ def build_check_parser(subparsers=None):
         help="LLM provider for reference extraction (default: anthropic; mirrors the web default)",
     )
     parser.add_argument("--llm-model", default=None,
-                        help="LLM model id (overrides the provider default)")
+                        help="LLM model id (overrides the provider default). Any id the provider "
+                             "serves is accepted; see --list-models")
+    parser.add_argument("--list-models", nargs="?", const="", default=None, metavar="PROVIDER",
+                        choices=["", "openai", "chatgpt", "anthropic", "google", "gemini",
+                                 "azure", "vllm", "litellm", "all"],
+                        help="List the models the provider currently serves for your key (live "
+                             "query, newest first) and exit. PROVIDER defaults to --llm-provider. "
+                             "Honors --llm-api-key / --llm-endpoint / --json. Needs no --paper.")
     parser.add_argument("--llm-endpoint", default=None,
                         help="Custom endpoint for the LLM provider")
     parser.add_argument("--llm-api-key", default=None,
@@ -723,8 +730,19 @@ def run_check(args):
     if getattr(args, "list_detectors", False):
         return run_list_detectors(args)
 
+    # Live model list from the shared core (same function the web app calls).
+    if getattr(args, "list_models", None) is not None:
+        from refchecker.llm.model_catalog import print_model_lists
+        return print_model_lists(
+            args.list_models,
+            default_provider=args.llm_provider,
+            api_key=args.llm_api_key,
+            endpoint=args.llm_endpoint,
+            as_json=bool(getattr(args, "json", False)),
+        )
+
     if not getattr(args, "paper", None):
-        print("Error: --paper is required (or use --list-detectors).", file=sys.stderr)
+        print("Error: --paper is required (or use --list-detectors / --list-models).", file=sys.stderr)
         return 1
 
     try:
