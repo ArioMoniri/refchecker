@@ -34,7 +34,9 @@ import math
 import os
 import random
 import re
+import threading
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -364,14 +366,11 @@ def _parse_raw_citation(checker: Any, raw_text: str) -> List[Dict[str, Any]]:
     """
     fatal_before = getattr(checker, 'fatal_error', False)
     fatal_message_before = getattr(checker, 'fatal_error_message', None)
-    previous_level = logging.root.manager.disable
-    logging.disable(logging.ERROR if not logger.isEnabledFor(logging.DEBUG) else previous_level)
     try:
         references = checker.parse_references(raw_text) or []
         if not references and hasattr(checker, '_parse_references_regex'):
             references = checker._parse_references_regex(raw_text) or []
     finally:
-        logging.disable(previous_level)
         checker.fatal_error = fatal_before
         checker.fatal_error_message = fatal_message_before
     return references
@@ -688,6 +687,7 @@ def run_benchmark(
     retry_indeterminate: bool = True,
     max_failed_sources: int = 0,
     progress: Optional[Callable[[int, int, BenchmarkOutcome], None]] = None,
+    max_workers: int = 1,
 ) -> Tuple[List[BenchmarkOutcome], Dict[str, Any]]:
     """Evaluate *items* and return ``(outcomes, summary)``.
 
@@ -695,7 +695,8 @@ def run_benchmark(
     ``<prefix>.results.jsonl`` as they complete and the summary is written to
     ``<prefix>.summary.json``.  An existing results file is used to resume:
     finished references are not re-run (indeterminate ones are retried unless
-    *retry_indeterminate* is false).
+    *retry_indeterminate* is false).  *max_workers* > 1 verifies references
+    concurrently, as the bulk path does; results keep the input order.
     """
     results_path = f'{output_prefix}.results.jsonl' if output_prefix else ''
     previous = _load_previous_outcomes(results_path)
@@ -715,18 +716,29 @@ def run_benchmark(
             handle.write(json.dumps(outcome.to_json(), ensure_ascii=False) + '\n')
         handle.flush()
 
-    outcomes: List[BenchmarkOutcome] = []
-    try:
-        for position, item in enumerate(items, start=1):
-            outcome = kept.get(item.item_id)
-            if outcome is None:
-                outcome = evaluate_item(checker, item)
-                if handle:
-                    handle.write(json.dumps(outcome.to_json(), ensure_ascii=False) + '\n')
-                    handle.flush()
-            outcomes.append(outcome)
+    lock = threading.Lock()
+    finished = [0]
+
+    def _evaluate(item: BenchmarkItem) -> BenchmarkOutcome:
+        outcome = kept.get(item.item_id)
+        fresh = outcome is None
+        if fresh:
+            outcome = evaluate_item(checker, item)
+        with lock:
+            if fresh and handle:
+                handle.write(json.dumps(outcome.to_json(), ensure_ascii=False) + '\n')
+                handle.flush()
+            finished[0] += 1
             if progress:
-                progress(position, len(items), outcome)
+                progress(finished[0], len(items), outcome)
+        return outcome
+
+    try:
+        if max_workers and max_workers > 1 and len(items) > 1:
+            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='Benchmark') as executor:
+                outcomes = list(executor.map(_evaluate, items))
+        else:
+            outcomes = [_evaluate(item) for item in items]
     finally:
         if handle:
             handle.close()

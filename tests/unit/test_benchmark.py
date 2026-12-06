@@ -317,6 +317,16 @@ def test_run_benchmark_writes_results_and_resumes(tmp_path):
     assert sorted(l['item_id'] for l in lines) == sorted(i.item_id for i in items)
 
 
+def test_run_benchmark_parallel_keeps_input_order(tmp_path):
+    items = [_item(f'Paper number {i:02d}', i % 3 == 0) for i in range(24)]
+    checker = FakeChecker({i.item_id: NOT_FOUND for i in items if i.fabricated})
+    prefix = str(tmp_path / 'par')
+    outcomes, summary = run_benchmark(checker, items, output_prefix=prefix, max_workers=6)
+    assert [o.item_id for o in outcomes] == [i.item_id for i in items]
+    assert summary['rules']['identity']['tp'] == 8 and summary['rules']['identity']['tn'] == 16
+    assert len(open(prefix + '.results.jsonl').read().splitlines()) == 24
+
+
 def test_cli_benchmark_mode(tmp_path, monkeypatch, capsys):
     from refchecker.core import refchecker as cli
 

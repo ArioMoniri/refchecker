@@ -281,6 +281,7 @@ def _run_benchmark_cli(checker, args):
         output_prefix=args.benchmark_output,
         max_failed_sources=args.benchmark_max_failed_sources,
         progress=_progress,
+        max_workers=1 if args.disable_parallel else args.max_workers,
     )
     print()
     print(format_summary(summary))
