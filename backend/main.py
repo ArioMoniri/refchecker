@@ -1035,8 +1035,10 @@ def _is_invalid_model_error(error: Exception) -> bool:
         'not_found_error',
         'unsupported model',
     )
+    # A 400 that merely mentions "model" (unsupported parameter, context
+    # length, ...) is not an unknown model; only 404 or explicit wording is.
     return mentions_model and (
-        status_code in (400, 404)
+        status_code == 404
         or any(term in error_lower for term in invalid_model_terms)
     )
 
@@ -10035,124 +10037,88 @@ async def reset_usage_totals(current_user: UserInfo = Depends(require_user)):
 
 
 class _ListModelsRequest(BaseModel):
-    provider: str
+    provider: Optional[str] = None
     api_key: Optional[str] = None
     endpoint: Optional[str] = None
-
-
-_STATIC_MODEL_FALLBACK = {
-    "openai": [
-        "gpt-4.1", "gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "o3", "o3-mini", "o1", "o1-mini",
-    ],
-    "chatgpt": ["gpt-6.1-sol"],
-    "anthropic": [
-        "claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5",
-        "claude-3-7-sonnet-latest", "claude-3-5-sonnet-latest", "claude-3-5-haiku-latest",
-    ],
-    "google": [
-        "gemini-3.1-flash-lite-preview", "gemini-2.5-pro", "gemini-2.5-flash",
-        "gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash",
-    ],
-    "azure": [
-        "gpt-4.1", "gpt-4o", "gpt-4o-mini", "gpt-4-turbo",
-    ],
-    "vllm": [
-        "meta-llama/Llama-3.3-70B-Instruct", "meta-llama/Llama-3.1-8B-Instruct",
-        "mistralai/Mistral-7B-Instruct-v0.3", "Qwen/Qwen2.5-7B-Instruct",
-    ],
-    # LiteLLM ids are "<provider>/<model>"; any id LiteLLM supports can be typed in.
-    "litellm": [
-        "anthropic/claude-sonnet-4-6", "openai/gpt-4.1", "gemini/gemini-2.5-flash",
-        "bedrock/us.anthropic.claude-sonnet-4-6-v1:0", "vertex_ai/gemini-2.5-pro",
-        "azure/gpt-4.1", "mistral/mistral-large-latest", "ollama/llama3.1",
-    ],
-}
+    # Saved configuration whose stored key/endpoint should be used.
+    config_id: Optional[LLMConfigId] = None
+    # Bypass the short-lived server-side cache ("Refresh" in the UI).
+    refresh: bool = False
 
 
 @app.post("/api/llm-configs/models")
 async def list_llm_models(req: _ListModelsRequest, current_user: UserInfo = Depends(require_user)):
-    """Return the model list available to the given provider+key combo.
+    """Return the models the provider serves for this key (never the key).
 
-    Tries the provider's live /models endpoint first (so users see whatever
-    they have access to, e.g. fine-tunes or new model IDs that aren't in
-    the codebase yet). Falls back to a curated static list when the live
-    lookup fails or isn't supported — the UI exposes the same field as a
-    free-text input too, so an unfamiliar model can always be typed in.
+    Thin wrapper over the shared ``refchecker.llm.model_catalog`` (the CLI's
+    ``--list-models`` calls the same function). The key is resolved like a
+    check resolves it: the request's key, else the saved config named by
+    ``config_id``, else a reusable same-provider key, else the server
+    environment. ``source`` is ``"live"`` or ``"fallback"``; a fallback is the
+    curated offline list and ``error`` says why the live lookup failed. The
+    model field stays free text either way.
     """
-    provider = (req.provider or "").lower().strip()
-    if provider in ("gemini",):
-        provider = "google"
-    _ensure_allowed_web_llm_provider(provider)
+    from refchecker.llm.model_catalog import list_available_models, normalize_provider
+
+    user_id = get_user_id_filter(current_user)
+    provider = normalize_provider(req.provider)
     api_key = (req.api_key or "").strip() or None
-    endpoint = (req.endpoint or "").strip() or None
-    if not api_key or not endpoint:
-        from refchecker.config.settings import resolve_api_key, resolve_endpoint
+    request_endpoint = (req.endpoint or "").strip() or None
+    endpoint = request_endpoint
 
-        api_key = api_key or resolve_api_key(provider)
-        endpoint = endpoint or resolve_endpoint(provider)
+    if req.config_id is not None:
+        config = _env_llm_config_from_id(req.config_id)
+        if not config and not _is_env_llm_config_id(req.config_id):
+            try:
+                config = await db.get_llm_config_by_id(int(req.config_id), user_id=user_id)
+            except (TypeError, ValueError):
+                config = None
+        if not config:
+            raise HTTPException(status_code=404, detail="LLM configuration not found")
+        config_provider = normalize_provider(config.get("provider"))
+        # If the form switched provider, the saved key belongs to another one.
+        if not provider or provider == config_provider:
+            provider = config_provider
+            api_key = api_key or config.get("api_key")
+            endpoint = endpoint or config.get("endpoint")
 
-    source = "fallback"
-    models: list[str] = []
-    error: Optional[str] = None
-    try:
-        if provider == "chatgpt":
-            from refchecker.llm.chatgpt_auth import list_models
+    if not provider:
+        raise HTTPException(status_code=400, detail="provider is required")
+    _ensure_allowed_web_llm_provider(provider)
+    if endpoint and not re.match(r"^https?://", endpoint, re.IGNORECASE):
+        raise HTTPException(status_code=400, detail="Endpoint must be an http(s) URL")
 
-            user_id = get_user_id_filter(current_user)
-            catalog = await asyncio.to_thread(
-                list_models,
-                _chatgpt_credential_owner(user_id),
-            )
-            models = [entry["slug"] for entry in catalog]
-            source = "live"
-        elif provider == "openai" and api_key:
-            import httpx
-            r = await asyncio.to_thread(
-                httpx.get, "https://api.openai.com/v1/models",
-                headers={"Authorization": f"Bearer {api_key}"}, timeout=8.0,
-            )
-            if r.status_code == 200:
-                models = sorted({m["id"] for m in r.json().get("data", []) if m.get("id")})
-                source = "live"
-        elif provider == "anthropic" and api_key:
-            import httpx
-            r = await asyncio.to_thread(
-                httpx.get, "https://api.anthropic.com/v1/models",
-                headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"}, timeout=8.0,
-            )
-            if r.status_code == 200:
-                models = sorted({m["id"] for m in r.json().get("data", []) if m.get("id")})
-                source = "live"
-        elif provider == "google" and api_key:
-            import httpx
-            r = await asyncio.to_thread(
-                httpx.get, "https://generativelanguage.googleapis.com/v1beta/models",
-                params={"key": api_key}, timeout=8.0,
-            )
-            if r.status_code == 200:
-                seen = set()
-                for m in r.json().get("models", []):
-                    name = (m.get("name") or "").replace("models/", "")
-                    if name and name not in seen:
-                        seen.add(name)
-                models = sorted(seen)
-                source = "live"
-        elif provider == "vllm" and endpoint:
-            import httpx
-            url = endpoint.rstrip("/") + "/v1/models"
-            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-            r = await asyncio.to_thread(httpx.get, url, headers=headers, timeout=6.0)
-            if r.status_code == 200:
-                models = sorted({m["id"] for m in r.json().get("data", []) if m.get("id")})
-                source = "live"
-    except Exception as e:
-        error = str(e)
-        logger.info("Live model lookup failed for %s: %s", provider, e)
+    if not api_key and provider not in ("chatgpt", "litellm"):
+        api_key = await _reuse_provider_key_for_new_config(provider=provider, user_id=user_id)
 
-    if not models:
-        models = list(_STATIC_MODEL_FALLBACK.get(provider, []))
+    # Never send the server's environment key to an endpoint a user supplied.
+    from refchecker.config.settings import resolve_endpoint
+    user_endpoint = bool(endpoint) and endpoint != resolve_endpoint(provider)
+    resolve_env = not (is_multiuser_mode() and user_endpoint and not api_key)
 
-    return {"provider": provider, "source": source, "models": models, "error": error}
+    result = await asyncio.to_thread(
+        list_available_models,
+        provider,
+        api_key,
+        endpoint,
+        refresh=req.refresh,
+        resolve_env=resolve_env,
+        credential_owner=_chatgpt_credential_owner(user_id),
+    )
+    entries = result["models"]
+    return {
+        "provider": result["provider"],
+        "source": result["source"],
+        "is_fallback": result["is_fallback"],
+        # ``models`` stays a list of ids for older clients; ``entries`` carries
+        # display name / created date / context window.
+        "models": [entry["id"] for entry in entries],
+        "entries": entries,
+        "default_model": result["default_model"],
+        "note": result["note"],
+        "error": result["error"],
+        "cached": result["cached"],
+    }
 
 
 class _AutoPathRequest(BaseModel):
