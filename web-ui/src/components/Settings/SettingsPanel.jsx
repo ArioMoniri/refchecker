@@ -455,12 +455,19 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         closeSettings()
       }
     }
+    let timer = null
     if (isSettingsOpen) {
-      setTimeout(() => {
+      timer = setTimeout(() => {
         document.addEventListener('mousedown', handleClickOutside)
       }, 100)
     }
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+    return () => {
+      // Cancel the pending attach: if the panel closes (or unmounts) within
+      // the 100ms delay the timer would otherwise add a listener that is
+      // never removed, and in tests it fires after the DOM is torn down.
+      if (timer !== null) clearTimeout(timer)
+      document.removeEventListener('mousedown', handleClickOutside)
+    }
   }, [isSettingsOpen, closeSettings])
 
   if (!isSettingsOpen) return null
