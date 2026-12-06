@@ -62,6 +62,12 @@ STATE_SCORED = 'scored'
 STATE_INDETERMINATE = 'indeterminate'
 STATE_EXTRACTION_FAILED = 'extraction_failed'
 
+_LOOKUP_FAILURE_RE = re.compile(
+    r'checker failures:|All available checkers failed|rate limit|rate-limit|timed out|timeout|'
+    r'request failed|temporarily unavailable|HTTP (?:403|429|5\d\d)',
+    re.IGNORECASE,
+)
+
 _BIBTEX_FIELD_ALIASES = {
     'authors': 'author',
     'venue': 'journal',
@@ -103,6 +109,7 @@ class BenchmarkOutcome:
     unverified: bool = False
     failed_sources: int = 0
     processing_failed: bool = False
+    not_found_suppressed: bool = False
     verdict: str = ''
     matched_checker: str = ''
     verified_url: str = ''
@@ -460,7 +467,9 @@ def evaluate_item(checker: Any, item: BenchmarkItem) -> BenchmarkOutcome:
             negative = error.get('sources_negative')
             if isinstance(checked, int) and isinstance(negative, int):
                 outcome.failed_sources = max(outcome.failed_sources, checked - negative)
-            elif 'checker failures:' in detail or detail.startswith('All available checkers failed'):
+            elif _LOOKUP_FAILURE_RE.search(detail):
+                # Single-source verifiers (repository, web page) report
+                # failures as free text without source counts.
                 outcome.failed_sources = max(outcome.failed_sources, 1)
         elif kind == 'error' and name == 'processing_failed':
             outcome.processing_failed = True
@@ -492,6 +501,7 @@ def evaluate_item(checker: Any, item: BenchmarkItem) -> BenchmarkOutcome:
                 # The shared policy resolved the "could not verify" (for
                 # example a non-paper source whose URL checked out).
                 outcome.unverified = False
+                outcome.not_found_suppressed = True
                 outcome.failed_sources = 0
 
     if outcome.processing_failed or (
@@ -559,6 +569,10 @@ def summarize(outcomes: Sequence[BenchmarkOutcome], max_failed_sources: int = 0)
         'not_found_with_failed_source': sum(1 for o in outcomes if o.state == STATE_INDETERMINATE),
         'source_failures': dict(failure_sources.most_common()),
         'extraction_failed': sum(1 for o in outcomes if o.state == STATE_EXTRACTION_FAILED),
+        'not_found_suppressed_by_policy': {
+            'fabricated': sum(1 for o in outcomes if o.not_found_suppressed and o.fabricated),
+            'valid': sum(1 for o in outcomes if o.not_found_suppressed and not o.fabricated),
+        },
         'labels': {
             'fabricated': sum(1 for o in outcomes if o.fabricated),
             'valid': sum(1 for o in outcomes if not o.fabricated),
@@ -632,6 +646,10 @@ def format_summary(summary: Dict[str, Any]) -> str:
         f"  indeterminate (a source failed; not counted as flagged or verified): {summary['indeterminate']}",
         f"  extraction failed (not counted): {summary['extraction_failed']}",
     ]
+    suppressed = summary.get('not_found_suppressed_by_policy') or {}
+    if suppressed.get('fabricated') or suppressed.get('valid'):
+        lines.append('  not found, but downgraded to UNLIKELY by the hallucination policy (counted as not flagged): '
+                     f"{suppressed.get('fabricated', 0)} fabricated, {suppressed.get('valid', 0)} valid")
     if summary.get('source_failures'):
         lines.append('  source failures behind "not found" results: ' + ', '.join(
             f'{name} x{count}' for name, count in summary['source_failures'].items()))

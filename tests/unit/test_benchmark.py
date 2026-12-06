@@ -234,6 +234,16 @@ def test_api_failure_is_indeterminate_never_fabricated_or_verified():
     assert tolerant['not_found_with_failed_source'] == 3
 
 
+def test_single_source_failure_text_is_indeterminate():
+    limited = ([{'error_type': 'unverified', 'error_details': 'Source API rate limit exceeded'}],
+               None, None)
+    outcome = evaluate_item(FakeChecker({'A rate limited lookup': limited}), _item('A rate limited lookup', False))
+    assert outcome.state == STATE_INDETERMINATE and outcome.failed_sources == 1
+    plain = ([{'error_type': 'unverified', 'error_details': 'Reference could not be verified'}], None, None)
+    outcome = evaluate_item(FakeChecker({'A plain missing work': plain}), _item('A plain missing work', True))
+    assert outcome.state == STATE_SCORED
+
+
 def test_hallucination_policy_verdict_is_used(monkeypatch):
     monkeypatch.setattr(bm, 'run_hallucination_check', lambda entry, **kw: {'verdict': 'LIKELY'})
     author_error = ([{'error_type': 'author', 'error_details': 'Author mismatch',
@@ -248,6 +258,18 @@ def test_unlikely_verdict_resolves_a_bare_unverified(monkeypatch):
     outcome = evaluate_item(FakeChecker({'Some software page': NOT_FOUND_ONE_FAILED}), _item('Some software page', False))
     assert outcome.state == STATE_SCORED and not outcome.unverified
     assert not bm.RULES['strict'](outcome)
+
+
+def test_policy_suppression_of_not_found_is_recorded():
+    # The shared policy treats source-like wording as a non-paper source and
+    # downgrades the "not found"; the benchmark records that it happened.
+    outcome = evaluate_item(FakeChecker({'A benchmark dataset for parsing': NOT_FOUND}),
+                            _item('A benchmark dataset for parsing', True))
+    assert outcome.verdict == 'UNLIKELY'
+    assert outcome.unverified is False and outcome.not_found_suppressed is True
+    assert not bm.RULES['identity'](outcome)
+    summary = summarize([outcome])
+    assert summary['not_found_suppressed_by_policy'] == {'fabricated': 1, 'valid': 0}
 
 
 def test_url_references_paper_note_is_not_an_error():
