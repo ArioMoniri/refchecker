@@ -6420,6 +6420,9 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
                 # Special cases that don't follow standard acronym patterns
                 'neurips': 'neural information processing systems',  # Special case
                 'nips': 'neural information processing systems',     # old name for neurips
+                # NAACL drops "Chapter of the" and is usually cited "NAACL-HLT"
+                'naacl-hlt': 'north american chapter of the association for computational linguistics',
+                'naacl': 'north american chapter of the association for computational linguistics',
             }
             # Sort by length (longest first) to ensure longer matches take precedence
             for abbrev, expansion in sorted(common_abbrevs.items(), key=lambda x: len(x[0]), reverse=True):
@@ -6748,13 +6751,29 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
             # Looks like acronym if it's all caps and 2-8 chars, or mixed case but short
             return (text.isupper() and 2 <= len(text) <= 8) or (len(text) <= 6 and any(c.isupper() for c in text))
         
+        def _is_plain_capitalised_word(word):
+            """'Nature', 'Neural', 'Annals': an ordinary word, not an acronym.
+
+            (When it is the WHOLE venue string, Case 4 below still tests it
+            as a possible acronym of the other venue.)
+            """
+            core = re.sub(r'[^A-Za-z]', '', word)
+            return len(core) >= 4 and core[0].isupper() and core[1:].islower()
+
+        # Publisher / society / country tokens that many unrelated venues
+        # share; they do not identify a venue.
+        _NON_IDENTIFYING_ACRONYMS = {
+            'ieee', 'acm', 'aaai', 'siam', 'usenix', 'ifip', 'asme', 'spie',
+            'iet', 'cvf', 'rsj', 'usa', 'us', 'uk', 'eu',
+        }
+
         def extract_potential_acronyms(text):
             """Extract potential acronyms from text"""
             acronyms = []
             
             # Look for standalone acronyms at the beginning of text
             words = text.strip().split()
-            if words and is_likely_acronym(words[0]):
+            if words and is_likely_acronym(words[0]) and not _is_plain_capitalised_word(words[0]):
                 acronyms.append(words[0].lower())
             
             # Look for acronyms in patterns like "EMNLP 2024" or "NeurIPS, 2023"
@@ -6808,6 +6827,11 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
                 if len(important_words) >= 2:
                     important_acronym = ''.join(w[0] for w in important_words)[:8]
                     possible_acronyms.append(important_acronym)
+                # ... and without "in", which most acronyms drop
+                # (EMNLP = Empirical Methods in Natural Language Processing).
+                no_in_words = [w for w in important_words if w != 'in']
+                if len(no_in_words) >= 3 and no_in_words != important_words:
+                    possible_acronyms.append(''.join(w[0] for w in no_in_words)[:8])
             
             # Check if the provided acronym matches any of our generated possibilities
             acronym_lower = acronym.lower()
@@ -6832,7 +6856,7 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
             # Check if any acronyms match directly
             for acr1 in acronyms1:
                 for acr2 in acronyms2:
-                    if acr1.lower() == acr2.lower():
+                    if acr1.lower() == acr2.lower() and acr1.lower() not in _NON_IDENTIFYING_ACRONYMS:
                         return True
         
         # Case 4: Check if one entire venue name is an acronym of the other
@@ -6916,7 +6940,40 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
     # If either venue has no meaningful words, consider them different
     if not words1 or not words2:
         return True
-    
+
+    # One name contained verbatim in the other ("North American Chapter of
+    # the Association for Computational Linguistics" inside "Conference of
+    # the North American Chapter of the Association for Computational
+    # Linguistics: Human Language Technologies") is the same venue named
+    # more or less fully.  Needs four meaningful words: short names recur as
+    # the head of other venues ("Nature" / "Nature Methods").
+    def _meaningful_sequence(norm):
+        norm = re.sub(r'\([^)]*\)', ' ', norm)
+        return [w for w in re.sub(r'[^\w\s]', ' ', norm).split() if w not in stop_words]
+
+    seq1 = _meaningful_sequence(norm1)
+    seq2 = _meaningful_sequence(norm2)
+    short_seq, long_seq = (seq1, seq2) if len(seq1) <= len(seq2) else (seq2, seq1)
+    if len(short_seq) >= 4 and any(
+        long_seq[i:i + len(short_seq)] == short_seq
+        for i in range(len(long_seq) - len(short_seq) + 1)
+    ):
+        return False
+
+    # A one-word venue against a longer name that adds identifying words is
+    # a different venue: "Nature" is not "Nature Methods", "Science" is not
+    # "Science Advances", "Circulation" is not "Circulation Research".  The
+    # coverage rule below would call them the same (the single word is 100%
+    # covered).
+    _generic_venue_words = {
+        'journal', 'magazine', 'proceedings', 'online', 'print', 'international',
+        'conference', 'annual', 'meeting', 'symposium', 'workshop', 'series',
+    }
+    if len(short_seq) == 1 and len(short_seq[0]) >= 4:
+        extra = [w for w in long_seq if w != short_seq[0] and w not in _generic_venue_words]
+        if short_seq[0] in long_seq and extra:
+            return True
+
     def words_are_similar(word1, word2):
         """Check if two words are similar (roots, abbreviations, etc.)"""
         # Exact match

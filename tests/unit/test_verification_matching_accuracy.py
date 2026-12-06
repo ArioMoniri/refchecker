@@ -18,6 +18,7 @@ from refchecker.checkers.semantic_scholar import NonArxivReferenceChecker
 from refchecker.utils.error_utils import known_version_years, validate_year
 from refchecker.utils.text_utils import (
     _deglue_concatenated_author_names,
+    are_venues_substantially_different,
     calculate_title_similarity,
     compare_authors,
     find_best_match,
@@ -552,3 +553,50 @@ def test_openreview_search_match_still_returned():
     checker = _hybrid(openreview=_OpenReviewStub(result))
     data, errors, url, success, failure_type, _detail = checker._try_openreview_search(dict(GAN_REFERENCE))
     assert success and data and failure_type == 'none'
+
+
+# --------------------------------------------------------------------------
+# Venue comparison
+# --------------------------------------------------------------------------
+
+NAACL_FULL = 'North American Chapter of the Association for Computational Linguistics'
+EMNLP_FULL = 'Conference on Empirical Methods in Natural Language Processing'
+
+
+@pytest.mark.parametrize('cited, actual', [
+    ('Proceedings of the 2019 Conference of the North American Chapter of the Association for '
+     'Computational Linguistics: Human Language Technologies, Volume 1 (Long and Short Papers)', NAACL_FULL),
+    ('NAACL-HLT', NAACL_FULL),
+    ('NAACL', NAACL_FULL),
+    ('EMNLP', EMNLP_FULL),
+    ('Proc. EMNLP', EMNLP_FULL),
+    ('LICS', 'Logic in Computer Science'),
+    ('ICML', 'International Conference on Machine Learning'),
+    ('CVPR', 'IEEE Conference on Computer Vision and Pattern Recognition'),
+    ('The Lancet', 'Lancet'),
+    ('Lancet (London, England)', 'The Lancet'),
+    ('Bioinformatics', 'Bioinformatics (Oxford, England)'),
+    ('Neurocomputing', 'Neurocomputing Journal'),
+    ('Proceedings of the National Academy of Sciences',
+     'Proceedings of the National Academy of Sciences of the United States of America'),
+])
+def test_same_venue_named_differently_is_not_a_mismatch(cited, actual):
+    assert not are_venues_substantially_different(cited, actual)
+
+
+@pytest.mark.parametrize('cited, actual', [
+    # A shared capitalised first word is not a shared acronym.
+    ('Nature', 'Nature Methods'),
+    ('Nature', 'Nature Communications'),
+    ('Science', 'Science Advances'),
+    ('Cell', 'Cell Reports'),
+    ('Circulation', 'Circulation Research'),
+    ('Neural Computation', 'Neural Networks'),
+    ('Annals of Statistics', 'Annals of Probability'),
+    # ... and neither is a shared publisher prefix.
+    ('IEEE Transactions on Robotics', 'IEEE Transactions on Automatic Control'),
+    ('ACM Computing Surveys', 'ACM Transactions on Graphics'),
+    ('Mind', 'The Philosophy of Artificial Intelligence'),
+])
+def test_different_venues_are_reported(cited, actual):
+    assert are_venues_substantially_different(cited, actual)
