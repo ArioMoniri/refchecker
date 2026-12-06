@@ -3623,6 +3623,41 @@ def _is_garbage_author_name(name: str) -> bool:
     return False
 
 
+_GLUED_AUTHOR_NAME_RE = re.compile(
+    r"^([A-Z\u00c0-\u00de][a-z\u00df-\u00ff'\u2019\-]+(?:[A-Z\u00c0-\u00de][a-z\u00df-\u00ff'\u2019\-]+)?)"
+    r"([A-Z\u00c0-\u00de][a-z\u00df-\u00ff\-]+(?:\s+[A-Z]\.?)*)$"
+)
+
+
+def _deglue_concatenated_author_names(names: list) -> list:
+    """Undo ``FamilyGiven`` concatenation in database author lists.
+
+    Some index records (notably ACM Digital Library deposits that reach
+    OpenAlex) store every author as family name immediately followed by the
+    given name with no separator: ``PedregosaFabian``, ``VaroquauxGa\u00ebl``.
+    No citation spells a name that way, so every author of such a record
+    "mismatches" and the reference is reported with zero author overlap.
+
+    The rewrite to ``Given Family`` is applied only when at least two thirds
+    of the names in the list (and at least three names) have that shape, so a
+    genuine single-token name (``LeCun``, ``McDonald``, a consortium) inside a
+    normal list is left alone.
+    """
+    if not names or len(names) < 2:
+        return names
+    matches = [_GLUED_AUTHOR_NAME_RE.match(str(name).strip()) for name in names]
+    glued = [m for m, name in zip(matches, names) if m and ' ' not in str(name).strip().split('.')[0].strip()]
+    if len(glued) < 3 or len(glued) * 3 < len(names) * 2:
+        return names
+    fixed = []
+    for name, m in zip(names, matches):
+        if m and ' ' not in str(name).strip().split('.')[0].strip():
+            fixed.append(f"{m.group(2)} {m.group(1)}")
+        else:
+            fixed.append(name)
+    return fixed
+
+
 def _authors_are_permutation(cited_names: list, correct_names: list) -> bool:
     """
     True if two equal-length author lists name the same people in any order.
@@ -3688,8 +3723,8 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
     if non_garbage and len(non_garbage) < len(cleaned_correct_names):
         cleaned_correct_names = non_garbage
 
-    correct_names = cleaned_correct_names
-    
+    correct_names = _deglue_concatenated_author_names(cleaned_correct_names)
+
     # Helper function to detect "et al" variations
     def is_et_al_variant(text):
         """Check if text is purely an 'et al' variant"""
@@ -6198,8 +6233,17 @@ def calculate_title_similarity(title1: str, title2: str) -> float:
     # For titles with high word overlap, boost the score
     overlap_ratio = intersection / min(len(words1_filtered), len(words2_filtered))
     if overlap_ratio >= 0.9 and jaccard_score >= 0.7:
-        # High overlap suggests they are likely the same paper
-        return max(0.85, jaccard_score)
+        # High overlap suggests they are likely the same paper -- provided the
+        # shared words also appear in a similar arrangement.  A bag-of-words
+        # test alone equates "Reinforcement Learning: An Introduction" with
+        # "An Introduction to Deep Reinforcement Learning": every word of the
+        # shorter title occurs in the longer one, yet they are different
+        # books.  Short titles made of common field vocabulary are exactly
+        # where this happens, so require the character sequences to agree too.
+        import difflib
+        sequence_ratio = difflib.SequenceMatcher(None, t1_normalized, t2_normalized).ratio()
+        if sequence_ratio >= 0.6:
+            return max(0.85, jaccard_score)
     
     # Calculate word order similarity for key phrases
     # This helps catch cases like "BLACKSMITH: Rowhammering in the Frequency Domain"
@@ -6964,6 +7008,61 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
     return coverage < 0.8
 
 
+# Titles of works that are ABOUT another work (errata, reviews, comments,
+# replies).  Bibliographic indexes list these under a title that embeds the
+# original title verbatim ("Correction: X", "Review of \"X\"", "X: Erratum"),
+# so substring/Jaccard title similarity scores them >= 0.9 against "X".  They
+# are different records with different authors/venues/years; matching them
+# produces false author errors and, downstream, false hallucination flags.
+_DERIVATIVE_TITLE_PREFIX_RE = re.compile(
+    r"""^[\s\[("'\u201c\u2018]*(?:
+        (?:author|publisher|editorial)?\s*correction(?:s)?(?:\s+(?:to|for|notice))?
+      | corrigend(?:um|a)(?:\s+to)?
+      | errat(?:um|a)(?:\s+(?:to|for))?
+      | addend(?:um|a)(?:\s+to)?
+      | retraction(?:\s+(?:note|notice))?(?:\s+(?:to|of))?
+      | retracted(?:\s+article)?
+      | expression\s+of\s+concern
+      | publisher'?s?\s+note
+      | (?:book\s+)?reviews?\s+of
+      | book\s+reviews?
+      | comment(?:s|ary)?\s+on
+      | repl(?:y|ies)\s+to
+      | rejoinder(?:\s+to)?
+    )\b""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_DERIVATIVE_TITLE_SUFFIX_RE = re.compile(
+    r"""[\s:;.,(\[\u2013\u2014-]+(?:
+        errat(?:um|a) | corrigend(?:um|a) | (?:author\s+|publisher\s+)?correction
+      | retraction(?:\s+(?:note|notice))? | book\s+review | (?:a\s+)?comment | (?:a\s+)?reply
+      | rejoinder
+    )[\s)\].]*$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def is_derivative_work_title(cited_title: str, found_title: str) -> bool:
+    """Return True when ``found_title`` denotes a correction/review/comment
+    about a work while ``cited_title`` denotes the work itself.
+
+    Used by candidate selection so that e.g. ``Correction: Initial sequencing
+    and analysis of the human genome`` or ``Review of "SciPy 1.0: ..."`` is
+    never accepted as the match for the original article.  A citation that is
+    itself to the erratum/review (its own title carries the marker) is not
+    affected.
+    """
+    if not cited_title or not found_title:
+        return False
+    cited = strip_latex_commands(str(cited_title)).strip()
+    found = strip_html_markup(str(found_title)).strip()
+
+    def _marked(title: str) -> bool:
+        return bool(_DERIVATIVE_TITLE_PREFIX_RE.search(title) or _DERIVATIVE_TITLE_SUFFIX_RE.search(title))
+
+    return _marked(found) and not _marked(cited)
+
+
 def find_best_match(search_results, cleaned_title, year=None, authors=None):
     """
     Find the best match from search results using similarity scoring
@@ -6988,7 +7087,39 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
         
         # Calculate similarity score using utility function
         score = calculate_title_similarity(cleaned_title, result_title)
-        
+        title_score = score
+
+        # An erratum / review / comment about the cited work embeds its title
+        # but is a different record: push it below the acceptance threshold
+        # so the original (if present in the result list) wins and, if it is
+        # absent, the checker reports "not found" instead of a wrong match.
+        if is_derivative_work_title(cleaned_title, result_title):
+            score -= 0.5
+
+        # Resolve the first-author match up front: an exact title by the same
+        # first author is the cited work even when the cited year is far off
+        # (reprints and new editions of books, or a plainly wrong year that
+        # must be reported as a year mismatch rather than hide the paper).
+        first_author_matches = False
+        if authors and len(authors) > 0:
+            _result_authors = result.get('authors') or result.get('author') or []
+            if not _result_authors and result.get('authorships'):
+                _result_authors = [
+                    (a.get('author') or {}).get('display_name', '')
+                    for a in result.get('authorships') or []
+                ]
+            if _result_authors:
+                _first = _result_authors[0]
+                if isinstance(_first, dict):
+                    _first = _first.get('name') or ' '.join(
+                        part for part in (_first.get('given'), _first.get('family')) if part
+                    )
+                try:
+                    first_author_matches = bool(_first) and is_name_match(authors[0], str(_first))
+                except Exception:
+                    first_author_matches = False
+        same_work_despite_year = title_score >= 0.95 and first_author_matches
+
         # Year alignment: small bonus when years match, growing penalty
         # when the gap exceeds plausible reprint / accepted-vs-published
         # drift. Without a penalty a strong title match silently grabs a
@@ -7006,6 +7137,8 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
                     score += 0.05
                 elif year_gap <= 3:
                     pass  # neutral — reprints / preprint vs journal drift
+                elif same_work_despite_year:
+                    pass  # exact title + same first author: keep, the year check reports the gap
                 elif year_gap <= 5:
                     # Likely wrong paper — small penalty
                     score -= 0.25
@@ -7026,21 +7159,19 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
         # and adding +0.2 there would exactly cancel the year penalty,
         # letting a different-paper-same-surname candidate sneak past
         # the SIMILARITY_THRESHOLD when the title is only fuzzy-matched.
-        if authors and len(authors) > 0 and (year_gap is None or year_gap <= 3):
-            result_authors = result.get('authors', [])
-            if result_authors and len(result_authors) > 0:
-                cited_first_author = authors[0]
-                result_first_author = result_authors[0]
-
-                # Extract author name from different formats
-                if isinstance(result_first_author, dict):
-                    result_first_author_name = result_first_author.get('name', '')
-                else:
-                    result_first_author_name = str(result_first_author)
-
-                # Check if first authors match using existing name matching logic
-                if is_name_match(cited_first_author, result_first_author_name):
-                    score += 0.2  # Significant bonus for first author match
+        # Records in the Semantic Scholar/DBLP shape (``authors``) keep the
+        # long-standing behaviour.  CrossRef (``author``) and OpenAlex
+        # (``authorships``) records only get the bonus as a tie-breaker between
+        # candidates whose title already clears the threshold, so it can pick
+        # the right one of several same-title records without lifting a merely
+        # similar title over the acceptance bar.
+        legacy_author_shape = bool(result.get('authors'))
+        if (
+            first_author_matches
+            and (year_gap is None or year_gap <= 3 or same_work_despite_year)
+            and (legacy_author_shape or title_score >= 0.8)
+        ):
+            score += 0.2  # Significant bonus for first author match
         
         scored_results.append((score, result))
     
