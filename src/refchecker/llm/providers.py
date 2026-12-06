@@ -16,6 +16,7 @@ from .google_retry import call_google_with_retry, extract_google_response_text
 # graph / reverify). Distinct from backend/usage_tracker.py, which
 # tracks cumulative process-wide totals.
 from . import usage_tracker as _check_usage_tracker
+from . import model_compat
 from refchecker.config.settings import resolve_api_key, resolve_endpoint, DEFAULT_EXTRACTION_MODELS
 
 logger = logging.getLogger(__name__)
@@ -130,39 +131,90 @@ def _track_google_usage(response, model: str) -> None:
 def _openai_token_kwargs(model: str, max_tokens: int) -> dict:
     """Return the right max-token kwarg for OpenAI models.
 
-    GPT-5 family models require ``max_completion_tokens``
-    and do not support custom temperature;
-    older models use ``max_tokens``.
+    Reasoning models (GPT-5 and later, o-series) take ``max_completion_tokens``;
+    older models use ``max_tokens``. See ``model_compat`` for the policy; a
+    wrong guess is corrected by ``call_with_param_fallback``.
     """
-    if model and ('gpt-5' in model or 'o3' in model or 'o4' in model):
-        return {'max_completion_tokens': max_tokens}
-    return {'max_tokens': max_tokens}
+    params = model_compat.openai_chat_params(model, max_tokens, None)
+    return params
 
 
 def _is_openai_reasoning_model(model: str) -> bool:
     """Return True if *model* is an OpenAI reasoning/restricted model
     that doesn't support the temperature parameter."""
-    if not model:
-        return False
-    return any(tag in model for tag in ('gpt-5', 'o3', 'o4'))
+    return model_compat.is_openai_reasoning_model(model)
 
 
 def _anthropic_accepts_temperature(model: str) -> bool:
-    """Return True if *model* is a Claude model that still honours temperature.
+    """Return True if *model* is a Claude model that still honours temperature."""
+    return model_compat.anthropic_accepts_temperature(model)
 
-    Claude 4.6 and earlier accept sampling parameters. Opus 4.7 and later
-    reject them, and Sonnet 5.x / Haiku 5.5 reject non-default values, so
-    unparseable (likely newer) model names are treated as not accepting it.
-    Handles both ``claude-sonnet-4-6`` and ``claude-3-5-sonnet-latest`` forms,
-    plus Bedrock (``anthropic.``) and Vertex (``@date``) variants.
+
+def openai_chat_completion(client, provider: str, model: str, messages: list,
+                           max_tokens: int, temperature: Optional[float], **extra):
+    """Chat-completions call shared by the OpenAI-compatible providers.
+
+    Optional sampling/limit parameters are chosen by ``model_compat`` and
+    adapted once if the model rejects one, so unknown model ids keep working.
     """
-    if not model:
-        return False
-    m = re.search(r'claude-(?:[a-z]+-)?(\d+)(?:-(\d{1,2}))?(?=[-@\[]|$)', model)
-    if not m:
-        return False
-    version = (int(m.group(1)), int(m.group(2) or 0))
-    return version < (4, 7)
+    return model_compat.call_with_param_fallback(
+        provider,
+        model,
+        model_compat.openai_chat_params(model, max_tokens, temperature),
+        lambda params: client.chat.completions.create(
+            model=model, messages=messages, **params, **extra
+        ),
+    )
+
+
+def anthropic_message(client, model: str, max_tokens: int, temperature: Optional[float] = None,
+                      **request):
+    """Messages-API call shared by every Anthropic call site.
+
+    Raises the output cap for models that think by default and retries without
+    ``temperature`` when the model or API version rejects it.
+    """
+    budget = model_compat.output_token_budget('anthropic', model, max_tokens)
+    return model_compat.call_with_param_fallback(
+        'anthropic',
+        model,
+        model_compat.anthropic_optional_params(model, temperature),
+        lambda params: client.messages.create(
+            model=model,
+            max_tokens=budget,
+            **request,
+            **model_compat.anthropic_request_kwargs(params),
+        ),
+    )
+
+
+def google_generate_content(client, model: str, contents, config: dict, optional: dict):
+    """``generate_content`` with optional generation params adapted on rejection."""
+    return model_compat.call_with_param_fallback(
+        'google',
+        model,
+        optional,
+        lambda params: client.models.generate_content(
+            model=model, contents=contents, config={**config, **params},
+        ),
+    )
+
+
+AZURE_API_VERSION_DEFAULT = "2024-10-21"
+
+
+def azure_api_version(config: Optional[Dict[str, Any]] = None) -> str:
+    """Azure OpenAI data-plane API version.
+
+    ``2024-02-01`` predates ``max_completion_tokens`` (added in
+    2024-09-01-preview), so reasoning-model deployments could not be called.
+    Override with ``api_version`` in the config or ``AZURE_OPENAI_API_VERSION``.
+    """
+    return (
+        (config or {}).get("api_version")
+        or os.getenv("AZURE_OPENAI_API_VERSION")
+        or AZURE_API_VERSION_DEFAULT
+    )
 
 
 
@@ -596,10 +648,10 @@ class OpenAIProvider(LLMProviderMixin, LLMProvider):
         if self.api_key:
             try:
                 import openai
-                import httpx
                 client_kwargs = {
                     "api_key": self.api_key,
-                    "timeout": httpx.Timeout(60.0, connect=5.0),
+                    # openai.Timeout is the type this SDK version accepts (httpx or httpx2).
+                    "timeout": openai.Timeout(60.0, connect=5.0),
                 }
                 if self.endpoint:
                     base = self.endpoint
@@ -621,17 +673,14 @@ class OpenAIProvider(LLMProviderMixin, LLMProvider):
         """Make the actual OpenAI API call and return the response text"""
         try:
             _model = self.model or DEFAULT_EXTRACTION_MODELS['openai']
-            kwargs = dict(
-                model=_model,
-                messages=[
+            response = openai_chat_completion(
+                self.client, 'openai', _model,
+                [
                     {"role": "system", "content": self._get_system_prompt()},
                     {"role": "user", "content": prompt}
                 ],
-                **_openai_token_kwargs(_model, self.max_tokens)
+                self.max_tokens, self.temperature,
             )
-            if not _is_openai_reasoning_model(_model):
-                kwargs['temperature'] = self.temperature
-            response = self.client.chat.completions.create(**kwargs)
             _record_provider_usage("openai", _model, response, "extraction")
             _track_openai_usage(response, _model)
             return response.choices[0].message.content or ""
@@ -659,12 +708,11 @@ class ChatGPTProvider(LLMProviderMixin, LLMProvider):
 
         if self.api_key:
             try:
-                import httpx
                 import openai
                 self.client = openai.OpenAI(
                     api_key=self.api_key,
                     base_url="https://api.openai.com/v1",
-                    timeout=httpx.Timeout(90.0, connect=10.0),
+                    timeout=openai.Timeout(90.0, connect=10.0),
                     max_retries=0,
                 )
             except ImportError:
@@ -718,14 +766,8 @@ class AnthropicProvider(LLMProviderMixin, LLMProvider):
         """Make the actual Anthropic API call and return the response text"""
         try:
             _model = self.model or DEFAULT_EXTRACTION_MODELS['anthropic']
-            kwargs = {}
-            # anthropic SDK 1.x dropped the temperature kwarg, so it goes in
-            # extra_body, and only for models that still accept it.
-            if _anthropic_accepts_temperature(_model):
-                kwargs['extra_body'] = {'temperature': self.temperature}
-            response = self.client.messages.create(
-                model=_model,
-                max_tokens=self.max_tokens,
+            response = anthropic_message(
+                self.client, _model, self.max_tokens, self.temperature,
                 system=[{
                     'type': 'text',
                     'text': self._get_system_prompt(),
@@ -734,34 +776,15 @@ class AnthropicProvider(LLMProviderMixin, LLMProvider):
                 messages=[
                     {"role": "user", "content": prompt}
                 ],
-                **kwargs
             )
             _record_provider_usage("anthropic", _model, response, "extraction")
             _track_anthropic_usage(response, _model)
-            logger.debug(f"Anthropic response type: {type(response.content)}")
-            logger.debug(f"Anthropic response content: {response.content}")
-            
-            # Handle empty content list (e.g., when no references found)
-            if not response.content:
-                logger.debug("Anthropic returned empty content list")
-                return ""
-            
-            # Handle different response formats
-            if hasattr(response.content[0], 'text'):
-                content = response.content[0].text
-            elif isinstance(response.content[0], dict) and 'text' in response.content[0]:
-                content = response.content[0]['text']
-            elif hasattr(response.content[0], 'content'):
-                content = response.content[0].content
-            else:
-                content = str(response.content[0])
-            
-            # Ensure content is a string
-            if not isinstance(content, str):
-                content = str(content)
-            
-            return content
-            
+            if getattr(response, 'stop_reason', None) == 'refusal':
+                logger.warning("Anthropic model %s declined the request", _model)
+            # Thinking blocks come first on models that think by default, so
+            # join the text blocks instead of reading content[0].
+            return model_compat.anthropic_text(response)
+
         except Exception as e:
             logger.error(f"Anthropic API call failed: {e}")
             raise
@@ -793,11 +816,10 @@ class GoogleProvider(LLMProviderMixin, LLMProvider):
         try:
             _model = self.model or DEFAULT_EXTRACTION_MODELS['google']
             response = call_google_with_retry(
-                lambda: self.client.models.generate_content(
-                    model=_model,
-                    contents=prompt,
-                    config={
-                        'system_instruction': self._get_system_prompt(),
+                lambda: google_generate_content(
+                    self.client, _model, prompt,
+                    {'system_instruction': self._get_system_prompt()},
+                    {
                         'max_output_tokens': self.max_tokens,
                         'temperature': self.temperature,
                     },
@@ -834,7 +856,7 @@ class AzureProvider(LLMProviderMixin, LLMProvider):
                 import openai
                 self.client = openai.AzureOpenAI(
                     api_key=self.api_key,
-                    api_version="2024-02-01",
+                    api_version=azure_api_version(config),
                     azure_endpoint=self.endpoint
                 )
                 logger.debug("Azure OpenAI client created successfully")
@@ -856,17 +878,14 @@ class AzureProvider(LLMProviderMixin, LLMProvider):
         """Make the actual Azure OpenAI API call and return the response text"""
         try:
             _model = self.model or DEFAULT_EXTRACTION_MODELS['azure']
-            kwargs = dict(
-                model=_model,
-                messages=[
+            response = openai_chat_completion(
+                self.client, 'azure', _model,
+                [
                     {"role": "system", "content": self._get_system_prompt()},
                     {"role": "user", "content": prompt}
                 ],
-                **_openai_token_kwargs(_model, self.max_tokens)
+                self.max_tokens, self.temperature,
             )
-            if not _is_openai_reasoning_model(_model):
-                kwargs['temperature'] = self.temperature
-            response = self.client.chat.completions.create(**kwargs)
             _record_provider_usage("openai", _model, response, "extraction")
             _track_openai_usage(response, _model)
             return response.choices[0].message.content or ""
@@ -1377,15 +1396,13 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
             logger.debug(f"Sending prompt to vLLM server (length: {len(prompt)})")
             
             # Use chat completions API - vLLM will automatically apply chat templates
-            response = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=[
+            response = openai_chat_completion(
+                self.client, 'vllm', self.model_name,
+                [
                     {"role": "system", "content": self._get_system_prompt()},
                     {"role": "user", "content": prompt}
                 ],
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                stop=None  # Let the model use its default stop tokens
+                self.max_tokens, self.temperature,
             )
 
             # vLLM exposes the same `usage` shape as OpenAI when running in

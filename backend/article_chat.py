@@ -182,21 +182,12 @@ class ArticleAssistant:
     # ------------------------------------------------------------------
 
     def _call_openai_chat(self, system_prompt: str, messages: List[Dict[str, str]]) -> str:
-        try:
-            from refchecker.llm.providers import _openai_token_kwargs, _is_openai_reasoning_model
-            token_kwargs = _openai_token_kwargs(self.model, 900)
-            is_reasoning = _is_openai_reasoning_model(self.model)
-        except Exception:  # pragma: no cover - exercised only without deps
-            token_kwargs = {'max_tokens': 900}
-            is_reasoning = False
-        kwargs = dict(
-            model=self.model,
-            messages=[{'role': 'system', 'content': system_prompt}, *messages],
-            **token_kwargs,
+        from refchecker.llm.providers import openai_chat_completion
+        resp = openai_chat_completion(
+            self.client, self.provider or 'openai', self.model,
+            [{'role': 'system', 'content': system_prompt}, *messages],
+            900, 0.0,
         )
-        if not is_reasoning:
-            kwargs['temperature'] = 0.0
-        resp = self.client.chat.completions.create(**kwargs)
         self._record_usage('openai', resp)
         return (resp.choices[0].message.content or '').strip()
 
@@ -219,9 +210,9 @@ class ArticleAssistant:
         return text
 
     def _call_anthropic_chat(self, system_prompt: str, messages: List[Dict[str, str]]) -> str:
-        resp = self.client.messages.create(
-            model=self.model,
-            max_tokens=900,
+        from refchecker.llm.providers import anthropic_message
+        resp = anthropic_message(
+            self.client, self.model, 900,
             system=[{'type': 'text', 'text': system_prompt, 'cache_control': {'type': 'ephemeral'}}],
             messages=messages,
         )
