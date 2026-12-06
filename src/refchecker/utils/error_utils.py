@@ -6,6 +6,7 @@ This module provides standardized error and warning creation functions
 for reference checkers.
 """
 
+import re
 from typing import Dict, List, Any, Optional
 
 
@@ -173,7 +174,87 @@ def create_year_missing_error(correct_year: int) -> Dict[str, Any]:
     }
 
 
-def validate_year(cited_year: Optional[int], paper_year: Optional[int], 
+_ARXIV_VENUE_RE = re.compile(r'\b(arxiv|corr|preprint|biorxiv|medrxiv|ssrn)\b', re.IGNORECASE)
+
+
+def known_version_years(record: Optional[Dict[str, Any]], cited_venue: Optional[str] = None) -> set:
+    """Years under which the matched work is legitimately cited.
+
+    An index stores ONE year per work, but a work usually exists in several
+    dated versions (preprint, proceedings, journal issue, online-first).
+    Semantic Scholar, for example, dates "Deep Residual Learning for Image
+    Recognition" 2015 (the arXiv posting) although the record's venue is CVPR
+    and its DOI is ``10.1109/cvpr.2016.90``.  Comparing the cited year with
+    that single number reports a "year mismatch" for the correct citation of
+    the published paper.  This collects every year the record itself gives
+    evidence for:
+
+    * the record year and the year of its ``publicationDate``;
+    * the year of its arXiv identifier (``1512.03385`` -> 2015);
+    * a year embedded in its publisher DOI (``cvpr.2016.90`` -> 2016);
+    * for a work that has BOTH an arXiv identifier and a publication venue,
+      the one or two years after the preprint year, when the citation names
+      a publication venue -- the index keeps the preprint year for the
+      published paper, whose year it does not record.
+
+    The last rule trades a little recall for precision: a citation of such a
+    paper that is one or two years too late is not reported.
+
+    ``record`` is a Semantic-Scholar-shaped dict (``year``, ``publicationDate``,
+    ``externalIds``, ``venue``); other shapes simply contribute fewer years.
+    """
+    years: set = set()
+    if not isinstance(record, dict):
+        return years
+
+    def _add(value) -> None:
+        try:
+            year = int(str(value)[:4])
+        except (TypeError, ValueError):
+            return
+        if 1500 <= year <= 2100:
+            years.add(year)
+
+    _add(record.get('year'))
+    _add(record.get('publicationDate'))
+    base_year = min(years) if years else None
+
+    ext = record.get('externalIds') or {}
+    arxiv_id = str(ext.get('ArXiv') or ext.get('arxiv') or '').strip()
+    arxiv_year = None
+    match = re.match(r'^(\d{2})(\d{2})\.\d{4,5}', arxiv_id) or re.match(r'^[a-z\-]+(?:\.[A-Za-z\-]+)?/(\d{2})(\d{2})\d{3}', arxiv_id)
+    if match and 1 <= int(match.group(2)) <= 12:
+        yy = int(match.group(1))
+        arxiv_year = (1900 + yy) if yy >= 91 else (2000 + yy)
+        years.add(arxiv_year)
+
+    doi = str(ext.get('DOI') or ext.get('doi') or record.get('doi') or record.get('DOI') or '')
+    if doi and '10.48550' not in doi and 'arxiv' not in doi.lower():
+        suffix = doi.split('/', 1)[1] if '/' in doi else ''
+        for token in re.findall(r'(?<![0-9])((?:19|20)[0-9]{2})(?![0-9])', suffix):
+            doi_year = int(token)
+            # Only a year next to the record's own year is a publication
+            # year; anything else is an unrelated number in the suffix.
+            if base_year is not None and 0 <= doi_year - base_year <= 3:
+                years.add(doi_year)
+
+    if arxiv_year is not None:
+        record_venue = record.get('venue')
+        if not record_venue and isinstance(record.get('publicationVenue'), dict):
+            record_venue = record['publicationVenue'].get('name')
+        if not record_venue and isinstance(record.get('journal'), dict):
+            record_venue = record['journal'].get('name')
+        record_venue = str(record_venue or '').strip()
+        cited_venue = str(cited_venue or '').strip()
+        published = bool(record_venue) and not _ARXIV_VENUE_RE.search(record_venue)
+        cited_published = bool(cited_venue) and not _ARXIV_VENUE_RE.search(cited_venue)
+        if published and cited_published:
+            years.update({arxiv_year + 1, arxiv_year + 2})
+
+    return years
+
+
+def validate_year(cited_year: Optional[int], paper_year: Optional[int],
                   year_tolerance: int = 1, use_flexible_validation: bool = False,
                   context: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
@@ -196,6 +277,18 @@ def validate_year(cited_year: Optional[int], paper_year: Optional[int],
     if not paper_year:
         # Can't validate without a known correct year
         return None
+
+    # Version-aware comparison: when the caller passes the matched record,
+    # a cited year that equals ANY dated version of that work (preprint,
+    # proceedings, DOI year) is correct, whatever single year the index
+    # chose to store.
+    _record = (context or {}).get('record')
+    if cited_year and _record is not None:
+        try:
+            if int(cited_year) in known_version_years(_record, (context or {}).get('cited_venue')):
+                return None
+        except (TypeError, ValueError):
+            pass
 
     # DOI-year corroboration: if the reference's own DOI embeds the CITED year
     # as a delimited token (e.g. Elsevier '10.1016/j.ijsu.2014.07.014' for a
