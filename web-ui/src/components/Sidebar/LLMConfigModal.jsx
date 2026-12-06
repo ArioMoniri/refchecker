@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import Modal from '../common/Modal'
 import Button from '../common/Button'
+import ModelCombobox from '../common/ModelCombobox'
 import { useConfigStore } from '../../stores/useConfigStore'
 import { useKeyStore } from '../../stores/useKeyStore'
 import { useAuthStore } from '../../stores/useAuthStore'
@@ -13,12 +14,14 @@ import {
 } from '../../utils/api'
 import { logger } from '../../utils/logger'
 
-// Keep in sync with src/refchecker/config/settings.py DEFAULT_EXTRACTION_MODELS
+// Placeholder defaults shown before the backend answers; the model lookup
+// returns the authoritative default (src/refchecker/config/settings.py
+// DEFAULT_EXTRACTION_MODELS), which replaces these once it arrives.
 const PROVIDERS = [
-  { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-4.1', requiresKey: true, hallucinationCapable: true },
+  { id: 'openai', name: 'OpenAI', defaultModel: 'gpt-6-luna', requiresKey: true, hallucinationCapable: true },
   { id: 'chatgpt', name: 'ChatGPT account', defaultModel: 'gpt-6.1-sol', requiresChatGPTLogin: true, hallucinationCapable: true },
   { id: 'anthropic', name: 'Anthropic', defaultModel: 'claude-sonnet-4-6', requiresKey: true, hallucinationCapable: true },
-  { id: 'google', name: 'Google', defaultModel: 'gemini-3.1-flash-lite-preview', requiresKey: true, hallucinationCapable: true },
+  { id: 'google', name: 'Google', defaultModel: 'gemini-3.1-flash-lite', requiresKey: true, hallucinationCapable: true },
   { id: 'azure', name: 'Azure OpenAI', defaultModel: 'gpt-4.1', requiresKey: true, requiresEndpoint: true, hallucinationCapable: true },
   { id: 'vllm', name: 'vLLM (Local)', defaultModel: 'meta-llama/Llama-3.1-8B-Instruct', requiresKey: false, requiresEndpoint: true, hallucinationCapable: false },
   // LiteLLM reads provider credentials from the environment, so key and endpoint are optional.
@@ -46,10 +49,13 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
   })
 
   // Live model lookup state
-  const [modelOptions, setModelOptions] = useState([]) // string[]
+  const [modelOptions, setModelOptions] = useState([]) // [{ id, display_name, created, context_window }]
   const [modelSource, setModelSource] = useState(null) // 'live' | 'fallback' | null
   const [modelFetching, setModelFetching] = useState(false)
   const [modelError, setModelError] = useState(null)
+  const [modelNote, setModelNote] = useState(null)
+  const [serverDefaultModel, setServerDefaultModel] = useState(null) // { provider, model }
+  const modelRequestRef = useRef(0)
 
   // Test-connection state
   const [testResult, setTestResult] = useState(null) // { ok, message }
@@ -78,7 +84,11 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
     () => (multiuser ? PROVIDERS.filter(p => !LOCAL_ONLY_PROVIDERS.includes(p.id)) : PROVIDERS),
     [multiuser],
   )
-  const selectedProvider = availableProviders.find(p => p.id === formData.provider)
+  const baseProvider = availableProviders.find(p => p.id === formData.provider)
+  // Prefer the default the backend reports, so the UI cannot drift from the core.
+  const selectedProvider = baseProvider && serverDefaultModel?.provider === baseProvider.id && serverDefaultModel.model
+    ? { ...baseProvider, defaultModel: serverDefaultModel.model }
+    : baseProvider
   const existingProviderConfig = configs.find(config => (
     formData.provider !== 'litellm' &&
     config.provider === formData.provider &&
@@ -133,9 +143,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
       endpoint: provider === 'vllm' ? 'http://localhost:8000' : prev.endpoint,
     }))
     setError(null)
-    setModelOptions([])
-    setModelSource(null)
-    setModelError(null)
+    resetModelList()
     setTestResult(null)
   }
 
@@ -163,7 +171,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
       }
       if (!connected) throw new Error('ChatGPT sign-in was not completed.')
       await useConfigStore.getState().fetchConfigs()
-      await handleFetchModels()
+      await fetchModels({ refresh: true })
     } catch (err) {
       setError(err.response?.data?.detail || err.message || 'ChatGPT sign-in failed')
     } finally {
@@ -177,8 +185,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
     try {
       await disconnectChatGPT()
       setChatGPTStatus({ connected: false })
-      setModelOptions([])
-      setModelSource(null)
+      resetModelList()
       await useConfigStore.getState().fetchConfigs()
     } catch (err) {
       setError(err.response?.data?.detail || err.message || 'Unable to disconnect ChatGPT')
@@ -187,32 +194,73 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
     }
   }
 
-  // Live model lookup — falls back to the curated static list when the
-  // provider's /models endpoint isn't available or returns an error.
-  const handleFetchModels = async () => {
+  const resetModelList = () => {
+    modelRequestRef.current += 1
+    setModelOptions([])
+    setModelSource(null)
+    setModelError(null)
+    setModelNote(null)
+    setModelFetching(false)
+  }
+
+  // Saved configuration whose stored key the backend may use for the lookup,
+  // so the list loads without re-entering a key that is never sent back here.
+  const lookupConfigId = editConfig?.id ?? prefillConfig?.id ?? existingProviderConfig?.id
+
+  // Live model lookup. The backend asks the provider and only falls back to
+  // the curated list when that fails; `source` says which one came back.
+  const fetchModels = async ({ refresh = false } = {}) => {
+    const requestId = modelRequestRef.current + 1
+    modelRequestRef.current = requestId
+    const provider = formData.provider
     setModelError(null)
     setModelFetching(true)
     try {
       const effectiveKey = formData.api_key.trim() || reusableProviderKey || undefined
       const res = await listLLMModels(
-        formData.provider,
+        provider,
         effectiveKey,
         formData.endpoint.trim() || undefined,
+        { configId: lookupConfigId, refresh },
       )
-      const models = res.data.models || []
-      setModelOptions(models)
-      if (formData.provider === 'chatgpt' && !formData.model.trim() && models.length > 0) {
-        setFormData(prev => ({ ...prev, model: models[0] }))
+      if (modelRequestRef.current !== requestId) return // superseded by a newer lookup
+      const data = res.data || {}
+      const entries = Array.isArray(data.entries) && data.entries.length > 0
+        ? data.entries
+        : (data.models || []).map(modelId => ({ id: modelId }))
+      setModelOptions(entries)
+      if (provider === 'chatgpt' && entries.length > 0) {
+        setFormData(prev => (prev.model.trim() ? prev : { ...prev, model: entries[0].id }))
       }
-      setModelSource(res.data.source || 'fallback')
-      if (res.data.error) setModelError(res.data.error)
+      setModelSource(data.source || 'fallback')
+      setModelNote(data.note || null)
+      setModelError(data.error || null)
+      if (data.default_model) setServerDefaultModel({ provider, model: data.default_model })
     } catch (err) {
-      setModelError(err.response?.data?.detail || err.message || 'Lookup failed')
+      if (modelRequestRef.current !== requestId) return
+      let detail = err.response?.data?.detail
+      if (detail && typeof detail !== 'string') detail = detail.message || JSON.stringify(detail)
+      setModelError(detail || err.message || 'Lookup failed')
       setModelOptions([])
       setModelSource(null)
+      setModelNote(null)
     } finally {
-      setModelFetching(false)
+      if (modelRequestRef.current === requestId) setModelFetching(false)
     }
+  }
+
+  // Load the list as soon as the modal opens or the provider changes, so the
+  // newest models are offered without an extra click. Key and endpoint edits
+  // are picked up on blur and by Refresh rather than on every keystroke.
+  useEffect(() => {
+    if (!isOpen) return
+    if (formData.provider === 'chatgpt' && !chatGPTStatus.connected) return
+    fetchModels()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, formData.provider, chatGPTStatus.connected, lookupConfigId])
+
+  const handleCredentialBlur = (e) => {
+    if (e.target.value.trim()) fetchModels()
   }
 
   // "Test connection" — runs the same validation the Save flow does, but
@@ -498,75 +546,19 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
               (optional)
             </span>
           </label>
-          <div className="flex gap-2">
-            {selectedProvider?.requiresChatGPTLogin && modelOptions.length > 0 ? (
-              <select
-                id="model"
-                name="model"
-                value={formData.model}
-                onChange={handleChange}
-                className="flex-1 px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
-                style={{
-                  backgroundColor: 'var(--color-bg-secondary)',
-                  borderColor: 'var(--color-border)',
-                  color: 'var(--color-text-primary)',
-                }}
-              >
-                {modelOptions.map(model => (
-                  <option key={model} value={model}>{model}</option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                id="model"
-                name="model"
-                list="llm-model-options"
-                autoComplete="off"
-                value={formData.model}
-                onChange={handleChange}
-                placeholder={selectedProvider?.defaultModel || 'Default model'}
-                className="flex-1 px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
-                style={{
-                  backgroundColor: 'var(--color-bg-secondary)',
-                  borderColor: 'var(--color-border)',
-                  color: 'var(--color-text-primary)',
-                }}
-              />
-            )}
-            <button
-              type="button"
-              onClick={handleFetchModels}
-              disabled={modelFetching}
-              className="w-20 flex-none px-3 py-2 rounded-lg text-sm font-medium border text-center"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-                opacity: modelFetching ? 0.6 : 1,
-              }}
-              title="Query the provider's /models endpoint with the current API key. Falls back to a curated list when the live lookup isn't supported."
-            >
-              {modelFetching ? 'Loading…' : 'Fetch'}
-            </button>
-          </div>
-          <datalist id="llm-model-options">
-            {modelOptions.map(m => <option key={m} value={m} />)}
-          </datalist>
-          <p className="mt-1 text-xs" style={{ color: 'var(--color-text-muted)' }}>
-            {modelSource === 'live'
-              ? selectedProvider?.requiresChatGPTLogin
-                ? `Live list from your ChatGPT account (${modelOptions.length} models).`
-                : `Live list from provider (${modelOptions.length} models). You can also type any model id.`
-              : modelSource === 'fallback'
-                ? `Showing curated fallback list (${modelOptions.length} models). Type any model id, or click Fetch with a valid API key.`
-                : `Default: ${selectedProvider?.defaultModel}. Type any model id, or click Fetch to query the provider with your API key.`}
-          </p>
-          {modelError && (
-            <p className="mt-1 text-xs" style={{ color: 'var(--color-error, #ef4444)' }}>
-              Lookup error: {modelError}
-            </p>
-          )}
+          <ModelCombobox
+            id="model"
+            name="model"
+            value={formData.model}
+            onChange={(model) => { setFormData(prev => ({ ...prev, model })); setError(null) }}
+            entries={modelOptions}
+            source={modelSource}
+            loading={modelFetching}
+            error={modelError}
+            note={modelNote}
+            onRefresh={() => fetchModels({ refresh: true })}
+            placeholder={selectedProvider?.defaultModel || 'Default model'}
+          />
         </div>
 
         {/* API Key */}
@@ -601,6 +593,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
               name="api_key"
               value={formData.api_key}
               onChange={handleChange}
+              onBlur={handleCredentialBlur}
               placeholder={editConfig ? '••••••••' : hasReusableProviderKey ? 'Reuse existing provider key' : 'Enter API key'}
               className="w-full px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
               style={{
@@ -652,6 +645,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
               name="endpoint"
               value={formData.endpoint}
               onChange={handleChange}
+              onBlur={handleCredentialBlur}
               placeholder={formData.provider === 'vllm' ? 'http://localhost:8000' : formData.provider === 'litellm' ? 'Only for self-hosted or Azure models' : 'https://your-resource.openai.azure.com'}
               className="w-full px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
               style={{

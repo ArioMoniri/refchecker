@@ -200,9 +200,17 @@ export const fetchOpenReviewList = (venue, status = 'accepted') =>
 export const autoCreatePath = (setting) =>
   api.post('/settings/auto-create-path', { setting })
 
-// Live model lookup for the LLM config modal (combobox source)
-export const listLLMModels = (provider, api_key, endpoint) =>
-  api.post('/llm-configs/models', { provider, api_key, endpoint })
+// Live model lookup for the LLM config modal (combobox source).
+// `configId` lets the backend use a saved configuration's stored key;
+// `refresh` bypasses its short-lived cache.
+export const listLLMModels = (provider, api_key, endpoint, { configId, refresh = false } = {}) =>
+  api.post('/llm-configs/models', {
+    provider,
+    api_key,
+    endpoint,
+    ...(configId !== undefined && configId !== null ? { config_id: configId } : {}),
+    ...(refresh ? { refresh: true } : {}),
+  })
 
 // Global identity-keyed reference cache ("Seen References" tab)
 export const listSeenReferences = (limit = 200, offset = 0, q = null) =>
