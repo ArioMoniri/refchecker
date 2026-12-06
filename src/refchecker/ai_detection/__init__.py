@@ -2,9 +2,12 @@
 
 Three selectable backends:
 
-* ``local``     — desklib DeBERTa, offline, calibrated (default; needs download)
+* ``local``     — an open-weight detector run offline (default; needs download).
+                  Any registry detector or a user-added ``hf:<repo>`` model;
+                  uncalibrated detectors are capped at the "medium" band.
 * ``llm-judge`` — reuses the configured LLM provider (no download, uncalibrated)
-* ``api``       — Pangram / GPTZero / AssetFeed (opt-in, needs key + privacy consent)
+* ``api``       — Pangram / GPTZero / AssetFeed / Sapling (opt-in, needs key +
+                  privacy consent)
 
 All detection flows through :func:`run_detection`, which always returns an
 :class:`AIDetectionResult` (never raises) so a detection failure can never
@@ -44,7 +47,9 @@ def build_detector(backend: str, *, check_id=None, **opts) -> Optional[Detection
     backend = (backend or DEFAULT_BACKEND).lower()
     if backend == "local":
         from .local_backend import LocalDetectorBackend
-        return LocalDetectorBackend(check_id=check_id)
+        # ``detector`` picks which installed local detector runs (a registry
+        # key or a user-added ``hf:<repo>``); omitted → the default detector.
+        return LocalDetectorBackend(check_id=check_id, detector=opts.get("detector"))
     if backend in ("llm-judge", "llm"):
         from .llm_backend import LLMJudgeBackend
         return LLMJudgeBackend(
@@ -60,6 +65,7 @@ def build_detector(backend: str, *, check_id=None, **opts) -> Optional[Detection
             service=opts.get("service", "pangram"),
             api_key=opts.get("api_key"),
             consent=opts.get("consent", False),
+            model=opts.get("model"),
             check_id=check_id,
         )
     logger.warning("Unknown AI-detection backend: %s", backend)

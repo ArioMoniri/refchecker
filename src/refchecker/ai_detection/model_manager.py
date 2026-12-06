@@ -55,21 +55,168 @@ _MODEL_DIRNAME = "desklib-ai-text-detector-v1.01"
 
 DEFAULT_DETECTOR = "desklib"
 
+# Registry field reference (beyond the original key/repo/arch/head/size/...):
+#   * ``threshold`` — this detector's score→"high" cut. It is set ONLY when the
+#     model card documents an operating point at a stated low false-positive
+#     rate (``threshold_source`` records where it came from). ``None`` means
+#     "no documented low-FPR operating point": the detector is then reported as
+#     UNCALIBRATED and its band is capped at "medium" until the user calibrates
+#     it on known-human text (see ``calibration.py`` / ``effective_threshold``).
+#   * ``decision_threshold`` — the card's default accuracy-oriented decision
+#     cut (typically 0.5). Informational only; never used for the "high" band
+#     because it is not a low-FPR operating point.
+#   * ``ai_index`` / ``human_index`` — explicit class orientation for
+#     multi-class heads whose ``id2label`` is missing or ambiguous. With
+#     ``human_index`` the score is ``1 − P(human)`` (multi-class "any AI
+#     involvement" detectors); with ``ai_index`` it is ``P(ai)``.
+#   * ``legacy`` — still installable, but trained on old generators and shown
+#     as legacy; never a default.
+#   * ``max_tokens`` — encoder input cap (position-embedding limit).
+
 DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
     "desklib": {
         "key": "desklib",
         "repo": "desklib/ai-text-detector-v1.01",
         "arch": "deberta-v3-large",
         "head": "custom_mean_pool",
-        "size_mb": 870,
+        "size_mb": 1740,
         "tier": 1,
-        "threshold": 0.85,
+        "threshold": None,
+        "threshold_source": None,
         "license": "MIT",
-        "raid_note": "RAID leaderboard leader among open models (default).",
+        "raid_note": "DeBERTa-v3-large, widely used open detector (Feb 2025); "
+                     "predates 2026 frontier models.",
         "installable": True,
         "heavy": False,
+        "legacy": False,
         "label": "Desklib (DeBERTa-v3-large)",
         "dirname": _MODEL_DIRNAME,
+    },
+    "desklib-academic": {
+        "key": "desklib-academic",
+        "repo": "desklib/ai-text-detector-academic-v1.01",
+        "arch": "deberta-v3-large",
+        "head": "custom_mean_pool",
+        "size_mb": 1740,
+        "tier": 1,
+        "threshold": None,
+        "threshold_source": None,
+        "license": "MIT",
+        "raid_note": "Desklib variant tuned for academic prose (Mar 2025).",
+        "installable": True,
+        "heavy": False,
+        "legacy": False,
+        "label": "Desklib Academic (DeBERTa-v3-large)",
+        "dirname": "desklib-ai-text-detector-academic-v1.01",
+    },
+    "tropa-mini": {
+        "key": "tropa-mini",
+        "repo": "wasitaigeneratedcom/tropa-mini-ai-text-detector",
+        "arch": "deberta-v3-large",
+        "head": "custom_mean_pool",
+        "size_mb": 1740,
+        "tier": 1,
+        "threshold": 0.976,
+        "threshold_source": "model card serving_head.json: "
+                            "threshold_at_0.5fpr=0.9756 (vendor-measured on "
+                            "general web/essay text, not academic prose)",
+        "threshold_fpr": 0.005,
+        "human_index": 0,
+        "license": "Apache-2.0",
+        "raid_note": "4-class head (human / ai / ai_edited / humanized); "
+                     "score = 1 - P(human). Nov 2026. Vendor benchmark; flags "
+                     "more non-native-English text than desklib.",
+        "installable": True,
+        "heavy": False,
+        "legacy": False,
+        "label": "tropa-mini (DeBERTa-v3-large, 4-class)",
+        "dirname": "tropa-mini-ai-text-detector",
+    },
+    "vanguard": {
+        "key": "vanguard",
+        "repo": "ShantanuT01/vanguard-ai-text-detector",
+        "arch": "modernbert-large",
+        "head": "sequence_classification",
+        "size_mb": 1590,
+        "tier": 1,
+        "threshold": None,
+        "threshold_source": None,
+        "decision_threshold": 0.5,
+        "license": "MIT",
+        "raid_note": "ModernBERT-large, single sigmoid logit (Jul 2026); card "
+                     "documents only a 0.5 decision cut.",
+        "installable": True,
+        "heavy": False,
+        "legacy": False,
+        "label": "Vanguard (ModernBERT-large)",
+        "dirname": "vanguard-ai-text-detector",
+    },
+    "tmr": {
+        "key": "tmr",
+        "repo": "Oxidane/tmr-ai-text-detector",
+        "arch": "roberta-base",
+        "head": "sequence_classification",
+        "size_mb": 500,
+        "tier": 1,
+        "threshold": None,
+        "threshold_source": None,
+        "decision_threshold": 0.5,
+        "max_tokens": 512,
+        "license": "MIT",
+        "raid_note": "RoBERTa-base trained on RAID (Feb 2026); small and "
+                     "CPU-fast, 512-token windows, 2023-era generators.",
+        "installable": True,
+        "heavy": False,
+        "legacy": False,
+        "label": "TMR (RoBERTa-base, RAID)",
+        "dirname": "tmr-ai-text-detector",
+    },
+    "modernbert-raid-mage": {
+        "key": "modernbert-raid-mage",
+        "repo": "GeorgeDrayson/modernbert-ai-detection-raid-mage",
+        "arch": "modernbert-base",
+        "head": "sequence_classification",
+        "size_mb": 600,
+        "tier": 1,
+        "threshold": None,
+        "threshold_source": None,
+        # The repo's config has no id2label; the model card's usage example
+        # reads softmax(logits)[1] as "probability of machine-generated text".
+        "ai_index": 1,
+        "license": "Apache-2.0",
+        "raid_note": "ModernBERT-base trained on RAID + MAGE (arXiv "
+                     "2502.15654); small and CPU-fast, older generators. "
+                     "Scores can swing sharply with passage length.",
+        "installable": True,
+        "heavy": False,
+        "legacy": False,
+        "label": "ModernBERT (RAID + MAGE)",
+        "dirname": "modernbert-ai-detection-raid-mage",
+    },
+    "radar": {
+        "key": "radar",
+        "repo": "TrustSafeAI/RADAR-Vicuna-7B",
+        # The DETECTOR is a RoBERTa-large classifier (1.42 GB). "Vicuna-7B" in
+        # the name is the paraphraser it was adversarially trained against,
+        # not the model that runs.
+        "arch": "roberta-large",
+        "head": "sequence_classification",
+        "size_mb": 1420,
+        "tier": 1,
+        "threshold": None,
+        "threshold_source": None,
+        # No id2label in the repo config; the RADAR reference usage reads
+        # softmax(logits)[:, 0] as the AI-generated probability.
+        "ai_index": 0,
+        "max_tokens": 512,
+        "license": "Non-commercial (inherited from Vicuna-7B v1.1)",
+        "raid_note": "Adversarially trained against a paraphraser (2023); "
+                     "non-commercial licence.",
+        "installable": True,
+        "heavy": False,
+        "legacy": True,
+        "label": "RADAR (RoBERTa-large)",
+        "dirname": "radar-vicuna-7b",
     },
     "superannotate": {
         "key": "superannotate",
@@ -78,12 +225,15 @@ DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
         "head": "sequence_classification",
         "size_mb": 1420,
         "tier": 1,
-        "threshold": 0.85,
+        "threshold": None,
+        "threshold_source": None,
+        "max_tokens": 512,
         "license": "SuperAnnotate (research/eval)",
-        "raid_note": "#1 open-source on RAID (late 2024); a low-FPR variant "
-                     "(SuperAnnotate/ai-detector-low-fpr) also exists.",
+        "raid_note": "Legacy (2024). Detects very little 2025+ model output "
+                     "at low false-positive rates in third-party benchmarks.",
         "installable": True,
         "heavy": False,
+        "legacy": True,
         "label": "SuperAnnotate (RoBERTa-Large)",
         "dirname": "superannotate-ai-detector",
     },
@@ -94,12 +244,15 @@ DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
         "head": "sequence_classification",
         "size_mb": 130,
         "tier": 1,
-        "threshold": 0.85,
+        "threshold": None,
+        "threshold_source": None,
+        "max_tokens": 512,
         "license": "MIT",
-        "raid_note": "RAID-optimized, tiny/fast/CPU-friendly (~89% acc; "
-                     "ONNX port exists).",
+        "raid_note": "Legacy (2024). Tiny RAID-tuned classifier; CPU-friendly "
+                     "but trained on old generators.",
         "installable": True,
         "heavy": False,
+        "legacy": True,
         "label": "e5-small + LoRA",
         "dirname": "e5-small-lora-ai-generated-detector",
     },
@@ -110,19 +263,21 @@ DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
         "head": "sequence_classification",
         "size_mb": 570,
         "tier": 1,
-        "threshold": 0.85,
+        "threshold": None,
+        "threshold_source": None,
         "license": "Apache-2.0",
-        "raid_note": "\"Detection in the wild\" (ACL 2024); strong "
-                     "out-of-domain.",
+        "raid_note": "Legacy (ACL 2024). Third-party benchmarks report it "
+                     "cannot reach a low false-positive rate on modern human "
+                     "text.",
         "installable": True,
         "heavy": False,
+        "legacy": True,
         "label": "MAGE (Longformer)",
         "dirname": "mage-longformer",
     },
     # ── Tier-2 heavy metric / zero-shot detectors. Listed for honesty; NOT
     # runnable in this build → installable=False so the API refuses to install
-    # or select them, and they never report a number. The size/RAM warnings are
-    # real so the FE can show why they are opt-in. ────────────────────────────
+    # or select them, and they never report a number. ─────────────────────────
     "binoculars": {
         "key": "binoculars",
         "repo": "(paired causal LMs)",
@@ -131,12 +286,14 @@ DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
         "size_mb": 14000,
         "tier": 2,
         "threshold": None,
+        "threshold_source": None,
         "license": "see component models",
         "raid_note": "Best-in-class at low FPR; needs TWO LLMs loaded "
                      "simultaneously — heavy RAM/VRAM. Not runnable in this "
                      "build.",
         "installable": False,
         "heavy": True,
+        "legacy": False,
         "label": "Binoculars (zero-shot, 2 LLMs)",
         "dirname": "binoculars",
     },
@@ -148,40 +305,94 @@ DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
         "size_mb": 11000,
         "tier": 2,
         "threshold": None,
+        "threshold_source": None,
         "license": "see component models",
         "raid_note": "340x faster than DetectGPT; ~11 GB scorer download. Not "
                      "runnable in this build.",
         "installable": False,
         "heavy": True,
+        "legacy": False,
         "label": "Fast-DetectGPT (zero-shot)",
         "dirname": "fast-detectgpt",
-    },
-    "radar": {
-        "key": "radar",
-        "repo": "TrustSafeAI/RADAR-Vicuna-7B",
-        "arch": "vicuna-7b",
-        "head": "metric",
-        "size_mb": 13000,
-        "tier": 2,
-        "threshold": None,
-        "license": "see model card",
-        "raid_note": "Adversarially-trained, robust to paraphrase; 7B-scale "
-                     "(~13 GB) download. Not runnable in this build.",
-        "installable": False,
-        "heavy": True,
-        "label": "RADAR (Vicuna-7B)",
-        "dirname": "radar-vicuna-7b",
     },
 }
 
 #: Detector keys that can actually be installed + run locally (Tier-1).
 def runnable_detector_keys() -> list:
-    return [k for k, v in DETECTOR_REGISTRY.items() if v.get("installable")]
+    return [k for k, v in all_detectors().items() if v.get("installable")]
+
+
+def all_detectors() -> Dict[str, Dict[str, object]]:
+    """Built-in registry plus the user's own ``hf:<repo>`` detectors.
+
+    Built-in entries come first and cannot be shadowed by a user entry.
+    """
+    merged: Dict[str, Dict[str, object]] = dict(DETECTOR_REGISTRY)
+    try:
+        from . import hf_registry
+        for k, v in hf_registry.load_user_registry().items():
+            merged.setdefault(k, v)
+    except Exception:  # noqa: BLE001 — a corrupt user file must not break detection
+        pass
+    return merged
 
 
 def get_detector(key: str) -> Optional[Dict[str, object]]:
-    """Return the registry entry for ``key`` (None if unknown)."""
-    return DETECTOR_REGISTRY.get((key or "").strip().lower())
+    """Return the registry entry for ``key`` (None if unknown).
+
+    ``key`` is a built-in registry key or a user-added ``hf:<repo>[@rev]``
+    detector (see :mod:`hf_registry`). A custom spec is matched in any accepted
+    spelling (case-insensitive, with or without a pasted Hub URL).
+    """
+    k = (key or "").strip().lower()
+    entry = DETECTOR_REGISTRY.get(k)
+    if entry is not None:
+        return entry
+    if k.startswith("hf:"):
+        try:
+            from . import hf_registry
+            return hf_registry.get_custom(hf_registry.normalize_key(k))
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def effective_threshold(key: str) -> Dict[str, object]:
+    """The "high" cut that applies to detector ``key`` and where it came from.
+
+    Precedence: a user calibration on known-human text, then an operating
+    point documented on the model card at a stated low false-positive rate.
+    With neither, ``high`` is ``None`` and ``calibrated`` is ``False`` — the
+    detector is uncalibrated and its band is capped at "medium".
+    """
+    entry = get_detector(key) or {}
+    k = str(entry.get("key") or (key or "").strip().lower())
+    try:
+        from . import calibration
+        cal = calibration.get_calibration(k)
+    except Exception:  # noqa: BLE001
+        cal = None
+    if cal and cal.get("threshold_fpr_1") is not None:
+        return {
+            "high": float(cal["threshold_fpr_1"]),
+            "calibrated": True,
+            "kind": "user_calibration",
+            "fpr": 0.01,
+            "source": calibration.describe(cal),
+            "calibration": cal,
+        }
+    thr = entry.get("threshold")
+    if thr is not None:
+        return {
+            "high": float(thr),
+            "calibrated": True,
+            "kind": "model_card",
+            "fpr": entry.get("threshold_fpr"),
+            "source": str(entry.get("threshold_source") or "model card"),
+            "calibration": None,
+        }
+    return {"high": None, "calibrated": False, "kind": "uncalibrated",
+            "fpr": None, "source": None, "calibration": None}
 
 
 def detector_dir(key: str) -> Path:
@@ -529,15 +740,14 @@ def _download_supervised(dest: Path, total_mb: float, expected_weight: int) -> b
 def _download_in_process(dest: Path, total_mb: float, expected_weight: int) -> bool:
     """Source install: in-process snapshot_download with Xet disabled + a live
     size reporter (no frozen-bundle Xet-stall concerns here)."""
-    os.environ["HF_HUB_DISABLE_XET"] = "1"
-    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "30")
-    sys.modules.setdefault("hf_xet", None)
+    _disable_xet()
     try:
         from huggingface_hub import snapshot_download
     except Exception as exc:  # noqa: BLE001
         import traceback
         _log_line("huggingface_hub import failed:\n" + traceback.format_exc())
         return False
+    _disable_xet()  # patch the constant now that the library is loaded
     stop = threading.Event()
 
     def _report() -> None:
@@ -765,18 +975,32 @@ def detector_status(key: str) -> Dict[str, object]:
         if installed and state not in ("downloading",):
             state = "installed"
         size = _dir_size_bytes(detector_dir(k)) if installed else 0
+    eff = effective_threshold(k)
     return {
         "key": k,
         "repo": entry["repo"],
+        "revision": entry.get("revision"),
         "arch": entry["arch"],
         "head": entry["head"],
         "tier": entry["tier"],
         "size_mb": entry["size_mb"],
-        "threshold": entry["threshold"],
+        # ``threshold`` is the EFFECTIVE "high" cut (user calibration, else a
+        # model-card operating point, else None = uncalibrated → capped at
+        # medium). ``threshold_source`` says which.
+        "threshold": eff["high"],
+        "threshold_source": eff["source"],
+        "threshold_kind": eff["kind"],
+        "threshold_fpr": eff["fpr"],
+        "calibrated": bool(eff["calibrated"]),
+        "decision_threshold": entry.get("decision_threshold"),
         "license": entry["license"],
         "raid_note": entry["raid_note"],
         "label": entry.get("label", k),
         "heavy": bool(entry.get("heavy")),
+        "legacy": bool(entry.get("legacy")),
+        "custom": bool(entry.get("custom")),
+        "gated": bool(entry.get("gated")),
+        "default": k == DEFAULT_DETECTOR,
         "installable": installable,
         "installed": installed,
         "state": state,
@@ -793,7 +1017,7 @@ def registry_status() -> Dict[str, object]:
     The default detector is reported first; the order otherwise follows the
     registry (Tier-1 before Tier-2).
     """
-    detectors = [detector_status(k) for k in DETECTOR_REGISTRY]
+    detectors = [detector_status(k) for k in all_detectors()]
     return {
         "default": DEFAULT_DETECTOR,
         "detectors": detectors,
@@ -813,25 +1037,81 @@ def _detector_log(key: str, msg: str) -> None:
             del log[: len(log) - _LOG_CAP]
 
 
-def _fetch_sizes_for(repo: str) -> tuple:
+#: Files a detector download may fetch. Model repos can carry arbitrary
+#: Python; it is never needed (we never ``trust_remote_code``), so it is never
+#: downloaded either.
+_DOWNLOAD_ALLOW_PATTERNS = [
+    "*.json", "*.txt", "*.model", "*.safetensors", "*.bin", "*.onnx",
+    "onnx/*.onnx", "onnx/*.json",
+]
+_DOWNLOAD_IGNORE_PATTERNS = ["*.py", "*.pyc", "*.pkl", "*.pickle", "*.sh",
+                             "training_args.bin", "optimizer.pt", "scheduler.pt"]
+
+
+def _disable_xet() -> None:
+    """Turn the Hub's Xet transfer backend off for this process — reliably.
+
+    ``huggingface_hub`` reads ``HF_HUB_DISABLE_XET`` ONCE, at import. The
+    download workers used to set the variable after an earlier
+    ``from huggingface_hub import HfApi`` (the size lookup) had already
+    imported the library, so the flag stayed off while ``hf_xet`` was blocked
+    in ``sys.modules`` — and every Xet-stored model failed with "you need to
+    install the hf_xet package". Set the variable AND patch the already-read
+    constant so the two always agree.
+    """
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
+    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "30")
+    sys.modules.setdefault("hf_xet", None)  # `import hf_xet` raises → xet off
+    constants = sys.modules.get("huggingface_hub.constants")
+    if constants is not None:
+        try:
+            constants.HF_HUB_DISABLE_XET = True
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _hf_token() -> Optional[str]:
+    return (os.environ.get("HF_TOKEN")
+            or os.environ.get("HUGGING_FACE_HUB_TOKEN") or None)
+
+
+def _fetch_sizes_for(repo: str, revision: Optional[str] = None) -> tuple:
     try:
         from huggingface_hub import HfApi
-        info = HfApi().model_info(repo, files_metadata=True)
+        info = HfApi(token=_hf_token()).model_info(
+            repo, revision=revision, files_metadata=True)
+        weights = [(getattr(s, "size", 0) or 0) for s in (info.siblings or [])
+                   if str(getattr(s, "rfilename", "")) in _WEIGHT_FILES]
         sizes = [(getattr(s, "size", 0) or 0) for s in (info.siblings or [])]
         total_mb = sum(sizes) / (1024 * 1024)
-        max_weight = max(sizes) if sizes else 0
+        # The completeness check compares against the weight file that will
+        # actually be on disk; fall back to the largest file for odd layouts.
+        max_weight = max(weights) if weights else (max(sizes) if sizes else 0)
         return total_mb, max_weight
     except Exception:  # noqa: BLE001
         return 0.0, 0
 
 
-def _resolve_latest_revision_for(repo: str):
+def _resolve_latest_revision_for(repo: str, revision: Optional[str] = None):
     try:
         from huggingface_hub import HfApi
-        info = HfApi().model_info(repo)
+        info = HfApi(token=_hf_token()).model_info(repo, revision=revision)
         return getattr(info, "sha", None) or getattr(info, "lastModified", None)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _pinned_revision(entry: Dict[str, object]) -> Optional[str]:
+    """Revision to download for a registry entry.
+
+    A user-added detector is pinned to the commit sha it was inspected at (or
+    the revision the user named), so the weights that get scored are the ones
+    whose config was validated. Built-in entries follow the repo's main branch.
+    """
+    if not entry.get("custom"):
+        return None
+    rev = entry.get("revision") or entry.get("sha")
+    return str(rev) if rev else None
 
 
 def _write_detector_info(key: str) -> None:
@@ -841,7 +1121,8 @@ def _write_detector_info(key: str) -> None:
         entry = get_detector(key) or {}
         info = {
             "repo": entry.get("repo"),
-            "resolved_revision": _resolve_latest_revision_for(str(entry.get("repo") or "")),
+            "resolved_revision": _resolve_latest_revision_for(
+                str(entry.get("repo") or ""), _pinned_revision(entry)),
             "download_timestamp": datetime.now(timezone.utc).isoformat(),
         }
         _detector_info_file(key).write_text(json.dumps(info))
@@ -854,18 +1135,18 @@ def _detector_download_worker(key: str) -> None:
     snapshot_download (Xet disabled), mirroring ``_download_in_process``."""
     entry = get_detector(key)
     repo = str(entry["repo"])
+    revision = _pinned_revision(entry)
     dest = detector_dir(key)
-    _detector_log(key, f"=== downloading {repo} ===")
-    total_mb, expected_weight = _fetch_sizes_for(repo)
+    _detector_log(key, f"=== downloading {repo}"
+                       f"{'@' + revision if revision else ''} ===")
+    total_mb, expected_weight = _fetch_sizes_for(repo, revision)
     with _lock:
         _detector_status[key] = {
             "state": "downloading",
             "log": _detector_status.get(key, {}).get("log", []),
             "message": f"Downloading {repo}…",
         }
-    os.environ["HF_HUB_DISABLE_XET"] = "1"
-    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "30")
-    sys.modules.setdefault("hf_xet", None)
+    _disable_xet()
     ok = False
     try:
         from . import runtime_manager
@@ -875,7 +1156,13 @@ def _detector_download_worker(key: str) -> None:
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         from huggingface_hub import snapshot_download
-        snapshot_download(repo_id=repo, local_dir=str(dest))
+        _disable_xet()  # patch the constant now that the library is loaded
+        snapshot_download(
+            repo_id=repo, local_dir=str(dest), revision=revision,
+            token=_hf_token(),
+            allow_patterns=_DOWNLOAD_ALLOW_PATTERNS,
+            ignore_patterns=_DOWNLOAD_IGNORE_PATTERNS,
+        )
         ok = _detector_complete(key, expected_weight)
     except Exception:  # noqa: BLE001
         import traceback
@@ -975,4 +1262,37 @@ def delete_detector(key: str) -> Dict[str, object]:
             shutil.rmtree(p, ignore_errors=True)
         _detector_status[k] = {"state": "idle", "log": st.get("log", []),
                                "message": "Detector removed."}
+    _unload_engine(k)
     return detector_status(k)
+
+
+def _unload_engine(key: str) -> None:
+    """Drop a cached inference engine so removed weights are not still scored."""
+    try:
+        from . import local_backend
+        local_backend.unload(key)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def remove_custom_detector(key: str) -> Dict[str, object]:
+    """Delete a user-added detector entirely: weights, calibration and its
+    registry entry. Built-in detectors are refused (use ``delete_detector``)."""
+    entry = get_detector(key)
+    if not entry:
+        return {"key": key, "state": "error", "error": "unknown_detector"}
+    k = str(entry["key"])
+    if not entry.get("custom"):
+        return {"key": k, "state": "error", "error": "not_custom",
+                "message": "Built-in detectors cannot be removed from the registry."}
+    status = delete_detector(k)
+    if status.get("state") == "downloading":
+        return status
+    from . import calibration, hf_registry
+    calibration.clear_calibration(k)
+    hf_registry.unregister_custom(k)
+    with _lock:
+        _detector_status.pop(k, None)
+        _detector_threads.pop(k, None)
+    return {"key": k, "state": "removed", "installed": False,
+            "message": "Detector removed from the registry."}

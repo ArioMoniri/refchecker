@@ -165,6 +165,11 @@ examples:
   refchecker-webui check --paper ./paper.pdf --ai-detection local \\
       --ai-detection-consent --detectors desklib,e5-small-lora
   refchecker-webui check --list-detectors
+  refchecker-webui check --search-detectors "ai text detector"
+  refchecker-webui check --add-detector hf:org/model --ai-index 1
+  refchecker-webui check --paper ./paper.pdf --ai-detection local \\
+      --ai-detection-consent --detectors hf:org/model
+  refchecker-webui check --calibrate-detector tmr --human-text ./human_corpus/
 
 structured output:
   --json prints a single JSON document to stdout with keys:
@@ -192,6 +197,13 @@ honesty notes:
     synthetic "ensemble truth" — each detector's verdict is shown on its own.
     Run --list-detectors to see what is installed vs. available (incl. real
     size / tier / license and the heavy Tier-2 detectors that are opt-in only).
+  * A detector only reports the "high" band when it has a low-false-positive
+    operating point: one documented on its model card, or one you measured
+    with --calibrate-detector on known-human text. Every other detector is
+    UNCALIBRATED and its band is capped at "medium".
+  * --add-detector accepts any Hugging Face sequence-classification model as
+    hf:<repo_id>[@revision]. Such models are not reviewed by RefChecker, are
+    never loaded with remote code, and start out uncalibrated.
 """
 
 
@@ -300,7 +312,10 @@ def build_check_parser(subparsers=None):
     parser.add_argument("--ai-detection-consent", action="store_true",
                         help="Explicit consent to run AI-text detection (REQUIRED with --ai-detection)")
     parser.add_argument("--ai-detection-service", default="pangram",
-                        help="External AI-detection service for --ai-detection api: pangram, gptzero or assetfeed (default: pangram)")
+                        help="External AI-detection service for --ai-detection api: "
+                             "pangram, gptzero, sapling or assetfeed (default: pangram). "
+                             "Append ':<model>' to pick a service model version, "
+                             "e.g. pangram:<model-name>.")
     parser.add_argument("--ai-detection-key", default=None,
                         help="API key for the external AI-detection service")
     parser.add_argument("--detectors", default=None, metavar="key1,key2",
@@ -309,6 +324,38 @@ def build_check_parser(subparsers=None):
                              "detectors run; an uninstalled detector abstains (never a "
                              "fabricated number). Use with --ai-detection local. See "
                              "--list-detectors for the roster.")
+    parser.add_argument("--search-detectors", default=None, metavar="QUERY",
+                        help="Search Hugging Face for text-classification models "
+                             "matching QUERY and exit (candidates only — not an "
+                             "endorsement). Honors --json. Needs no --paper.")
+    parser.add_argument("--add-detector", default=None, metavar="hf:REPO[@REV]",
+                        help="Validate a Hugging Face sequence-classification model, "
+                             "add it to your detector registry and download it, then "
+                             "exit. Also installs a built-in detector by key. Set "
+                             "HF_TOKEN for gated models. Needs no --paper.")
+    parser.add_argument("--ai-index", type=int, default=None, metavar="N",
+                        help="With --add-detector: index of the output class that "
+                             "means AI-generated (required when the model's labels "
+                             "do not say).")
+    parser.add_argument("--human-index", type=int, default=None, metavar="N",
+                        help="With --add-detector: index of the 'human' class for a "
+                             "multi-class model (score = 1 - P(human)).")
+    parser.add_argument("--no-download", action="store_true",
+                        help="With --add-detector: register only, do not download.")
+    parser.add_argument("--remove-detector", default=None, metavar="KEY",
+                        help="Delete a detector's downloaded weights (and, for an "
+                             "hf: detector, its registry entry and calibration) and exit.")
+    parser.add_argument("--calibrate-detector", default=None, metavar="KEY",
+                        help="Score known-human text (--human-text) with an installed "
+                             "detector and store its thresholds at 1%% and 0.1%% false-"
+                             "positive rate, then exit. Needs no --paper.")
+    parser.add_argument("--human-text", action="append", default=None, metavar="PATH",
+                        help="With --calibrate-detector: a file or directory of text "
+                             "you know to be human-written (.txt/.md, or .jsonl with a "
+                             "'text' field). Repeatable. Use text from the same field "
+                             "and era as the papers you will check.")
+    parser.add_argument("--clear-calibration", default=None, metavar="KEY",
+                        help="Discard a detector's stored calibration and exit.")
     parser.add_argument("--list-detectors", action="store_true",
                         help="List the AI-text detector registry (installed / size / tier / "
                              "license, honest about un-runnable heavy Tier-2 detectors) and "
@@ -341,6 +388,12 @@ def _split_detector_keys(raw):
     seen = set()
     for tok in (raw or "").split(","):
         k = tok.strip().lower()
+        if k.startswith("hf:"):
+            try:
+                from refchecker.ai_detection import hf_registry
+                k = hf_registry.normalize_key(k)
+            except Exception:  # noqa: BLE001 — reported as unknown below
+                pass
         if k and k not in seen:
             seen.add(k)
             out.append(k)
@@ -366,7 +419,7 @@ def _resolve_selected_detectors(raw):
 
     from refchecker.ai_detection import model_manager as mm
 
-    available = list(mm.DETECTOR_REGISTRY.keys())
+    available = list(mm.all_detectors().keys())
     installed = [k for k in available if mm.is_detector_installed(k)]
 
     unknown = [k for k in keys if mm.get_detector(k) is None]
@@ -384,7 +437,8 @@ def _resolve_selected_detectors(raw):
             "Cannot run --detectors — " + "; ".join(parts) + ". "
             "Installed: " + (", ".join(installed) or "(none)") + ". "
             "Available: " + ", ".join(available) + ". "
-            "Install a detector from Settings → AI Detection (heavy Tier-2 "
+            "Install one with --add-detector KEY (a registry key or "
+            "hf:<repo_id>) or from Settings → AI Detection (heavy Tier-2 "
             "detectors are not runnable in this build)."
         )
         raise DetectorSelectionError(msg, installed=installed, available=available)
@@ -398,9 +452,17 @@ def _detector_registry_listing():
     from refchecker.ai_detection import model_manager as mm
 
     rows = []
-    for key, entry in mm.DETECTOR_REGISTRY.items():
+    for key, entry in mm.all_detectors().items():
         installable = bool(entry.get("installable"))
+        eff = mm.effective_threshold(key)
         rows.append({
+            "legacy": bool(entry.get("legacy")),
+            "custom": bool(entry.get("custom")),
+            "revision": entry.get("revision"),
+            "calibrated": bool(eff["calibrated"]),
+            "threshold": eff["high"],
+            "threshold_source": eff["source"],
+            "threshold_fpr": eff["fpr"],
             "key": key,
             "label": entry.get("label", key),
             "repo": entry.get("repo"),
@@ -446,18 +508,206 @@ def run_list_detectors(args):
             flags.append("default")
         if r["heavy"]:
             flags.append("heavy")
+        if r.get("legacy"):
+            flags.append("legacy")
+        if r.get("custom"):
+            flags.append("user-added")
         suffix = f"  [{', '.join(flags)}]" if flags else ""
         size = r.get("size_mb")
         size_str = f"~{size} MB" if size else "size unknown"
         print(f"  {r['key']}{suffix}")
         print(f"      {r['label']} · tier {r['tier']} · {size_str} · {r['license']}")
         print(f"      {state}")
+        if r["installable"]:
+            if r.get("calibrated"):
+                print(f"      high band at score >= {r['threshold']:.3f} "
+                      f"({r.get('threshold_source')})")
+            else:
+                print("      UNCALIBRATED — no low-false-positive operating point; "
+                      "band capped at medium")
         if r.get("raid_note"):
             print(f"      {r['raid_note']}")
         print()
     print("An uninstalled detector ABSTAINS — it never reports a fabricated number.")
+    print("'legacy' detectors were trained on older generators and are kept for "
+          "comparison only.")
+    print("Calibrate one on known-human text:  --calibrate-detector KEY --human-text PATH")
     print("Run a subset with:  --ai-detection local --ai-detection-consent "
           "--detectors key1,key2")
+    return 0
+
+
+def run_search_detectors(args):
+    """Handler for ``check --search-detectors QUERY``."""
+    from refchecker.ai_detection import hf_registry
+    try:
+        rows = hf_registry.search(args.search_detectors, limit=20)
+    except hf_registry.HFDetectorError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    if getattr(args, "json", False):
+        json.dump({"query": args.search_detectors, "results": rows}, sys.stdout,
+                  indent=2, ensure_ascii=False)
+        sys.stdout.write("\n")
+        return 0
+    if not rows:
+        print("No text-classification models matched.")
+        return 0
+    print("Hugging Face text-classification models (candidates only — a match is "
+          "not an endorsement, and many are not AI-text detectors):")
+    print()
+    for r in rows:
+        bits = [f"{r.get('downloads') or 0} downloads"]
+        if r.get("license"):
+            bits.append(str(r["license"]))
+        if r.get("gated"):
+            bits.append("gated")
+        if r.get("last_modified"):
+            bits.append("updated " + str(r["last_modified"])[:10])
+        print(f"  {r['key']}")
+        print(f"      {' · '.join(bits)}")
+    print()
+    print("Add one with:  --add-detector hf:<repo_id> [--ai-index N]")
+    return 0
+
+
+def _wait_for_detector(mm, key, json_mode):
+    """Block until detector ``key``'s background download finishes."""
+    import time
+    last = None
+    while True:
+        st = mm.detector_status(key)
+        if st.get("state") != "downloading":
+            return st
+        log = st.get("log") or []
+        line = log[-1] if log else None
+        if line and line != last and not json_mode:
+            sys.stderr.write(f"  {line}\n")
+            last = line
+        time.sleep(1.0)
+
+
+def run_add_detector(args):
+    """Handler for ``check --add-detector``: register (hf:) + install."""
+    from refchecker.ai_detection import hf_registry, model_manager as mm
+    spec = (args.add_detector or "").strip()
+    json_mode = bool(getattr(args, "json", False))
+    no_download = bool(getattr(args, "no_download", False))
+    if spec.lower() in mm.DETECTOR_REGISTRY:
+        key = spec.lower()
+    else:
+        try:
+            registered = hf_registry.register_custom(
+                spec, ai_index=args.ai_index, human_index=args.human_index)
+        except hf_registry.HFDetectorError as e:
+            if json_mode:
+                json.dump({"error": e.code, "message": str(e)}, sys.stdout, indent=2)
+                sys.stdout.write("\n")
+            else:
+                print(f"Error ({e.code}): {e}", file=sys.stderr)
+            return 1
+        key = str(registered["key"])
+        if not json_mode:
+            print(f"Registered {key} ({registered.get('arch')}, "
+                  f"~{registered.get('size_mb')} MB, license: {registered.get('license')}).")
+            print("  Not reviewed by RefChecker; uncalibrated (band capped at medium) "
+                  "until you run --calibrate-detector.")
+    status = mm.detector_status(key)
+    if not no_download:
+        if not json_mode:
+            sys.stderr.write(f"Downloading {key} ...\n")
+        started = mm.start_detector_download(key)
+        if started.get("state") == "downloading":
+            status = _wait_for_detector(mm, key, json_mode)
+        else:
+            status = {**mm.detector_status(key), **{k: v for k, v in started.items()
+                                                    if k in ("error", "message")}}
+    ok = bool(status.get("installed")) or no_download
+    if json_mode:
+        status = dict(status)
+        status.pop("log", None)
+        json.dump({"detector": status}, sys.stdout, indent=2, default=str)
+        sys.stdout.write("\n")
+    elif status.get("installed"):
+        print(f"Installed {key}. Run it with: --ai-detection local "
+              f"--ai-detection-consent --detectors {key}")
+    elif not ok:
+        msg = status.get("message") or status.get("error") or status.get("state")
+        print(f"Error: {key} was not installed ({msg}).", file=sys.stderr)
+        for line in (status.get("log") or [])[-5:]:
+            print(f"  {line}", file=sys.stderr)
+    return 0 if ok else 1
+
+
+def run_remove_detector(args):
+    """Handler for ``check --remove-detector KEY``."""
+    from refchecker.ai_detection import model_manager as mm
+    entry = mm.get_detector(args.remove_detector)
+    if not entry:
+        print(f"Error: unknown detector {args.remove_detector!r}.", file=sys.stderr)
+        return 1
+    key = str(entry["key"])
+    res = mm.remove_custom_detector(key) if entry.get("custom") else mm.delete_detector(key)
+    if getattr(args, "json", False):
+        res = dict(res)
+        res.pop("log", None)
+        json.dump({"detector": res}, sys.stdout, indent=2, default=str)
+        sys.stdout.write("\n")
+    else:
+        print(f"{key}: {res.get('message') or res.get('state')}")
+    return 1 if res.get("state") in ("error", "downloading") else 0
+
+
+def run_calibrate_detector(args):
+    """Handler for ``check --calibrate-detector KEY --human-text PATH``."""
+    from refchecker.ai_detection import calibration
+    paths = getattr(args, "human_text", None) or []
+    if not paths:
+        print("Error: --calibrate-detector needs --human-text PATH (known-human "
+              "text to measure the false-positive rate on).", file=sys.stderr)
+        return 1
+    json_mode = bool(getattr(args, "json", False))
+
+    def _progress(done, total):
+        if not json_mode and (done == total or done % 25 == 0):
+            sys.stderr.write(f"  scored {done}/{total} text windows\n")
+
+    try:
+        rec = calibration.calibrate_detector(args.calibrate_detector, paths,
+                                             progress=_progress)
+    except calibration.CalibrationError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # noqa: BLE001 — engine load / scoring failure
+        print(f"Error: calibration failed: {e}", file=sys.stderr)
+        return 1
+    if json_mode:
+        json.dump({"calibration": rec}, sys.stdout, indent=2, default=str)
+        sys.stdout.write("\n")
+        return 0
+    print(f"Calibrated {rec['detector']} on {rec['n_samples']} human {rec['unit']}s "
+          f"({rec['documents_read']} documents read).")
+    print(f"  Human scores: median {rec['human_score_median']:.3f}, "
+          f"max {rec['human_score_max']:.3f}")
+    print(f"  Threshold at 1% FPR:   {rec['threshold_fpr_1']:.4f}  "
+          "(now used as this detector's 'high' cut)")
+    t01 = rec.get("threshold_fpr_0_1")
+    if t01 is None:
+        print("  Threshold at 0.1% FPR: not estimable (needs >= 1000 samples)")
+    else:
+        print(f"  Threshold at 0.1% FPR: {t01:.4f}")
+    print("  These hold only for text like the corpus you supplied; they say "
+          "nothing about how much AI text the detector catches.")
+    return 0
+
+
+def run_clear_calibration(args):
+    """Handler for ``check --clear-calibration KEY``."""
+    from refchecker.ai_detection import calibration, model_manager as mm
+    entry = mm.get_detector(args.clear_calibration)
+    key = str(entry["key"]) if entry else str(args.clear_calibration).strip().lower()
+    removed = calibration.clear_calibration(key)
+    print(f"{key}: calibration removed." if removed else f"{key}: no stored calibration.")
     return 0
 
 
@@ -697,20 +947,30 @@ def _print_human_report(output):
     if ai is not None and isinstance(ai, dict):
         print()
         band = ai.get("band") or ai.get("label") or "n/a"
-        score = ai.get("score")
+        score = ai.get("overall_score", ai.get("score"))
         print(f"AI-text detection (advisory): band={band} score={score} "
-              f"backend={ai.get('backend')}")
+              f"backend={ai.get('backend_used') or ai.get('backend')}")
         if ai.get("summary"):
             print(f"  {ai['summary']}")
+        if ai.get("calibrated") is False and str(ai.get("backend_used") or "").startswith("local"):
+            capped = " — band capped at medium" if ai.get("band_capped") else ""
+            print(f"  UNCALIBRATED detector ({ai.get('detector_key') or 'local'}): "
+                  f"no low-false-positive operating point{capped}.")
+        elif ai.get("calibrated") and ai.get("threshold_source"):
+            print(f"  high band at score >= {ai.get('high_threshold')} "
+                  f"({ai.get('threshold_source')})")
         # Multi-detector compare (R61): show each detector's OWN verdict — no
         # synthetic ensemble; an uninstalled detector shows no score.
         multi = ai.get("multi")
         if isinstance(multi, dict) and multi.get("detectors"):
             print("  Detectors compared (each verdict shown honestly):")
             for d in multi.get("detectors") or []:
-                dscore = d.get("score") if d.get("score") is not None else "—"
+                dscore_raw = d.get("overall_score", d.get("score"))
+                dscore = dscore_raw if dscore_raw is not None else "—"
                 dband = d.get("band") or "n/a"
-                print(f"    - {d.get('key')}: band={dband} score={dscore}")
+                cal = "" if d.get("calibrated") or dscore_raw is None \
+                    else " [uncalibrated, capped at medium]"
+                print(f"    - {d.get('key')}: band={dband} score={dscore}{cal}")
             comp = multi.get("comparison") or {}
             if comp.get("band_agreement") is not None:
                 agree = "agree" if comp.get("band_agreement") else "DISAGREE"
@@ -722,6 +982,16 @@ def run_check(args):
     # Registry-only query: no paper, no pipeline. Honors --json.
     if getattr(args, "list_detectors", False):
         return run_list_detectors(args)
+    if getattr(args, "search_detectors", None):
+        return run_search_detectors(args)
+    if getattr(args, "add_detector", None):
+        return run_add_detector(args)
+    if getattr(args, "remove_detector", None):
+        return run_remove_detector(args)
+    if getattr(args, "calibrate_detector", None):
+        return run_calibrate_detector(args)
+    if getattr(args, "clear_calibration", None):
+        return run_clear_calibration(args)
 
     if not getattr(args, "paper", None):
         print("Error: --paper is required (or use --list-detectors).", file=sys.stderr)
