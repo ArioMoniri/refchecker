@@ -23,6 +23,7 @@ from refchecker.utils.text_utils import (
     compare_authors,
     find_best_match,
     is_derivative_work_title,
+    is_name_match,
 )
 
 SIMILARITY_THRESHOLD = 0.8
@@ -661,3 +662,15 @@ def test_record_names_in_capitals_still_detect_a_wrong_author():
     cited = ['Robert Shiller', 'Narasimhan Jegadeesh', 'Josef Lakonishok']
     record = [{'name': 'LOUIS K. C. CHAN'}, {'name': 'NARASIMHAN JEGADEESH'}, {'name': 'JOSEF LAKONISHOK'}]
     assert not compare_authors(cited, record)[0]
+
+
+def test_short_given_name_with_omitted_middle_initial_matches():
+    assert is_name_match('Christopher M. Bishop', 'Chris Bishop')
+    assert is_name_match('Chris Bishop', 'Christopher M. Bishop')
+    match, message = compare_authors(['Bishop, Christopher M.'], [{'name': 'Chris Bishop'}])
+    assert match, message
+
+
+def test_different_given_name_with_middle_initial_still_differs():
+    assert not is_name_match('Christopher M. Bishop', 'Carl Bishop')
+    assert not is_name_match('Christopher M. Bishop', 'Christine Bishop')

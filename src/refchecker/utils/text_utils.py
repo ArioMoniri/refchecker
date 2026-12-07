@@ -2717,7 +2717,21 @@ def is_name_match(name1: str, name2: str) -> bool:
                     # Check if first letter of full first name matches first letter of abbreviated first name
                     if abbrev_parts[0][0] == full_parts[0].rstrip('.'):
                         return True
-                
+
+                # "Christopher M. Bishop" vs "Chris Bishop": a short form of
+                # the same given name, with the middle initial omitted.  (Two
+                # plain "First Last" names already match on the first initial
+                # alone further down; a prefix is the stricter test.)
+                first_a = abbrev_parts[0].rstrip('.')
+                first_f = full_parts[0].rstrip('.')
+                if (
+                    '.' not in abbrev_parts[0] and '.' not in full_parts[0]
+                    and min(len(first_a), len(first_f)) >= 3
+                    and (first_a.startswith(first_f) or first_f.startswith(first_a))
+                    and all(len(part.rstrip('.')) == 1 for part in abbrev_parts[1:-1])
+                ):
+                    return True
+
                 combined_abbrev_first = ' '.join(abbrev_parts[:-1])  # All but last
                 if not _matches_name_part(combined_abbrev_first, full_parts[0]):
                     return False
