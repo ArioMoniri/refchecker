@@ -276,12 +276,17 @@ fn kill_sidecar() {
     }
 }
 
-/// Check for an available release on the configured updater endpoint and,
-/// if the user accepts, download + install it and restart the app.
+/// Check the configured updater endpoint and LOG the result — nothing more.
+///
+/// This used to download + install + restart automatically with no prompt
+/// (Tauri 2's updater plugin has no built-in dialog, so the old
+/// `plugins.updater.dialog` setting did nothing). The decision is now the
+/// user's: the web UI's UpdateBanner runs its own `plugin:updater|check`,
+/// shows the release notes, and offers "Update and restart".
 ///
 /// Runs on a background async task so it never blocks the sidecar boot.
 /// Failures (no network, bad signature, manifest 404) are logged and
-/// swallowed — the user can still keep using the current install.
+/// swallowed.
 async fn check_for_update(app: AppHandle) {
     let updater = match app.updater() {
         Ok(u) => u,
@@ -292,35 +297,12 @@ async fn check_for_update(app: AppHandle) {
     };
 
     match updater.check().await {
-        Ok(Some(update)) => {
-            log::info!(
-                "Update available: {} → {} ({})",
-                update.current_version,
-                update.version,
-                update.date.map(|d| d.to_string()).unwrap_or_default()
-            );
-
-            let mut downloaded: u64 = 0;
-            let result = update
-                .download_and_install(
-                    |chunk, total| {
-                        downloaded += chunk as u64;
-                        if let Some(total) = total {
-                            log::info!("Updater: {downloaded}/{total} bytes");
-                        }
-                    },
-                    || log::info!("Updater: download complete"),
-                )
-                .await;
-
-            match result {
-                Ok(()) => {
-                    log::info!("Update installed. Restarting…");
-                    app.restart();
-                }
-                Err(e) => log::error!("Update install failed: {e}"),
-            }
-        }
+        Ok(Some(update)) => log::info!(
+            "Update available: {} → {} ({}); waiting for the user to accept it in the app banner",
+            update.current_version,
+            update.version,
+            update.date.map(|d| d.to_string()).unwrap_or_default()
+        ),
         Ok(None) => log::info!("Already on the latest version"),
         Err(e) => log::warn!("Update check failed: {e}"),
     }
@@ -481,9 +463,9 @@ fn run() {
                 });
             }
 
-            // Background update check — does not block sidecar start.
-            // The native "An update is available" dialog (configured via
-            // plugins.updater.dialog in tauri.conf.json) handles user prompt.
+            // Background update check — log only, does not block sidecar
+            // start and never installs. The in-app UpdateBanner is the single
+            // prompt (release notes + "Update and restart").
             let update_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 check_for_update(update_handle).await;
