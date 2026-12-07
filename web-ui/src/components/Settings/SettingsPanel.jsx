@@ -11,6 +11,7 @@ import { invokeTauri, isTauri, openExternal, getAppVersion } from '../../utils/t
 import { collectDiagnostics, diagnosticsToText } from '../../utils/diagnostics'
 import EnableAccountsForm from './EnableAccountsForm'
 import WatermarkSettings from './WatermarkSettings'
+import CrashReportsSection from './CrashReportsSection'
 
 const REPO_URL = 'https://github.com/ArioMoniri/refchecker'
 // Bug reports / feature requests go upstream to Mark Russinovich's repo;
@@ -1984,6 +1985,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           </details>
         )}
       </div>
+
+      {/* Crash reports — local, redacted reports from the shared crash
+          reporter. Listing/reading/deleting is admin-only in multi-user mode. */}
+      {(!multiuser || authUser?.is_admin) && <CrashReportsSection />}
     </div>
   )
 

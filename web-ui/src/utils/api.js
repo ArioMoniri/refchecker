@@ -176,6 +176,14 @@ export const deleteWatermarkProfile = (name) =>
 // bounds the network call, so a short client timeout is plenty)
 export const getUpdateInfo = () => api.get('/update', { timeout: 10000 })
 
+// Local crash reports (shared refchecker.utils.crash_report). Saving goes
+// through utils/crashReporter.js; list/read/delete are admin-only in
+// multi-user mode. Nothing is ever uploaded anywhere.
+export const getCrashReports = () => api.get('/crash-reports')
+export const getCrashReport = (id) => api.get(`/crash-reports/${encodeURIComponent(id)}`)
+export const deleteCrashReport = (id) => api.delete(`/crash-reports/${encodeURIComponent(id)}`)
+export const deleteAllCrashReports = () => api.delete('/crash-reports')
+
 // AI-generated-text detection: local model management
 export const getAIDetectionModelStatus = () => api.get('/ai-detection/model/status')
 // Explicit (off the status-poll hot path) check for a newer model revision on HF.
