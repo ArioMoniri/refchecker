@@ -3557,6 +3557,21 @@ class ArxivReferenceChecker:
             logger.error(f"Error checking raw URL: {e}")
             return None, [{"error_type": "unverified", "error_details": "Reference could not be verified"}], web_url
 
+    @staticmethod
+    def _webpage_check_was_blocked(webpage_result) -> bool:
+        """True when the web-page check could not read the cited page (HTTP 403).
+
+        A blocked page says nothing about the reference, so the bibliographic
+        sources still get to look the work up by title/identifier.
+        """
+        errors, _url, verified_data = webpage_result
+        if verified_data is not None:
+            return False
+        return any(
+            'cited URL could not be accessed' in str((error or {}).get('error_details', ''))
+            for error in (errors or [])
+        )
+
     def verify_reference_standard(self, source_paper, reference):
         """Verify a reference via the hybrid checker.
 
@@ -3575,10 +3590,17 @@ class ArxivReferenceChecker:
             return github_result
 
         webpage_result = self.verify_webpage_reference(reference)
-        if webpage_result:
+        if webpage_result and not self._webpage_check_was_blocked(webpage_result):
             return webpage_result
 
         verified_data, errors, paper_url = self.non_arxiv_checker.verify_reference(reference)
+
+        if webpage_result and verified_data is None:
+            # The cited page refused automated access and no bibliographic
+            # source knows the work either: report that the URL could not be
+            # checked (indeterminate), not that the work was looked up and
+            # is missing.
+            return webpage_result
 
         if not errors:
             return None, paper_url, verified_data

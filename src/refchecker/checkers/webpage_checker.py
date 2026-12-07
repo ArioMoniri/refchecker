@@ -162,8 +162,8 @@ class WebPageChecker:
         if response.status_code == 404:
             return None, [{"error_type": "unverified", "error_details": "Web page not found (404)"}], web_url
         elif response.status_code == 403:
-            # For 403, assume the resource exists but blocks automated access
-            # This is common for PDFs and some corporate sites
+            # The site refused the request, so nothing about the page is
+            # known: it may exist, not exist, or be about something else.
             return self._handle_blocked_resource(reference, web_url)
         elif response.status_code != 200:
             return None, [{"error_type": "unverified", "error_details": f"HTTP error {response.status_code}"}], web_url
@@ -512,6 +512,46 @@ class WebPageChecker:
         
         return verified_data, errors, web_url
     
+    # Same wording the hybrid checker's ``_url_failure_message`` recognises.
+    BLOCKED_URL_DETAIL = "paper not verified; cited URL could not be accessed"
+
+    # Official model-card / docs / release hosts that routinely answer 403 to
+    # automated requests.  A blocked page on one of these, cited as web
+    # content (no academic venue), keeps the benefit of the doubt.
+    BOT_BLOCKING_CONTENT_HOSTS = (
+        'anthropic.com', 'claude.com', 'openai.com', 'llama.com', 'ai.meta.com',
+        'huggingface.co', 'github.io', 'gitcode.com', 'atomgit.com',
+        'readthedocs.io', 'ai.google.dev', 'deepmind.google', 'mistral.ai',
+        'cohere.com', 'x.ai',
+    )
+
+    def _is_bot_blocking_content_host(self, url: str) -> bool:
+        host = urlparse(url or '').netloc.lower()
+        return any(host == h or host.endswith('.' + h) for h in self.BOT_BLOCKING_CONTENT_HOSTS)
+
+    @staticmethod
+    def _title_words_cooccur(cited_words, page_text: str) -> bool:
+        """Do most of the title's words occur NEAR EACH OTHER on the page?
+
+        A proceedings volume, a listing or a search page contains almost
+        every word of any plausible title somewhere among its thousands of
+        entries; the words of a title the page really mentions sit together.
+        """
+        wanted = {w for w in cited_words if w}
+        if not wanted:
+            return False
+        tokens = [w.strip('.,;:()[]{}') for w in page_text.split()]
+        need = max(1, int(len(wanted) * 0.6 + 0.999))
+        window = max(12, len(wanted) * 3)
+        positions = [i for i, tok in enumerate(tokens) if tok in wanted]
+        start = 0
+        for end in range(len(positions)):
+            while positions[end] - positions[start] > window:
+                start += 1
+            if len({tokens[positions[k]] for k in range(start, end + 1)}) >= need:
+                return True
+        return False
+
     def _handle_blocked_resource(self, reference, web_url):
         """Handle resources that return 403 (blocked by bot detection)"""
         logger.debug(f"Handling blocked resource: {web_url}")
@@ -527,36 +567,19 @@ class WebPageChecker:
         ]
         
         is_trusted = any(trusted in domain for trusted in trusted_domains)
-        
-        verified_data = {
-            'title': reference.get('title', ''),
-            'authors': reference.get('authors', []),
-            'year': reference.get('year'),
-            'venue': 'PDF Document' if web_url.lower().endswith('.pdf') else 'Web Page',
-            'url': web_url,
-            '_matched_database': 'PDF Document' if web_url.lower().endswith('.pdf') else 'Web Page',
-            'web_metadata': {
-                'status_code': 403,
-                'domain': domain,
-                'trusted_domain': is_trusted,
-                'access_blocked': True
-            }
-        }
-        
-        errors = []
-        if not is_trusted:
-            errors.append({
-                "warning_type": "access",
-                "warning_details": f"Access blocked by site (403) and domain not in trusted list: {domain}"
-            })
-        else:
-            # For trusted domains that block access, we assume the resource exists
-            errors.append({
-                "warning_type": "access",
-                "warning_details": "Access blocked by site but domain is trusted (likely bot protection)"
-            })
-        
-        return verified_data, errors, web_url
+
+        # A blocked request is not evidence of anything.  This used to return
+        # the CITED title/authors/year as the "verified" record, so any
+        # reference -- including a fabricated one with a truncated or made-up
+        # URL on a site that answers 403 -- came back verified.  Report that
+        # the URL could not be checked and leave the reference unverified.
+        logger.debug(
+            f"Blocked resource (403) cannot be checked: {web_url} (trusted domain: {is_trusted})"
+        )
+        return None, [{
+            "error_type": "unverified",
+            "error_details": self.BLOCKED_URL_DETAIL,
+        }], web_url
 
     def check_unverified_url_reference(self, reference: Dict[str, Any]) -> str:
         """
@@ -586,8 +609,8 @@ class WebPageChecker:
         if response.status_code == 404:
             return "non-existent web page"
         elif response.status_code == 403:
-            # For blocked resources, we can't check content but assume page exists
-            return "paper not verified but URL references paper"
+            # Blocked: the page content is unknown either way.
+            return "paper not verified; cited URL could not be accessed"
         elif response.status_code != 200:
             return "non-existent web page"
         
@@ -635,9 +658,9 @@ class WebPageChecker:
                            if len(word.strip('.,;:()[]{}')) > 3)
             
             common_words = cited_words.intersection(page_words)
-            
-            # If most of the title words are found, consider it referenced
-            if len(common_words) >= max(1, len(cited_words) * 0.6):  # At least 60% of words match
+
+            # If most of the title words are found close together, consider it referenced
+            if len(common_words) >= max(1, len(cited_words) * 0.6) and self._title_words_cooccur(cited_words, page_text):
                 return "paper not verified but URL references paper"
             
             # Also check the extracted title and description specifically
@@ -680,10 +703,16 @@ class WebPageChecker:
         if response.status_code == 404:
             return None, [{"error_type": "unverified", "error_details": "non-existent web page"}], web_url
         elif response.status_code == 403:
-            # For blocked resources, we can't check content but assume page exists
+            # Blocked: nothing is known about the page.  This used to verify
+            # every venue-less reference by echoing the cited metadata back as
+            # the match, so a fabricated reference with a truncated or made-up
+            # URL on any site answering 403 came back verified.  Only a page
+            # on an official content host known to block bots, cited as web
+            # content, is still accepted; everything else is indeterminate.
             venue_field = reference.get('journal') or reference.get('venue') or reference.get('booktitle')
-            if not venue_field or self._is_web_content_venue(venue_field, web_url):
-                # No venue, or venue is a web content source (news, blog, etc.) — treat as verified
+            if self._is_bot_blocking_content_host(web_url) and (
+                not venue_field or self._is_web_content_venue(venue_field, web_url)
+            ):
                 verified_data = {
                     'title': reference.get('title', ''),
                     'authors': reference.get('authors', []),
@@ -697,8 +726,7 @@ class WebPageChecker:
                     }
                 }
                 return verified_data, [], web_url
-            else:
-                return None, [{"error_type": "unverified", "error_details": "paper not verified; cited URL could not be accessed"}], web_url
+            return None, [{"error_type": "unverified", "error_details": self.BLOCKED_URL_DETAIL}], web_url
         elif response.status_code != 200:
             return None, [{"error_type": "unverified", "error_details": "non-existent web page"}], web_url
         
@@ -764,9 +792,9 @@ class WebPageChecker:
                                if len(word.strip('.,;:()[]{}')) > 3)
                 
                 common_words = cited_words.intersection(page_words)
-                
-                # If most of the title words are found, consider it referenced
-                if len(common_words) >= max(1, len(cited_words) * 0.6):  # At least 60% of words match
+
+                # If most of the title words are found close together, consider it referenced
+                if len(common_words) >= max(1, len(cited_words) * 0.6) and self._title_words_cooccur(cited_words, page_text):
                     title_found = True
             
             # Also check the extracted title and description specifically
