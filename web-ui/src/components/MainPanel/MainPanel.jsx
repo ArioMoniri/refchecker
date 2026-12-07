@@ -13,6 +13,7 @@ import GraphView from './GraphView'
 import SimilarPapersPanel from './SimilarPapersPanel'
 import ExploreGraphView from './ExploreGraphView'
 import AIDetectionPanel from './AIDetectionPanel'
+import WatermarkPanel from './WatermarkPanel'
 import HealthBadge from './HealthBadge'
 import RetractionCheck from './RetractionCheck'
 import GapFinder from './GapFinder'
@@ -127,6 +128,7 @@ export default function MainPanel() {
     references: checkStoreRefs,
     stats: checkStoreStats,
     aiDetection: checkStoreAiDetection,
+    watermark: checkStoreWatermark,
     currentCheckId,
     clearStatusFilter,
     statusFilter,
@@ -135,6 +137,7 @@ export default function MainPanel() {
     references: s.references,
     stats: s.stats,
     aiDetection: s.aiDetection,
+    watermark: s.watermark,
     currentCheckId: s.currentCheckId,
     clearStatusFilter: s.clearStatusFilter,
     statusFilter: s.statusFilter,
@@ -308,6 +311,12 @@ export default function MainPanel() {
 
   // Document-level AI-generated-text detection: live result for the current
   // check, else the persisted result on a selected historical check.
+  const displayWatermark = useMemo(() => {
+    if (isCurrentCheck && checkStoreWatermark) return checkStoreWatermark
+    if (hasSelectedCheckData && selectedCheck.watermark) return selectedCheck.watermark
+    return null
+  }, [isCurrentCheck, checkStoreWatermark, hasSelectedCheckData, selectedCheck])
+
   const displayAiDetection = useMemo(() => {
     if (isCurrentCheck && checkStoreAiDetection) return checkStoreAiDetection
     if (hasSelectedCheckData && selectedCheck.ai_detection) return selectedCheck.ai_detection
@@ -442,6 +451,11 @@ export default function MainPanel() {
             detection={displayAiDetection}
             checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
           />
+        )}
+
+        {/* Opt-in watermark / provenance checks */}
+        {showContent && displayWatermark && (
+          <WatermarkPanel key={`wm-${selectedCheckId}`} result={displayWatermark} />
         )}
 
         {/* References / Corrections tabs */}

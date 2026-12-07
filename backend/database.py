@@ -753,6 +753,9 @@ class Database:
         # scalar columns, not the JSON blob — can tally per-paper bands.
         if "ai_detection_json" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN ai_detection_json TEXT")
+        # Watermark / provenance result (opt-in, advisory), stored whole.
+        if "watermark_json" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN watermark_json TEXT")
         if "ai_detection_score" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN ai_detection_score REAL")
         if "ai_detection_band" not in columns:
@@ -1200,6 +1203,12 @@ class Database:
                             result['ai_detection'] = json.loads(result['ai_detection_json'])
                         except (ValueError, TypeError):
                             pass
+                    if result.get('watermark_json'):
+                        try:
+                            result['watermark'] = json.loads(result['watermark_json'])
+                        except (ValueError, TypeError):
+                            pass
+                    result.pop('watermark_json', None)
                     return result
                 return None
 
@@ -1330,7 +1339,8 @@ class Database:
                                     bibliography_source_kind: Optional[str] = None,
                                     failure_class: Optional[str] = None,
                                     refs_with_suggestions_only: int = 0,
-                                    ai_detection: Optional[Dict[str, Any]] = None) -> bool:
+                                    ai_detection: Optional[Dict[str, Any]] = None,
+                                    watermark: Optional[Dict[str, Any]] = None) -> bool:
         """Update a check with its results. If paper_title is None, don't update it."""
         async with aiosqlite.connect(self.db_path) as db:
             updates = []
@@ -1398,6 +1408,9 @@ class Database:
             if failure_class is not None:
                 updates.append("failure_class = ?")
                 params.append(failure_class)
+            if watermark is not None:
+                updates.append("watermark_json = ?")
+                params.append(json.dumps(watermark))
             if ai_detection is not None:
                 updates.append("ai_detection_json = ?")
                 params.append(json.dumps(ai_detection))

@@ -22,6 +22,7 @@ export const useCheckStore = create((set, get) => ({
   // Document-level AI-generated-text detection result for the current check
   // (null = not run). Set by the 'ai_detection_result' WS event.
   aiDetection: null,
+  watermark: null,
   stats: {
     total_refs: 0,
     processed_refs: 0,
@@ -68,6 +69,7 @@ export const useCheckStore = create((set, get) => ({
       progress: 0,
       references: [],
       aiDetection: null,
+      watermark: null,
       stats: {
         total_refs: 0,
         processed_refs: 0,
@@ -476,6 +478,7 @@ export const useCheckStore = create((set, get) => ({
       progress: 0,
       references: [],
       aiDetection: null,
+      watermark: null,
       stats: {
         total_refs: 0,
         processed_refs: 0,
@@ -632,6 +635,11 @@ export const useCheckStore = create((set, get) => ({
           historyStore.updateHistoryProgress(checkIdForMessage, { ai_detection: detection })
           break
         }
+        case 'watermark_result': {
+          const { check_id: _wcid, ...watermark } = data
+          historyStore.updateHistoryProgress(checkIdForMessage, { watermark })
+          break
+        }
         default:
           // Other message types for concurrent sessions - ignore
           break
@@ -782,6 +790,19 @@ export const useCheckStore = create((set, get) => ({
           }
           if (checkIdForMessage) {
             useHistoryStore.getState().updateHistoryProgress(checkIdForMessage, { ai_detection: detection })
+          }
+        }
+        break
+
+      case 'watermark_result':
+        // Opt-in watermark / provenance result; same display rule as above.
+        {
+          const { check_id: _wcid, ...watermark } = data
+          if (!checkIdForMessage || checkIdForMessage === store.currentCheckId) {
+            set({ watermark })
+          }
+          if (checkIdForMessage) {
+            useHistoryStore.getState().updateHistoryProgress(checkIdForMessage, { watermark })
           }
         }
         break

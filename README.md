@@ -85,6 +85,7 @@ For every build, see the
 - [CLI](#cli)
 - [Hallucination Detection](#hallucination-detection)
 - [AI-Generated Text Detection](#ai-generated-text-detection)
+- [Watermark & Provenance Checks](#watermark--provenance-checks)
 - [Bulk Checking](#bulk-checking)
 - [OpenReview Integration](#openreview-integration)
 - [Output & Reports](#output--reports)
@@ -182,6 +183,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Enrichment (counts · abstract · claim/TL;DR · funding · author metrics incl. ORCID · h-index) | ✅ | ✅ | ✅ on by default (`--no-enrich`) | ✅ | Mirrors the web/API default |
 | Add-to-reference-list (dedup + renumbered list + tracked PDF diff) | ✅ | ✅ | — | — | Interactive editing surface |
 | AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,api}` + `--ai-detection-consent` | ✅ | Opt-in + consent required; never proof of misconduct |
+| Watermark & provenance checks (opt-in, advisory) | ✅ | ✅ | ✅ `--watermark-profile` · `--provenance-metadata` · `--list-watermark-providers` | ✅ | Only a SynthID-Text watermark made with keys you supply; cannot check Gemini / Claude / ChatGPT text; "not detected" ≠ human |
 | Multi-detector compare + checkbox export (RAID-informed roster) | ✅ | ✅ | ✅ `--detectors key1,key2` · `--list-detectors` | ✅ | Per-detector scores shown honestly; no synthetic ensemble; uninstalled ⇒ abstains |
 | Add a Hugging Face detector by id · search the Hub | ✅ | ✅ | ✅ `--add-detector hf:<repo>` · `--search-detectors` | ✅ | Never runs repo code; uncalibrated until calibrated |
 | Detector calibration on known-human text | shows status | shows status | ✅ `--calibrate-detector KEY --human-text PATH` | ✅ | The corpus is a local folder, so calibration runs from the CLI |
@@ -649,6 +651,61 @@ The detection engines build on these open-source projects and services:
 - API services: [Pangram](https://www.pangram.com), [GPTZero](https://gptzero.me), [Sapling](https://sapling.ai/ai-content-detector) and [AssetFeed](https://assetfeed.com/ai-content-detector) (English text, 50+ words)
 
 On the reliability of detectors for academic/non-native-English text, see Liang et al., [arXiv:2304.02819](https://arxiv.org/abs/2304.02819).
+
+---
+
+## Watermark & Provenance Checks
+
+> **Opt-in, local and advisory.** These checks say something narrow. Read the limits before relying on them.
+
+**What can be checked**
+
+| Check | What it does | What it does *not* do |
+|-------|--------------|------------------------|
+| **SynthID-Text, your own keys** (`synthid-keyed`) | Tests the manuscript text for a [SynthID-Text](https://www.nature.com/articles/s41586-024-08025-4) watermark using a key profile **you supply**, and reports a p-value. Applies to open models that you (or a collaborator who shares the keys) run with the open-source SynthID-Text sampler. | It cannot detect a watermark in text from Gemini, Claude, ChatGPT or any other hosted product: those keys are private, and a watermark can only be tested with the keys it was made with. |
+| **PDF provenance metadata** | Reports the PDF's producer / creator tool, any declared IPTC digital-source type, and whether a C2PA manifest marker is embedded. | It does not validate a C2PA signature, and the metadata is trivially removed or forged (re-saving or printing to PDF replaces it). Missing metadata means nothing. |
+
+**What is listed but not available**
+
+Google's SynthID Detector (Gemini text), Anthropic (Claude text) and OpenAI (ChatGPT text) appear in the provider list as **disabled — "requires vendor-approved access — not publicly available"**. RefChecker ships no endpoint for them and never contacts them.
+
+**Reading a result**
+
+- `detected` — the text carries the watermark of *this key profile* (p below the profile's threshold, default 0.001, after correcting for the passages searched). This is statistical evidence about the text, not about who wrote it.
+- `not_detected` — no watermark *for this key profile*. **This is not evidence the text was written by a person.** Most AI text carries no watermark RefChecker can test, and watermarks do not survive heavy editing, paraphrasing or translation.
+- `not_checkable` — the test could not run (text too short, profile or tokenizer not available, runtime not installed). The reason is given; no verdict is implied.
+
+Long documents are also scanned in 400-token windows, so a watermarked passage inside otherwise unmarked text can be found; the reported p-value is Bonferroni-corrected for those extra tests. Text extracted from a PDF is tokenised differently from the original (line breaks, hyphenation), which weakens the signal.
+
+**Key profile**
+
+```json
+{
+  "name": "my-lab-model",
+  "tokenizer": "org/model-id",
+  "keys": [654, 400, 836, 123, 340, 443, 597, 160, 57, 29],
+  "ngram_len": 5,
+  "context_history_size": 1024,
+  "sampling_table_size": 65536,
+  "sampling_table_seed": 0,
+  "alpha": 0.001
+}
+```
+
+`tokenizer` (the watermarked model's tokenizer), `keys` and `ngram_len` must match the generation settings exactly; the rest default to the reference values. Keys are stored with owner-only permissions and are never printed, exported or returned by the API. The test wraps the SynthID-Text reference implementation in `transformers`, so it needs the same optional runtime as the local AI-text detector (`pip install torch transformers`, or **Install runtime** in Settings).
+
+**Using it**
+
+```bash
+# What can and cannot be checked, and which profiles are stored
+refchecker-webui check --list-watermark-providers
+
+# Store a profile, then use it by name (or pass the file path directly)
+refchecker-webui check --save-watermark-profile ./my-lab-model.json
+refchecker-webui check --paper ./paper.pdf --watermark-profile my-lab-model --provenance-metadata --json
+```
+
+In the web UI: **Settings → AI Detection → Watermark & provenance**. The result appears under the summary of each check, is stored with the check, and is included in the Markdown / HTML / PDF / DOCX exports (single and batch) and in the CLI `--json` output as `watermark`. Over the API a check can only name a profile stored on the server (`watermark_profile`, `provenance_metadata` on `/api/check` and the batch endpoints); in multi-user mode only admins can add or remove profiles.
 
 ---
 

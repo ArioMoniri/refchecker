@@ -1182,6 +1182,8 @@ class ProgressRefChecker:
                  ai_detection_consent: bool = False,
                  ai_detection_service: str = "pangram",
                  ai_detection_detectors: Optional[List[str]] = None,
+                 watermark_profile: Optional[str] = None,
+                 provenance_metadata: bool = False,
                  paperclip_api_key: Optional[str] = None,
                  detection_mode: str = "both",
                  enrich_enabled: bool = True):
@@ -1228,6 +1230,11 @@ class ProgressRefChecker:
             str(k).strip().lower() for k in (ai_detection_detectors or []) if str(k).strip()
         ]
         self.paperclip_api_key = paperclip_api_key
+        # Watermark / provenance checks (opt-in, local, advisory). A profile
+        # name or path enables the keyed SynthID-Text test on the body text;
+        # provenance_metadata reads the PDF's producer/XMP/C2PA metadata.
+        self.watermark_profile = (watermark_profile or "").strip() or None
+        self.provenance_metadata = bool(provenance_metadata)
         # Cross-source enrichment backfill is ON by default (mirrors the web/API
         # default). The CLI exposes a `--no-enrich` opt-out which sets this to
         # False so verification results carry no backfilled counts/abstract/tldr.
@@ -2613,6 +2620,7 @@ class ProgressRefChecker:
                     except Exception as e:  # noqa: BLE001
                         logger.warning("AI detection (no-refs path) failed (non-fatal): %s", e)
                         no_ref_detection = None
+                no_ref_watermark = await self._run_watermark_checks(paper_text, pdf_path_for_fallback)
                 await self.emit_progress("completed", {
                     "total_refs": 0,
                     "errors_count": 0,
@@ -2644,6 +2652,8 @@ class ProgressRefChecker:
                 }
                 if no_ref_detection is not None:
                     no_ref_result["ai_detection"] = no_ref_detection
+                if no_ref_watermark is not None:
+                    no_ref_result["watermark"] = no_ref_watermark
                 return no_ref_result
 
             # Step 3: Check references in parallel (like CLI)
@@ -2778,6 +2788,10 @@ class ProgressRefChecker:
                     ai_detection = None
                 if ai_detection is not None:
                     final_result["ai_detection"] = ai_detection
+
+            watermark = await self._run_watermark_checks(paper_text, pdf_path_for_fallback)
+            if watermark is not None:
+                final_result["watermark"] = watermark
 
             await self.emit_progress("completed", {**final_result["summary"], "check_id": self.check_id, "paper_title": paper_title})
 
@@ -2940,6 +2954,33 @@ class ProgressRefChecker:
         except Exception as exc:  # noqa: BLE001
             logger.warning("AI-detection body fallback failed: %s", exc)
             return ""
+
+    async def _run_watermark_checks(self, paper_text: Optional[str],
+                                    pdf_path: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Run the opt-in watermark / provenance checks; None when not requested.
+
+        Local only (no text leaves the machine) and advisory. Never fails the
+        check: a check that cannot run reports ``not_checkable`` itself, and any
+        unexpected error is logged and dropped.
+        """
+        profile = getattr(self, "watermark_profile", None)
+        want_metadata = bool(getattr(self, "provenance_metadata", False))
+        if not profile and not want_metadata:
+            return None
+        try:
+            from refchecker.watermark import run_watermark_checks
+            result = await asyncio.to_thread(
+                run_watermark_checks, paper_text, profile=profile,
+                pdf_path=pdf_path, provenance_metadata=want_metadata)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Watermark/provenance check failed (non-fatal): %s", type(e).__name__)
+            return None
+        if result is not None:
+            try:
+                await self.emit_progress("watermark_result", {**result, "check_id": self.check_id})
+            except Exception:  # noqa: BLE001
+                pass
+        return result
 
     async def _run_ai_detection(self, paper_text: str, paper_title: Optional[str]) -> Optional[Dict[str, Any]]:
         """Analyze the manuscript body for AI-generated-text likelihood.
