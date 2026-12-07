@@ -41,8 +41,13 @@ History:
         an accessible copy, including during ArXiv post-verification checks.
     9 - Bare numeric BibTeX years are preserved so incorrect cited years
         cannot disappear or be replaced by an inferred preprint year.
+   10 - Severity policy and matching fixes: a future cited year and a
+        different journal or conference of the same kind are errors; a +/-1
+        year difference is accepted from every source; untitled structured
+        references are verified by their DOI alone (no title error, no
+        metadata search); surnames with particles ('von Rossum') match.
 """
 
-VERIFICATION_LOGIC_VERSION = 9
+VERIFICATION_LOGIC_VERSION = 10
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]
