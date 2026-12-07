@@ -105,6 +105,10 @@ class BulkVerificationCache:
 
     def __init__(self) -> None:
         self._cache: Dict[tuple, Any] = {}
+        # Which sources were asked when the result was produced, stored with
+        # it so a paper that reuses the result reports the same trace no
+        # matter which paper finishes first.
+        self._traces: Dict[tuple, Dict[str, Any]] = {}
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
@@ -116,6 +120,9 @@ class BulkVerificationCache:
         with self._lock:
             if key in self._cache:
                 self.hits += 1
+                trace = self._traces.get(key)
+                if trace and not reference.get('_source_trace'):
+                    reference['_source_trace'] = trace
                 return self._cache[key]
             self.misses += 1
             return None
@@ -126,6 +133,9 @@ class BulkVerificationCache:
             return
         with self._lock:
             self._cache[key] = result
+            trace = reference.get('_source_trace')
+            if trace:
+                self._traces[key] = trace
 
     @property
     def size(self) -> int:
