@@ -88,15 +88,48 @@ def validate_research_args(args: Any) -> Optional[str]:
     return None
 
 
-def _write_validation_sample(args: Any, export: ResearchExport) -> int:
+def write_validation_sample_for_export(
+    export: ResearchExport, n: int, seed: int = 0, flagged_fraction: float = 0.5,
+) -> Dict[str, Any]:
+    """Draw the blinded rater sheet + key for a finished research export.
+
+    Shared by ``--validation-sample`` and the web UI. Raises ``ValueError``
+    when the export has no reference rows or the options are invalid.
+    """
     _papers, rows = export.load()
     if not rows:
-        print(f'Error: no reference rows found for {export.prefix} (run with --research-export first)')
-        return EXIT_ERROR
-    result = validation.write_validation_sample(
-        rows, export.prefix, args.validation_sample, seed=args.seed,
-        flagged_fraction=args.validation_flagged_fraction,
+        raise ValueError(f'no reference rows found for {export.prefix} (run with --research-export first)')
+    return validation.write_validation_sample(
+        rows, export.prefix, int(n), seed=seed, flagged_fraction=float(flagged_fraction),
     )
+
+
+def validation_result_path(key_path: str) -> str:
+    """Where the score for *key_path* is written (``PREFIX.validation_result.json``)."""
+    if key_path.endswith('.validation_key.json'):
+        return key_path[:-len('.validation_key.json')] + '.validation_result.json'
+    return os.path.splitext(key_path)[0] + '.validation_result.json'
+
+
+def score_validation_files(key_path: str, sheet_paths: Sequence[str],
+                           output_path: Optional[str] = None) -> Tuple[Dict[str, Any], str]:
+    """Score completed rater sheets and write the result JSON. Shared by CLI and web UI."""
+    result = validation.score_validation(key_path, sheet_paths)
+    output_path = output_path or validation_result_path(key_path)
+    with open(output_path, 'w', encoding='utf-8') as handle:
+        json.dump(result, handle, indent=2, ensure_ascii=False)
+        handle.write('\n')
+    return result, output_path
+
+
+def _write_validation_sample(args: Any, export: ResearchExport) -> int:
+    try:
+        result = write_validation_sample_for_export(
+            export, args.validation_sample, seed=args.seed, flagged_fraction=args.validation_flagged_fraction,
+        )
+    except ValueError as exc:
+        print(f'Error: {exc}')
+        return EXIT_ERROR
     frame = result['frame']
     print(
         f"Validation sample: {frame['sampled'][validation.STRATUM_FLAGGED]} flagged + "
@@ -116,17 +149,12 @@ def run_validation_only(args: Any) -> Optional[int]:
     if score:
         key_path, sheet_paths = score[0], score[1:]
         try:
-            result = validation.score_validation(key_path, sheet_paths)
+            result, output_path = score_validation_files(key_path, sheet_paths)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f'Error: {exc}')
             return EXIT_ERROR
         for line in validation.format_score(result):
             print(line)
-        base = key_path[:-len('.validation_key.json')] if key_path.endswith('.validation_key.json') else os.path.splitext(key_path)[0]
-        output_path = base + '.validation_result.json'
-        with open(output_path, 'w', encoding='utf-8') as handle:
-            json.dump(result, handle, indent=2, ensure_ascii=False)
-            handle.write('\n')
         print(f'  Written: {output_path}')
         return EXIT_OK
 

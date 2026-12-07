@@ -4,7 +4,9 @@ FastAPI application for RefChecker Web UI
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import asyncio
+import csv
 import html
+import threading
 import time
 import uuid
 import os
@@ -11110,6 +11112,664 @@ async def ai_detection_diagnostics(current_user: UserInfo = Depends(require_user
         "model": model_manager.model_status(),
         "events": diagnostics.events(),
     }
+
+
+# ============ Research runs and benchmarks ============
+#
+# Transport only: uploads, ownership, progress over the existing WebSocket and
+# downloads. The runs themselves go through the shared core (see
+# backend/research_runs.py), the same functions the CLI and bulk paths call.
+
+MAX_RESEARCH_PAPERS = int(os.environ.get("MAX_RESEARCH_PAPERS", "5000"))
+MAX_RESEARCH_LIST_BYTES = int(os.environ.get("MAX_RESEARCH_LIST_BYTES", str(5 * 1024 * 1024)))
+MAX_VALIDATION_SHEETS = 10
+
+
+def _form_bool(value: Any, default: bool = False) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _form_int(value: Any, name: str, *, minimum: Optional[int] = None) -> Optional[int]:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        number = int(str(value).strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{name} must be a whole number")
+    if minimum is not None and number < minimum:
+        raise HTTPException(status_code=400, detail=f"{name} must be at least {minimum}")
+    return number
+
+
+def _upload_suffix(upload: UploadFile, allowed: tuple, what: str) -> str:
+    name = (upload.filename or "").lower()
+    suffix = os.path.splitext(name)[1]
+    if suffix not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported {what} file type. Use {', '.join(allowed)}",
+        )
+    return suffix
+
+
+async def _resolve_run_llm_config(
+    *,
+    user_id: Optional[int],
+    no_llm: bool,
+    use_llm: bool,
+    llm_config_id: Optional[LLMConfigId],
+    llm_provider: Optional[str],
+    llm_model: Optional[str],
+    api_key: Optional[str],
+    hallucination_config_id: Optional[LLMConfigId],
+    hallucination_provider: Optional[str],
+    hallucination_model: Optional[str],
+    hallucination_api_key: Optional[str],
+) -> tuple:
+    """Per-user LLM settings for a research run / benchmark, resolved exactly
+    like a normal check (the user's saved config and keys, never another
+    user's). Returns ``(llm_config, display)`` where *display* has no keys."""
+    from refchecker.config.settings import HALLUCINATION_CAPABLE_PROVIDERS
+    from refchecker.core.research_cli import build_llm_config
+
+    if no_llm or not use_llm or not (llm_config_id or llm_provider):
+        llm_config = build_llm_config(no_llm=no_llm)
+        return llm_config, {"no_llm": bool(no_llm), "provider": None, "model": None,
+                            "hallucination_provider": None, "hallucination_model": None}
+    provider, model, key, endpoint = await _resolve_llm_config_for_request(
+        user_id=user_id, use_llm=True, llm_config_id=llm_config_id,
+        llm_provider=llm_provider, llm_model=llm_model, api_key=api_key,
+    )
+    h_provider, h_model, h_key, h_endpoint = None, None, None, None
+    if hallucination_config_id or hallucination_provider:
+        h_provider, h_model, h_key, h_endpoint = await _resolve_llm_config_for_request(
+            user_id=user_id, use_llm=True, llm_config_id=hallucination_config_id,
+            llm_provider=hallucination_provider, llm_model=hallucination_model,
+            api_key=hallucination_api_key, require_hallucination_capable=True,
+        )
+    elif provider in HALLUCINATION_CAPABLE_PROVIDERS:
+        # As in a normal web check: the extraction provider and its key also
+        # review hallucinations, so no server-side key is picked up instead.
+        h_provider, h_model, h_key, h_endpoint = provider, model, key, endpoint
+    llm_config = build_llm_config(
+        provider=provider, model=model, api_key=key, endpoint=endpoint,
+        hallucination_provider=h_provider, hallucination_model=h_model,
+        hallucination_api_key=h_key, hallucination_endpoint=h_endpoint,
+    )
+    return llm_config, {"no_llm": False, "provider": provider, "model": model,
+                        "hallucination_provider": h_provider, "hallucination_model": h_model}
+
+
+async def _research_checker_factory(semantic_scholar_api_key: Optional[str]):
+    """A factory for the shared checker, configured like the server's checks."""
+    from refchecker.core.refchecker import ArxivReferenceChecker
+
+    db_paths = await _get_configured_database_paths()
+    cache_dir = await _get_configured_cache_dir()
+
+    def factory(llm_config):
+        return ArxivReferenceChecker(
+            semantic_scholar_api_key=semantic_scholar_api_key,
+            db_path=db_paths.get("s2"),
+            db_paths=db_paths,
+            llm_config=llm_config,
+            debug_mode=False,
+            enable_parallel=True,
+            max_workers=6,
+            cache_dir=cache_dir,
+        )
+
+    return factory
+
+
+class _RunHandle:
+    """Stands in for an asyncio task in ``active_checks``: cancelling a run
+    only asks the shared core to stop before the next paper/reference."""
+
+    def __init__(self, stop_event: threading.Event):
+        self._stop = stop_event
+
+    def cancel(self):
+        self._stop.set()
+
+
+def _get_owned_run_or_404(run_id: str, current_user: UserInfo):
+    from . import research_runs as rr
+
+    found = rr.get_run(get_user_id_filter(current_user), run_id)
+    if not found:
+        raise HTTPException(status_code=404, detail="Run not found")
+    directory, meta = found
+    active_ids = [sid for sid, info in active_checks.items() if info.get("kind") in rr.KINDS]
+    meta = rr.reconcile_status(directory, meta, active_ids)
+    return directory, meta
+
+
+async def _launch_run(*, user_id: Optional[int], run_id: str, directory: Path, kind: str, work) -> None:
+    """Run *work(progress, should_stop)* in a worker thread with live progress.
+
+    The run id doubles as the WebSocket session id, so the browser streams
+    progress through the existing ``/api/ws/{session_id}`` endpoint.
+    """
+    from . import research_runs as rr
+
+    if not await _acquire_user_check_slot(user_id):
+        raise HTTPException(status_code=429, detail=f"Maximum concurrent checks ({MAX_CHECKS_PER_USER}) reached")
+    stop_event = threading.Event()
+    loop = asyncio.get_running_loop()
+    last_write = [0.0]
+
+    def progress(payload: Dict[str, Any]) -> None:
+        now = time.monotonic()
+        done = payload.get("completed") == payload.get("total")
+        if done or now - last_write[0] > 1.0:
+            last_write[0] = now
+            rr.update_meta(directory, progress=payload)
+        asyncio.run_coroutine_threadsafe(
+            manager.send_message(run_id, "run_progress", {"run_id": run_id, "kind": kind, "progress": payload}),
+            loop,
+        )
+
+    async def runner():
+        rr.update_meta(directory, status=rr.STATUS_RUNNING, started_at=time.time(), error=None, exit_code=None)
+        await manager.send_message(run_id, "run_started", {"run_id": run_id, "kind": kind})
+        status, error, exit_code = rr.STATUS_COMPLETED, None, None
+        try:
+            exit_code = await asyncio.to_thread(work, progress, stop_event.is_set)
+            if stop_event.is_set():
+                status = rr.STATUS_CANCELLED
+        except (ValueError, OSError, RuntimeError) as exc:
+            status, error = rr.STATUS_FAILED, str(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("%s run %s failed: %s", kind, run_id, exc, exc_info=True)
+            status, error = rr.STATUS_FAILED, "The run stopped because of an unexpected error. See the server log."
+        finally:
+            active_checks.pop(run_id, None)
+            await _release_user_check_slot(user_id)
+        rr.update_meta(directory, status=status, error=error, finished_at=time.time(),
+                       exit_code=exit_code if isinstance(exit_code, int) else None)
+        await manager.send_message(run_id, "run_finished", {
+            "run_id": run_id, "kind": kind, "status": status, "error": error,
+        })
+
+    task = asyncio.create_task(runner())
+    active_checks[run_id] = {
+        "task": _RunHandle(stop_event),
+        "cancel_event": stop_event,
+        "user_id": user_id,
+        "kind": kind,
+        "asyncio_task": task,
+    }
+    rr.update_meta(directory, status=rr.STATUS_QUEUED, error=None)
+
+
+async def _start_research_execution(
+    *,
+    user_id: Optional[int],
+    directory: Path,
+    meta: Dict[str, Any],
+    args,
+    specs: List[str],
+    strata: Dict[str, Dict[str, str]],
+    llm_config: Optional[Dict[str, Any]],
+    semantic_scholar_api_key: Optional[str],
+) -> None:
+    from . import research_runs as rr
+
+    factory = await _research_checker_factory(semantic_scholar_api_key)
+
+    def work(progress, should_stop):
+        return rr.execute_research(
+            directory, args, specs, strata, llm_config, factory,
+            progress=progress, should_stop=should_stop,
+        )
+
+    await _launch_run(user_id=user_id, run_id=meta["run_id"], directory=directory, kind=rr.KIND_RESEARCH, work=work)
+
+
+@app.post("/api/research/runs")
+async def start_research_run(
+    paper_list: Optional[UploadFile] = File(None),
+    identifiers: Optional[str] = Form(None),
+    label: Optional[str] = Form(None),
+    no_llm: Optional[str] = Form(None),
+    structured_sources: Optional[str] = Form(None),
+    not_found_min_sources: Optional[str] = Form(None),
+    retry_failed: Optional[str] = Form(None),
+    sample: Optional[str] = Form(None),
+    sample_stratify_by: Optional[str] = Form(None),
+    seed: Optional[str] = Form(None),
+    contact_email: Optional[str] = Form(None),
+    ncbi_api_key: Optional[str] = Form(None),
+    use_llm: Optional[str] = Form(None),
+    llm_config_id: Optional[LLMConfigId] = Form(None),
+    llm_provider: Optional[str] = Form(None),
+    llm_model: Optional[str] = Form(None),
+    api_key: Optional[str] = Form(None),
+    hallucination_config_id: Optional[LLMConfigId] = Form(None),
+    hallucination_provider: Optional[str] = Form(None),
+    hallucination_model: Optional[str] = Form(None),
+    hallucination_api_key: Optional[str] = Form(None),
+    semantic_scholar_api_key: Optional[str] = Form(None),
+    current_user: UserInfo = Depends(require_user),
+    http_request: Request = None,
+):
+    """Start a research export over a paper list (identifiers or URLs).
+
+    Same options as ``academic-refchecker --paper-list ... --research-export``;
+    the contact e-mail and NCBI key are used for this run only and are never
+    stored or echoed back (the manifest records only whether they were set).
+    """
+    from . import research_runs as rr
+
+    user_id = get_user_id_filter(current_user)
+    if paper_list is None and not (identifiers or "").strip():
+        raise HTTPException(status_code=400, detail="Provide a paper list: paste identifiers or upload a CSV/TXT file")
+    deterministic = _form_bool(no_llm)
+    options = {
+        "no_llm": deterministic,
+        "structured_sources": (structured_sources or "").strip() or None,
+        "not_found_min_sources": _form_int(not_found_min_sources, "not_found_min_sources", minimum=0) or 0,
+        "retry_failed": _form_bool(retry_failed),
+        "sample": _form_int(sample, "sample", minimum=1),
+        "sample_stratify_by": (sample_stratify_by or "").strip() or None,
+        "seed": _form_int(seed, "seed") or 0,
+    }
+    llm_config, llm_display = await _resolve_run_llm_config(
+        user_id=user_id, no_llm=deterministic, use_llm=_form_bool(use_llm, default=True),
+        llm_config_id=llm_config_id, llm_provider=llm_provider, llm_model=llm_model, api_key=api_key,
+        hallucination_config_id=hallucination_config_id, hallucination_provider=hallucination_provider,
+        hallucination_model=hallucination_model, hallucination_api_key=hallucination_api_key,
+    )
+    options["llm"] = llm_display
+
+    if paper_list is not None:
+        suffix = _upload_suffix(paper_list, rr.PAPER_LIST_EXTENSIONS, "paper list")
+    else:
+        suffix = ".txt"
+    options["paper_list_name"] = f"papers{suffix}"
+    label_text = label or (paper_list.filename if paper_list is not None else None) or "Research run"
+    run_id, directory, meta = rr.create_run(user_id, rr.KIND_RESEARCH, label_text, options)
+    try:
+        list_path = directory / options["paper_list_name"]
+        if paper_list is not None:
+            await _save_upload_file(paper_list, list_path, MAX_RESEARCH_LIST_BYTES)
+        else:
+            text = identifiers or ""
+            if len(text.encode("utf-8")) > MAX_RESEARCH_LIST_BYTES:
+                raise HTTPException(status_code=413, detail="Paper list is too large")
+            list_path.write_text(text, encoding="utf-8")
+        args = rr.research_args(
+            directory, options, contact_email=contact_email, ncbi_api_key=ncbi_api_key,
+            semantic_scholar_api_key=semantic_scholar_api_key,
+            llm_provider=llm_display["provider"], llm_model=llm_display["model"],
+            hallucination_provider=llm_display["hallucination_provider"],
+            hallucination_model=llm_display["hallucination_model"],
+        )
+        try:
+            specs, strata = await asyncio.to_thread(rr.prepare_research, args)
+        except (ValueError, OSError, UnicodeDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if len(specs) > MAX_RESEARCH_PAPERS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"The list has {len(specs)} papers; the limit is {MAX_RESEARCH_PAPERS}. "
+                       "Use Sample to check a subset, or the CLI for larger corpora.",
+            )
+    except HTTPException:
+        rr.delete_run(directory)
+        raise
+    from refchecker.core.research_cli import research_command_line
+    meta = rr.update_meta(directory, total_papers=len(specs), command_line=research_command_line(args))
+    ss_key = await _resolve_semantic_scholar_api_key(semantic_scholar_api_key)
+    args.semantic_scholar_api_key = ss_key
+    try:
+        await _start_research_execution(
+            user_id=user_id, directory=directory, meta=meta, args=args, specs=specs, strata=strata,
+            llm_config=llm_config, semantic_scholar_api_key=ss_key,
+        )
+    except HTTPException:
+        rr.delete_run(directory)
+        raise
+    await _log_usage_event_safe(
+        "research.started", current_user=current_user, connection=http_request, session_id=run_id,
+        status_code=202, payload={"papers": len(specs), "no_llm": deterministic},
+    )
+    return rr.public_run(directory, rr.read_meta(directory))
+
+
+@app.post("/api/research/runs/{run_id}/resume")
+async def resume_research_run(
+    run_id: str,
+    retry_failed: Optional[str] = Form(None),
+    contact_email: Optional[str] = Form(None),
+    ncbi_api_key: Optional[str] = Form(None),
+    use_llm: Optional[str] = Form(None),
+    llm_config_id: Optional[LLMConfigId] = Form(None),
+    llm_provider: Optional[str] = Form(None),
+    llm_model: Optional[str] = Form(None),
+    api_key: Optional[str] = Form(None),
+    hallucination_config_id: Optional[LLMConfigId] = Form(None),
+    hallucination_provider: Optional[str] = Form(None),
+    hallucination_model: Optional[str] = Form(None),
+    hallucination_api_key: Optional[str] = Form(None),
+    semantic_scholar_api_key: Optional[str] = Form(None),
+    current_user: UserInfo = Depends(require_user),
+):
+    """Resume a stopped research run (finished papers are kept, like re-running the CLI command)."""
+    from . import research_runs as rr
+
+    directory, meta = _get_owned_run_or_404(run_id, current_user)
+    if meta.get("kind") != rr.KIND_RESEARCH:
+        raise HTTPException(status_code=400, detail="Only research runs can be resumed")
+    if meta.get("status") in rr.ACTIVE_STATUSES or run_id in active_checks:
+        raise HTTPException(status_code=409, detail="This run is still in progress")
+    user_id = get_user_id_filter(current_user)
+    options = dict(meta.get("options") or {})
+    llm_config, llm_display = await _resolve_run_llm_config(
+        user_id=user_id, no_llm=bool(options.get("no_llm")), use_llm=_form_bool(use_llm, default=True),
+        llm_config_id=llm_config_id, llm_provider=llm_provider, llm_model=llm_model, api_key=api_key,
+        hallucination_config_id=hallucination_config_id, hallucination_provider=hallucination_provider,
+        hallucination_model=hallucination_model, hallucination_api_key=hallucination_api_key,
+    )
+    options["llm"] = llm_display
+    options["retry_failed"] = _form_bool(retry_failed)
+    args = rr.research_args(
+        directory, options, contact_email=contact_email, ncbi_api_key=ncbi_api_key,
+        semantic_scholar_api_key=semantic_scholar_api_key,
+        llm_provider=llm_display["provider"], llm_model=llm_display["model"],
+        hallucination_provider=llm_display["hallucination_provider"],
+        hallucination_model=llm_display["hallucination_model"],
+    )
+    try:
+        specs, strata = await asyncio.to_thread(rr.prepare_research, args)
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    from refchecker.core.research_cli import research_command_line
+    meta = rr.update_meta(directory, options=options, command_line=research_command_line(args))
+    ss_key = await _resolve_semantic_scholar_api_key(semantic_scholar_api_key)
+    args.semantic_scholar_api_key = ss_key
+    await _start_research_execution(
+        user_id=user_id, directory=directory, meta=meta, args=args, specs=specs, strata=strata,
+        llm_config=llm_config, semantic_scholar_api_key=ss_key,
+    )
+    return rr.public_run(directory, rr.read_meta(directory))
+
+
+@app.get("/api/research/runs")
+async def list_research_runs(kind: Optional[str] = None, current_user: UserInfo = Depends(require_user)):
+    """The current user's research runs and benchmarks, newest first."""
+    from . import research_runs as rr
+
+    if kind and kind not in rr.KINDS:
+        raise HTTPException(status_code=400, detail="Unknown run kind")
+    user_id = get_user_id_filter(current_user)
+    active_ids = [sid for sid, info in active_checks.items() if info.get("kind") in rr.KINDS]
+    runs = []
+    for meta in rr.list_runs(user_id, kind):
+        directory = rr.run_dir(user_id, meta["run_id"])
+        meta = rr.reconcile_status(directory, meta, active_ids)
+        runs.append({key: meta.get(key) for key in (
+            "run_id", "kind", "label", "status", "created_at", "updated_at", "progress",
+            "total_papers", "total_items", "error",
+        )})
+    return {"runs": runs}
+
+
+@app.get("/api/research/runs/{run_id}")
+async def get_research_run(run_id: str, current_user: UserInfo = Depends(require_user)):
+    from . import research_runs as rr
+
+    directory, meta = _get_owned_run_or_404(run_id, current_user)
+    return rr.public_run(directory, meta)
+
+
+@app.post("/api/research/runs/{run_id}/cancel")
+async def cancel_research_run(run_id: str, current_user: UserInfo = Depends(require_user)):
+    """Stop a run: papers / references in flight finish, nothing new starts."""
+    _get_owned_run_or_404(run_id, current_user)
+    active = active_checks.get(run_id)
+    if not active:
+        raise HTTPException(status_code=409, detail="This run is not in progress")
+    active["cancel_event"].set()
+    return {"message": "Cancellation requested"}
+
+
+@app.delete("/api/research/runs/{run_id}")
+async def delete_research_run(run_id: str, current_user: UserInfo = Depends(require_user)):
+    from . import research_runs as rr
+
+    directory, meta = _get_owned_run_or_404(run_id, current_user)
+    if run_id in active_checks:
+        raise HTTPException(status_code=409, detail="Stop the run before deleting it")
+    rr.delete_run(directory)
+    return {"message": "Deleted"}
+
+
+@app.get("/api/research/runs/{run_id}/files/{name}")
+async def download_research_file(run_id: str, name: str, current_user: UserInfo = Depends(require_user)):
+    """Download one export file. Only the fixed names of the export are served."""
+    from . import research_runs as rr
+
+    directory, meta = _get_owned_run_or_404(run_id, current_user)
+    found = rr.file_path(directory, meta.get("kind"), name)
+    if not found:
+        raise HTTPException(status_code=404, detail="File not found")
+    path, media_type = found
+    safe_label = re.sub(r"[^A-Za-z0-9._-]+", "-", meta.get("label") or meta.get("kind") or "run")[:60].strip("-")
+    filename = f"{safe_label or 'run'}.{name}"
+    return FileResponse(str(path), media_type=media_type, filename=filename)
+
+
+class _ValidationSampleRequest(BaseModel):
+    n: int = 200
+    flagged_fraction: float = 0.5
+    seed: int = 0
+
+
+@app.post("/api/research/runs/{run_id}/validation-sample")
+async def make_validation_sample(run_id: str, req: _ValidationSampleRequest,
+                                 current_user: UserInfo = Depends(require_user)):
+    """Blinded rater sheet + key from a finished run (``--validation-sample``)."""
+    from . import research_runs as rr
+
+    directory, meta = _get_owned_run_or_404(run_id, current_user)
+    if meta.get("kind") != rr.KIND_RESEARCH:
+        raise HTTPException(status_code=400, detail="Validation sheets are made from research runs")
+    if run_id in active_checks:
+        raise HTTPException(status_code=409, detail="Wait for the run to finish")
+    try:
+        result = await asyncio.to_thread(rr.write_validation_sample, directory, req.n, req.seed, req.flagged_fraction)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    rr.update_meta(directory, validation={"n": req.n, "seed": req.seed, "flagged_fraction": req.flagged_fraction,
+                                          "frame": result["frame"]})
+    return rr.public_run(directory, rr.read_meta(directory))
+
+
+async def _score_uploaded_sheets(work_dir: Path, key: Optional[UploadFile], key_path: Optional[Path],
+                                 sheets: List[UploadFile], output_path: Optional[Path]) -> Dict[str, Any]:
+    from . import research_runs as rr
+
+    if not sheets:
+        raise HTTPException(status_code=400, detail="Upload at least one completed rater sheet (CSV)")
+    if len(sheets) > MAX_VALIDATION_SHEETS:
+        raise HTTPException(status_code=400, detail=f"At most {MAX_VALIDATION_SHEETS} rater sheets")
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if key is not None:
+        _upload_suffix(key, (".json",), "validation key")
+        key_path = work_dir / "uploaded.validation_key.json"
+        await _save_upload_file(key, key_path, MAX_RESEARCH_LIST_BYTES)
+    if key_path is None or not key_path.is_file():
+        raise HTTPException(status_code=400, detail="Upload the validation key (.validation_key.json)")
+    sheet_paths = []
+    for index, sheet in enumerate(sheets, 1):
+        _upload_suffix(sheet, (".csv",), "rater sheet")
+        # Server-chosen names; the score lists them as rater1.csv, rater2.csv ...
+        path = work_dir / f"rater{index}.csv"
+        await _save_upload_file(sheet, path, MAX_RESEARCH_LIST_BYTES)
+        sheet_paths.append(str(path))
+    try:
+        return await asyncio.to_thread(
+            rr.score_validation, str(key_path), sheet_paths, str(output_path) if output_path else None,
+        )
+    except (ValueError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/research/runs/{run_id}/validation-score")
+async def score_run_validation(
+    run_id: str,
+    sheets: List[UploadFile] = File(...),
+    key: Optional[UploadFile] = File(None),
+    current_user: UserInfo = Depends(require_user),
+):
+    """Score completed rater sheets against this run's key (or an uploaded one)."""
+    from . import research_runs as rr
+
+    directory, meta = _get_owned_run_or_404(run_id, current_user)
+    if meta.get("kind") != rr.KIND_RESEARCH:
+        raise HTTPException(status_code=400, detail="Rater sheets are scored for research runs")
+    work_dir = directory / "rater_sheets"
+    shutil.rmtree(work_dir, ignore_errors=True)
+    result = await _score_uploaded_sheets(
+        work_dir, key, directory / (rr.EXPORT_PREFIX + ".validation_key.json"), sheets,
+        directory / (rr.EXPORT_PREFIX + ".validation_result.json"),
+    )
+    return {"result": result, "note": rr.FLAG_NOTE}
+
+
+@app.post("/api/research/validation-score")
+async def score_validation_upload(
+    key: UploadFile = File(...),
+    sheets: List[UploadFile] = File(...),
+    current_user: UserInfo = Depends(require_user),
+):
+    """Score rater sheets for any key (``--validation-score KEY SHEET ...``); nothing is kept."""
+    from . import research_runs as rr
+
+    work_dir = rr.runs_root() / rr.owner_key(get_user_id_filter(current_user)) / f"score-{uuid.uuid4().hex}"
+    try:
+        result = await _score_uploaded_sheets(work_dir, key, None, sheets, work_dir / "result.json")
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    return {"result": result, "note": rr.FLAG_NOTE}
+
+
+@app.post("/api/benchmark/runs")
+async def upload_benchmark(
+    file: UploadFile = File(...),
+    label: Optional[str] = Form(None),
+    current_user: UserInfo = Depends(require_user),
+):
+    """Upload a labelled CSV/JSONL/JSON file and return the detected columns.
+
+    The run is created as a draft; start it with ``/api/benchmark/runs/{id}/start``.
+    """
+    from . import research_runs as rr
+
+    suffix = _upload_suffix(file, rr.BENCHMARK_EXTENSIONS, "benchmark")
+    user_id = get_user_id_filter(current_user)
+    input_name = f"benchmark{suffix}"
+    run_id, directory, _meta = rr.create_run(
+        user_id, rr.KIND_BENCHMARK, label or file.filename or "Benchmark", {"input_name": input_name},
+    )
+    try:
+        await _save_upload_file(file, directory / input_name, MAX_UPLOAD_FILE_BYTES)
+        try:
+            inspection = await asyncio.to_thread(rr.inspect_benchmark, directory / input_name)
+        except (ValueError, OSError, json.JSONDecodeError, UnicodeDecodeError, csv.Error) as exc:
+            raise HTTPException(status_code=400, detail=f"Could not read the benchmark file: {exc}")
+    except HTTPException:
+        rr.delete_run(directory)
+        raise
+    meta = rr.update_meta(directory, inspection=inspection)
+    return rr.public_run(directory, meta)
+
+
+class _BenchmarkStartRequest(BaseModel):
+    label_column: Optional[str] = None
+    text_column: Optional[str] = None
+    group_column: Optional[str] = None
+    fabricated_values: Optional[List[str]] = None
+    sample: Optional[int] = None
+    seed: int = 0
+    max_failed_sources: int = 0
+    no_llm: bool = False
+    use_llm: bool = True
+    llm_config_id: Optional[LLMConfigId] = None
+    llm_provider: Optional[str] = None
+    llm_model: Optional[str] = None
+    api_key: Optional[str] = None
+    hallucination_config_id: Optional[LLMConfigId] = None
+    hallucination_provider: Optional[str] = None
+    hallucination_model: Optional[str] = None
+    hallucination_api_key: Optional[str] = None
+    semantic_scholar_api_key: Optional[str] = None
+
+
+@app.post("/api/benchmark/runs/{run_id}/start")
+async def start_benchmark(run_id: str, req: _BenchmarkStartRequest,
+                          current_user: UserInfo = Depends(require_user)):
+    """Run (or resume) an uploaded benchmark (``--benchmark FILE --benchmark-output PREFIX``)."""
+    from . import research_runs as rr
+
+    directory, meta = _get_owned_run_or_404(run_id, current_user)
+    if meta.get("kind") != rr.KIND_BENCHMARK:
+        raise HTTPException(status_code=400, detail="Not a benchmark")
+    if run_id in active_checks:
+        raise HTTPException(status_code=409, detail="This benchmark is already running")
+    if req.sample is not None and req.sample <= 0:
+        raise HTTPException(status_code=400, detail="sample must be a positive integer")
+    if req.max_failed_sources < 0:
+        raise HTTPException(status_code=400, detail="max_failed_sources must be >= 0")
+    columns = set((meta.get("inspection") or {}).get("columns") or [])
+    for name in ("label_column", "text_column", "group_column"):
+        value = getattr(req, name)
+        if value and value not in columns:
+            raise HTTPException(status_code=400, detail=f"Unknown column {value!r}")
+    user_id = get_user_id_filter(current_user)
+    llm_config, llm_display = await _resolve_run_llm_config(
+        user_id=user_id, no_llm=req.no_llm, use_llm=req.use_llm,
+        llm_config_id=req.llm_config_id, llm_provider=req.llm_provider, llm_model=req.llm_model,
+        api_key=req.api_key, hallucination_config_id=req.hallucination_config_id,
+        hallucination_provider=req.hallucination_provider, hallucination_model=req.hallucination_model,
+        hallucination_api_key=req.hallucination_api_key,
+    )
+    options = dict(meta.get("options") or {})
+    options.update({
+        "label_column": req.label_column or None,
+        "text_column": req.text_column or None,
+        "group_column": req.group_column or None,
+        "fabricated_values": [v.strip() for v in (req.fabricated_values or []) if v and v.strip()] or None,
+        "sample": req.sample,
+        "seed": req.seed,
+        "max_failed_sources": req.max_failed_sources,
+        "no_llm": req.no_llm,
+        "llm": llm_display,
+    })
+    meta = rr.update_meta(directory, options=options)
+    ss_key = await _resolve_semantic_scholar_api_key(req.semantic_scholar_api_key)
+    factory = await _research_checker_factory(ss_key)
+
+    def work(progress, should_stop):
+        def on_loaded(items):
+            rr.update_meta(directory, total_items=len(items))
+
+        def on_progress(position, total, outcome):
+            progress({"completed": position, "total": total, "last_state": outcome.state})
+
+        rr.execute_benchmark(directory, meta, llm_config, factory, progress=on_progress,
+                             should_stop=should_stop, on_loaded=on_loaded)
+        return 0
+
+    await _launch_run(user_id=user_id, run_id=run_id, directory=directory, kind=rr.KIND_BENCHMARK, work=work)
+    return rr.public_run(directory, rr.read_meta(directory))
+
 
 
 # Mount static files for bundled frontend (if available)
