@@ -447,7 +447,8 @@ def _find_group(directory: Path, fingerprint: str, now: float) -> Optional[Path]
 # ---------------------------------------------------------------------------
 
 def build_report(exc_or_info: Any, *, source: str, context: Optional[Dict[str, Any]] = None,
-                 now: Optional[float] = None, include_log_tail: bool = True) -> Dict[str, Any]:
+                 now: Optional[float] = None, include_log_tail: bool = True,
+                 log_tail: Optional[List[str]] = None) -> Dict[str, Any]:
     """Build a (redacted) report dict without writing it. Raises on bad input;
     :func:`record_crash` is the never-raising wrapper."""
     now = time.time() if now is None else now
@@ -473,13 +474,20 @@ def build_report(exc_or_info: Any, *, source: str, context: Optional[Dict[str, A
         "message": message,
         "traceback": tb_text,
         "context": _clean_context(context),
-        "log_tail": get_log_tail() if include_log_tail else [],
+        "log_tail": _tail(log_tail, include_log_tail),
         "fingerprint": _fingerprint(source, type_name, frames, message),
     }
 
 
+def _tail(lines: Optional[List[str]], include: bool) -> List[str]:
+    if lines is not None:
+        # Caller-supplied tail (e.g. the frontend's console ring): redact + bound.
+        return [redact(str(line))[:MAX_LOG_LINE_CHARS] for line in list(lines)[-LOG_TAIL_LINES:]]
+    return get_log_tail() if include else []
+
+
 def record_crash(exc_or_info: Any, *, source: str, context: Optional[Dict[str, Any]] = None,
-                 include_log_tail: bool = True) -> Optional[Path]:
+                 include_log_tail: bool = True, log_tail: Optional[List[str]] = None) -> Optional[Path]:
     """Write one redacted JSON crash report and return its path.
 
     Repeats of the same crash within an hour bump ``count``/``last_seen`` on the
@@ -490,7 +498,7 @@ def record_crash(exc_or_info: Any, *, source: str, context: Optional[Dict[str, A
         if crash_reports_disabled():
             return None
         report = build_report(exc_or_info, source=source, context=context,
-                              include_log_tail=include_log_tail)
+                              include_log_tail=include_log_tail, log_tail=log_tail)
         directory = get_crash_dir()
         with _write_lock:
             directory.mkdir(parents=True, exist_ok=True)
