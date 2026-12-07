@@ -1,0 +1,1033 @@
+"""Per-reference research export, summaries and run manifest.
+
+The standard report lists only references that have a problem. Corpus audits
+need the opposite: one row for *every* reference, with the evidence that
+produced its verdict, so rates have a denominator and unflagged references
+can be sampled for false-negative checks.
+
+Everything here is shared core: the row schema is built from the same
+``(reference, errors, url, verified_data)`` tuples every path produces, so the
+CLI, the bulk runner and any future WebUI export agree by construction.
+
+Outcome model (``outcome`` column)
+----------------------------------
+``verified``
+    A source returned a record that the checker accepted as this work. The
+    reference may still carry metadata errors (see ``error_codes``).
+``not_found``
+    Every source that was asked answered, and none had the work.
+``indeterminate``
+    No match, and at least one source could not be asked (rate limit,
+    timeout, outage) or nothing could be asked at all. A failed lookup is
+    never evidence that a work does not exist.
+``not_checked``
+    The reference was not sent for verification (e.g. a bare URL).
+"""
+
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import json
+import logging
+import os
+import re
+import subprocess
+import threading
+import uuid
+import time
+from collections import Counter, defaultdict
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+
+OUTCOME_VERIFIED = 'verified'
+OUTCOME_NOT_FOUND = 'not_found'
+OUTCOME_INDETERMINATE = 'indeterminate'
+OUTCOME_NOT_CHECKED = 'not_checked'
+
+STAGE_DETERMINISTIC = 'deterministic'
+STAGE_LLM = 'llm'
+STAGE_WEB_SEARCH = 'llm_web_search'
+
+REFERENCE_TYPES = ('paper', 'book', 'thesis', 'dataset', 'software', 'web', 'standard', 'report', 'other')
+# Types counted in the "academic-paper-like" denominator.
+ACADEMIC_TYPES = frozenset({'paper', 'thesis'})
+
+PAPER_STATUS_OK = 'ok'
+PAPER_STATUS_NO_REFERENCES = 'no_references_extracted'
+PAPER_STATUS_FAILED = 'failed'
+
+REFERENCE_COLUMNS = [
+    'schema_version', 'paper_id', 'input_spec', 'paper_title', 'paper_year', 'paper_venue', 'paper_url',
+    'extraction_method', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
+    'ref_doi', 'ref_arxiv_id', 'ref_url', 'reference_type', 'academic_like',
+    'outcome', 'verdict', 'error_codes', 'warning_codes', 'info_codes', 'error_details',
+    'matched_source', 'matched_id', 'matched_url', 'matched_title', 'matched_authors', 'matched_year',
+    'matched_venue', 'verified_by',
+    'title_similarity', 'author_match', 'first_author_match', 'year_delta',
+    'sources_queried', 'sources_failed', 'n_sources_negative',
+    'hallucination_verdict', 'hallucination_explanation', 'deciding_stage', 'evidence_url',
+    'flagged', 'flag_basis', 'from_cache', 'checked_at',
+]
+
+PAPER_COLUMNS = [
+    'paper_id', 'input_spec', 'spec_type', 'status', 'failure_reason', 'paper_title', 'paper_year',
+    'paper_venue', 'paper_url', 'extraction_method', 'extraction_notes',
+    'n_references', 'n_academic_like', 'n_verified', 'n_not_found', 'n_indeterminate', 'n_not_checked',
+    'n_with_errors', 'n_flagged', 'n_flagged_academic_like', 'n_duplicates_removed', 'elapsed_seconds',
+    'completed_at',
+]
+
+
+# ---------------------------------------------------------------------------
+# Classification helpers
+# ---------------------------------------------------------------------------
+
+_SOFTWARE_HOSTS = ('github.com', 'gitlab.com', 'bitbucket.org', 'pypi.org', 'cran.r-project.org',
+                   'npmjs.com', 'sourceforge.net', 'crates.io', 'bioconductor.org')
+_DATASET_HOSTS = ('zenodo.org', 'figshare.com', 'kaggle.com', 'huggingface.co/datasets', 'osf.io',
+                  'datadryad.org', 'dataverse', 'ncbi.nlm.nih.gov/geo', 'physionet.org')
+_DATASET_DOI_PREFIXES = ('10.5281/zenodo', '10.6084/m9.figshare', '10.5061/dryad', '10.7910/dvn', '10.17605/osf')
+_STANDARD_RE = re.compile(r'\b(RFC\s?\d{3,5}|ISO(/IEC)?\s?\d{3,6}|IEEE\s+Std\.?|NIST\s+(SP|FIPS)|FIPS\s+(PUB\s+)?\d+|ANSI\s|W3C\s+Recommendation|ITU-T|ECMA-\d+)', re.IGNORECASE)
+_THESIS_RE = re.compile(r"\b(ph\.?\s?d\.?\s+(thesis|dissertation)|doctoral\s+(thesis|dissertation)|master'?s?\s+thesis|m\.?sc\.?\s+thesis|dissertation|habilitation)\b", re.IGNORECASE)
+_REPORT_RE = re.compile(r'\b(technical\s+report|tech\.?\s+rep\.?|white\s?paper|working\s+paper|research\s+report|\bTR-\d+)\b', re.IGNORECASE)
+_BOOK_PUBLISHER_RE = re.compile(r"\b(springer|wiley|elsevier|cambridge\s+university\s+press|oxford\s+university\s+press|mit\s+press|crc\s+press|addison[- ]wesley|morgan\s+kaufmann|o'reilly|prentice\s+hall|academic\s+press|pearson|mcgraw[- ]hill|routledge|sage\s+publications|university\s+press)\b", re.IGNORECASE)
+_VENUE_HINT_RE = re.compile(r'\b(journal|proceedings|proc\.|conference|transactions|trans\.|letters|review|symposium|workshop|annals|arxiv|preprint|bulletin|advances\s+in)\b', re.IGNORECASE)
+
+_BIBTEX_TYPE_MAP = {
+    'article': 'paper', 'inproceedings': 'paper', 'conference': 'paper', 'incollection': 'paper',
+    'book': 'book', 'inbook': 'book', 'booklet': 'book', 'proceedings': 'book', 'collection': 'book',
+    'phdthesis': 'thesis', 'mastersthesis': 'thesis', 'thesis': 'thesis',
+    'techreport': 'report', 'report': 'report', 'manual': 'report',
+    'dataset': 'dataset', 'software': 'software', 'online': 'web', 'electronic': 'web', 'www': 'web',
+    'standard': 'standard', 'patent': 'other',
+}
+_JATS_TYPE_MAP = {
+    'journal': 'paper', 'confproc': 'paper', 'preprint': 'paper', 'book': 'book', 'thesis': 'thesis',
+    'report': 'report', 'gov': 'report', 'web': 'web', 'webpage': 'web', 'website': 'web',
+    'data': 'dataset', 'database': 'dataset', 'software': 'software', 'computer-program': 'software',
+    'standard': 'standard', 'patent': 'other', 'legal': 'other', 'newspaper': 'web',
+}
+
+
+def classify_reference_type(reference: Dict[str, Any]) -> str:
+    """Coarse reference type from documented heuristics.
+
+    Order: explicit source type (BibTeX entry type, JATS publication-type) →
+    standards → theses → dataset/software identifiers and hosts → reports →
+    arXiv/DOI/venue evidence of a paper → publisher-only evidence of a book →
+    bare URL → ``other``. The result feeds the "academic-paper-like"
+    denominator (``paper`` and ``thesis``); it is a heuristic and should be
+    spot-checked in the manual validation sample.
+    """
+    bibtex_type = (reference.get('bibtex_type') or '').strip().lower()
+    if bibtex_type in _BIBTEX_TYPE_MAP:  # @misc is deliberately absent: it says nothing
+        return _BIBTEX_TYPE_MAP[bibtex_type]
+    jats_type = (reference.get('jats_publication_type') or '').strip().lower()
+    if jats_type in _JATS_TYPE_MAP and jats_type not in ('other',):
+        return _JATS_TYPE_MAP[jats_type]
+
+    title = reference.get('title') or ''
+    venue = reference.get('venue') or reference.get('journal') or ''
+    raw = reference.get('raw_text') or ''
+    url = (reference.get('url') or reference.get('cited_url') or '').lower()
+    doi = (reference.get('doi') or '').lower()
+    blob = ' '.join((title, venue, raw))
+
+    if _STANDARD_RE.search(blob):
+        return 'standard'
+    if _THESIS_RE.search(blob):
+        return 'thesis'
+    if doi.startswith(_DATASET_DOI_PREFIXES) or any(host in url for host in _DATASET_HOSTS):
+        if any(host in url for host in ('github.com',)):
+            return 'software'
+        return 'dataset'
+    if any(host in url for host in _SOFTWARE_HOSTS):
+        return 'software'
+    if _REPORT_RE.search(blob):
+        return 'report'
+    if reference.get('type') == 'arxiv' or 'arxiv.org' in url or re.search(r'arxiv', venue, re.IGNORECASE):
+        return 'paper'
+    if venue and _VENUE_HINT_RE.search(venue):
+        return 'paper'
+    if doi:
+        return 'paper'
+    if venue and _BOOK_PUBLISHER_RE.search(venue) and not _VENUE_HINT_RE.search(venue):
+        return 'book'
+    if title and venue:
+        return 'paper'
+    if _BOOK_PUBLISHER_RE.search(raw) and not _VENUE_HINT_RE.search(raw):
+        return 'book'
+    authors = reference.get('authors') or []
+    if url and (not title or 'URL Reference' in authors):
+        return 'web'
+    if url and not venue and not doi:
+        return 'web'
+    if title and authors:
+        return 'paper'
+    return 'other'
+
+
+def _codes(errors: Optional[Sequence[Dict[str, Any]]]) -> Tuple[List[str], List[str], List[str]]:
+    error_codes: List[str] = []
+    warning_codes: List[str] = []
+    info_codes: List[str] = []
+    for error in errors or []:
+        if error.get('error_type'):
+            error_codes.append(str(error['error_type']))
+        elif error.get('warning_type'):
+            warning_codes.append(str(error['warning_type']))
+        elif error.get('info_type'):
+            info_codes.append(str(error['info_type']))
+    return (list(dict.fromkeys(error_codes)), list(dict.fromkeys(warning_codes)), list(dict.fromkeys(info_codes)))
+
+
+def classify_outcome(
+    errors: Optional[Sequence[Dict[str, Any]]],
+    verified_data: Optional[Dict[str, Any]],
+    reference_url: Optional[str],
+    source_trace: Optional[Dict[str, Any]],
+    min_negative_sources: int = 0,
+) -> str:
+    """Three-state outcome (plus ``not_checked``) for one reference.
+
+    *min_negative_sources* relaxes the strict rule: when > 0, a reference with
+    failed lookups is still ``not_found`` if at least that many sources
+    answered negatively. The default (0) is strict: any failed lookup makes
+    an unmatched reference ``indeterminate``.
+    """
+    error_codes, _warnings, _info = _codes(errors)
+    unverified = 'unverified' in error_codes or any(
+        (error.get('warning_type') == 'unverified' or error.get('info_type') == 'unverified')
+        for error in errors or []
+    )
+    if isinstance(verified_data, dict) and verified_data and not unverified:
+        return OUTCOME_VERIFIED
+    if any(code in ('processing_failed', 'api_failure') for code in error_codes):
+        return OUTCOME_INDETERMINATE
+    if not unverified:
+        if not errors:
+            # Nothing matched and nothing complained: the checker skipped it
+            # (bare URL) or accepted the cited URL without a database record.
+            trace = source_trace or {}
+            if reference_url and trace.get('queried'):
+                return OUTCOME_VERIFIED
+            return OUTCOME_NOT_CHECKED
+        # Errors without a match and without an explicit "unverified": a URL
+        # or identifier problem on a reference no source confirmed.
+    trace = source_trace or {}
+    queried = trace.get('queried') or []
+    failed = trace.get('failed') or []
+    negative = max(0, len(queried) - len({item.get('name') for item in failed}))
+    if not queried and not failed:
+        counted = [error for error in errors or [] if 'sources_checked' in error]
+        if counted:
+            checked = int(counted[0].get('sources_checked') or 0)
+            negative = int(counted[0].get('sources_negative') or 0)
+            if checked == 0:
+                return OUTCOME_INDETERMINATE
+            if negative >= checked:
+                return OUTCOME_NOT_FOUND
+            if min_negative_sources and negative >= min_negative_sources:
+                return OUTCOME_NOT_FOUND
+            return OUTCOME_INDETERMINATE
+        return OUTCOME_INDETERMINATE
+    if not failed:
+        return OUTCOME_NOT_FOUND
+    if min_negative_sources and negative >= min_negative_sources:
+        return OUTCOME_NOT_FOUND
+    return OUTCOME_INDETERMINATE
+
+
+def _author_names(authors: Any) -> List[str]:
+    names: List[str] = []
+    for author in authors or []:
+        if isinstance(author, dict):
+            name = author.get('name') or author.get('display_name') or ''
+        else:
+            name = str(author)
+        name = name.strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def _surname(name: str) -> str:
+    name = re.sub(r'\s+', ' ', name or '').strip()
+    if not name:
+        return ''
+    if ',' in name:
+        return name.split(',', 1)[0].strip().lower()
+    return name.split(' ')[-1].strip().lower()
+
+
+def _matched_fields(verified_data: Optional[Dict[str, Any]], reference_url: Optional[str]) -> Dict[str, Any]:
+    data = verified_data if isinstance(verified_data, dict) else {}
+    external = data.get('externalIds') or {}
+    matched_id = ''
+    if external.get('DOI'):
+        matched_id = f"doi:{external['DOI']}"
+    elif external.get('ArXiv') or data.get('arxivId'):
+        matched_id = f"arxiv:{external.get('ArXiv') or data.get('arxivId')}"
+    elif data.get('paperId'):
+        matched_id = f"s2:{data['paperId']}"
+    elif data.get('doi') or data.get('DOI'):
+        matched_id = f"doi:{data.get('doi') or data.get('DOI')}"
+    elif data.get('id'):
+        matched_id = str(data['id'])
+    if not matched_id and data:
+        doi_in_url = re.search(r'doi\.org/(10\.\S+)$', reference_url or data.get('url') or '', re.IGNORECASE)
+        if doi_in_url:
+            matched_id = f'doi:{doi_in_url.group(1)}'
+    venue = data.get('venue') or ''
+    if isinstance(venue, dict):
+        venue = venue.get('name') or venue.get('display_name') or ''
+    if not venue and isinstance(data.get('journal'), dict):
+        venue = data['journal'].get('name') or ''
+    verified_by = data.get('_verified_by') or []
+    if not isinstance(verified_by, (list, tuple)):
+        verified_by = [verified_by]
+    matched_url = reference_url or data.get('url') or ''
+    matched_source = data.get('_matched_database') or data.get('_matched_checker') or ''
+    if not matched_source and data:
+        # Results resolved outside the per-source cascade (batch prefetch,
+        # caches) carry no source stamp; the record URL still identifies it.
+        lowered = matched_url.lower()
+        for host, name in (('semanticscholar.org', 'Semantic Scholar'), ('arxiv.org', 'ArXiv'),
+                           ('openalex.org', 'OpenAlex'), ('dblp.org', 'DBLP'), ('openreview.net', 'OpenReview'),
+                           ('aclanthology.org', 'ACL Anthology'), ('doi.org', 'DOI')):
+            if host in lowered:
+                matched_source = name
+                break
+    return {
+        'matched_source': matched_source,
+        'matched_id': matched_id,
+        'matched_url': matched_url,
+        'matched_title': data.get('title') or '',
+        'matched_authors': _author_names(data.get('authors')),
+        'matched_year': data.get('year'),
+        'matched_venue': venue or '',
+        'verified_by': [str(item) for item in verified_by if item],
+    }
+
+
+def _similarities(reference: Dict[str, Any], matched: Dict[str, Any]) -> Dict[str, Any]:
+    result: Dict[str, Any] = {'title_similarity': None, 'author_match': None, 'first_author_match': None, 'year_delta': None}
+    if not matched.get('matched_title') and not matched.get('matched_authors'):
+        return result
+    cited_title = reference.get('title') or ''
+    if cited_title and matched.get('matched_title'):
+        try:
+            from refchecker.utils.text_utils import calculate_title_similarity
+            result['title_similarity'] = round(float(calculate_title_similarity(cited_title, matched['matched_title'])), 4)
+        except Exception as exc:  # scoring must never break the export
+            logger.debug('title similarity failed: %s', exc)
+    cited_authors = [name for name in _author_names(reference.get('authors')) if name != 'URL Reference']
+    if cited_authors and matched.get('matched_authors'):
+        try:
+            from refchecker.utils.text_utils import compare_authors
+            ok, _message = compare_authors(cited_authors, matched['matched_authors'])
+            result['author_match'] = bool(ok)
+        except Exception as exc:
+            logger.debug('author comparison failed: %s', exc)
+        first_cited = _surname(cited_authors[0])
+        first_matched = _surname(matched['matched_authors'][0])
+        if first_cited and first_matched:
+            result['first_author_match'] = first_cited == first_matched
+    try:
+        cited_year = int(reference.get('year')) if reference.get('year') else None
+        matched_year = int(matched.get('matched_year')) if matched.get('matched_year') else None
+        if cited_year and matched_year:
+            result['year_delta'] = cited_year - matched_year
+    except (TypeError, ValueError):
+        pass
+    return result
+
+
+def _arxiv_id(reference: Dict[str, Any]) -> str:
+    for value in (reference.get('url') or '', reference.get('venue') or '', reference.get('raw_text') or ''):
+        match = re.search(r'arxiv(?:\.org/(?:abs|pdf)/|[:\s]+)(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})', value, re.IGNORECASE)
+        if match:
+            return match.group(1)
+    return ''
+
+
+def utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def build_reference_row(
+    paper_context: Dict[str, Any],
+    ref_index: int,
+    reference: Dict[str, Any],
+    errors: Optional[Sequence[Dict[str, Any]]],
+    reference_url: Optional[str],
+    verified_data: Optional[Dict[str, Any]],
+    source_trace: Optional[Dict[str, Any]] = None,
+    min_negative_sources: int = 0,
+    from_cache: bool = False,
+) -> Dict[str, Any]:
+    """Build the export row for one reference (before hallucination review)."""
+    trace = source_trace or {}
+    error_codes, warning_codes, info_codes = _codes(errors)
+    outcome = classify_outcome(errors, verified_data, reference_url, trace, min_negative_sources)
+    identifiable = bool(
+        (reference.get('title') or '').strip() or reference.get('doi') or _arxiv_id(reference)
+        or reference.get('pmid') or reference.get('url') or reference.get('cited_url')
+    )
+    if not identifiable and outcome != OUTCOME_VERIFIED:
+        # Nothing to search for: the citation string was never parsed into a
+        # title or identifier. A lookup of an empty reference proves nothing.
+        outcome = OUTCOME_NOT_CHECKED
+        info_codes = list(dict.fromkeys(info_codes + ['unparsed_reference']))
+    matched = _matched_fields(verified_data if outcome == OUTCOME_VERIFIED else None,
+                              reference_url if outcome == OUTCOME_VERIFIED else None)
+    reference_type = classify_reference_type(reference)
+    real_errors = [code for code in error_codes if code != 'unverified']
+    if outcome == OUTCOME_VERIFIED:
+        verdict = 'verified_with_errors' if real_errors else ('verified_with_warnings' if warning_codes else 'verified')
+    else:
+        verdict = outcome
+    queried = list(trace.get('queried') or [])
+    failed = [
+        {'name': item.get('name', ''), 'reason': item.get('failure_type', '')}
+        for item in (trace.get('failed') or [])
+    ]
+    negative = max(0, len(queried) - len({item['name'] for item in failed}))
+    if not queried and not failed:
+        counted = [error for error in errors or [] if 'sources_checked' in error]
+        if counted:
+            negative = int(counted[0].get('sources_negative') or 0)
+    elif outcome == OUTCOME_VERIFIED:
+        negative = max(0, negative - 1)  # one of the answering sources is the match
+    details = []
+    for error in errors or []:
+        detail = error.get('error_details') or error.get('warning_details') or error.get('info_details') or ''
+        if detail:
+            details.append(str(detail))
+
+    row: Dict[str, Any] = {
+        'schema_version': SCHEMA_VERSION,
+        'paper_id': paper_context.get('paper_id', ''),
+        'input_spec': paper_context.get('input_spec', ''),
+        'paper_title': paper_context.get('paper_title', ''),
+        'paper_year': paper_context.get('paper_year'),
+        'paper_venue': paper_context.get('paper_venue', ''),
+        'paper_url': paper_context.get('paper_url', ''),
+        'extraction_method': paper_context.get('extraction_method', ''),
+        'ref_index': ref_index,
+        'raw_text': reference.get('raw_text') or '',
+        'ref_title': reference.get('title') or '',
+        'ref_authors': [name for name in _author_names(reference.get('authors'))],
+        'ref_year': reference.get('year'),
+        'ref_venue': reference.get('venue') or reference.get('journal') or '',
+        'ref_doi': reference.get('doi') or '',
+        'ref_arxiv_id': _arxiv_id(reference),
+        'ref_url': reference.get('url') or reference.get('cited_url') or '',
+        'reference_type': reference_type,
+        'academic_like': reference_type in ACADEMIC_TYPES,
+        'outcome': outcome,
+        'verdict': verdict,
+        'error_codes': error_codes,
+        'warning_codes': warning_codes,
+        'info_codes': info_codes,
+        'error_details': details,
+        'sources_queried': queried,
+        'sources_failed': failed,
+        'n_sources_negative': negative,
+        'hallucination_verdict': '',
+        'hallucination_explanation': '',
+        'deciding_stage': STAGE_DETERMINISTIC,
+        'evidence_url': matched['matched_url'],
+        'flagged': False,
+        'flag_basis': '',
+        'from_cache': bool(from_cache),
+        'checked_at': utc_now(),
+    }
+    row.update(matched)
+    row.update(_similarities(reference, matched))
+    for key, value in (paper_context.get('strata') or {}).items():
+        row[f'stratum_{key}'] = value
+    apply_flag(row)
+    return row
+
+
+def apply_flag(row: Dict[str, Any]) -> None:
+    """Set ``flagged``/``flag_basis`` from the outcome and hallucination verdict.
+
+    A flag marks a *candidate* for manual review, never a finding:
+
+    * ``hallucination_likely`` — the shared hallucination policy (deterministic
+      rules, or the LLM/web-search stage when enabled) returned LIKELY.
+    * ``not_found`` — every queried source answered and none had the work, and
+      the policy did not clear it (verdict is not UNLIKELY).
+
+    ``indeterminate`` references are never flagged.
+    """
+    verdict = (row.get('hallucination_verdict') or '').upper()
+    if verdict == 'LIKELY':
+        row['flagged'], row['flag_basis'] = True, 'hallucination_likely'
+    elif row.get('outcome') == OUTCOME_NOT_FOUND and verdict != 'UNLIKELY':
+        row['flagged'], row['flag_basis'] = True, 'not_found'
+    else:
+        row['flagged'], row['flag_basis'] = False, ''
+
+
+def apply_final_assessment(row: Dict[str, Any], error_entry: Optional[Dict[str, Any]], llm_stage: bool = False) -> None:
+    """Fold the final hallucination assessment of an error entry into a row."""
+    if not error_entry:
+        return
+    assessment = error_entry.get('hallucination_assessment') or {}
+    if assessment:
+        row['hallucination_verdict'] = str(assessment.get('verdict') or '').upper()
+        row['hallucination_explanation'] = str(assessment.get('explanation') or '')
+        web_search = assessment.get('web_search') or {}
+        source = str(assessment.get('source') or '')
+        if llm_stage or source.startswith('deep_hallucination'):
+            row['deciding_stage'] = STAGE_WEB_SEARCH if (web_search or source.startswith('deep_hallucination')) else STAGE_LLM
+        link = assessment.get('link') or ''
+        if link:
+            row['evidence_url'] = link
+    if error_entry.get('_resolved_unverified_by_hallucination') and row.get('outcome') != OUTCOME_VERIFIED:
+        row['outcome'] = OUTCOME_VERIFIED
+        row['verdict'] = 'verified'
+        row['matched_source'] = error_entry.get('matched_database') or row.get('matched_source') or 'web search'
+        row['matched_url'] = error_entry.get('ref_verified_url') or row.get('matched_url') or ''
+        row['evidence_url'] = row['matched_url'] or row.get('evidence_url', '')
+        row['error_codes'] = [code for code in row.get('error_codes') or [] if code != 'unverified']
+    apply_flag(row)
+
+
+# ---------------------------------------------------------------------------
+# Summaries
+# ---------------------------------------------------------------------------
+
+def _rate(numerator: int, denominator: int) -> Optional[float]:
+    return round(numerator / denominator, 6) if denominator else None
+
+
+def summarize_paper(paper: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Fill per-paper counts from its reference rows."""
+    outcomes = Counter(row.get('outcome') for row in rows)
+    paper = dict(paper)
+    paper.update({
+        'n_references': len(rows),
+        'n_academic_like': sum(1 for row in rows if row.get('academic_like')),
+        'n_verified': outcomes.get(OUTCOME_VERIFIED, 0),
+        'n_not_found': outcomes.get(OUTCOME_NOT_FOUND, 0),
+        'n_indeterminate': outcomes.get(OUTCOME_INDETERMINATE, 0),
+        'n_not_checked': outcomes.get(OUTCOME_NOT_CHECKED, 0),
+        'n_with_errors': sum(1 for row in rows if any(code != 'unverified' for code in row.get('error_codes') or [])),
+        'n_flagged': sum(1 for row in rows if row.get('flagged')),
+        'n_flagged_academic_like': sum(1 for row in rows if row.get('flagged') and row.get('academic_like')),
+    })
+    return paper
+
+
+def _aggregate(papers: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    ok = [paper for paper in papers if paper.get('status') == PAPER_STATUS_OK]
+    refs_all = sum(int(paper.get('n_references') or 0) for paper in ok)
+    refs_academic = sum(int(paper.get('n_academic_like') or 0) for paper in ok)
+    flagged_all = sum(int(paper.get('n_flagged') or 0) for paper in ok)
+    flagged_academic = sum(int(paper.get('n_flagged_academic_like') or 0) for paper in ok)
+    indeterminate = sum(int(paper.get('n_indeterminate') or 0) for paper in ok)
+    return {
+        'papers_total': len(papers),
+        'papers_ok': len(ok),
+        'papers_failed': sum(1 for paper in papers if paper.get('status') == PAPER_STATUS_FAILED),
+        'papers_no_references': sum(1 for paper in papers if paper.get('status') == PAPER_STATUS_NO_REFERENCES),
+        'references_all': refs_all,
+        'references_academic_like': refs_academic,
+        'verified': sum(int(paper.get('n_verified') or 0) for paper in ok),
+        'not_found': sum(int(paper.get('n_not_found') or 0) for paper in ok),
+        'indeterminate': indeterminate,
+        'not_checked': sum(int(paper.get('n_not_checked') or 0) for paper in ok),
+        'with_metadata_errors': sum(int(paper.get('n_with_errors') or 0) for paper in ok),
+        'flagged_all': flagged_all,
+        'flagged_academic_like': flagged_academic,
+        'flag_rate_all_references': _rate(flagged_all, refs_all),
+        'flag_rate_academic_like': _rate(flagged_academic, refs_academic),
+        'indeterminate_share': _rate(indeterminate, refs_all),
+        'papers_with_ge1_flag': sum(1 for paper in ok if int(paper.get('n_flagged') or 0) >= 1),
+        'papers_with_ge2_flags': sum(1 for paper in ok if int(paper.get('n_flagged') or 0) >= 2),
+        'papers_with_ge4_flags': sum(1 for paper in ok if int(paper.get('n_flagged') or 0) >= 4),
+        'duplicates_removed': sum(int(paper.get('n_duplicates_removed') or 0) for paper in ok),
+    }
+
+
+def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """Overall, per-venue/year and per-extraction-method summary tables."""
+    rows = list(rows)
+    by_stratum: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    by_method: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for paper in papers:
+        venue = str(paper.get('paper_venue') or '')
+        year = str(paper.get('paper_year') or '')
+        by_stratum[(venue, year)].append(paper)
+        by_method[str(paper.get('extraction_method') or '')].append(paper)
+
+    excluded = Counter()
+    for row in rows:
+        if not row.get('academic_like'):
+            excluded[f"not_academic_like:{row.get('reference_type')}"] += 1
+        if row.get('outcome') == OUTCOME_NOT_CHECKED:
+            excluded['not_checked'] += 1
+        if row.get('outcome') == OUTCOME_INDETERMINATE:
+            excluded['indeterminate'] += 1
+        if not row.get('ref_title'):
+            excluded['no_title_parsed'] += 1
+
+    strata = []
+    for (venue, year), members in sorted(by_stratum.items()):
+        entry = {'venue': venue, 'year': year}
+        entry.update(_aggregate(members))
+        strata.append(entry)
+    methods = []
+    for method, members in sorted(by_method.items()):
+        entry = {'extraction_method': method}
+        entry.update(_aggregate(members))
+        methods.append(entry)
+
+    return {
+        'schema_version': SCHEMA_VERSION,
+        'generated_at': utc_now(),
+        'overall': _aggregate(papers),
+        'by_venue_year': strata,
+        'by_extraction_method': methods,
+        'by_reference_type': dict(sorted(Counter(row.get('reference_type') for row in rows).items())),
+        'flag_basis_counts': dict(sorted(Counter(row.get('flag_basis') for row in rows if row.get('flagged')).items())),
+        'excluded_or_qualified_references': dict(sorted(excluded.items())),
+        'notes': [
+            'Flags are candidates for manual review, not findings of fabrication.',
+            'Report both denominators: all references and academic-paper-like references.',
+            'Indeterminate references could not be checked (a source failed); they are never flagged.',
+            'Rates from PDF-extracted references are inflated by extraction artefacts; stratify by extraction_method.',
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+def _csv_value(value: Any) -> Any:
+    if value is None:
+        return ''
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (list, tuple)):
+        if value and isinstance(value[0], dict):
+            return '; '.join(f"{item.get('name', '')}:{item.get('reason', '')}".rstrip(':') for item in value)
+        return '; '.join(str(item) for item in value)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return value
+
+
+def write_csv(path: str, rows: Iterable[Dict[str, Any]], columns: Sequence[str]) -> None:
+    rows = list(rows)
+    extra = sorted({key for row in rows for key in row if key.startswith('stratum_')})
+    fieldnames = list(columns) + [name for name in extra if name not in columns]
+    tmp_path = path + '.tmp'
+    with open(tmp_path, 'w', encoding='utf-8', newline='') as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction='ignore')
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({name: _csv_value(row.get(name)) for name in fieldnames})
+    os.replace(tmp_path, path)
+
+
+def read_jsonl(path: str) -> List[Dict[str, Any]]:
+    """Read a JSONL file, skipping a torn final line from a killed run."""
+    records: List[Dict[str, Any]] = []
+    if not os.path.exists(path):
+        return records
+    with open(path, 'r', encoding='utf-8') as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                logger.warning('Skipping unreadable line in %s (interrupted write)', path)
+    return records
+
+
+def _write_json(path: str, payload: Dict[str, Any]) -> None:
+    tmp_path = path + '.tmp'
+    with open(tmp_path, 'w', encoding='utf-8') as handle:
+        json.dump(payload, handle, indent=2, ensure_ascii=False, default=str)
+        handle.write('\n')
+    os.replace(tmp_path, path)
+
+
+def git_revision() -> str:
+    """Git SHA of the running checkout, or '' for an installed package."""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        result = subprocess.run(
+            ['git', '-C', here, 'rev-parse', 'HEAD'], capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode == 0:
+            return result.stdout.strip()
+    except Exception:
+        pass
+    return ''
+
+
+class ResearchExport:
+    """Incremental writer for the research export.
+
+    Files (``PREFIX`` is the ``--research-export`` value):
+
+    ``PREFIX.references.jsonl``  one row per reference, appended per paper
+    ``PREFIX.papers.jsonl``      one row per paper, appended per paper
+    ``PREFIX.references.csv``    same rows as CSV, rewritten at finalize
+    ``PREFIX.papers.csv``        per-paper table, rewritten at finalize
+    ``PREFIX.summary.json``      overall / venue-year / method tables
+    ``PREFIX.summary.csv``       the venue-year table as CSV
+    ``PREFIX.manifest.json``     run manifest (config, versions, counts)
+    ``PREFIX.checkpoint.jsonl``  resume state (when no --report-file is set)
+
+    Rows are flushed and fsynced after every paper, so a killed run loses at
+    most the paper in flight; that paper is redone on resume.
+    """
+
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+        directory = os.path.dirname(os.path.abspath(prefix))
+        os.makedirs(directory, exist_ok=True)
+        self.references_jsonl = prefix + '.references.jsonl'
+        self.papers_jsonl = prefix + '.papers.jsonl'
+        self.references_csv = prefix + '.references.csv'
+        self.papers_csv = prefix + '.papers.csv'
+        self.summary_json = prefix + '.summary.json'
+        self.summary_csv = prefix + '.summary.csv'
+        self.manifest_json = prefix + '.manifest.json'
+        self.checkpoint_jsonl = prefix + '.checkpoint.jsonl'
+        self._lock = threading.Lock()
+
+    def reconcile(self, completed_specs: Iterable[str]) -> int:
+        """Drop rows for papers that are not in the resume checkpoint.
+
+        A paper whose rows were written but whose checkpoint entry was not
+        (killed in between) will be re-run; its stale rows are removed first
+        so no reference is counted twice. Returns the number of papers kept.
+        """
+        keep = set(completed_specs)
+        papers = [paper for paper in read_jsonl(self.papers_jsonl) if paper.get('input_spec') in keep]
+        latest: Dict[str, Dict[str, Any]] = {}
+        for paper in papers:
+            latest[paper.get('input_spec')] = paper
+        kept_specs = set(latest)
+        rows = [row for row in read_jsonl(self.references_jsonl) if row.get('input_spec') in kept_specs]
+        with self._lock:
+            self._rewrite(self.papers_jsonl, list(latest.values()))
+            self._rewrite(self.references_jsonl, rows)
+        return len(kept_specs)
+
+    @staticmethod
+    def _rewrite(path: str, records: Sequence[Dict[str, Any]]) -> None:
+        tmp_path = path + '.tmp'
+        with open(tmp_path, 'w', encoding='utf-8') as handle:
+            for record in records:
+                handle.write(json.dumps(record, ensure_ascii=False, default=str) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+
+    @staticmethod
+    def _append(path: str, records: Sequence[Dict[str, Any]]) -> None:
+        with open(path, 'a', encoding='utf-8') as handle:
+            for record in records:
+                handle.write(json.dumps(record, ensure_ascii=False, default=str) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def write_paper(self, paper: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -> None:
+        """Append one finished paper. References first, then the paper row."""
+        with self._lock:
+            if rows:
+                self._append(self.references_jsonl, rows)
+            self._append(self.papers_jsonl, [paper])
+
+    def load(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        papers = read_jsonl(self.papers_jsonl)
+        known = {paper.get('input_spec') for paper in papers}
+        rows = [row for row in read_jsonl(self.references_jsonl) if row.get('input_spec') in known]
+        return papers, rows
+
+    def finalize(self) -> Dict[str, Any]:
+        """Write CSV tables and summaries from what is on disk."""
+        papers, rows = self.load()
+        write_csv(self.references_csv, rows, REFERENCE_COLUMNS)
+        write_csv(self.papers_csv, papers, PAPER_COLUMNS)
+        summary = build_summary(papers, rows)
+        _write_json(self.summary_json, summary)
+        strata_columns = ['venue', 'year'] + [key for key in _aggregate([]).keys()]
+        write_csv(self.summary_csv, summary['by_venue_year'], strata_columns)
+        return summary
+
+    def write_manifest(self, manifest: Dict[str, Any]) -> None:
+        _write_json(self.manifest_json, manifest)
+
+    def read_manifest(self) -> Dict[str, Any]:
+        if not os.path.exists(self.manifest_json):
+            return {}
+        try:
+            with open(self.manifest_json, 'r', encoding='utf-8') as handle:
+                return json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+
+# ---------------------------------------------------------------------------
+# Run state shared by the bulk workers
+# ---------------------------------------------------------------------------
+
+_SECRET_KEY_RE = re.compile(r'(api[_-]?key|token|secret|password)', re.IGNORECASE)
+
+
+def redact_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy *config* with credentials replaced by a presence marker."""
+    redacted: Dict[str, Any] = {}
+    for key, value in config.items():
+        if isinstance(value, dict):
+            redacted[key] = redact_config(value)
+        elif _SECRET_KEY_RE.search(str(key)):
+            redacted[key] = '<set>' if value else None
+        else:
+            redacted[key] = value
+    return redacted
+
+
+class ResearchRun:
+    """Research-mode state attached to the root checker and its bulk workers.
+
+    Holds the options that change behaviour (structured sources, the
+    not-found policy, deterministic mode), collects per-paper rows from the
+    workers, and writes the export and manifest. With ``export_prefix=None``
+    it still enables DOI/PMID/PMCID/OpenAlex inputs but writes nothing.
+    """
+
+    def __init__(
+        self,
+        export_prefix: Optional[str] = None,
+        structured_sources: Sequence[str] = (),
+        min_negative_sources: int = 0,
+        no_llm: bool = False,
+        retry_failed: bool = False,
+        seed: Optional[int] = None,
+        config: Optional[Dict[str, Any]] = None,
+        strata: Optional[Dict[str, Dict[str, str]]] = None,
+        progress_stream: Any = None,
+    ) -> None:
+        self.export = ResearchExport(export_prefix) if export_prefix else None
+        self.structured_sources = tuple(structured_sources)
+        self.min_negative_sources = int(min_negative_sources or 0)
+        self.no_llm = bool(no_llm)
+        self.retry_failed = bool(retry_failed)
+        self.seed = seed
+        self.config = dict(config or {})
+        self.strata = dict(strata or {})
+        self.progress_stream = progress_stream
+        self.started_at = utc_now()
+        self.session_id = uuid.uuid4().hex[:12]
+        self._start_clock = time.perf_counter()
+        self._lock = threading.Lock()
+        self._pending: Dict[int, Dict[str, Any]] = {}
+        self._trace_by_key: Dict[Any, Dict[str, Any]] = {}
+        self._worker_checkers: List[Any] = []
+        self.papers_failed = 0
+        self.papers_done = 0
+        self.papers_no_references = 0
+        self.references_done = 0
+        self.input_specs: List[str] = []
+        self.resumed_papers = 0
+        self.resumed_failed = 0
+
+    # -- checkpoint -------------------------------------------------------
+    @property
+    def checkpoint_path(self) -> Optional[str]:
+        return self.export.checkpoint_jsonl if self.export else None
+
+    # -- worker side ------------------------------------------------------
+    def register_worker(self, checker: Any) -> None:
+        with self._lock:
+            self._worker_checkers.append(checker)
+
+    def remember_trace(self, cache_key: Any, trace: Optional[Dict[str, Any]]) -> None:
+        if cache_key is not None and trace:
+            with self._lock:
+                self._trace_by_key.setdefault(cache_key, trace)
+
+    def recall_trace(self, cache_key: Any) -> Optional[Dict[str, Any]]:
+        if cache_key is None:
+            return None
+        with self._lock:
+            return self._trace_by_key.get(cache_key)
+
+    def stage_paper(self, index: int, paper: Dict[str, Any], rows: List[Dict[str, Any]],
+                    entries: List[Optional[Dict[str, Any]]]) -> None:
+        """Hold a verified paper until its hallucination review is final."""
+        with self._lock:
+            self._pending[index] = {'paper': paper, 'rows': rows, 'entries': entries}
+
+    # -- main-loop side ---------------------------------------------------
+    def complete_paper(self, index: int, fallback_paper: Dict[str, Any], llm_entries: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+        """Finalize one paper's rows and write them. Returns the paper row."""
+        with self._lock:
+            staged = self._pending.pop(index, None)
+        llm_ids = {id(entry) for entry in llm_entries}
+        if staged:
+            paper, rows, entries = staged['paper'], staged['rows'], staged['entries']
+            for row, entry in zip(rows, entries):
+                apply_final_assessment(row, entry, llm_stage=id(entry) in llm_ids if entry is not None else False)
+            merged = dict(fallback_paper)
+            merged.update({key: value for key, value in paper.items() if value not in (None, '')})
+            paper = merged
+        else:
+            paper, rows = dict(fallback_paper), []
+        if paper.get('status') == PAPER_STATUS_OK and not rows:
+            paper['status'] = PAPER_STATUS_NO_REFERENCES
+            paper['failure_reason'] = paper.get('failure_reason') or 'No references were extracted from this paper'
+        paper = summarize_paper(paper, rows)
+        paper['completed_at'] = utc_now()
+        if self.export:
+            self.export.write_paper(paper, rows)
+        with self._lock:
+            self.papers_done += 1
+            self.references_done += len(rows)
+            if paper['status'] == PAPER_STATUS_FAILED:
+                self.papers_failed += 1
+            elif paper['status'] == PAPER_STATUS_NO_REFERENCES:
+                self.papers_no_references += 1
+        return paper
+
+    def report_progress(self, completed: int, total: int, session_completed: int) -> None:
+        """One progress line with ETA on stderr (stdout stays parseable)."""
+        stream = self.progress_stream
+        if stream is None:
+            return
+        elapsed = time.perf_counter() - self._start_clock
+        remaining = max(0, total - completed)
+        eta = ''
+        if session_completed > 0 and remaining:
+            seconds = elapsed / session_completed * remaining
+            eta = f' eta {int(seconds // 3600):d}h{int(seconds % 3600 // 60):02d}m{int(seconds % 60):02d}s'
+        try:
+            stream.write(
+                f'[refchecker] {completed}/{total} papers  failed={self.papers_failed + self.resumed_failed} '
+                f'no_refs={self.papers_no_references} refs={self.references_done} '
+                f'elapsed {int(elapsed)}s{eta}\n'
+            )
+            stream.flush()
+        except Exception:
+            pass
+
+    # -- manifest ---------------------------------------------------------
+    def api_call_counts(self) -> Dict[str, Dict[str, Any]]:
+        totals: Dict[str, Dict[str, Any]] = {}
+        for checker in list(self._worker_checkers):
+            hybrid = getattr(checker, 'non_arxiv_checker', None)
+            for name, stats in (getattr(hybrid, 'api_stats', None) or {}).items():
+                bucket = totals.setdefault(name, {'success': 0, 'failure': 0, 'throttled': 0})
+                for key in ('success', 'failure', 'throttled'):
+                    bucket[key] += int(stats.get(key, 0) or 0)
+        try:
+            from refchecker.core.corpus import corpus_api_call_counts
+            for host, counts in corpus_api_call_counts().items():
+                totals[f'corpus:{host}'] = {'success': counts.get('ok', 0), 'failure': counts.get('failed', 0), 'throttled': 0}
+        except Exception:
+            pass
+        return totals
+
+    def llm_usage(self) -> Dict[str, Any]:
+        try:
+            from refchecker.llm import usage_tracker
+            return dict(usage_tracker.snapshot(None) or {})
+        except Exception as exc:
+            logger.debug('LLM usage unavailable: %s', exc)
+        return {}
+
+    def build_manifest(self, status: str, summary: Optional[Dict[str, Any]] = None, exit_code: Optional[int] = None) -> Dict[str, Any]:
+        from refchecker.__version__ import __version__
+        from refchecker.core.corpus import hash_specs
+
+        previous = self.export.read_manifest() if self.export else {}
+        sessions = list(previous.get('sessions') or [])
+        session = {
+            'session_id': self.session_id,
+            'started_at': self.started_at,
+            'ended_at': utc_now() if status != 'running' else None,
+            'status': status,
+            'exit_code': exit_code,
+            'papers_resumed_from_checkpoint': self.resumed_papers,
+            'papers_processed_this_session': self.papers_done,
+            'api_calls': self.api_call_counts(),
+            'llm_usage': {} if self.no_llm else self.llm_usage(),
+        }
+        if sessions and sessions[-1].get('session_id') == self.session_id:
+            sessions[-1] = session
+        else:
+            for earlier in sessions:
+                if earlier.get('status') == 'running':
+                    # It never wrote a final status: killed or crashed.
+                    earlier['status'] = 'aborted'
+            sessions.append(session)
+        llm_config = self.config.get('llm') or {}
+        manifest = {
+            'schema_version': SCHEMA_VERSION,
+            'tool': 'refchecker',
+            'tool_version': __version__,
+            'git_sha': git_revision(),
+            'status': status,
+            'first_started_at': previous.get('first_started_at') or self.started_at,
+            'last_updated_at': utc_now(),
+            'deterministic_no_llm': self.no_llm,
+            'llm_calls_possible': not self.no_llm and bool(llm_config.get('provider')),
+            'model_ids': {
+                'extraction': None if self.no_llm else llm_config.get('model') or llm_config.get('provider'),
+                'hallucination': None if self.no_llm else (llm_config.get('hallucination_model') or llm_config.get('hallucination_provider')),
+            },
+            'seed': self.seed,
+            'input_list_sha256': hash_specs(self.input_specs),
+            'input_count': len(self.input_specs),
+            'structured_sources': list(self.structured_sources),
+            'thresholds': {
+                'not_found_min_negative_sources': self.min_negative_sources,
+                'not_found_rule': (
+                    'strict: any failed source lookup makes an unmatched reference indeterminate'
+                    if not self.min_negative_sources else
+                    f'relaxed: not_found when at least {self.min_negative_sources} sources answered negatively'
+                ),
+                'academic_like_types': sorted(ACADEMIC_TYPES),
+            },
+            'config': redact_config(self.config),
+            'sessions': sessions,
+        }
+        if summary:
+            manifest['counts'] = summary.get('overall')
+            manifest['excluded_or_qualified_references'] = summary.get('excluded_or_qualified_references')
+            manifest['by_extraction_method'] = [
+                {key: entry.get(key) for key in ('extraction_method', 'papers_total', 'references_all')}
+                for entry in summary.get('by_extraction_method') or []
+            ]
+        return manifest
+
+    def write_manifest(self, status: str, summary: Optional[Dict[str, Any]] = None, exit_code: Optional[int] = None) -> None:
+        if self.export:
+            self.export.write_manifest(self.build_manifest(status, summary=summary, exit_code=exit_code))
+
+    def exit_code(self) -> int:
+        """0 = all papers processed; 2 = finished but some papers failed or had no references."""
+        if self.export:
+            papers, _rows = self.export.load()
+            if any(paper.get('status') != PAPER_STATUS_OK for paper in papers):
+                return 2
+            return 0
+        return 2 if (self.papers_failed or self.papers_no_references) else 0
