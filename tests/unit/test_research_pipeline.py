@@ -253,6 +253,20 @@ def test_unstructured_references_are_parsed_deterministically_without_an_llm():
     ]
 
 
+def test_author_year_strings_without_separators_get_the_right_title():
+    from refchecker.core.bulk_pipeline import _parse_citation_string
+    raw = ('James Bergstra Rémi Bardenet Yoshua Bengio and Balázs Kégl. 2011. '
+           'Algorithms for Hyper-parameter Optimization. In NIPS. 2546--2554.')
+    parsed = _parse_citation_string({'title': '', 'raw_text': raw, 'doi': '', 'url': ''})
+    assert parsed['title'] == 'Algorithms for Hyper-parameter Optimization'
+    assert parsed['authors'] == ['James Bergstra Rémi Bardenet Yoshua Bengio', 'Balázs Kégl']
+    assert parsed['year'] == 2011 and parsed['venue'] == 'NIPS' and parsed['extraction_confidence'] == 'low'
+    # a string the parser already splits correctly is left alone
+    ok = _parse_citation_string({'title': '', 'doi': '', 'url': '', 'raw_text':
+        'Kevin Jamieson and Ameet Talwalkar. 2016. Non-stochastic best arm identification. In AISTATS. 240--248.'})
+    assert ok['title'] == 'Non-stochastic best arm identification' and ok['authors'] == ['Kevin Jamieson', 'Ameet Talwalkar']
+
+
 def test_unparseable_strings_stay_unparsed():
     checker = SimpleNamespace(llm_extractor=None, extraction_method='pmc_jats', _research_extraction_notes=[])
     references = [{'title': '', 'raw_text': 'Personal communication.', 'doi': '', 'url': ''},
