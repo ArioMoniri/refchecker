@@ -105,6 +105,10 @@ class BulkVerificationCache:
 
     def __init__(self) -> None:
         self._cache: Dict[tuple, Any] = {}
+        # Which sources were asked when the result was produced, stored with
+        # it so a paper that reuses the result reports the same trace no
+        # matter which paper finishes first.
+        self._traces: Dict[tuple, Dict[str, Any]] = {}
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
@@ -116,6 +120,9 @@ class BulkVerificationCache:
         with self._lock:
             if key in self._cache:
                 self.hits += 1
+                trace = self._traces.get(key)
+                if trace and not reference.get('_source_trace'):
+                    reference['_source_trace'] = trace
                 return self._cache[key]
             self.misses += 1
             return None
@@ -126,6 +133,9 @@ class BulkVerificationCache:
             return
         with self._lock:
             self._cache[key] = result
+            trace = reference.get('_source_trace')
+            if trace:
+                self._traces[key] = trace
 
     @property
     def size(self) -> int:
@@ -633,6 +643,20 @@ class _BulkCheckerConfig:
         )
 
 
+def _record_bulk_crash(exc: BaseException, stage: str) -> None:
+    """Save a local crash report for an unexpected per-paper exception.
+
+    The exception is still handled exactly as before (the paper is recorded as
+    failed); this only leaves a redacted report behind (shared
+    ``refchecker.utils.crash_report``). The paper itself is never recorded.
+    """
+    try:
+        from refchecker.utils.crash_report import record_crash
+        record_crash(exc, source='bulk', context={'stage': stage})
+    except Exception:  # noqa: BLE001 - reporting must never affect the run
+        pass
+
+
 def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mode: bool = False) -> None:
     # Deduplicate while preserving order
     seen: set[str] = set()
@@ -742,6 +766,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
                         )
                     except Exception as exc:
                         logger.error('Unhandled exception in bulk worker for %s: %s', job.input_spec, exc)
+                        _record_bulk_crash(exc, 'bulk_worker')
                         _reset_worker_state(checker)
                         checker.fatal_error = True
                         checker.fatal_error_message = str(exc)
@@ -969,6 +994,7 @@ def _process_bulk_paper_job(
         return result, pending_halluc
     except Exception as exc:
         logger.error('Bulk paper job failed for %s: %s', job.input_spec, exc)
+        _record_bulk_crash(exc, 'paper_job')
         checker.fatal_error = True
         checker.fatal_error_message = str(exc)
         return _build_bulk_result(checker, job, paper_id or job.input_spec, title or job.input_spec, start_time), []
@@ -1850,6 +1876,7 @@ def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence
                         fresh_results[idx] = future.result()
                     except Exception as exc:
                         logger.error('Reference %d verification failed: %s', idx, exc)
+                        _record_bulk_crash(exc, 'reference_verification')
                         fresh_results[idx] = ([{'error_type': 'processing_failed', 'error_details': f'Internal error: {exc}'}], None, None)
         else:
             for idx, ref in uncached_refs:

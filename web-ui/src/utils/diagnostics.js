@@ -65,6 +65,22 @@ export function installDiagnosticsRecorder() {
   })
 }
 
+/**
+ * The last `limit` console warn/error lines (redacted), oldest first, as
+ * plain strings. Used by the crash reporter; never throws.
+ */
+export function getRecentConsoleLines(limit = RING_SIZE) {
+  try {
+    return ring.slice(-limit).map((r) => `${r.ts} ${r.level} ${_redact(r.msg)}`)
+  } catch {
+    return []
+  }
+}
+
+export function redactText(s) {
+  return _redact(s)
+}
+
 function _redact(s) {
   if (typeof s !== 'string') return s
   // Likely API keys / tokens

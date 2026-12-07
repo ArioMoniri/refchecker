@@ -364,3 +364,15 @@ def test_source_trace_feeds_the_three_state_outcome():
     unverified = [{'error_type': 'unverified'}]
     assert rx.classify_outcome(unverified, None, None, reference['_source_trace']) == 'indeterminate'
     assert rx.classify_outcome(unverified, None, None, {'queried': ['crossref'], 'failed': []}) == 'not_found'
+
+
+def test_cache_hit_carries_the_source_trace_whichever_paper_finishes_first():
+    from refchecker.core.bulk_pipeline import BulkVerificationCache
+
+    cache = BulkVerificationCache()
+    first = {'title': 'A real paper shared by both', 'authors': ['Ann Author'], 'year': 2020,
+             '_source_trace': ANSWERED}
+    cache.put(first, (None, 'https://example.org', {'title': 'x'}))
+    second = {'title': 'A real paper shared by both', 'authors': ['Ann Author'], 'year': 2020}
+    assert cache.get(second) is not None
+    assert second['_source_trace'] == ANSWERED

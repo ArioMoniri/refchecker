@@ -200,6 +200,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Accounts · Teams · realtime shared-batch presence (R26/R27) | 🌐 | 🌐 | — | 🌐 | Opt-in multi-user mode; see [Multi-User Server](#multi-user-server-oauth) |
 | Support menu (email + open a GitHub issue) | ✅ | ✅ | — | — | In-app header menu |
 | Update notice with release notes | ✅ banner | ✅ banner + **Update and restart** | ✅ stderr line · `--check-update` | ✅ `GET /api/update` | Shared check (GitHub Releases, PyPI fallback), cached 12 h; off in CI / with `REFCHECKER_NO_UPDATE_CHECK=1`; see [Update notifications](#update-notifications) |
+| Local crash reports (redacted, never sent) | ✅ Settings → Crash reports | ✅ same + Rust panics / sidecar exits | ✅ stderr line · `--crash-reports` | ✅ `/api/crash-reports` | Shared `refchecker.utils.crash_report`; opt out with `REFCHECKER_NO_CRASH_REPORTS=1`; see [Crash reports](#crash-reports) |
 
 > **Single-user vs multi-user.** Web/Desktop/CLI all run **single-user/local by
 > default** — no login, no team, no presence. Accounts, Teams, and shared-batch
@@ -463,6 +464,7 @@ Benchmark:
 
 Other:
   --check-update             Print the newest release's notes and exit
+  --crash-reports            List the locally saved crash reports and exit
 ```
 
 </details>
@@ -489,6 +491,32 @@ The check reads GitHub Releases (falling back to PyPI), times out after a few se
 is cached for 12 hours under the cache directory, and never blocks or breaks a run when
 offline. Disable it with `REFCHECKER_NO_UPDATE_CHECK=1`; it is off automatically when `CI`
 is set. A fork can point it at its own releases with `REFCHECKER_UPDATE_REPO=owner/name`.
+
+### Crash reports
+
+When RefChecker crashes, it saves a small JSON crash report **on your computer**. Nothing
+is ever sent anywhere automatically.
+
+- **What is saved** — time, where it happened (`cli`, `bulk`, `backend`, `web-ui`, `desktop`,
+  `sidecar`), RefChecker / Python version, OS, the error type, message and traceback, a
+  little context (for example the API route template or the React component stack) and
+  the last ~200 log lines. Request bodies and paper contents are never recorded.
+- **Redaction** — before anything is written, API keys and tokens (`sk-…`, `sk-ant-…`,
+  `ghp_…`, `hf_…`, `AIza…`, JWTs, `Bearer`/`Authorization` values, `api_key=` / `token=` /
+  `password=` / `secret=` values), email addresses and your home folder (shown as `~`)
+  are removed. Still, review a report before you share it.
+- **Where** — `$REFCHECKER_CRASH_DIR`, else `crash-reports` under the cache directory
+  (`$REFCHECKER_CACHE_DIR` or `~/.cache/refchecker`). The desktop app writes its own
+  reports (Rust panics, a backend sidecar that exits unexpectedly) to the same place. The
+  newest 50 reports are kept, and the same crash repeated within an hour is counted on
+  one report instead of creating new files.
+- **Seeing them** — **Settings → Crash reports** in the web UI and desktop app (View, Copy,
+  Download JSON, Delete, and **Report on GitHub**, which copies the report and opens a
+  prefilled issue for you to review and paste into). On the CLI:
+  `academic-refchecker --crash-reports` or `refchecker-webui check --crash-reports`.
+  After a CLI crash you get one line: `RefChecker crashed; a report was saved to <path>`.
+  In multi-user mode only admins can list, read or delete reports.
+- **Opt out** — set `REFCHECKER_NO_CRASH_REPORTS=1`.
 
 ### `refchecker-webui check` — single-paper checker (web-parity flags)
 
