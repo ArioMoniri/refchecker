@@ -165,6 +165,38 @@ def normalize_text(text):
     return text.lower()
 
 
+_NAME_PARTICLE_WORDS = {
+    'van', 'von', 'de', 'der', 'den', 'del', 'della', 'di', 'da', 'dos', 'du', 'la', 'le', 'bin', 'ibn',
+    'al', 'el', 'ter', 'ten', 'st', 'mc', 'mac',
+}
+
+
+def is_full_given_surname_name(text):
+    """True for a full ``Given Surname`` name such as ``Shen Gao`` / ``Yuntao Wen``.
+
+    Two or three capitalised words, no initials and no surname particles.  Used
+    to stop ``"Shen Gao, Yuntao Wen"`` (two people) from being read as one
+    BibTeX ``"Surname, Given"`` name ("Yuntao Wen Shen Gao").
+    """
+    if not text:
+        return False
+    import re
+    tokens = text.strip().split()
+    if not 2 <= len(tokens) <= 3:
+        return False
+    for token in tokens:
+        if token.lower() in _NAME_PARTICLE_WORDS:
+            return False
+        if not re.fullmatch(r"[A-ZÀ-Þ][a-zß-ÿ'’\-]+(?:-[A-Z][a-z]+)?", token):
+            return False
+    return True
+
+
+def looks_like_two_full_names(first_part, second_part):
+    """``"Shen Gao", "Yuntao Wen"``: both halves of a comma pair are complete names."""
+    return is_full_given_surname_name(first_part) and is_full_given_surname_name(second_part)
+
+
 def parse_authors_with_initials(authors_text):
     """
     Parse author list that may contain initials, handling various formats:
@@ -200,7 +232,9 @@ def parse_authors_with_initials(authors_text):
     # This fixes cases like "Haotian Liu and\n                     Chunyuan Li and\n                     Qingyang Wu"
     # by converting to "Haotian Liu and Chunyuan Li and Qingyang Wu"
     authors_text = re.sub(r'\s+', ' ', authors_text.strip())
-    
+    # "Smith, J. & Brown, L." - an ampersand is the same conjunction as "and"
+    authors_text = re.sub(r'\s+&\s+', ' and ', authors_text)
+
     # Fix "Nameet al" concatenation from PDF extraction (newline before "et al" collapsed)
     authors_text = re.sub(r'(\w)(et\s*al\.?)\s*$', r'\1 \2', authors_text)
 
@@ -388,8 +422,14 @@ def parse_authors_with_initials(authors_text):
             if len(valid_author_parts) >= 2:  # At least 2 valid authors
                 return valid_author_parts
     
-    # Split on commas first for other formats
-    parts = [part.strip() for part in authors_text.split(',') if part.strip()]
+    # Split on commas first for other formats.  A conjunction before the last
+    # author ("B. Jones, and C. Brown" / "Jones, K. and Brown, L." / "& Brown")
+    # separates authors as well; it must not stay glued to the last name.
+    conjunction_free = re.sub(r',?\s+(?:and|&)\s+', ', ', authors_text)
+    conjunction_free = re.sub(r'^(?:and|&)\s+', '', conjunction_free)
+    parts = [part.strip() for part in conjunction_free.split(',') if part.strip()]
+    parts = [re.sub(r'^(?:and|&)\s+', '', part).strip() for part in parts]
+    parts = [part for part in parts if part and part.lower() not in ('and', '&')]
     
     # Handle single author with "Lastname, Firstname" format (exactly 2 parts)
     if len(parts) == 2:
@@ -452,7 +492,16 @@ def parse_authors_with_initials(authors_text):
         surname_count = 0
         valid_pairs = 0
         has_full_names = False  # Track if we see actual full given names (not just initials)
-        
+
+        # "Shen Gao, Yuntao Wen, Minghang Zhu, ..." is a list of complete names,
+        # not "Surname, Given" pairs: merging would yield "Yuntao Wen Shen Gao".
+        full_name_pairs = sum(
+            1 for i in range(0, len(parts) - 1, 2)
+            if looks_like_two_full_names(parts[i], parts[i + 1])
+        )
+        if full_name_pairs * 2 > len(parts) // 2:
+            is_bibtex_format = False
+
         for i in range(0, len(parts), 2):
             if i + 1 < len(parts):
                 surname_candidate = parts[i].strip()

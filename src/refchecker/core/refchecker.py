@@ -4941,9 +4941,17 @@ class ArxivReferenceChecker:
             except Exception as e:
                 logger.warning(f"LLM reference extraction failed: {e}")
 
-        # Deterministic extraction (no LLM, or the LLM produced nothing): heuristic
-        # plain-text parser for numbered and author-year reference lists.
+        # Deterministic extraction (no LLM, or the LLM produced nothing).
         fatal_error_before_fallback = self.fatal_error
+
+        # A single unnumbered citation string (dataset rows, JATS/Crossref
+        # unstructured citations, pasted text) goes through the shared
+        # one-citation parser; a list goes through the heuristic list parser.
+        single_reference = self._parse_single_citation(bibliography_text)
+        if single_reference:
+            self.fatal_error = fatal_error_before_fallback
+            return single_reference
+
         heuristic_references = self._parse_references_heuristic(bibliography_text)
         if heuristic_references:
             logger.warning(
@@ -4970,6 +4978,30 @@ class ArxivReferenceChecker:
             logger.warning("LLM extraction failed; skipping this paper's references")
         return []
     
+    def _parse_single_citation(self, bibliography_text):
+        """Deterministically parse ``bibliography_text`` when it is ONE citation string.
+
+        Returns a one-element list, or ``[]`` when the text is a reference list
+        (or nothing usable could be parsed).  Uses the shared
+        :func:`refchecker.utils.plaintext_reference_parser.parse_citation_string`.
+        """
+        from refchecker.utils.plaintext_reference_parser import is_single_citation, parse_citation_string
+
+        if '\\bibitem' in bibliography_text or '@' in bibliography_text.lstrip()[:1]:
+            return []
+        try:
+            if not is_single_citation(bibliography_text):
+                return []
+            reference = parse_citation_string(bibliography_text)
+        except Exception as exc:  # heuristics must never abort a run
+            logger.warning(f"Single-citation parsing failed: {exc}")
+            return []
+        if not reference or not (reference.get('title') or '').strip():
+            return []
+        self.used_regex_extraction = True
+        self.used_unreliable_extraction = True
+        return [reference]
+
     def _parse_references_heuristic(self, bibliography_text):
         """Deterministic (no-LLM, no-GROBID) parsing of a plain-text reference list.
 
@@ -5204,7 +5236,12 @@ class ArxivReferenceChecker:
 
     def _parse_references_regex(self, bibliography_text):
         """
-        Parse references using regex-based approach (original implementation)
+        Deterministic (no-LLM) parsing of a reference list or a single citation.
+
+        BibTeX / biblatex inputs use their dedicated parsers.  Anything else is
+        split into entries (``[n]`` labels, numbered or author-year lists, or one
+        unnumbered citation) and every entry is parsed with the shared
+        ``plaintext_reference_parser.parse_citation_string``.
         """
         self.used_regex_extraction = True
         
@@ -5302,355 +5339,33 @@ class ArxivReferenceChecker:
             references = validated_references
             logger.debug(f"Found {len(references)} numbered references")
         else:
-            # Fallback to original logic if not numbered
-            # Try different splitting strategies
-            splitting_strategies = [
-                (r'\[\d+\]', lambda x: [r.strip() for r in x if r.strip()]),
-                (r'\n\s*\d+\.\s+', lambda x: x[1:] if not x[0].strip() else x),
-                (r'\n\s*\([A-Za-z]+(?:\s+et\s+al\.)?(?:,\s+\d{4})\)\s+', lambda x: x),
-                (r'\n\s*\n', lambda x: x),
-            ]
-            for pattern, processor in splitting_strategies:
-                split_refs = re.split(pattern, normalized_bib)
-                if len(split_refs) > 1:
-                    references = processor(split_refs)
-                    logger.debug(f"Split bibliography using pattern: {pattern}")
-                    logger.debug(f"Found {len(references)} potential references")
-                    break
-            
-            # If no splitting strategy worked, try author-year format detection
-            if not references:
-                logger.debug("Attempting author-year format detection...")
-                
-                # For author-year format, use original bibliography_text (with newlines intact)
-                # Enhanced pattern to detect author-year format
-                # Look for year endings followed by new reference starts
-                # Pattern: year (like 2024.) followed by newline and capital letter start
-                year_boundary_pattern = r'(?<=\d{4}\.)\n(?=[A-Z])'
-                split_refs = re.split(year_boundary_pattern, bibliography_text.strip())
-                logger.debug(f"Year boundary pattern split resulted in {len(split_refs)} parts")
-                
-                if len(split_refs) > 1:
-                    references = [ref.strip() for ref in split_refs if ref.strip() and len(ref.strip()) > 20]
-                    logger.debug(f"Found {len(references)} potential references with year boundary pattern")
-                else:
-                    # Fallback: simpler pattern - split on newlines followed by any capital letter
-                    simple_pattern = r'\n(?=[A-Z])'
-                    split_refs = re.split(simple_pattern, bibliography_text.strip())
-                    logger.debug(f"Simple pattern split resulted in {len(split_refs)} parts")
-                    
-                    if len(split_refs) > 1:
-                        references = [ref.strip() for ref in split_refs if ref.strip() and len(ref.strip()) > 20]
-                        logger.debug(f"Found {len(references)} potential references with simple pattern")
+            # Unnumbered text: a single citation string or an author-year list.
+            # Split with the shared plain-text splitter.
+            from refchecker.utils.plaintext_reference_parser import split_reference_entries
+            references, list_style = split_reference_entries(bibliography_text)
+            logger.debug(f"Split unnumbered bibliography into {len(references)} entries ({list_style or 'single'})")
         if not references:
-            references = [line.strip() for line in normalized_bib.split('\n') if line.strip()]
-            logger.debug(f"Using line-by-line splitting, found {len(references)} potential references")
+            references = [bibliography_text.strip()] if bibliography_text.strip() else []
         references = [ref.strip() for ref in references if ref.strip()]
 
-        # --- POST-PROCESSING: fix malformed DOIs/URLs and edge cases ---
-        def clean_url(url):
-            if not url:
-                return url
-            url = url.strip()
-            # Remove trailing punctuation, but preserve file extensions
-            # Only remove trailing punctuation if it's not part of a file extension
-            if not re.search(r'\.[a-zA-Z]{2,4}$', url):
-                url = re.sub(r'[\.,;:]+$', '', url)
-            # Fix common malformed DOI/URL
-            if url.startswith('https://doi') and not re.match(r'https://doi.org/\S+', url):
-                url = ''
-            if url == 'https://doi' or url == 'https://doi.org/10.':
-                url = ''
-            return url
-        def clean_doi(doi):
-            if not doi or doi == '10.':
-                return None
-            # Strip URL fragments (everything after #) from DOI
-            doi = doi.split('#')[0]
-            # Clean DOI: remove asterisk contamination (e.g., "10.1088/123*http://..." -> "10.1088/123")
-            if '*' in doi:
-                doi = doi.split('*')[0]
-            return doi
-
-        arxiv_refs = []
-        non_arxiv_refs = []
-        other_refs = []
-        arxiv_patterns = [
-            r'arxiv\.org/[^\s,\)]+',
-            r'arxiv\.org/pdf/\d+\.\d+(?:v\d+)?',
-            r'arxiv\.org/abs/\d+\.\d+(?:v\d+)?',
-            r'arxiv:\s*(\d+\.\d+(?:v\d+)?)',
-            r'arXiv preprint arXiv:(\d+\.\d+(?:v\d+)?)',
-            r'CoRR\s*,?\s*abs[:/](\d+\.\d+(?:v\d+)?)',  # Fixed to handle "CoRR , abs/1409.0473" format
-        ]
-        doi_patterns = [
-            r'doi\.org/([^\s,\)]+)',
-            r'doi:([^\s,\)]+)',
-            r'DOI:([^\s,\)]+)',
-        ]
-        url_patterns = [
-            r'https?://(?!arxiv\.org)[^\s,\)]+',
-        ]
-        for i, ref in enumerate(references):
-            logger.debug(f"Processing reference {i+1}: {ref[:100]}...")
-            arxiv_id = None
-            arxiv_url = None
-            for pattern in arxiv_patterns:
-                arxiv_match = re.search(pattern, ref, re.IGNORECASE)
-                if arxiv_match:
-                    if 'arxiv.org' in arxiv_match.group(0).lower():
-                        arxiv_url = arxiv_match.group(0)
-                        if not arxiv_url.startswith('http'):
-                            arxiv_url = 'https://' + arxiv_url
-                    else:
-                        try:
-                            arxiv_id = arxiv_match.group(1)
-                            arxiv_url = f"https://arxiv.org/abs/{arxiv_id}"
-                        except IndexError:
-                            arxiv_url = f"https://arxiv.org/abs/{arxiv_match.group(0)}"
-                    break
-            if arxiv_url:
-                # ... existing arxiv extraction logic ...
-                ref_without_arxiv_id = ref
-                if arxiv_url:
-                    arxiv_id_match = re.search(r'\b\d{4}\.\d{4,5}(?:v\d+)?\b', ref)
-                    if arxiv_id_match:
-                        ref_without_arxiv_id = ref.replace(arxiv_id_match.group(0), '')
-                year = None
-                end_year_match = re.search(r',\s+((19|20)\d{2})\s*\.?\s*$', ref_without_arxiv_id)
-                if end_year_match:
-                    year = int(end_year_match.group(1))
-                else:
-                    year_patterns = [
-                        r'(?:preprint|abs/[^,]+),?\s+((19|20)\d{2})',
-                        r'(?:CoRR|arXiv),?\s+[^,]*,?\s+((19|20)\d{2})',
-                        r'(?:In|Proceedings)[^,]*,?\s+((19|20)\d{2})',
-                    ]
-                    for pattern in year_patterns:
-                        pattern_match = re.search(pattern, ref_without_arxiv_id)
-                        if pattern_match:
-                            year = int(pattern_match.group(1))
-                            break
-                    if year is None:
-                        all_years = re.findall(r'\b((19|20)\d{2})\b', ref_without_arxiv_id)
-                        if all_years:
-                            valid_years = []
-                            for potential_year, _ in all_years:
-                                page_pattern = rf'\d+\([^)]*\):\d*{potential_year}'
-                                if not re.search(page_pattern, ref_without_arxiv_id):
-                                    valid_years.append(int(potential_year))
-                            if valid_years:
-                                year = valid_years[-1]
-                if year is None:
-                    year_match = re.search(r'\b(19|20)\d{2}\b', ref)
-                    year = int(year_match.group(0)) if year_match else None
-                if year is None and arxiv_url:
-                    arxiv_id_match = re.search(r'\b(\d{4})\.\d{4,5}(?:v\d+)?\b', ref)
-                    if arxiv_id_match:
-                        arxiv_year_month = arxiv_id_match.group(1)
-                        if len(arxiv_year_month) == 4 and arxiv_year_month.startswith(('07', '08', '09')):
-                            yy = int(arxiv_year_month[:2])
-                            if yy >= 7:
-                                year = 1992 + yy
-                        elif len(arxiv_year_month) == 4 and arxiv_year_month.startswith(tuple(str(x).zfill(2) for x in range(10, 25))):
-                            yy = int(arxiv_year_month[:2])
-                            year = 2000 + yy
-                # Additional year extraction for legal cases and other formats
-                if year is None:
-                    # Look for year right after reference number like "[1]1976."
-                    legal_year_match = re.search(r'^\[\d+\](\d{4})\.', ref)
-                    if legal_year_match:
-                        year = int(legal_year_match.group(1))
-                    else:
-                        # Look for year at the beginning after any reference number
-                        year_start_match = re.search(r'^.*?(\d{4})\.', ref)
-                        if year_start_match:
-                            potential_year = int(year_start_match.group(1))
-                            # Validate that it's a reasonable year
-                            if 1900 <= potential_year <= 2030:
-                                year = potential_year
-                extracted_data = self.extract_authors_title_from_academic_format(ref)
-                if extracted_data:
-                    authors, title = extracted_data
-                else:
-                    authors, title = self.extract_authors_title_fallback(ref)
-                title = clean_title(title) if title else ""
-                if not authors and arxiv_url:
-                    authors = ["Unknown Author"]
-                final_authors = []
-                for author in authors:
-                    if isinstance(author, dict) and author.get('is_url_reference', False):
-                        final_authors = ["URL Reference"]
-                        break
-                    else:
-                        final_authors.append(author)
-                if not final_authors:
-                    final_authors = ["Unknown Author"]
-                structured_ref = {
-                    'url': clean_url(arxiv_url),
-                    'year': year or None,
-                    'authors': final_authors,
-                    'title': title,
-                    'raw_text': ref,
-                    'type': 'arxiv'
-                }
-                logger.debug(f"Extracted arXiv reference {i+1}: {structured_ref['title']}")
-                arxiv_refs.append(structured_ref)
-            else:
-                doi = None
-                url = None
-                for pattern in doi_patterns:
-                    doi_match = re.search(pattern, ref, re.IGNORECASE)
-                    if doi_match:
-                        doi = clean_doi(doi_match.group(1))
-                        if doi:
-                            from refchecker.utils.doi_utils import construct_doi_url
-                            url = construct_doi_url(doi)
-                        else:
-                            url = ''
-                        break
-                if not url:
-                    for pattern in url_patterns:
-                        url_match = re.search(pattern, ref)
-                        if url_match:
-                            raw_url = url_match.group(0)
-                            url = clean_url(raw_url)
-                            break
-                    
-                    # Handle multi-line URLs specifically
-                    if not url and re.search(r'https?://', ref):
-                        # Try to reconstruct multi-line URLs
-                        url_start_match = re.search(r'https?://[^\s\n]*', ref)
-                        if url_start_match:
-                            url_start = url_start_match.group(0)
-                            # Look for continuation on the next line(s)
-                            remaining_ref = ref[url_start_match.end():].strip()
-                            # Remove leading whitespace and reference numbers
-                            remaining_ref = re.sub(r'^\s*\[\d+\]?\s*', '', remaining_ref)
-                            
-                            # Check if the remaining part looks like a URL continuation
-                            # (alphanumeric characters, hyphens, slashes, etc.)
-                            if re.match(r'^[a-zA-Z0-9\-_/.=?&%\n\s]+\s*\.?\s*$', remaining_ref):
-                                # Combine the URL parts, removing newlines and spaces
-                                # Don't strip dots from URLs as they might be file extensions
-                                url_continuation = re.sub(r'\s+', '', remaining_ref.strip())
-                                # Only remove trailing dot if it's not part of a file extension
-                                if url_continuation.endswith('.') and not re.search(r'\.[a-zA-Z]{2,4}\.?$', url_continuation):
-                                    url_continuation = url_continuation.rstrip('.')
-                                url = url_start + url_continuation
-                if url or doi:
-                    logger.debug(f"Found non-arXiv reference {i+1}: {url or doi}")
-                    year = None
-                    end_year_match = re.search(r',\s+((19|20)\d{2})\s*\.?\s*$', ref)
-                    if end_year_match:
-                        year = int(end_year_match.group(1))
-                    else:
-                        year_patterns = [
-                            r'(?:In|Proceedings)[^,]*,?\s+((19|20)\d{2})',
-                            r'(?:Journal|IEEE|ACM)[^,]*,?\s+((19|20)\d{2})',
-                            r'(?:CoRR|abs/)[^,]*,?\s+((19|20)\d{2})',
-                        ]
-                        for pattern in year_patterns:
-                            pattern_match = re.search(pattern, ref)
-                            if pattern_match:
-                                year = int(pattern_match.group(1))
-                                break
-                        if year is None:
-                            all_years = re.findall(r'\b((19|20)\d{2})\b', ref)
-                            if all_years:
-                                valid_years = []
-                                for potential_year, _ in all_years:
-                                    page_pattern = rf'\d+\([^)]*\):\d*{potential_year}'
-                                    if not re.search(page_pattern, ref):
-                                        valid_years.append(int(potential_year))
-                                if valid_years:
-                                    year = valid_years[-1]
-                    extracted_data = self.extract_authors_title_from_academic_format(ref)
-                    if extracted_data:
-                        authors, title = extracted_data
-                    else:
-                        authors, title = self.extract_authors_title_fallback(ref)
-                    title = clean_title(title) if title else ""
-                    is_url_reference = False
-                    for author in authors:
-                        if isinstance(author, dict) and author.get('is_url_reference', False):
-                            is_url_reference = True
-                            break
-                    if is_url_reference:
-                        authors = ["URL Reference"]
-                        # For URL references, use the cleaned URL as title if title looks like URL fragment
-                        if title and (len(title) < 10 or re.match(r'^[a-zA-Z0-9\-_/.=?&%\s]+$', title)):
-                            title = clean_url(url) if url else title
-                    elif not authors:
-                        authors = ["Unknown Author"]
-                    structured_ref = {
-                        'url': clean_url(url),
-                        'doi': clean_doi(doi),
-                        'year': year or None,
-                        'authors': authors,
-                        'title': title,
-                        'raw_text': ref,
-                        'type': 'non-arxiv'
-                    }
-                    logger.debug(f"Extracted non-arXiv reference: {structured_ref}")
-                    non_arxiv_refs.append(structured_ref)
-                else:
-                    extracted_data = self.extract_authors_title_from_academic_format(ref)
-                    if extracted_data:
-                        authors, title = extracted_data
-                    else:
-                        authors, title = self.extract_authors_title_fallback(ref)
-                    title = clean_title(title) if title else ""
-                    year = None
-                    end_year_match = re.search(r',\s+((19|20)\d{2})\s*\.?\s*$', ref)
-                    if end_year_match:
-                        year = int(end_year_match.group(1))
-                    else:
-                        year_patterns = [
-                            r'(?:In|Proceedings)[^,]*,?\s+((19|20)\d{2})',
-                            r'(?:Journal|IEEE|ACM)[^,]*,?\s+((19|20)\d{2})',
-                            r'(?:CoRR|abs/)[^,]*,?\s+((19|20)\d{2})',
-                        ]
-                        for pattern in year_patterns:
-                            pattern_match = re.search(pattern, ref)
-                            if pattern_match:
-                                year = int(pattern_match.group(1))
-                                break
-                        if year is None:
-                            all_years = re.findall(r'\b((19|20)\d{2})\b', ref)
-                            if all_years:
-                                valid_years = []
-                                for potential_year, _ in all_years:
-                                    page_pattern = rf'\d+\([^)]*\):\d*{potential_year}'
-                                    if not re.search(page_pattern, ref):
-                                        valid_years.append(int(potential_year))
-                                if valid_years:
-                                    year = valid_years[-1]
-                    is_url_reference = False
-                    for author in authors:
-                        if isinstance(author, dict) and author.get('is_url_reference', False):
-                            is_url_reference = True
-                            break
-                    if is_url_reference:
-                        authors = ["URL Reference"]
-                        # For URL references in other category, keep original title since no URL available
-                    elif not authors:
-                        authors = ["Unknown Author"]
-                    structured_ref = {
-                        'url': "",
-                        'doi': None,
-                        'year': year or None,
-                        'authors': authors,
-                        'title': title,
-                        'raw_text': ref,
-                        'type': 'other'
-                    }
-                    logger.debug(f"Extracted other reference {i+1}: {structured_ref['title']}")
-                    other_refs.append(structured_ref)
-        logger.debug(f"Extracted {len(arxiv_refs)} structured references with arxiv links")
-        logger.debug(f"Extracted {len(non_arxiv_refs)} structured references without arxiv links")
-        logger.debug(f"Extracted {len(other_refs)} structured references without URLs or DOIs")
-        all_refs = arxiv_refs + non_arxiv_refs + other_refs
+        # Each entry is parsed by the shared one-citation parser (the same code the
+        # heuristic list parser and parse_references use for single strings), so
+        # every path yields the same fields.  Order is preserved; fields that
+        # cannot be determined are left empty instead of being filled with
+        # placeholders such as "Unknown Author" / "URL Reference".
+        from refchecker.utils.plaintext_reference_parser import parse_citation_string
+        self.used_unreliable_extraction = True
+        all_refs = []
+        for i, ref_text in enumerate(references):
+            logger.debug(f"Processing reference {i+1}: {ref_text[:100]}...")
+            try:
+                structured_ref = parse_citation_string(ref_text)
+            except Exception as exc:  # heuristics must never abort a run
+                logger.debug(f"Could not parse reference {i+1}: {exc}")
+                structured_ref = None
+            if structured_ref:
+                all_refs.append(structured_ref)
+        logger.debug(f"Extracted {len(all_refs)} structured references with the deterministic parser")
         return all_refs
     
     def _parse_bibtex_references(self, bibliography_text):
@@ -6067,6 +5782,14 @@ class ArxivReferenceChecker:
                         parsed_authors.append("et al")
                     break
                 
+                # "Shen Gao, Yuntao Wen" inside one entry: two people, keep both
+                from refchecker.utils.text_utils import looks_like_two_full_names
+                if author_cleaned.count(',') == 1:
+                    first_name, second_name = [p.strip() for p in author_cleaned.split(',', 1)]
+                    if looks_like_two_full_names(first_name, second_name):
+                        parsed_authors.extend([first_name, second_name])
+                        continue
+
                 # Parse single author entry - could be BibTeX "Surname, Given" or regular "Given Surname"
                 parsed_author = self._parse_single_author_entry(author_cleaned)
                 if parsed_author:
@@ -6146,7 +5869,12 @@ class ArxivReferenceChecker:
         # Length checks - very short parts are likely initials or abbreviations
         if len(surname_part) < 2 or len(given_part) < 1:
             return False
-            
+
+        # "Shen Gao, Yuntao Wen" is two people, not "Surname, Given"
+        from refchecker.utils.text_utils import looks_like_two_full_names
+        if looks_like_two_full_names(surname_part, given_part):
+            return False
+
         # Check if surname_part looks like a surname:
         # 1. Starts with capital letter OR starts with lowercase prefix (like "de", "van", "von")
         # 2. Not just initials (has some lowercase letters OR is all-caps like "VS") 
