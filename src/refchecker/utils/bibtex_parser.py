@@ -17,6 +17,11 @@ from typing import List, Dict, Any
 logger = logging.getLogger(__name__)
 
 
+# Unquoted, unbraced values that are accepted in addition to plain numbers.
+_BARE_MACRO_RE = re.compile(r'[A-Za-z][A-Za-z0-9_.:+-]*')
+_BARE_PAGE_RANGE_RE = re.compile(r'[A-Za-z]?\d+\s*-{1,3}\s*[A-Za-z]?\d+')
+
+
 def detect_bibtex_format(text: str) -> bool:
     """
     Detect if text contains BibTeX format references
@@ -174,9 +179,16 @@ def parse_bibtex_entry_content(entry_type: str, entry_key: str, content: str) ->
             value_start = i
             while i < len(content) and content[i] not in ',}':
                 i += 1
-            numeric_value = content[value_start:i].strip()
-            if numeric_value.isdecimal():
-                field_value = numeric_value
+            bare_value = content[value_start:i].strip()
+            if bare_value.isdecimal():
+                field_value = bare_value
+            elif field_name == 'month' and _BARE_MACRO_RE.fullmatch(bare_value):
+                # Bare month macro (month = jan). The raw token is kept;
+                # BibTeX macro expansion is out of scope.
+                field_value = bare_value
+            elif field_name == 'pages' and _BARE_PAGE_RANGE_RE.fullmatch(bare_value):
+                # Bare page range (pages = 2980--2988).
+                field_value = bare_value
         
         if field_value:
             field_value = field_value.strip()

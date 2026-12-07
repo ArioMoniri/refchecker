@@ -353,3 +353,50 @@ class TestNumericBibTeXValues(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class TestBareMonthAndPageValues:
+    """Bare (unquoted, unbraced) month macros and page ranges are kept."""
+
+    @staticmethod
+    def _fields(body):
+        from refchecker.utils.bibtex_parser import parse_bibtex_entries
+        entries = parse_bibtex_entries("@article{k, " + body + "}")
+        assert len(entries) == 1
+        return entries[0]['fields']
+
+    def test_bare_month_macro_is_kept_raw(self):
+        fields = self._fields("title={T}, month=jan, year=2017")
+        assert fields['month'] == 'jan'
+        assert fields['year'] == '2017'
+
+    def test_bare_page_range_is_kept(self):
+        fields = self._fields("title={T}, pages=2980--2988, year = 2017")
+        assert fields['pages'] == '2980--2988'
+        assert fields['year'] == '2017'
+
+    def test_bare_values_as_final_field_without_trailing_comma(self):
+        assert self._fields("title={T}, pages = 11-19")['pages'] == '11-19'
+        assert self._fields("title={T}, month = dec")['month'] == 'dec'
+
+    def test_mixed_braced_quoted_and_bare_values(self):
+        fields = self._fields(
+            'author = {Huang, Gao}, title = "Densely Connected Networks", '
+            'month = jul, pages = {4700--4708}, year = 2017'
+        )
+        assert fields == {
+            'author': 'Huang, Gao',
+            'title': 'Densely Connected Networks',
+            'month': 'jul',
+            'pages': '4700--4708',
+            'year': '2017',
+        }
+
+    def test_bare_macros_in_other_fields_are_still_ignored(self):
+        # Only month macros are accepted; an unexpanded journal macro would
+        # otherwise be compared against the real venue name.
+        fields = self._fields("title={T}, journal = pami, year = 2017")
+        assert 'journal' not in fields
+        assert fields['year'] == '2017'
+
+    def test_non_range_bare_pages_are_ignored(self):
+        assert 'pages' not in self._fields("title={T}, pages = seventeen, year=2017")
