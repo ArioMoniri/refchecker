@@ -261,10 +261,16 @@ def test_unlikely_verdict_resolves_a_bare_unverified(monkeypatch):
 
 
 def test_policy_suppression_of_not_found_is_recorded():
-    # The shared policy treats source-like wording as a non-paper source and
-    # downgrades the "not found"; the benchmark records that it happened.
-    outcome = evaluate_item(FakeChecker({'A benchmark dataset for parsing': NOT_FOUND}),
-                            _item('A benchmark dataset for parsing', True))
+    # The shared policy treats a cited resource (here a GitHub repository URL with no
+    # academic venue) as a non-paper source and downgrades the "not found"; the
+    # benchmark records that it happened. A single title word such as
+    # "dataset" is not enough on its own.
+    item = BenchmarkItem(item_id='res', fabricated=True,
+                         fields={'title': 'A benchmark dataset for parsing',
+                                 'author': 'Ada Lovelace and Alan Turing', 'year': '2020',
+                                 'url': 'https://github.com/example/parser',
+                                 'howpublished': 'GitHub repository'})
+    outcome = evaluate_item(FakeChecker({'A benchmark dataset for parsing': NOT_FOUND}), item)
     assert outcome.verdict == 'UNLIKELY'
     assert outcome.unverified is False and outcome.not_found_suppressed is True
     assert not bm.RULES['identity'](outcome)
