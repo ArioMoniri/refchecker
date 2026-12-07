@@ -149,51 +149,37 @@ def _parse_standard_acm_natbib_references(bibliography_text):
     return references
 
 
+def _parse_single_entry(content, label=None, entry_type=None):
+    """Parse one reference string with the shared deterministic citation parser.
+
+    ``plaintext_reference_parser.parse_citation_string`` is the single
+    implementation used by the checker (CLI, WebUI and bulk paths) for raw
+    citation strings; this module only adds its legacy ``label`` key.
+    """
+    from refchecker.utils.plaintext_reference_parser import parse_citation_string
+
+    reference = parse_citation_string(content) or {}
+    reference.setdefault('raw_text', content)
+    if label:
+        reference['label'] = label
+    if entry_type and reference.get('type') in (None, 'other'):
+        reference['type'] = entry_type
+    return reference
+
+
 def _parse_simple_natbib_format(ref_num, content, label):
     """
     Parse a simple natbib format reference entry.
-    
+
     Args:
         ref_num: Reference number
         content: Reference content text
         label: Reference label (e.g., "[1]")
-        
+
     Returns:
         Dictionary containing parsed reference information
     """
-    from refchecker.utils.text_utils import extract_url_from_reference, extract_year_from_reference
-    
-    # Basic parsing - this could be enhanced with more sophisticated NLP
-    reference = {
-        'raw_text': content,
-        'label': label,
-        'type': 'unknown'
-    }
-    
-    # Try to extract basic information
-    # This is a simplified parser - real parsing would be much more complex
-    
-    # Look for URL
-    url = extract_url_from_reference(content)
-    if url:
-        reference['url'] = url
-    
-    # Look for year
-    year = extract_year_from_reference(content)
-    if year:
-        reference['year'] = year
-    
-    # Try to identify the type based on content
-    content_lower = content.lower()
-    if 'proceedings' in content_lower or 'conference' in content_lower:
-        reference['type'] = 'inproceedings'
-    elif 'journal' in content_lower or 'trans.' in content_lower:
-        reference['type'] = 'article'
-    elif 'arxiv' in content_lower:
-        reference['type'] = 'misc'
-        reference['note'] = 'arXiv preprint'
-    
-    return reference
+    return _parse_single_entry(content, label)
 
 
 _VANCOUVER_HEAD = re.compile(
@@ -243,63 +229,40 @@ def _parse_vancouver_style_references(bibliography_text):
     if len(chunks) == 0 or with_year / len(chunks) < 0.6:
         return []
 
-    from refchecker.utils.text_utils import extract_url_from_reference, extract_year_from_reference
     # Filter junk first so the resulting labels are a contiguous 1..N
     # rather than skipping numbers around any dropped <30-char chunks.
     valid_chunks = [c for c in chunks if len(c) >= 30]
     references = []
     for idx, chunk in enumerate(valid_chunks, start=1):
-        reference = {
-            'raw_text': chunk,
-            'label': f"[{idx}]",
-            'type': 'article',
-        }
-        url = extract_url_from_reference(chunk)
-        if url:
-            reference['url'] = url
-        year = extract_year_from_reference(chunk)
-        if year:
-            reference['year'] = year
-        references.append(reference)
+        references.append(_parse_single_entry(chunk, f"[{idx}]", entry_type='article'))
     logger.debug(f"Vancouver/NLM parsing extracted {len(references)} references")
     return references
 
 
 def _parse_references_regex(bibliography_text):
     """
-    Parse references using regex-based approach (original implementation)
+    Deterministic fallback: ``[n]``-labelled lists, other numbered or
+    author-year lists, and single unnumbered citation strings.
+
+    Splitting and per-entry parsing come from the shared
+    :mod:`refchecker.utils.plaintext_reference_parser`.
     """
+    from refchecker.utils.plaintext_reference_parser import split_reference_entries
+
+    if not bibliography_text or not bibliography_text.strip():
+        return []
+    matches = re.findall(r'\[(\d+)\](.*?)(?=\[\d+\]|$)', bibliography_text, re.DOTALL)
+    if matches:
+        entries = [(f"[{num}]", content.strip()) for num, content in matches if content.strip()]
+    else:
+        split, _style = split_reference_entries(bibliography_text)
+        entries = [(None, entry) for entry in (split or [bibliography_text.strip()])]
+
     references = []
-    
-    # Split bibliography into individual references
-    # Look for patterns like [1], [2], etc.
-    ref_pattern = r'\[(\d+)\](.*?)(?=\[\d+\]|$)'
-    matches = re.findall(ref_pattern, bibliography_text, re.DOTALL)
-    
-    for ref_num, ref_content in matches:
-        ref_content = ref_content.strip()
-        if not ref_content:
-            continue
-            
-        reference = {
-            'raw_text': ref_content,
-            'label': f"[{ref_num}]",
-            'type': 'unknown'
-        }
-        
-        # Basic information extraction
-        from refchecker.utils.text_utils import extract_url_from_reference, extract_year_from_reference
-        
-        url = extract_url_from_reference(ref_content)
-        if url:
-            reference['url'] = url
-            
-        year = extract_year_from_reference(ref_content)
-        if year:
-            reference['year'] = year
-        
-        references.append(reference)
-    
+    for label, content in entries:
+        reference = _parse_single_entry(content, label)
+        if reference.get('title') or reference.get('authors'):
+            references.append(reference)
     return references
 
 
@@ -317,7 +280,12 @@ def _is_bibtex_surname_given_format(surname_part, given_part):
     # Simple heuristics to detect BibTeX format
     if not surname_part or not given_part:
         return False
-        
+
+    # "Shen Gao, Yuntao Wen" is two people, not "Surname, Given"
+    from refchecker.utils.text_utils import looks_like_two_full_names
+    if looks_like_two_full_names(surname_part, given_part):
+        return False
+
     # Check if surname looks like a surname (capitalized, not too long)
     if not re.match(r'^[A-Z][a-zA-Z\s\-\']+$', surname_part.strip()):
         return False
