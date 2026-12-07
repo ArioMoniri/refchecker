@@ -127,6 +127,28 @@ export const cancelBatch = (batchId) => api.post(`/cancel/batch/${batchId}`)
 export const getBatch = (batchId) => api.get(`/batch/${batchId}`)
 export const getBatchLLMUsage = (batchId) => api.get(`/batch/${batchId}/llm-usage`)
 
+// Research exports and benchmarks (same core as the CLI's --research-export
+// and --benchmark). Runs are scoped to the signed-in user; the run id doubles
+// as the WebSocket session id for live progress.
+const multipart = { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 0 }
+const runPath = (runId) => `/research/runs/${encodeURIComponent(runId)}`
+export const startResearchRun = (formData) => api.post('/research/runs', formData, multipart)
+export const resumeResearchRun = (runId, formData) => api.post(`${runPath(runId)}/resume`, formData, multipart)
+export const listResearchRuns = (kind) => api.get('/research/runs', { params: kind ? { kind } : {} })
+export const getResearchRun = (runId) => api.get(runPath(runId))
+export const cancelResearchRun = (runId) => api.post(`${runPath(runId)}/cancel`)
+export const deleteResearchRun = (runId) => api.delete(runPath(runId))
+export const downloadResearchFile = (runId, name) =>
+  api.get(`${runPath(runId)}/files/${encodeURIComponent(name)}`, { responseType: 'blob', timeout: 120000 })
+export const makeValidationSample = (runId, { n, flaggedFraction, seed }) =>
+  api.post(`${runPath(runId)}/validation-sample`, { n, flagged_fraction: flaggedFraction, seed })
+export const scoreRunValidation = (runId, formData) =>
+  api.post(`${runPath(runId)}/validation-score`, formData, multipart)
+export const scoreValidationUpload = (formData) => api.post('/research/validation-score', formData, multipart)
+export const uploadBenchmark = (formData) => api.post('/benchmark/runs', formData, multipart)
+export const startBenchmark = (runId, payload) =>
+  api.post(`/benchmark/runs/${encodeURIComponent(runId)}/start`, payload)
+
 // History operations
 export const getHistory = (limit = 50) => api.get('/history', { params: { limit } })
 export const getCheckDetail = (id) => api.get(`/history/${id}`)

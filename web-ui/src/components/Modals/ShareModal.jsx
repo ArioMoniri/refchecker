@@ -6,14 +6,7 @@ import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { buildReferenceSummary } from '../../utils/referenceStatus'
 import { filterIssuesForStyle } from '../../utils/formatters'
-
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url; a.download = filename
-  document.body.appendChild(a); a.click(); a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 4000)
-}
+import { downloadBlob } from '../../utils/download'
 
 const safeName = (t) => (t || 'refchecker-report').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80).replace(/^-+|-+$/g, '') || 'refchecker-report'
 

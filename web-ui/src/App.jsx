@@ -7,6 +7,7 @@ import SettingsPanel from './components/Settings/SettingsPanel'
 import LoginPage from './components/Auth/LoginPage'
 import UserMenu from './components/Auth/UserMenu'
 import AdminPanel from './components/Admin/AdminPanel'
+import ResearchPanel from './components/Research/ResearchPanel'
 import TeamMenu from './components/Auth/TeamMenu'
 import SupportMenu from './components/common/SupportMenu'
 import UpdateBanner from './components/common/UpdateBanner'
@@ -255,6 +256,9 @@ function App() {
 
       {/* Admin dashboard (opened from the user menu; admin-only) */}
       <AdminPanel open={adminOpen} onClose={() => setAdminOpen(false)} />
+
+      {/* Research exports + benchmark (opened from the sidebar / batch form) */}
+      <ResearchPanel />
     </div>
   )
 }

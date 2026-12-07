@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import InputSection from './InputSection'
+import { useResearchStore } from '../../stores/useResearchStore'
 
 const mocks = vi.hoisted(() => ({
   startBatchCheck: vi.fn(),
+  startResearchRun: vi.fn(),
   startCheck: vi.fn(),
   cancelCheckStore: vi.fn(),
   reset: vi.fn(),
@@ -27,6 +29,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../utils/api', () => ({
   startBatchCheck: mocks.startBatchCheck,
+  startResearchRun: mocks.startResearchRun,
   startBatchFileCheck: vi.fn(),
   startCheck: vi.fn(),
   cancelCheck: vi.fn(),
@@ -53,13 +56,16 @@ vi.mock('../../stores/useCheckStore', () => {
   return { useCheckStore }
 })
 
-vi.mock('../../stores/useConfigStore', () => ({
-  useConfigStore: () => ({
+vi.mock('../../stores/useConfigStore', () => {
+  const state = () => ({
     getSelectedConfig: mocks.getSelectedConfig,
     getSelectedExtractionConfig: mocks.getSelectedExtractionConfig,
     getSelectedHallucinationConfig: mocks.getSelectedHallucinationConfig,
-  }),
-}))
+  })
+  const useConfigStore = () => state()
+  useConfigStore.getState = state
+  return { useConfigStore }
+})
 
 vi.mock('../../stores/useHistoryStore', () => {
   const useHistoryStore = () => ({
@@ -212,6 +218,34 @@ describe('InputSection bulk mode', () => {
         hallucination_api_key: 'config-specific-key',
       }))
     })
+  })
+
+  it('starts a research export from the batch form with the same keys as a batch', async () => {
+    const runId = 'f'.repeat(32)
+    mocks.startResearchRun.mockResolvedValue({ data: { run_id: runId, status: 'queued' } })
+    useResearchStore.setState({ isOpen: false, selectedRunId: null })
+    render(<InputSection />)
+    fireEvent.click(screen.getByRole('button', { name: 'Bulk' }))
+    fireEvent.change(screen.getByPlaceholderText(/Enter one URL or ArXiv ID per line/i), {
+      target: { value: '2401.12345\ndoi:10.1/x' },
+    })
+    fireEvent.click(screen.getByTestId('research-export-toggle'))
+    // The pasted list carries over; the plain batch button is replaced.
+    expect(screen.getByLabelText('Paper list')).toHaveValue('2401.12345\ndoi:10.1/x')
+    expect(screen.queryByRole('button', { name: /Check 2 Papers/ })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Start research export \(2 papers\)/ }))
+    await waitFor(() => expect(mocks.startResearchRun).toHaveBeenCalled())
+    const body = mocks.startResearchRun.mock.calls[0][0]
+    expect(body.get('identifiers')).toBe('2401.12345\ndoi:10.1/x')
+    expect(body.get('llm_config_id')).toBe('7')
+    expect(body.get('llm_provider')).toBe('anthropic')
+    expect(body.get('api_key')).toBe('llm-key')
+    expect(body.get('hallucination_provider')).toBe('google')
+    expect(body.get('hallucination_api_key')).toBe('hallucination-key')
+    expect(body.get('semantic_scholar_api_key')).toBe('ss-key')
+    await waitFor(() => expect(useResearchStore.getState()).toMatchObject({ isOpen: true, selectedRunId: runId }))
+    expect(mocks.startBatchCheck).not.toHaveBeenCalled()
   })
 })
 

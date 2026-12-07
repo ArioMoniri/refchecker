@@ -1,0 +1,180 @@
+import { useRef, useState } from 'react'
+import Button from '../common/Button'
+import { startResearchRun } from '../../utils/api'
+import { collectLlmRequestFields } from '../../utils/llmRequestFields'
+import { apiError, countIdentifiers } from './format'
+import { Checkbox, ErrorText, Field, FlagNote } from './ui'
+import { DEFAULT_RESEARCH_OPTIONS, buildResearchFormData, inputClass, inputStyle } from './requests'
+
+const PAPER_LIST_TYPES = ['.txt', '.csv', '.tsv']
+const MAX_LIST_BYTES = 5 * 1024 * 1024
+
+/**
+ * Research export form: a paper list (paste or CSV/TXT upload) plus the same
+ * options as `academic-refchecker --paper-list ... --research-export`.
+ * Used from the batch-check form and from the Research panel.
+ */
+export default function ResearchRunForm({ initialIdentifiers = '', onStarted, disabled = false, submitLabel }) {
+  const [identifiers, setIdentifiers] = useState(initialIdentifiers)
+  const [file, setFile] = useState(null)
+  const [label, setLabel] = useState('')
+  const [options, setOptions] = useState(DEFAULT_RESEARCH_OPTIONS)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState(null)
+  const fileInput = useRef(null)
+
+  const set = (name) => (value) => setOptions((prev) => ({ ...prev, [name]: value }))
+  const count = file ? null : countIdentifiers(identifiers)
+  const canSubmit = !disabled && !submitting && (file || count > 0)
+
+  const chooseFile = (event) => {
+    const chosen = event.target.files?.[0]
+    event.target.value = ''
+    if (!chosen) return
+    const lower = chosen.name.toLowerCase()
+    if (!PAPER_LIST_TYPES.some((ext) => lower.endsWith(ext))) {
+      setError('The paper list must be a .txt, .csv or .tsv file')
+      return
+    }
+    if (chosen.size > MAX_LIST_BYTES) {
+      setError('The paper list is larger than 5 MB')
+      return
+    }
+    setError(null)
+    setFile(chosen)
+  }
+
+  const submit = async () => {
+    if (!canSubmit) return
+    if (options.sample !== '' && !(Number(options.sample) > 0)) {
+      setError('Sample size must be a positive number')
+      return
+    }
+    setSubmitting(true)
+    setError(null)
+    try {
+      const { fields } = collectLlmRequestFields()
+      const formData = buildResearchFormData({ identifiers, file, label, options, llmFields: fields })
+      const res = await startResearchRun(formData)
+      // Credentials are per run: clear them once sent.
+      setOptions((prev) => ({ ...prev, contactEmail: '', ncbiApiKey: '' }))
+      onStarted?.(res.data)
+    } catch (e) {
+      setError(apiError(e, 'Could not start the research run'))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4" data-testid="research-run-form">
+      <Field
+        label="Paper list"
+        htmlFor="research-identifiers"
+        hint="One identifier or URL per line: arXiv IDs, DOIs, PMIDs, PMCIDs, OpenAlex IDs or PDF links. Or upload a CSV/TXT list (a CSV needs an identifier column such as id, doi, pmid or url; other columns can be used to stratify)."
+      >
+        {file ? (
+          <div
+            className="flex items-center justify-between rounded-lg px-3 py-2 text-sm"
+            style={inputStyle}
+          >
+            <span>{file.name}</span>
+            <Button variant="ghost" size="sm" onClick={() => setFile(null)} disabled={submitting}>
+              Remove
+            </Button>
+          </div>
+        ) : (
+          <textarea
+            id="research-identifiers"
+            value={identifiers}
+            onChange={(e) => setIdentifiers(e.target.value)}
+            rows={5}
+            disabled={disabled || submitting}
+            placeholder={'2401.12345\ndoi:10.1038/s41586-020-2649-2\nPMID:31452104\nhttps://example.org/paper.pdf'}
+            className={`${inputClass} resize-y font-mono`}
+            style={inputStyle}
+          />
+        )}
+        <div className="flex items-center gap-2 pt-1">
+          <input
+            ref={fileInput}
+            type="file"
+            accept={PAPER_LIST_TYPES.join(',')}
+            className="hidden"
+            onChange={chooseFile}
+            data-testid="research-paper-list-input"
+          />
+          <Button variant="outline" size="sm" onClick={() => fileInput.current?.click()} disabled={disabled || submitting}>
+            Upload CSV/TXT
+          </Button>
+          {!file && (
+            <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
+              {count} {count === 1 ? 'paper' : 'papers'}
+            </span>
+          )}
+        </div>
+      </Field>
+
+      <Field label="Run name (optional)" htmlFor="research-label">
+        <input id="research-label" className={inputClass} style={inputStyle} value={label}
+          onChange={(e) => setLabel(e.target.value)} placeholder="e.g. NeurIPS 2024 sample" />
+      </Field>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Checkbox id="research-no-llm" label="Deterministic mode (no LLM)" checked={options.noLlm}
+          onChange={set('noLlm')}
+          hint="Never calls an LLM or LLM web search; recorded in the manifest." />
+        <Checkbox id="research-retry-failed" label="Retry failed papers" checked={options.retryFailed}
+          onChange={set('retryFailed')} hint="On resume, re-run papers whose sources were unreachable." />
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Structured sources" htmlFor="research-structured"
+          hint="For DOI/PMID/PMCID/OpenAlex inputs: jats, crossref, openalex, all or none. Default: jats,crossref.">
+          <input id="research-structured" className={inputClass} style={inputStyle} value={options.structuredSources}
+            onChange={(e) => set('structuredSources')(e.target.value)} placeholder="jats,crossref" />
+        </Field>
+        <Field label="Not-found minimum sources" htmlFor="research-min-sources"
+          hint="0: any failed lookup makes an unmatched reference indeterminate. K: not found once K sources said no.">
+          <input id="research-min-sources" type="number" min={0} className={inputClass} style={inputStyle}
+            value={options.notFoundMinSources} onChange={(e) => set('notFoundMinSources')(e.target.value)} />
+        </Field>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Sample N papers" htmlFor="research-sample" hint="Empty: check every paper.">
+          <input id="research-sample" type="number" min={1} className={inputClass} style={inputStyle}
+            value={options.sample} onChange={(e) => set('sample')(e.target.value)} placeholder="all" />
+        </Field>
+        <Field label="Stratify by column" htmlFor="research-stratify" hint="A CSV column, e.g. venue or year.">
+          <input id="research-stratify" className={inputClass} style={inputStyle} value={options.stratifyBy}
+            onChange={(e) => set('stratifyBy')(e.target.value)} placeholder="venue" />
+        </Field>
+        <Field label="Seed" htmlFor="research-seed">
+          <input id="research-seed" type="number" className={inputClass} style={inputStyle}
+            value={options.seed} onChange={(e) => set('seed')(e.target.value)} />
+        </Field>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Contact e-mail (optional)" htmlFor="research-email"
+          hint="For the Crossref/OpenAlex polite pools and NCBI. Used for this run only, never stored.">
+          <input id="research-email" type="email" autoComplete="off" className={inputClass} style={inputStyle}
+            value={options.contactEmail} onChange={(e) => set('contactEmail')(e.target.value)} />
+        </Field>
+        <Field label="NCBI API key (optional)" htmlFor="research-ncbi"
+          hint="For PubMed/PMC inputs. Used for this run only, never stored.">
+          <input id="research-ncbi" type="password" autoComplete="off" className={inputClass} style={inputStyle}
+            value={options.ncbiApiKey} onChange={(e) => set('ncbiApiKey')(e.target.value)} />
+        </Field>
+      </div>
+
+      <FlagNote />
+      <ErrorText>{error}</ErrorText>
+
+      <Button onClick={submit} loading={submitting} disabled={!canSubmit}>
+        {submitLabel || (file ? 'Start research export' : `Start research export (${count} ${count === 1 ? 'paper' : 'papers'})`)}
+      </Button>
+    </div>
+  )
+}
