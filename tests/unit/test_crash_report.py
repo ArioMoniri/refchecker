@@ -70,6 +70,15 @@ def test_redact_removes_every_pattern(label, text, secret):
     assert "REDACTED" in out
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("api_key=sk-ant-api03-SECRET1234567890 next", "api_key=[REDACTED] next"),
+    ("token=eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjoxfQ.SflKxwRJSMeKKF2QT4", "token=[REDACTED_JWT]"),
+    ("{'api_key': 'sk-abcdefghijklmn'}", "{'api_key': '[REDACTED]'}"),
+])
+def test_overlapping_rules_leave_clean_markers(text, expected):
+    assert cr.redact(text) == expected
+
+
 def test_redact_home_directory(monkeypatch):
     home = str(Path.home())
     out = cr.redact(f'File "{home}/projects/refchecker/x.py", line 3')

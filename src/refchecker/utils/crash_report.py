@@ -99,7 +99,10 @@ _REDACTION_RULES = [
     # secret-ish word (api_key, apikey, access_token, password, client_secret...).
     (re.compile(
         r"(?i)\b([A-Za-z0-9_.-]*(?:api[_-]?key|apikey|access[_-]?key|[_.-]key|\bkey|token|password|passwd|pwd|secret))"
-        r"(\"?'?\s*[:=]\s*\"?'?)([^\s\"'&,;)}\]]+)"
+        # The value may already contain a marker from a rule above
+        # (``sk-ant-[REDACTED]``): consume it whole so no stray ``]`` is left,
+        # and leave a value that is only a marker alone.
+        r"(\"?'?\s*[:=]\s*\"?'?)((?!\[REDACTED)(?:\[REDACTED[A-Z_]*\]|[^\s\"'&,;)}\[\]])+)"
     ), r"\1\2" + REDACTED),
     # Email addresses.
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
