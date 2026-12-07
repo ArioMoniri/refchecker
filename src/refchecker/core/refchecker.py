@@ -349,7 +349,9 @@ class ArxivReferenceChecker:
                 elif main_provider and main_provider in HALLUCINATION_CAPABLE_PROVIDERS:
                     # Main provider supports hallucination checking — use it
                     h_provider = main_provider
-                    h_model = (llm_config or {}).get('model')
+                    # --hallucination-model alone overrides the model while
+                    # sharing the extraction provider and key.
+                    h_model = (llm_config or {}).get('hallucination_model') or (llm_config or {}).get('model')
                     h_api_key = None   # let verifier resolve from env
                     h_endpoint = (llm_config or {}).get('endpoint')
                 else:
@@ -7818,7 +7820,17 @@ def main():
     parser.add_argument("--llm-provider", type=str, choices=["openai", "chatgpt", "anthropic", "google", "azure", "vllm", "litellm"],
                         help="Enable LLM with specified provider (openai, chatgpt, anthropic, google, azure, vllm, litellm)")
     parser.add_argument("--llm-model", type=str,
-                        help="LLM model to use (overrides default for the provider)")
+                        help="LLM model id to use (overrides the provider default). Any id the provider "
+                             "serves is accepted, including models released after this version; "
+                             "see --list-models")
+    parser.add_argument("--list-models", nargs='?', const='', default=None, metavar="PROVIDER",
+                        choices=['', 'openai', 'chatgpt', 'anthropic', 'google', 'gemini', 'azure', 'vllm', 'litellm', 'all'],
+                        help="List the models the provider currently serves for your API key (live "
+                             "query, newest first) and exit. PROVIDER defaults to --llm-provider, "
+                             "else every provider with a key in the environment. Uses the same "
+                             "key/endpoint resolution as a check; --report-format json prints JSON. "
+                             "A curated offline list is shown, and labelled FALLBACK, only if the "
+                             "live query fails")
     parser.add_argument("--llm-endpoint", type=str,
                         help="Endpoint for the LLM provider (overrides default endpoint)")
     parser.add_argument("--llm-parallel-chunks", action="store_true", default=None,
@@ -7831,7 +7843,8 @@ def main():
                         choices=["openai", "chatgpt", "anthropic", "google", "azure", "litellm"],
                         help="Separate LLM provider for hallucination checking (defaults to --llm-provider if it supports hallucination)")
     parser.add_argument("--hallucination-model", type=str,
-                        help="Model to use for hallucination checking (defaults to provider's default)")
+                        help="Model id to use for hallucination checking (defaults to --llm-model when the "
+                             "provider is shared, else the provider's default). Any id is accepted")
     parser.add_argument("--hallucination-endpoint", type=str,
                         help="Endpoint for the hallucination LLM provider")
     parser.add_argument("--cache", type=str, metavar="DIR",
@@ -7844,6 +7857,17 @@ def main():
     args = parser.parse_args()
 
     report_format = args.report_format
+
+    if args.list_models is not None:
+        from refchecker.llm.model_catalog import print_model_lists
+        return print_model_lists(
+            args.list_models,
+            default_provider=args.llm_provider,
+            endpoint=args.llm_endpoint,
+            # json is the report default, so only honour it when asked for.
+            as_json=args.report_format in ('json', 'jsonl')
+            and any(arg.startswith('--report-format') for arg in sys.argv[1:]),
+        )
 
     resolved_db_paths = resolve_database_paths(
         explicit_paths={
@@ -7954,6 +7978,9 @@ def main():
             llm_config['hallucination_model'] = args.hallucination_model
             llm_config['hallucination_api_key'] = h_api_key
             llm_config['hallucination_endpoint'] = args.hallucination_endpoint
+        elif args.hallucination_model:
+            # Previously ignored unless --hallucination-provider was also given.
+            llm_config['hallucination_model'] = args.hallucination_model
     
     # Get Semantic Scholar API key from command line or environment variable
     semantic_scholar_api_key = args.semantic_scholar_api_key or os.getenv('SEMANTIC_SCHOLAR_API_KEY')

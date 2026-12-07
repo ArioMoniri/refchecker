@@ -133,7 +133,7 @@ describe('LLMConfigModal', () => {
     expect(screen.getByText(/No API key is shared/)).toBeTruthy()
   })
 
-  it('renders the complete live ChatGPT model catalog as a select', async () => {
+  it('offers the complete live ChatGPT model catalog once connected', async () => {
     mocks.getChatGPTStatus.mockResolvedValue({
       data: { connected: true, email: 'person@example.com' },
     })
@@ -142,15 +142,104 @@ describe('LLMConfigModal', () => {
       target: { value: 'chatgpt' },
     })
     await waitFor(() => expect(screen.getByText('ChatGPT connected')).toBeTruthy())
+    await waitFor(() => {
+      expect(mocks.listLLMModels).toHaveBeenCalledWith('chatgpt', undefined, undefined, expect.anything())
+      expect(screen.getByTestId('model-list-source').textContent).toBe('Live list')
+    })
+    // The first model of the account's catalog is preselected.
+    expect(screen.getByLabelText(/^Model/).value).toBe('gpt-6.1-sol')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Fetch' }))
+    fireEvent.focus(screen.getByLabelText(/^Model/))
+    expect(screen.getByRole('option', { name: 'gpt-6.1-sol' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'gpt-6-astra' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'gpt-6-luna' })).toBeTruthy()
+  })
+
+  it('loads the live model list when the modal opens and shows where it came from', async () => {
+    mocks.listLLMModels.mockResolvedValue({
+      data: {
+        source: 'live',
+        default_model: 'claude-sonnet-4-6',
+        models: ['claude-fable-5-2', 'claude-sonnet-5-5'],
+        entries: [
+          { id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2', created: '2026-10-01', context_window: 1000000 },
+          { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5', created: '2026-08-01', context_window: 1000000 },
+        ],
+      },
+    })
+    render(<LLMConfigModal isOpen={true} onClose={vi.fn()} />)
 
     await waitFor(() => {
-      expect(screen.getByRole('option', { name: 'gpt-6.1-sol' })).toBeTruthy()
-      expect(screen.getByRole('option', { name: 'gpt-6-astra' })).toBeTruthy()
-      expect(screen.getByRole('option', { name: 'gpt-6-luna' })).toBeTruthy()
+      expect(screen.getByTestId('model-list-source').textContent).toBe('Live list')
     })
-    expect(screen.getByText('Live list from your ChatGPT account (3 models).')).toBeTruthy()
+    expect(mocks.listLLMModels).toHaveBeenCalledWith('anthropic', undefined, undefined, { configId: undefined, refresh: false })
+
+    fireEvent.focus(screen.getByLabelText(/^Model/))
+    expect(screen.getByRole('option', { name: 'claude-fable-5-2' })).toBeTruthy()
+    expect(screen.getByText('Claude Fable 5.2')).toBeTruthy()
+  })
+
+  it('flags the curated fallback and refreshes with the typed key', async () => {
+    mocks.listLLMModels.mockResolvedValueOnce({
+      data: { source: 'fallback', models: ['claude-sonnet-4-6'], error: 'No API key available for anthropic' },
+    })
+    render(<LLMConfigModal isOpen={true} onClose={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('model-list-source').textContent).toBe('Fallback list')
+    })
+    expect(screen.getByText('Live lookup failed: No API key available for anthropic')).toBeTruthy()
+
+    mocks.listLLMModels.mockResolvedValueOnce({
+      data: { source: 'live', models: ['claude-fable-5-2'] },
+    })
+    fireEvent.change(screen.getByLabelText(/API Key/i), { target: { value: 'test-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+
+    await waitFor(() => {
+      expect(mocks.listLLMModels).toHaveBeenLastCalledWith('anthropic', 'test-key', undefined, { configId: undefined, refresh: true })
+      expect(screen.getByTestId('model-list-source').textContent).toBe('Live list')
+    })
+    expect(screen.queryByText(/Live lookup failed/)).toBeNull()
+  })
+
+  it('uses the saved configuration key when editing, without asking for it again', async () => {
+    const editConfig = { id: 7, provider: 'openai', model: 'gpt-6-luna', has_key: true }
+    mocks.configs = [editConfig]
+    render(<LLMConfigModal isOpen={true} onClose={vi.fn()} editConfig={editConfig} />)
+
+    await waitFor(() => {
+      expect(mocks.listLLMModels).toHaveBeenCalledWith('openai', undefined, undefined, { configId: 7, refresh: false })
+    })
+    expect(screen.getByLabelText(/^Model/).value).toBe('gpt-6-luna')
+  })
+
+  it('saves a model id that the provider list does not contain', async () => {
+    render(<LLMConfigModal isOpen={true} onClose={vi.fn()} />)
+    await waitFor(() => expect(screen.getByTestId('model-list-source')).toBeTruthy())
+
+    fireEvent.change(screen.getByLabelText(/^Model/), { target: { value: 'claude-opus-9-unlisted' } })
+    fireEvent.change(screen.getByLabelText(/API Key/i), { target: { value: 'test-key' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add Configuration/i }))
+
+    await waitFor(() => {
+      expect(mocks.validateLLMConfig).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus-9-unlisted' }))
+      expect(mocks.addConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'anthropic', model: 'claude-opus-9-unlisted' }),
+        expect.anything(),
+      )
+    })
+  })
+
+  it('still lets a model be typed when the lookup request itself fails', async () => {
+    mocks.listLLMModels.mockRejectedValue({ response: { data: { detail: 'Server unavailable' } } })
+    render(<LLMConfigModal isOpen={true} onClose={vi.fn()} />)
+
+    await waitFor(() => expect(screen.getByText('Live lookup failed: Server unavailable')).toBeTruthy())
+    expect(screen.queryByTestId('model-list-source')).toBeNull()
+
+    fireEvent.change(screen.getByLabelText(/^Model/), { target: { value: 'my-model' } })
+    expect(screen.getByLabelText(/^Model/).value).toBe('my-model')
   })
 
   it('saves a LiteLLM config without an API key and validates it first', async () => {

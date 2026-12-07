@@ -50,12 +50,21 @@ def resolve_endpoint(provider: str, override: Optional[str] = None) -> Optional[
 
 # ── Default models per provider ───────────────────────────────────────
 # Single source of truth for all model names used across the codebase.
+#
+# These are only *defaults* and offline fallbacks: any model id the provider
+# serves can be typed in (CLI ``--llm-model``, WebUI Settings), and the live
+# list comes from ``refchecker.llm.model_catalog.list_available_models``.
+# Ids were checked against the providers' model pages in December 2026
+# (``gpt-4.1`` snapshots shut down 2027-01-14, replacement ``gpt-6-luna``;
+# ``gemini-3.1-flash-lite-preview`` is shut down, its stable id is
+# ``gemini-3.1-flash-lite``). When one is retired, update it here only.
 
 DEFAULT_EXTRACTION_MODELS: Dict[str, str] = {
-    'openai':    'gpt-4.1',
+    'openai':    'gpt-6-luna',
     'chatgpt':   'gpt-6.1-sol',
     'anthropic': 'claude-sonnet-4-6',
-    'google':    'gemini-3.1-flash-lite-preview',
+    'google':    'gemini-3.1-flash-lite',
+    # Azure takes the *deployment* name, which the user chooses.
     'azure':     'gpt-4.1',
     'vllm':      'meta-llama/Llama-3.1-8B-Instruct',
     # LiteLLM model ids are ``<provider>/<model>`` (bedrock/..., vertex_ai/...).
@@ -63,20 +72,55 @@ DEFAULT_EXTRACTION_MODELS: Dict[str, str] = {
 }
 
 DEFAULT_HALLUCINATION_MODELS: Dict[str, str] = {
-    'openai':    'gpt-4.1',
+    'openai':    'gpt-6-luna',
     'chatgpt':   'gpt-6.1-sol',
     'anthropic': 'claude-sonnet-4-6',
-    'google':    'gemini-3.1-flash-lite-preview',
+    'google':    'gemini-3.1-flash-lite',
     'azure':     'gpt-4.1',
-    'vllm':      'gpt-4.1',
+    'vllm':      'gpt-6-luna',
     'litellm':   'anthropic/claude-sonnet-4-6',
 }
 
 DEFAULT_WEB_SEARCH_MODELS: Dict[str, str] = {
-    'openai':    'gpt-4.1',
+    'openai':    'gpt-6-luna',
     'anthropic': 'claude-sonnet-4-6',
-    'google':    'gemini-3.1-flash-lite-preview',
+    'google':    'gemini-3.1-flash-lite',
 }
+
+# Small curated list shown ONLY when a provider's live model list cannot be
+# fetched (no key, offline, provider error). Newest first. Results built from
+# it are flagged as a fallback; it is never used to validate a model id.
+CURATED_FALLBACK_MODELS: Dict[str, list] = {
+    'openai': [
+        'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna',
+    ],
+    'chatgpt': ['gpt-6.1-sol'],
+    'anthropic': [
+        'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5',
+        'claude-haiku-5-5', 'claude-sonnet-4-6', 'claude-haiku-4-5',
+    ],
+    'google': [
+        'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen',
+        'gemini-3.8-flash', 'gemini-3.6-flash',
+        'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite',
+    ],
+    # Azure model ids are deployment names; these are the usual base names.
+    'azure': [
+        'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna',
+    ],
+    'vllm': [
+        'meta-llama/Llama-3.3-70B-Instruct', 'meta-llama/Llama-3.1-8B-Instruct',
+        'mistralai/Mistral-7B-Instruct-v0.3', 'Qwen/Qwen2.5-7B-Instruct',
+    ],
+    # LiteLLM ids are "<provider>/<model>"; any id LiteLLM supports can be typed in.
+    'litellm': [
+        'anthropic/claude-sonnet-5-5', 'anthropic/claude-sonnet-4-6',
+        'openai/gpt-6-luna', 'gemini/gemini-3.1-flash-lite',
+        'ollama/llama3.1',
+    ],
+}
+
+LLM_PROVIDERS = ('openai', 'chatgpt', 'anthropic', 'google', 'azure', 'vllm', 'litellm')
 
 # Providers that can perform hallucination checking (i.e. have web-search
 # capability so the LLM can verify references against the live web).

@@ -451,12 +451,13 @@ class LLMHallucinationVerifier:
         # never wedge the UI. A 60s read budget (10s to connect) bounds the
         # ordinary chat-completions path; the slower Responses/web-search
         # path gets its own per-call budget via .with_options() below.
+        # openai.Timeout is the type the installed SDK accepts: an
+        # httpx.Timeout raises TypeError on httpx2-based SDK releases, which
+        # silently left the verifier without a client.
         try:
-            import httpx
-            kwargs['timeout'] = httpx.Timeout(60.0, connect=10.0)
+            kwargs['timeout'] = openai.Timeout(60.0, connect=10.0)
         except Exception:
-            # Fall back to a plain float if httpx isn't importable for any
-            # reason — the OpenAI client accepts a scalar seconds value too.
+            # The OpenAI client accepts a scalar seconds value too.
             kwargs['timeout'] = 60.0
         self.client = openai.OpenAI(**kwargs)
         # Use Responses API (with web_search_preview) for vanilla OpenAI and
@@ -573,18 +574,15 @@ class LLMHallucinationVerifier:
 
     def _call_openai_chat(self, system_prompt: str, user_prompt: str) -> tuple:
         """OpenAI / Azure / vLLM chat completions (no web search)."""
-        from refchecker.llm.providers import _openai_token_kwargs, _is_openai_reasoning_model
-        kwargs = dict(
-            model=self.model,
-            messages=[
+        from refchecker.llm.providers import openai_chat_completion
+        resp = openai_chat_completion(
+            self.client, self.provider or 'openai', self.model,
+            [
                 {'role': 'system', 'content': system_prompt},
                 {'role': 'user', 'content': user_prompt},
             ],
-            **_openai_token_kwargs(self.model, 300)
+            300, 0.0,
         )
-        if not _is_openai_reasoning_model(self.model):
-            kwargs['temperature'] = 0.0
-        resp = self.client.chat.completions.create(**kwargs)
         _record_hallucination_usage(self.provider or 'openai', self.model, resp)
         return (resp.choices[0].message.content or '').strip(), []
 
@@ -594,9 +592,9 @@ class LLMHallucinationVerifier:
 
     def _call_anthropic_with_web_search(self, system_prompt: str, user_prompt: str) -> tuple:
         """Anthropic with web_search tool (Citations API)."""
-        resp = self.client.messages.create(
-            model=self.model,
-            max_tokens=1024,
+        from refchecker.llm.providers import anthropic_message
+        resp = anthropic_message(
+            self.client, self.model, 1024,
             system=[{
                 'type': 'text',
                 'text': system_prompt,
@@ -639,9 +637,9 @@ class LLMHallucinationVerifier:
 
     def _call_anthropic_chat(self, system_prompt: str, user_prompt: str) -> tuple:
         """Anthropic without web search."""
-        resp = self.client.messages.create(
-            model=self.model,
-            max_tokens=300,
+        from refchecker.llm.providers import anthropic_message
+        resp = anthropic_message(
+            self.client, self.model, 300,
             system=[{
                 'type': 'text',
                 'text': system_prompt,
