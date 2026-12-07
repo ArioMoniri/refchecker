@@ -18,19 +18,19 @@ from refchecker.core.corpus import _crossref_reference, parse_jats_reference
 from refchecker.utils.text_utils import compare_authors, enhanced_name_match
 
 UNTITLED_DEPOSIT = {
-    'key': 'S1051044325000000_bib8', 'DOI': '10.1016/j.jvir.2019.04.017', 'volume': '30',
-    'first-page': '1168', 'author': 'Patel', 'year': '2019', 'journal-title': 'J Vasc Interv Radiol',
+    'key': 'S0000000000000000_bib8', 'DOI': '10.1000/surg.2019.04.017', 'volume': '30',
+    'first-page': '1168', 'author': 'Patel', 'year': '2019', 'journal-title': 'Ann Surg',
 }
 
 
 def test_untitled_crossref_deposit_keeps_an_empty_title_and_marks_its_text_as_assembled():
     reference = _crossref_reference(UNTITLED_DEPOSIT)
     assert reference['title'] == ''
-    assert reference['venue'] == 'J Vasc Interv Radiol'
-    assert reference['doi'] == '10.1016/j.jvir.2019.04.017'
+    assert reference['venue'] == 'Ann Surg'
+    assert reference['doi'] == '10.1000/surg.2019.04.017'
     assert reference['raw_text_synthesized'] is True
 
-    deposited_string = _crossref_reference({'unstructured': 'Patel A. A title. J Vasc Interv Radiol 2019;30:1168.'})
+    deposited_string = _crossref_reference({'unstructured': 'Patel A. A title. Ann Surg 2019;30:1168.'})
     assert deposited_string['raw_text_synthesized'] is False
 
 
@@ -38,13 +38,13 @@ def test_untitled_journal_citation_in_jats_does_not_take_the_journal_as_its_titl
     element = ET.fromstring(
         '<ref><element-citation publication-type="journal">'
         '<person-group person-group-type="author"><name><surname>Patel</surname><given-names>A</given-names></name></person-group>'
-        '<source>J Vasc Interv Radiol</source><year>2019</year><volume>30</volume><fpage>1168</fpage>'
-        '<pub-id pub-id-type="doi">10.1016/j.jvir.2019.04.017</pub-id>'
+        '<source>Ann Surg</source><year>2019</year><volume>30</volume><fpage>1168</fpage>'
+        '<pub-id pub-id-type="doi">10.1000/surg.2019.04.017</pub-id>'
         '</element-citation></ref>'
     )
     reference = parse_jats_reference(element)
     assert reference['title'] == ''
-    assert reference['venue'] == 'J Vasc Interv Radiol'
+    assert reference['venue'] == 'Ann Surg'
     assert reference['raw_text_synthesized'] is True
 
     book = parse_jats_reference(ET.fromstring(
@@ -66,7 +66,7 @@ def test_assembled_citation_text_is_not_re_parsed(monkeypatch):
 
 def test_crossref_does_not_search_assembled_text_when_the_doi_does_not_resolve():
     checker = CrossRefReferenceChecker()
-    reference = _crossref_reference(dict(UNTITLED_DEPOSIT, DOI='10.1016/j.jvir.2019.99.999'))
+    reference = _crossref_reference(dict(UNTITLED_DEPOSIT, DOI='10.1000/surg.2019.99.999'))
     with patch.object(checker, 'get_work_by_doi', return_value=None), \
             patch.object(checker, 'search_works_bibliographic', side_effect=AssertionError('searched')):
         data, errors, url = checker.verify_reference(reference)
@@ -103,8 +103,8 @@ def _hybrid(crossref):
 
 
 def test_untitled_reference_with_a_doi_is_verified_by_its_doi():
-    record = {'title': 'Society of Interventional Radiology Consensus Guidelines', 'DOI': '10.1016/j.jvir.2019.04.017'}
-    crossref = _Crossref((record, [], 'https://doi.org/10.1016/j.jvir.2019.04.017'))
+    record = {'title': 'Consensus guidelines for perioperative care', 'DOI': '10.1000/surg.2019.04.017'}
+    crossref = _Crossref((record, [], 'https://doi.org/10.1000/surg.2019.04.017'))
     checker = _hybrid(crossref)
     data, errors, url = checker._verify_reference_core(_crossref_reference(UNTITLED_DEPOSIT))
     assert crossref.calls == 1
@@ -114,7 +114,7 @@ def test_untitled_reference_with_a_doi_is_verified_by_its_doi():
 def test_untitled_reference_whose_doi_does_not_resolve_is_not_found_not_matched_to_another_paper():
     checker = _hybrid(_Crossref((None, [], None)))
     data, errors, url = checker._verify_reference_core(
-        _crossref_reference(dict(UNTITLED_DEPOSIT, DOI='10.1016/j.jvir.2019.99.999'))
+        _crossref_reference(dict(UNTITLED_DEPOSIT, DOI='10.1000/surg.2019.99.999'))
     )
     assert data is None
     assert [error['error_type'] for error in errors] == ['unverified']
