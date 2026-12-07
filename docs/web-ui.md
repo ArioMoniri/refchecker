@@ -264,6 +264,9 @@ refchecker-webui check --paper ./paper.pdf --ai-detection api \
 - `--suggest-missing` — gap-finder co-citation suggestions (OpenAlex-resolved real works only).
 - Cross-source enrichment backfill is **on by default**; pass `--no-enrich` to opt out.
 - `--ai-detection {local,api}` — opt-in, advisory-only AI-text detection; **requires** `--ai-detection-consent`.
+- `--detectors key1,key2` — local detectors to run; accepts registry keys and `hf:<repo_id>[@revision]`. Manage them with `--list-detectors`, `--search-detectors QUERY`, `--add-detector hf:<repo_id> [--ai-index N]`, `--remove-detector KEY`.
+- `--calibrate-detector KEY --human-text PATH` — measure a detector's 1% / 0.1% false-positive thresholds on known-human text. Uncalibrated detectors report at most "medium".
+- `--ai-detection-service` — `pangram`, `gptzero`, `sapling` or `assetfeed`; append `:<model>` to choose a service model.
 - `--json` — print one JSON document to **stdout** (progress goes to **stderr**) with `paper_title`, `paper_source`, `source_type`, `summary`, `references`, plus `citation_order` / `retractions` / `suggestions` / `ai_detection` when their flags are set.
 
 Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-papers graphs, the shareable per-check video, author hover cards) are **web/desktop-only** and are not exposed on the command line. Run `refchecker-webui check --help` for the authoritative flag list. The top-level [README.md](../README.md#feature-matrix-web--desktop--cli--api) carries the full Web / Desktop / CLI / API feature matrix.

@@ -55,13 +55,23 @@ def test_registry_per_arch_heads():
 def test_tier2_detectors_listed_but_not_installable():
     # Honesty: heavy zero-shot/metric detectors are listed for transparency but
     # are NOT installable and NEVER runnable (no fabricated support).
-    for key in ("binoculars", "fast-detectgpt", "radar"):
+    for key in ("binoculars", "fast-detectgpt"):
         e = mm.DETECTOR_REGISTRY[key]
         assert e["tier"] == 2
         assert e["installable"] is False
         assert e["heavy"] is True
     assert "desklib" in mm.runnable_detector_keys()
     assert "binoculars" not in mm.runnable_detector_keys()
+
+
+def test_radar_is_the_roberta_classifier_not_the_vicuna_generator():
+    # RADAR-Vicuna-7B is the *name* of a RoBERTa-large classifier (1.42 GB),
+    # not a 13 GB causal LM — it is installable like any other classifier.
+    e = mm.DETECTOR_REGISTRY["radar"]
+    assert e["installable"] is True and e["heavy"] is False
+    assert e["head"] == "sequence_classification"
+    assert 1000 < e["size_mb"] < 2000
+    assert e["legacy"] is True
 
 
 def test_registry_status_shape():
@@ -193,7 +203,7 @@ def test_load_selects_head_and_caches(monkeypatch, detector_dir_env):
     from refchecker.ai_detection import local_backend
     captured = {}
 
-    def fake_build(model_dir_path, head=None):
+    def fake_build(model_dir_path, head=None, hints=None):
         captured["dir"] = str(model_dir_path)
         captured["head"] = head
         return _FakeEngine(0.9)
@@ -258,7 +268,10 @@ def test_run_detectors_per_detector_scores_and_bands(monkeypatch):
     _patch_engines(monkeypatch, {"desklib": 0.95, "e5-small-lora": 0.05})
     out = multi_run.run_detectors(LONG_PROSE, ["desklib", "e5-small-lora"])
     dets = {d["key"]: d for d in out["detectors"]}
-    assert dets["desklib"]["band"] == "high"
+    # desklib ships no documented operating point, so even 0.95 is capped at
+    # "medium" and flagged uncalibrated (never a fabricated "high").
+    assert dets["desklib"]["band"] == "medium"
+    assert dets["desklib"]["calibrated"] is False
     assert dets["desklib"]["overall_score"] == 0.95
     assert dets["e5-small-lora"]["band"] == "low"
     # No top-level fabricated "ensemble" score exists.

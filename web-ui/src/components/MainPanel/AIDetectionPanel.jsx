@@ -96,7 +96,10 @@ function detectorRow(key, res) {
   const score = typeof res?.overall_score === 'number'
     ? res.overall_score
     : (typeof res?.score === 'number' ? res.score : null)
-  return { key, label, band, score, model_version: res?.model_version || null }
+  // calibrated === false → the detector has no low-false-positive threshold and
+  // its band is capped at "medium"; carried into every export shape.
+  const calibrated = typeof res?.calibrated === 'boolean' ? res.calibrated : null
+  return { key, label, band, score, calibrated, model_version: res?.model_version || null }
 }
 
 function serializeDetectorExport(results, keys, fmt = 'json') {
@@ -105,9 +108,9 @@ function serializeDetectorExport(results, keys, fmt = 'json') {
   const rows = picked.map((k) => detectorRow(k, results[k]))
 
   if (fmt === 'csv') {
-    const head = 'detector_key,label,band,score'
+    const head = 'detector_key,label,band,score,calibrated'
     const body = rows.map((r) =>
-      [r.key, r.label, r.band, r.score == null ? '' : r.score]
+      [r.key, r.label, r.band, r.score == null ? '' : r.score, r.calibrated == null ? '' : r.calibrated]
         .map((c) => {
           const s = String(c)
           return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
@@ -121,9 +124,10 @@ function serializeDetectorExport(results, keys, fmt = 'json') {
     const lines = ['# AI-text detection — selected detectors', '',
       '| Detector | Band | Score |', '| --- | --- | --- |']
     rows.forEach((r) => {
-      lines.push(`| ${r.label} | ${r.band} | ${r.score == null ? '—' : Math.round(r.score * 100)} |`)
+      const band = r.calibrated === false && r.score != null ? `${r.band} (uncalibrated)` : r.band
+      lines.push(`| ${r.label} | ${band} | ${r.score == null ? '—' : Math.round(r.score * 100)} |`)
     })
-    lines.push('', '_Each detector\'s own verdict — no synthetic ensemble score. A dash means the detector abstained._')
+    lines.push('', '_Each detector\'s own verdict — no synthetic ensemble score. A dash means the detector abstained. "Uncalibrated" detectors have no low-false-positive threshold and are capped at medium._')
     return lines.join('\n')
   }
 

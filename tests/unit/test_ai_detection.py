@@ -343,7 +343,7 @@ def test_llm_judge_standalone_capped_at_medium():
 
 
 def test_api_cost_estimate():
-    assert base.estimate_api_cost("pangram", 2000) == 0.1
+    assert base.estimate_api_cost("pangram", 2000) == 1.0
     assert base.estimate_api_cost("gptzero", 1000) == 0.015
     assert base.estimate_api_cost("unknown", 1000) is None
     assert base.estimate_api_cost("assetfeed", 1000) is None
@@ -374,7 +374,7 @@ def test_record_detection_usage_attributes_to_check_and_flow():
     snap = usage_tracker.snapshot("ut-test")
     assert "ai_detection" in snap["by_flow"]
     assert snap["by_flow"]["ai_detection"]["input_tokens"] == 2500
-    assert round(snap["cost_usd"], 4) == 0.1
+    assert round(snap["cost_usd"], 4) == 1.0
 
 
 # ── runtime_manager: optional inference-runtime install (no network) ────────

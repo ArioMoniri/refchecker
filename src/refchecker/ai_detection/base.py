@@ -145,6 +145,16 @@ class AIDetectionResult:
     # Most/least AI-like sentences: {text, score, is_flagged}. Capped + advisory.
     top_ai_sentences: Optional[List[Dict]] = None
     top_human_sentences: Optional[List[Dict]] = None
+    # ── Threshold provenance (local detectors). ``calibrated`` is True only
+    # when the "high" cut comes from a documented low-FPR operating point or a
+    # user calibration run; None for backends where it does not apply. When it
+    # is False the band is capped at "medium" and ``band_capped`` says whether
+    # the cap actually lowered this result. ────────────────────────────────
+    detector_key: Optional[str] = None
+    calibrated: Optional[bool] = None
+    high_threshold: Optional[float] = None
+    threshold_source: Optional[str] = None
+    band_capped: bool = False
 
     def to_dict(self) -> Dict:
         return {
@@ -164,6 +174,11 @@ class AIDetectionResult:
             "per_page_scores": self.per_page_scores,
             "top_ai_sentences": self.top_ai_sentences,
             "top_human_sentences": self.top_human_sentences,
+            "detector_key": self.detector_key,
+            "calibrated": self.calibrated,
+            "high_threshold": self.high_threshold,
+            "threshold_source": self.threshold_source,
+            "band_capped": self.band_capped,
         }
 
 
@@ -306,6 +321,40 @@ def band_from_probability(p: float) -> str:
     return BAND_LOW
 
 
+def band_for_threshold(p: float, high_threshold: Optional[float]) -> str:
+    """Band a score against ONE detector's own "high" cut.
+
+    ``high_threshold`` is that detector's documented or user-calibrated
+    low-false-positive operating point. ``None`` means the detector has no such
+    operating point: it is uncalibrated, and the result is capped at "medium" —
+    an arbitrary cut on an uncalibrated score must never produce the strongest
+    band. The medium cut stays the shared heuristic default.
+    """
+    if high_threshold is not None and p >= float(high_threshold):
+        return BAND_HIGH
+    if p >= MEDIUM_THRESHOLD:
+        return BAND_MEDIUM
+    return BAND_LOW
+
+
+#: Shown wherever an uncalibrated local detector's result is surfaced.
+UNCALIBRATED_NOTE = (
+    "Uncalibrated detector: no documented or user-calibrated low-false-"
+    "positive threshold exists for this model, so the result is capped at "
+    "'medium'. Calibrate it on known human-written text to enable 'high'."
+)
+
+
+def operating_point_text(high_threshold: Optional[float],
+                         source: Optional[str]) -> str:
+    """Human-readable operating point for one detector's thresholds."""
+    if high_threshold is None:
+        return (f"medium≥{MEDIUM_THRESHOLD:.2f} (heuristic); 'high' disabled — "
+                "no calibrated threshold for this detector.")
+    return (f"medium≥{MEDIUM_THRESHOLD:.2f} (heuristic), "
+            f"high≥{float(high_threshold):.3f} ({source or 'documented'}).")
+
+
 def band_rank(band: str) -> int:
     return _BAND_RANK.get(band, -1)
 
@@ -439,16 +488,37 @@ def prepared_text(text: str) -> Tuple[str, int]:
 # ── Usage / cost tracking ─────────────────────────────────────────────────
 
 #: Rough USD price per 1,000 words for the paid external detection services
-#: (public 2026 pricing; used only to surface an estimated spend in the meter).
+#: (used only to surface an estimated spend in the meter).
+#:   * pangram — $0.05 per 100 words (pangram.com/pricing, Dec 2026).
+#:   * gptzero — carried over from the original adapter; GPTZero does not
+#:     publish a per-word API price, so treat it as a rough estimate.
 API_PRICE_PER_1K_WORDS = {
-    "pangram": 0.05,
+    "pangram": 0.50,
     "gptzero": 0.015,
 }
 
+#: Services billed per character rather than per word.
+#:   * sapling — $0.005 per 1,000 characters (sapling.ai/docs/api/detector).
+API_PRICE_PER_1K_CHARS = {
+    "sapling": 0.005,
+}
 
-def estimate_api_cost(service: str, words: int) -> Optional[float]:
-    """Estimate USD cost, or None when no public USD rate is available."""
-    rate = API_PRICE_PER_1K_WORDS.get((service or "").lower())
+
+def estimate_api_cost(service: str, words: int,
+                      chars: Optional[int] = None) -> Optional[float]:
+    """Estimate USD cost, or None when no public USD rate is available.
+
+    ``chars`` is used for services that bill per character (Sapling); when it
+    is not supplied for such a service the cost is unknown (None), never
+    guessed from the word count.
+    """
+    svc = (service or "").lower()
+    char_rate = API_PRICE_PER_1K_CHARS.get(svc)
+    if char_rate is not None:
+        if chars is None:
+            return None
+        return round((max(0, chars) / 1000.0) * char_rate, 6)
+    rate = API_PRICE_PER_1K_WORDS.get(svc)
     if rate is None:
         return None
     return round((max(0, words) / 1000.0) * rate, 6)

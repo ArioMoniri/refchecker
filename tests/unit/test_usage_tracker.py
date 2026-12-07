@@ -144,7 +144,7 @@ def test_unknown_detection_cost_propagates_through_totals(unknown_first):
     assert snap["cost_usd"] is None
     assert snap["by_flow"]["ai_detection"]["cost_usd"] is None
     assert snap["by_model"]["api:assetfeed"]["cost_usd"] is None
-    assert snap["by_model"]["api:pangram"]["cost_usd"] == 0.05
+    assert snap["by_model"]["api:pangram"]["cost_usd"] == 0.5
     assert snap["input_tokens"] == 2000
     assert snap["calls"] == 2
 

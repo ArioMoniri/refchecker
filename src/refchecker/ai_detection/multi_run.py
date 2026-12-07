@@ -35,9 +35,13 @@ from .base import (
     BAND_MEDIUM,
     BAND_LOW,
     DISCLAIMER,
+    HIGH_THRESHOLD,
     OPERATING_POINT,
+    UNCALIBRATED_NOTE,
+    band_for_threshold,
     band_from_probability,
     band_rank,
+    operating_point_text,
     iter_windows,
     make_inconclusive,
     make_unavailable,
@@ -58,14 +62,11 @@ def _band_for_score(score: float, threshold: Optional[float]) -> str:
     gives no per-detector threshold. The medium cut is the global default; only
     the high cut is per-detector (that's the one the registry calibrates).
     """
-    from .base import MEDIUM_THRESHOLD
-    if threshold is None:
-        return band_from_probability(score)
-    if score >= float(threshold):
-        return BAND_HIGH
-    if score >= MEDIUM_THRESHOLD:
-        return BAND_MEDIUM
-    return BAND_LOW
+    # ``threshold`` None = this detector has no documented or calibrated
+    # low-false-positive operating point → uncalibrated → capped at medium.
+    # (It used to fall back to the shared 0.85 heuristic, which let an
+    # arbitrary cut on an uncalibrated score produce the strongest band.)
+    return band_for_threshold(score, threshold)
 
 
 def _document_sentences(body: str, cap: int = 40) -> List[str]:
@@ -101,8 +102,10 @@ def _run_one(key: str, body: str, wc: int, sentences: Sequence[str]) -> Dict:
         d["key"] = key
         d["per_sentence"] = []
         return d
+    key = str(entry["key"])
     label = str(entry.get("label", key))
-    threshold = entry.get("threshold")
+    eff = model_manager.effective_threshold(key)
+    threshold = eff["high"]
 
     if not entry.get("installable"):
         r = make_unavailable("detector_not_runnable", key, wc)
@@ -179,12 +182,18 @@ def _run_one(key: str, body: str, wc: int, sentences: Sequence[str]) -> Dict:
         band=band,
         overall_score=surfaced,
         confidence="medium",
-        summary=f"{label}: document score {doc_score:.2f} over {len(kept)} windows.",
+        summary=f"{label}: document score {doc_score:.2f} over {len(kept)} windows."
+                + (" " + UNCALIBRATED_NOTE if threshold is None else ""),
         backend_used=f"local:{key}",
         model_version=f"local:{entry.get('repo')}",
-        operating_point=OPERATING_POINT,
+        operating_point=operating_point_text(threshold, eff["source"]),
         word_count=wc,
         disclaimer=DISCLAIMER,
+        detector_key=key,
+        calibrated=bool(eff["calibrated"]),
+        high_threshold=threshold,
+        threshold_source=eff["source"],
+        band_capped=(threshold is None and doc_score >= HIGH_THRESHOLD and len(kept) >= 2),
     )
     d = result.to_dict()
     d.update({
@@ -294,6 +303,11 @@ def run_detectors(text_or_pages, keys: Sequence[str]) -> Dict:
     ordered_keys: List[str] = []
     for k in (keys or []):
         k = (k or "").strip().lower()
+        # Canonicalise so `hf:Owner/Name` and a pasted Hub URL hit the same
+        # registry entry as the stored key.
+        resolved = model_manager.get_detector(k)
+        if resolved:
+            k = str(resolved["key"])
         if k and k not in seen:
             seen.add(k)
             ordered_keys.append(k)
@@ -317,7 +331,7 @@ def run_detectors(text_or_pages, keys: Sequence[str]) -> Dict:
                 "key": key,
                 "label": str((entry or {}).get("label", key)),
                 "tier": (entry or {}).get("tier"),
-                "threshold": (entry or {}).get("threshold"),
+                "threshold": model_manager.effective_threshold(key)["high"],
                 "per_sentence": [],
             })
             results.append(d)

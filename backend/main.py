@@ -10608,6 +10608,120 @@ async def ai_detection_delete_detector(
     return model_manager.delete_detector(key)
 
 
+# ── Detector registry: search, add-by-id, per-key install/remove ───────────
+#
+# The web UI addresses detectors as ``/api/ai-detection/detectors/{key}``.
+# ``key`` uses the ``:path`` converter because a user-added detector's key is
+# ``hf:<owner>/<name>`` and contains a slash.
+
+class CustomDetectorRequest(BaseModel):
+    """Register a Hugging Face detector by repo id (``hf:<owner>/<name>``)."""
+    spec: str
+    ai_index: Optional[int] = None
+    human_index: Optional[int] = None
+    label: Optional[str] = None
+
+
+def _hf_detector_http_error(exc) -> HTTPException:
+    status = {"not_found": 404, "network_error": 502, "gated": 403}.get(
+        getattr(exc, "code", ""), 400)
+    return HTTPException(status_code=status,
+                         detail={"code": getattr(exc, "code", "invalid"),
+                                 "message": str(exc)})
+
+
+@app.get("/api/ai-detection/detectors/search")
+async def ai_detection_search_detectors(
+    q: str = "",
+    limit: int = 20,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Search Hugging Face for text-classification models matching ``q``.
+
+    Returns candidates exactly as the Hub reports them. Nothing here implies a
+    result is a good (or even a real) AI-text detector — it must be inspected
+    and added explicitly before it can run.
+    """
+    from refchecker.ai_detection import hf_registry
+    if not (q or "").strip():
+        return {"query": q, "results": []}
+    try:
+        results = await asyncio.to_thread(hf_registry.search, q, limit)
+    except hf_registry.HFDetectorError as exc:
+        raise _hf_detector_http_error(exc)
+    return {"query": q, "results": results}
+
+
+@app.get("/api/ai-detection/detectors/inspect")
+async def ai_detection_inspect_detector(
+    spec: str,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Read a Hugging Face repo's metadata + config and report whether (and
+    how) it can be loaded: license, gated flag, size, last-modified, revision
+    sha, architecture, labels, and any blocking problems."""
+    from refchecker.ai_detection import hf_registry
+    try:
+        return await asyncio.to_thread(hf_registry.inspect_model, spec)
+    except hf_registry.HFDetectorError as exc:
+        raise _hf_detector_http_error(exc)
+
+
+@app.post("/api/ai-detection/detectors/custom")
+async def ai_detection_add_custom_detector(
+    request: CustomDetectorRequest,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Add a Hugging Face detector to the registry by repo id.
+
+    Validates the repo against the Hub (exists, loadable without remote code,
+    unambiguous AI class or an explicit ``ai_index``) and stores it in the
+    shared user registry. Admin-gated in multi-user mode: the registry and the
+    weights are shared across users.
+    """
+    if is_multiuser_mode():
+        _require_admin(current_user)
+    from refchecker.ai_detection import hf_registry, model_manager
+    try:
+        entry = await asyncio.to_thread(
+            lambda: hf_registry.register_custom(
+                request.spec, ai_index=request.ai_index,
+                human_index=request.human_index, label=request.label))
+    except hf_registry.HFDetectorError as exc:
+        raise _hf_detector_http_error(exc)
+    return model_manager.detector_status(str(entry["key"]))
+
+
+@app.post("/api/ai-detection/detectors/{key:path}/install")
+async def ai_detection_install_detector_by_key(
+    key: str,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Install (download) one detector. Same behaviour as
+    ``POST /api/ai-detection/install/{key}``; this is the path the web UI uses
+    and it also accepts ``hf:<owner>/<name>`` keys."""
+    return await ai_detection_install_detector(key, current_user)
+
+
+@app.delete("/api/ai-detection/detectors/{key:path}")
+async def ai_detection_remove_detector_by_key(
+    key: str,
+    unregister: bool = False,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Remove one detector's weights. With ``unregister=true`` a user-added
+    detector is also dropped from the registry (built-in entries stay)."""
+    if is_multiuser_mode():
+        _require_admin(current_user)
+    from refchecker.ai_detection import model_manager
+    entry = model_manager.get_detector(key)
+    if not entry:
+        raise HTTPException(status_code=404, detail=f"Unknown detector: {key}")
+    if unregister and entry.get("custom"):
+        return model_manager.remove_custom_detector(str(entry["key"]))
+    return model_manager.delete_detector(str(entry["key"]))
+
+
 @app.get("/api/ai-detection/runtime/status")
 async def ai_detection_runtime_status(current_user: UserInfo = Depends(require_user)):
     """Status of the optional local-detector inference runtime (torch/onnx)."""
