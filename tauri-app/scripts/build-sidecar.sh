@@ -66,6 +66,9 @@ echo "▶ Installing PyInstaller and project deps…"
 # Install the project itself (editable so PyInstaller can resolve backend.*, refchecker.*)
 "$PYTHON" -m pip install -e "$REPO_ROOT[webui,llm]"
 
+# Embed the commit being built (refchecker/_build_info.py) for research manifests.
+"$PYTHON" "$REPO_ROOT/scripts/write_build_info.py"
+
 # 3. Run PyInstaller from the repo root so relative paths in the spec resolve.
 echo "▶ Running PyInstaller…"
 pushd "$REPO_ROOT" >/dev/null

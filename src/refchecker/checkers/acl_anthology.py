@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from refchecker.__version__ import __version__
+from refchecker.utils.source_trace import SourceUnavailableError
 from refchecker.utils.text_utils import (
     clean_title_for_search,
     normalize_text,
@@ -108,19 +109,29 @@ class ACLAnthologyReferenceChecker:
             'User-Agent': f'RefChecker/{__version__} (https://github.com/markrussinovich/refchecker)',
         })
         self._last_request_time = 0.0
+        # Set once the search page turns out to hold no server-side results.
+        self.unavailable_reason: Optional[str] = None
 
     def _throttle(self) -> None:
         elapsed = time.time() - self._last_request_time
         if elapsed < self.MIN_REQUEST_INTERVAL:
             time.sleep(self.MIN_REQUEST_INTERVAL - elapsed)
 
+    @staticmethod
+    def not_applicable_reason(reference: Dict[str, Any]) -> Optional[str]:
+        """ACL Anthology is searched by title only."""
+        title = reference.get('title') or ''
+        return None if len(title.strip()) >= 5 else 'no_title'
+
     def _search(self, query: str) -> List[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
-        hit = cached_api_response(getattr(self, 'cache_dir', None), 'acl_anthology', 'search', query)
+        # 'search_v2': results cached before client-side search pages were
+        # detected may be empty lists that were never real answers.
+        hit = cached_api_response(getattr(self, 'cache_dir', None), 'acl_anthology', 'search_v2', query)
         if hit is not None:
             return hit
         result = self._search_uncached(query)
-        cache_api_response(getattr(self, 'cache_dir', None), 'acl_anthology', 'search', query, result)
+        cache_api_response(getattr(self, 'cache_dir', None), 'acl_anthology', 'search_v2', query, result)
         return result
 
     def _search_uncached(self, query: str) -> List[Dict[str, Any]]:
@@ -132,7 +143,14 @@ class ACLAnthologyReferenceChecker:
                 resp = self.session.get(self.SEARCH_URL, params=params, timeout=self.REQUEST_TIMEOUT)
                 self._last_request_time = time.time()
                 resp.raise_for_status()
-                return self._parse_results(resp.text)
+                results = self._parse_results(resp.text)
+                if not results and self._is_client_side_search_page(resp.text):
+                    # The page holds no results in its HTML: they are filled
+                    # in by a browser script (Google Custom Search). An empty
+                    # parse is then not an answer, so do not report one.
+                    self.unavailable_reason = 'search_results_rendered_client_side'
+                    raise SourceUnavailableError(self.unavailable_reason)
+                return results
             except requests.exceptions.RequestException as exc:
                 last_exc = exc
                 if attempt == 0:
@@ -140,6 +158,11 @@ class ACLAnthologyReferenceChecker:
                     time.sleep(2)
         logger.debug(f'ACL Anthology: search failed after retries: {last_exc}')
         raise last_exc  # type: ignore[misc]
+
+    @staticmethod
+    def _is_client_side_search_page(html: str) -> bool:
+        lowered = (html or '').lower()
+        return 'custom search' in lowered or 'gcse' in lowered or 'cse.google' in lowered
 
     def _parse_results(self, html: str) -> List[Dict[str, Any]]:
         """Parse ACL Anthology search result HTML into a list of paper dicts."""
@@ -194,9 +217,10 @@ class ACLAnthologyReferenceChecker:
 
         try:
             results = self._search(search_title)
-        except requests.exceptions.RequestException:
-            return None, [{'error_type': 'api_failure',
-                           'error_details': 'ACL Anthology API request failed'}], None
+        except requests.exceptions.RequestException as exc:
+            # Raised so the hybrid checker records the kind of failure.
+            logger.debug(f'ACL Anthology: request failed: {exc}')
+            raise
 
         if not results:
             logger.debug(f'ACL Anthology: no results for "{search_title}"')

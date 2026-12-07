@@ -38,6 +38,16 @@ from typing import Dict, List, Tuple, Optional, Any
 from refchecker.utils.database_config import DATABASE_LABELS, DATABASE_LOOKUP_ORDER
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.doi_utils import construct_doi_url, is_valid_doi_format, normalize_doi
+from refchecker.utils.source_trace import (
+    STATE_FAILED,
+    STATE_FOUND,
+    STATE_MATCHED,
+    STATE_NEGATIVE,
+    STATE_NOT_APPLICABLE,
+    STATE_SKIPPED,
+    SourceUnavailableError,
+    normalize_failure_reason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +115,9 @@ class EnhancedHybridReferenceChecker:
                  enable_acl_anthology: bool = True,
                  enable_paperclip: Optional[bool] = None,
                  debug_mode: bool = False,
-                 cache_dir: Optional[str] = None):
+                 cache_dir: Optional[str] = None,
+                 enable_pubmed: bool = True,
+                 ncbi_api_key: Optional[str] = None):
         """
         Initialize the enhanced hybrid reference checker
         
@@ -119,6 +131,9 @@ class EnhancedHybridReferenceChecker:
             enable_arxiv_citation: Whether to use ArXiv Citation checker as authoritative source
             enable_acl_anthology: Whether to use ACL Anthology API
             debug_mode: Whether to enable debug logging
+            enable_pubmed: Whether to search PubMed (NCBI E-utilities)
+            ncbi_api_key: NCBI API key (default: NCBI_API_KEY); raises the
+                PubMed limit from 3 to 10 requests per second
         """
         self.contact_email = contact_email
         self.debug_mode = debug_mode
@@ -223,6 +238,18 @@ class EnhancedHybridReferenceChecker:
             'datacite', 'DataCiteChecker', 'DataCite API'
         )
 
+        # PubMed (NCBI E-utilities): MEDLINE-indexed medical literature,
+        # including older and DOI-less articles the other indexes miss.
+        # Consulted early for biomedical-looking references and as a last
+        # resort for any other reference before it is reported unverified.
+        self.pubmed = None
+        if enable_pubmed:
+            self.pubmed = self._initialize_checker(
+                'pubmed', 'PubMedReferenceChecker', 'PubMed checker',
+                email=contact_email or os.getenv('REFCHECKER_CONTACT_EMAIL') or None,
+                api_key=ncbi_api_key,
+            )
+
         # Paperclip is an OPTIONAL secondary tier — biomedical full-text
         # corpus (PMC, bioRxiv, medRxiv) plus arXiv. Auth-gated.
         #
@@ -258,7 +285,7 @@ class EnhancedHybridReferenceChecker:
         for checker in (self.arxiv_citation, *all_local_checkers, self.semantic_scholar,
                         self.openalex, self.crossref, self.openreview, self.dblp,
                         self.acl_anthology, self.paperclip, self.datacite,
-                        self.official_proceedings):
+                        self.official_proceedings, self.pubmed):
             if checker is not None:
                 checker.cache_dir = cache_dir
 
@@ -272,12 +299,21 @@ class EnhancedHybridReferenceChecker:
             'dblp': {'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0},
             'acl_anthology': {'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0},
             'paperclip': {'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0},
+            'pubmed': {'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0},
+            'official_proceedings': {'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0},
+            'institutional_reports': {'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0},
+            'datacite': {'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0},
         }
         for checker_key, _, _ in self.local_db_checkers:
             self.api_stats.setdefault(
                 checker_key,
                 {'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0},
             )
+        # 'failure' above counts every call without a match. These count what
+        # each call actually returned: a valid answer without a match, a call
+        # that could not get an answer, and a source that was not asked.
+        for stats in self.api_stats.values():
+            stats.update({'no_match': 0, 'error': 0, 'not_applicable': 0, 'skipped': 0})
         
         # Track failed API calls for retry logic - OPTIMIZED CONFIGURATION
         self.retry_base_delay = 1  # Base delay for retrying throttled APIs (seconds)
@@ -301,6 +337,8 @@ class EnhancedHybridReferenceChecker:
             # rate limits aren't publicly documented, so hold at 2 to
             # avoid burst-hammering the service in bulk mode.
             'paperclip': threading.Semaphore(2),
+            # PubMed requests are also spaced per host (3/s, 10/s with a key).
+            'pubmed': threading.Semaphore(3),
         }
         for checker_key, _, _ in self.local_db_checkers:
             self._api_semaphores.setdefault(checker_key, threading.Semaphore(100))
@@ -330,6 +368,145 @@ class EnhancedHybridReferenceChecker:
         if api_name and api_name not in attempted_apis:
             attempted_apis.append(api_name)
 
+    # -- per-source answers ------------------------------------------------
+    #
+    # Each verification records what every source it considered actually
+    # returned (see refchecker.utils.source_trace): matched, found, negative,
+    # failed(<reason>), not_applicable or skipped. The record lives in a
+    # thread-local for the verification in flight; work submitted to a pool
+    # is wrapped with _bind_trace so it writes to the same record.
+
+    def _trace_local(self) -> threading.local:
+        local = self.__dict__.get('_source_trace_local')
+        if local is None:
+            local = self.__dict__.setdefault('_source_trace_local', threading.local())
+        return local
+
+    def _note_source_answer(self, api_name: str, state: str, reason: str = '') -> None:
+        """Record *state* for *api_name* in the verification running on this thread."""
+        if not api_name:
+            return
+        answers = getattr(self._trace_local(), 'answers', None)
+        if answers is None:
+            return
+        previous = answers.get(api_name)
+        # A record once returned stays recorded; otherwise the latest call
+        # (for example a successful retry after a rate limit) wins.
+        if previous and previous.get('state') in (STATE_FOUND, STATE_MATCHED) and state not in (STATE_FOUND, STATE_MATCHED):
+            return
+        answers[api_name] = {'state': state, 'reason': reason or ''}
+
+    def _bind_trace(self, fn):
+        """Wrap *fn* so that, on a pool thread, it records into this thread's answers."""
+        answers = getattr(self._trace_local(), 'answers', None)
+
+        def run(*args, **kwargs):
+            local = self._trace_local()
+            previous = getattr(local, 'answers', None)
+            local.answers = answers
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                local.answers = previous
+        return run
+
+    def _bump_stat(self, api_name: str, key: str) -> None:
+        stats = self.__dict__.get('api_stats', {}).get(api_name)
+        if stats is not None:
+            stats[key] = stats.get(key, 0) + 1
+
+    @staticmethod
+    def _source_not_applicable(api_instance: Any, reference: Dict[str, Any]) -> Optional[str]:
+        """The checker's reason it cannot hold *reference*, or None when it can be asked."""
+        probe = getattr(type(api_instance), 'not_applicable_reason', None)
+        if not callable(probe):
+            return None
+        try:
+            reason = api_instance.not_applicable_reason(reference)
+        except Exception as exc:
+            logger.debug("Applicability check failed for %s: %s", type(api_instance).__name__, exc)
+            return None
+        return reason if isinstance(reason, str) and reason else None
+
+    @staticmethod
+    def _source_unavailable(api_instance: Any) -> Optional[str]:
+        reason = getattr(api_instance, 'unavailable_reason', None)
+        return reason if isinstance(reason, str) and reason else None
+
+    def _answered_attempts(self, attempted_apis: List[str]) -> List[str]:
+        """*attempted_apis* without the sources that were not actually called."""
+        answers = getattr(self._trace_local(), 'answers', None) or {}
+        return [
+            name for name in attempted_apis
+            if (answers.get(name) or {}).get('state') not in (STATE_NOT_APPLICABLE, STATE_SKIPPED)
+        ]
+
+    def _source_counts(self, attempted_apis: List[str], failed_apis: List[Dict[str, Any]]) -> Tuple[int, int]:
+        """``(sources_checked, sources_negative)`` for an unverified result.
+
+        Checked: sources actually called. Negative: called sources that gave
+        a valid answer without a match (not failed, not skipped).
+        """
+        called = self._answered_attempts(attempted_apis)
+        failed_names = {api['name'] for api in failed_apis if api.get('active', True)}
+        return len(called), len([name for name in called if name not in failed_names])
+
+    def _call_direct(self, api_name: str, api_instance: Any, reference: Dict[str, Any],
+                     attempted_apis: List[str], failed_apis: List[Dict[str, Any]]):
+        """Ask a fallback checker that is called without retries (DataCite, report indexes).
+
+        Returns ``(verified_data, errors, url)`` on a match, else None. A source
+        that cannot hold the reference is recorded as not applicable and not
+        called; a failed call is recorded as a failure, never as "not found".
+        """
+        reason = self._source_not_applicable(api_instance, reference)
+        if reason:
+            self._note_source_answer(api_name, STATE_NOT_APPLICABLE, reason)
+            self._bump_stat(api_name, 'not_applicable')
+            return None
+        self._append_attempted_api(attempted_apis, api_name)
+        start = time.time()
+        failure_type = ''
+        detail = ''
+        try:
+            data, errors, url = api_instance.verify_reference(reference)
+        except requests.exceptions.Timeout as exc:
+            failure_type, detail, data, errors, url = 'timeout', str(exc), None, [], None
+        except requests.exceptions.RequestException as exc:
+            failure_type, detail, data, errors, url = 'server_error', str(exc), None, [], None
+        except Exception as exc:
+            failure_type, detail, data, errors, url = 'other', str(exc), None, [], None
+        if not failure_type:
+            api_failures = [err for err in errors or [] if err.get('error_type') == 'api_failure']
+            if api_failures and not data:
+                detail = str(api_failures[0].get('error_details') or '')
+                failure_type = str(api_failures[0].get('failure_type') or 'throttled')
+        self._update_api_stats(api_name, bool(data), time.time() - start)
+        if failure_type:
+            logger.debug("Enhanced Hybrid: %s check failed: %s", api_name, detail)
+            self._bump_stat(api_name, 'error')
+            failed_apis.append({
+                'name': api_name,
+                'instance': api_instance,
+                'failure_type': failure_type,
+                'failure_detail': self._format_failure_detail(api_name, failure_type, detail or None),
+                'active': True,
+            })
+            self._note_source_answer(api_name, STATE_FAILED, normalize_failure_reason(failure_type))
+            return None
+        if data:
+            self._note_source_answer(api_name, STATE_FOUND)
+            return data, errors, url
+        self._bump_stat(api_name, 'no_match')
+        self._note_source_answer(api_name, STATE_NEGATIVE)
+        return None
+
+    def set_contact_credentials(self, email: Optional[str] = None, ncbi_api_key: Optional[str] = None) -> None:
+        """Use a per-run contact e-mail / NCBI key for the NCBI requests of this checker."""
+        pubmed = getattr(self, 'pubmed', None)
+        if pubmed is not None and hasattr(pubmed, 'set_contact'):
+            pubmed.set_contact(email=email, api_key=ncbi_api_key)
+
     def _format_api_name(self, api_name: str) -> str:
         """Convert internal checker names into user-facing labels."""
         if api_name.startswith('local_'):
@@ -345,6 +522,8 @@ class EnhancedHybridReferenceChecker:
             'dblp': 'DBLP',
             'openreview': 'OpenReview',
             'acl_anthology': 'ACL Anthology',
+            'pubmed': 'PubMed',
+            'datacite': 'DataCite',
         }.get(api_name, api_name.replace('_', ' '))
 
     def _annotate_match_source(
@@ -438,7 +617,7 @@ class EnhancedHybridReferenceChecker:
         failed_api_names = {failed_api['name'] for failed_api in failed_apis}
         negative_attempts = [
             self._format_api_name(api_name)
-            for api_name in attempted_apis
+            for api_name in self._answered_attempts(attempted_apis)
             if api_name not in failed_api_names
         ]
         failure_details = [
@@ -473,7 +652,20 @@ class EnhancedHybridReferenceChecker:
         """
         if not api_instance:
             return None, [], None, False, 'none', ''
-        
+
+        # A source that cannot hold this reference, or cannot answer at all,
+        # is not called and does not count as a negative answer.
+        not_applicable = self._source_not_applicable(api_instance, reference)
+        if not_applicable:
+            self._note_source_answer(api_name, STATE_NOT_APPLICABLE, not_applicable)
+            self._bump_stat(api_name, 'not_applicable')
+            return None, [], None, False, 'none', ''
+        unavailable = self._source_unavailable(api_instance)
+        if unavailable:
+            self._note_source_answer(api_name, STATE_SKIPPED, unavailable)
+            self._bump_stat(api_name, 'skipped')
+            return None, [], None, False, 'none', ''
+
         # Acquire per-API semaphore (limits concurrent calls to this specific API)
         sem = self._api_semaphores.get(api_name)
         sem_wait_start = time.time()
@@ -493,8 +685,10 @@ class EnhancedHybridReferenceChecker:
             if api_failure_errors:
                 # This is a retryable API failure, not a verification result
                 self._update_api_stats(api_name, False, duration)
+                self._bump_stat(api_name, 'error')
                 api_failure_detail = api_failure_errors[0].get('error_details', 'temporary API failure')
                 logger.debug(f"Enhanced Hybrid: {api_name} API failed in {duration:.2f}s: {api_failure_detail}")
+                self._note_source_answer(api_name, STATE_FAILED, normalize_failure_reason('throttled'))
                 return None, [], None, False, 'throttled', self._format_failure_detail(
                     api_name,
                     'throttled',
@@ -521,18 +715,34 @@ class EnhancedHybridReferenceChecker:
                         f"Enhanced Hybrid: {api_name} returned wrong-paper match "
                         f"(year+author both off) — rejecting and falling through to next API"
                     )
+                    self._bump_stat(api_name, 'no_match')
+                    self._note_source_answer(api_name, STATE_NEGATIVE)
                     return None, [], None, False, 'not_found', ''
                 verified_data = self._annotate_match_source(verified_data, api_name, api_instance)
+                self._note_source_answer(api_name, STATE_FOUND)
                 retry_info = " (retry)" if is_retry else ""
                 logger.debug(f"Enhanced Hybrid: {api_name} successful in {duration:.2f}s{retry_info}, URL: {url}")
                 return verified_data, errors, url, True, 'none', ''
             else:
                 logger.debug(f"Enhanced Hybrid: {api_name} found no results in {duration:.2f}s")
+                self._bump_stat(api_name, 'no_match')
+                self._note_source_answer(api_name, STATE_NEGATIVE)
                 return None, [], None, False, 'not_found', ''
-                
+
+        except SourceUnavailableError as e:
+            # The source cannot answer any query (e.g. its search page is
+            # rendered client-side): not a failure of this lookup, and not
+            # a negative answer either.
+            self._bump_stat(api_name, 'skipped')
+            self._note_source_answer(api_name, STATE_SKIPPED, str(e) or 'unavailable')
+            logger.debug(f"Enhanced Hybrid: {api_name} unavailable: {e}")
+            return None, [], None, False, 'none', ''
+
         except requests.exceptions.Timeout as e:
             duration = time.time() - start_time
             self._update_api_stats(api_name, False, duration)
+            self._bump_stat(api_name, 'error')
+            self._note_source_answer(api_name, STATE_FAILED, 'timeout')
             failure_type = 'timeout'
             logger.debug(f"Enhanced Hybrid: {api_name} timed out in {duration:.2f}s: {e}")
             return None, [], None, False, failure_type, self._format_failure_detail(
@@ -547,7 +757,9 @@ class EnhancedHybridReferenceChecker:
             
             # Check if it's a rate limiting or server error that should be retried
             error_str = str(e).lower()
-            status_code = getattr(e.response, 'status_code', None) if hasattr(e, 'response') and e.response else None
+            # (An error Response is falsy, so test it against None.)
+            response = getattr(e, 'response', None)
+            status_code = getattr(response, 'status_code', None) if response is not None else None
             
             if (status_code == 429) or "429" in str(e) or "rate limit" in error_str:
                 failure_type = 'throttled'
@@ -560,6 +772,8 @@ class EnhancedHybridReferenceChecker:
                 failure_type = 'other'
                 logger.debug(f"Enhanced Hybrid: {api_name} failed in {duration:.2f}s: {e}")
 
+            self._bump_stat(api_name, 'error')
+            self._note_source_answer(api_name, STATE_FAILED, normalize_failure_reason(failure_type))
             failure_detail = str(e).strip()
             if status_code and str(status_code) not in failure_detail:
                 failure_detail = f'HTTP {status_code}: {failure_detail}' if failure_detail else f'HTTP {status_code}'
@@ -572,6 +786,8 @@ class EnhancedHybridReferenceChecker:
         except Exception as e:
             duration = time.time() - start_time
             self._update_api_stats(api_name, False, duration)
+            self._bump_stat(api_name, 'error')
+            self._note_source_answer(api_name, STATE_FAILED, 'error')
             failure_type = 'other'
             logger.debug(f"Enhanced Hybrid: {api_name} failed in {duration:.2f}s: {e}")
             return None, [], None, False, failure_type, self._format_failure_detail(
@@ -1086,11 +1302,11 @@ class EnhancedHybridReferenceChecker:
             if self.arxiv_citation:
                 self._append_attempted_api(attempted_apis, 'arxiv_citation')
                 futures['arxiv_citation'] = pool.submit(
-                    self._try_api, 'arxiv_citation', self.arxiv_citation, reference)
+                    self._bind_trace(self._try_api), 'arxiv_citation', self.arxiv_citation, reference)
             if self.semantic_scholar:
                 self._append_attempted_api(attempted_apis, 'semantic_scholar')
                 futures['semantic_scholar'] = pool.submit(
-                    self._try_api, 'semantic_scholar', self.semantic_scholar, reference)
+                    self._bind_trace(self._try_api), 'semantic_scholar', self.semantic_scholar, reference)
         
         arxiv_result = None
         ss_result = None
@@ -1227,7 +1443,10 @@ class EnhancedHybridReferenceChecker:
                     'failure_detail': failure_detail,
                     'active': True,
                 })
-        
+        elif self.semantic_scholar and skip_ss:
+            # The complete local Semantic Scholar snapshot already answered.
+            self._note_source_answer('semantic_scholar', STATE_SKIPPED, 'local_s2_answered')
+
         # SS failed or incomplete — fire remaining APIs in parallel
         fallback_apis = []
         if self.crossref and 'crossref' not in attempted_apis:
@@ -1238,6 +1457,11 @@ class EnhancedHybridReferenceChecker:
             fallback_apis.append(('dblp', self.dblp))
         if self.acl_anthology:
             fallback_apis.append(('acl_anthology', self.acl_anthology))
+        # PubMed joins the parallel round for references that look like
+        # medical literature; any other reference reaches it as a last resort
+        # in _verify_reference_core before it is reported unverified.
+        if getattr(self, 'pubmed', None) and self._wants_pubmed_early(reference):
+            fallback_apis.append(('pubmed', self.pubmed))
         # Paperclip runs at the END of the priority list — it's a
         # secondary/biomedical-fallback signal, not a primary metadata
         # source. Only opted-in users (PAPERCLIP_API_KEY set + SDK
@@ -1252,9 +1476,9 @@ class EnhancedHybridReferenceChecker:
                 for api_name, api_instance in fallback_apis:
                     self._append_attempted_api(attempted_apis, api_name)
                     futures[api_name] = pool.submit(
-                        self._try_api, api_name, api_instance, reference)
+                        self._bind_trace(self._try_api), api_name, api_instance, reference)
 
-            priority = ['crossref', 'openalex', 'dblp', 'acl_anthology', 'paperclip']
+            priority = ['crossref', 'openalex', 'pubmed', 'dblp', 'acl_anthology', 'paperclip']
             for api_name in priority:
                 if api_name not in futures:
                     continue
@@ -1318,6 +1542,12 @@ class EnhancedHybridReferenceChecker:
                 if any(v in venue for v in openreview_venues):
                     self._append_attempted_api(attempted_apis, 'openreview')
                     verified_data, errors, url, success, failure_type, failure_detail = self._try_openreview_search(reference)
+                    if success:
+                        self._note_source_answer('openreview', STATE_FOUND)
+                    elif failure_type == 'not_found':
+                        self._note_source_answer('openreview', STATE_NEGATIVE)
+                    elif failure_type != 'none':
+                        self._note_source_answer('openreview', STATE_FAILED, normalize_failure_reason(failure_type))
                     if success:
                         return (verified_data, errors, url), {}
                     if failure_type not in ('none', 'not_found'):
@@ -1844,12 +2074,13 @@ class EnhancedHybridReferenceChecker:
         fixup_reference_fields(reference)
 
         self._open_source_trace(None, None)
+        verified_data = None
         try:
             verified_data, errors, url = self._verify_reference_core(reference)
         finally:
             # Record which sources were asked and which could not answer, so
             # reports can tell "not found" from "could not check".
-            self._stamp_source_trace(reference)
+            self._stamp_source_trace(reference, verified_data)
 
         # Post-process: ArXiv re-verify, independent ArXiv ID check
         verified_data, errors, url = self._postprocess_verification(
@@ -1881,24 +2112,35 @@ class EnhancedHybridReferenceChecker:
 
     def _open_source_trace(self, attempted_apis, failed_apis) -> None:
         """Remember the live attempt/failure lists of the verification running on this thread."""
-        local = self.__dict__.get('_source_trace_local')
-        if local is None:
-            import threading
-            local = self.__dict__.setdefault('_source_trace_local', threading.local())
+        local = self._trace_local()
         local.attempted = attempted_apis
         local.failed = failed_apis
+        local.answers = None if attempted_apis is None and failed_apis is None else {}
 
-    def _stamp_source_trace(self, reference: Dict[str, Any]) -> None:
+    def _wants_pubmed_early(self, reference: Dict[str, Any]) -> bool:
+        try:
+            from refchecker.checkers.pubmed import looks_biomedical
+            return looks_biomedical(reference)
+        except Exception:
+            return False
+
+    def _stamp_source_trace(self, reference: Dict[str, Any], verified_data: Optional[Dict[str, Any]] = None) -> None:
         """Write a JSON-safe ``_source_trace`` onto the reference.
 
-        ``queried`` lists every source that was asked; ``failed`` lists the
-        ones that could not answer (rate limit, timeout, outage) with the
-        failure type. A source in ``queried`` but not in ``failed`` answered.
+        ``queried`` lists every source that was actually called; ``failed``
+        lists the ones that could not answer (rate limit, timeout, outage)
+        with the failure type; ``answers`` gives every considered source's
+        state (see ``refchecker.utils.source_trace``): ``matched``,
+        ``found``, ``negative``, ``failed``, ``not_applicable`` or
+        ``skipped``.
         """
         local = self.__dict__.get('_source_trace_local')
         attempted = getattr(local, 'attempted', None) if local is not None else None
         failed = getattr(local, 'failed', None) if local is not None else None
+        answers = getattr(local, 'answers', None) if local is not None else None
         if attempted is None and failed is None:
+            if local is not None:
+                local.answers = None
             return
         try:
             failed_entries = []
@@ -1915,13 +2157,36 @@ class EnhancedHybridReferenceChecker:
                     'failure_type': str(api.get('failure_type') or ''),
                     'failure_detail': str(api.get('failure_detail') or '')[:200],
                 })
-            queried = list(dict.fromkeys(list(attempted or []) + [entry['name'] for entry in failed_entries]))
-            reference['_source_trace'] = {'queried': queried, 'failed': failed_entries}
+            answers = {name: dict(entry) for name, entry in (answers or {}).items()}
+            failed_names = {entry['name'] for entry in failed_entries}
+            for entry in failed_entries:
+                # Every failure reported to the user is a failed answer.
+                answers[entry['name']] = {
+                    'state': STATE_FAILED, 'reason': normalize_failure_reason(entry['failure_type']),
+                }
+            for name in attempted or []:
+                state = (answers.get(name) or {}).get('state')
+                if not state:
+                    answers[name] = {'state': STATE_NEGATIVE, 'reason': ''}
+                elif state == STATE_FAILED and name not in failed_names:
+                    # Failed first, then answered on retry without a match.
+                    answers[name] = {'state': STATE_NEGATIVE, 'reason': ''}
+            matched = ''
+            if isinstance(verified_data, dict):
+                matched = str(verified_data.get('_matched_checker') or '')
+            if matched:
+                answers[matched] = {'state': STATE_MATCHED, 'reason': ''}
+            queried = list(dict.fromkeys(
+                [name for name in (attempted or []) if answers.get(name, {}).get('state') not in (STATE_NOT_APPLICABLE, STATE_SKIPPED)]
+                + [entry['name'] for entry in failed_entries]
+            ))
+            reference['_source_trace'] = {'queried': queried, 'failed': failed_entries, 'answers': answers}
         except Exception as exc:  # tracing must never affect verification
             logger.debug("Source trace skipped: %s", exc)
         finally:
             local.attempted = None
             local.failed = None
+            local.answers = None
 
     def _cross_verify_secondary(self, verified_data: Dict[str, Any], reference: Dict[str, Any]) -> None:
         """Ask Paperclip + Wikidata whether they also confirm the matched paper.
@@ -2062,21 +2327,16 @@ class EnhancedHybridReferenceChecker:
             if preferred_crossref_result is not None and preferred_crossref_result[0] is not None:
                 return preferred_crossref_result
             if getattr(self, 'datacite', None):
-                self._append_attempted_api(attempted_apis, 'datacite')
-                try:
-                    dc_data, dc_errors, dc_url = self.datacite.verify_reference(reference)
-                except Exception as exc:
-                    logger.debug(f"Enhanced Hybrid: DataCite check failed: {exc}")
-                    dc_data = None
-                if dc_data:
-                    return dc_data, dc_errors, dc_url
+                dc_result = self._call_direct('datacite', self.datacite, reference, attempted_apis, failed_apis)
+                if dc_result is not None:
+                    return dc_result
             active_failures = [api for api in failed_apis if api.get('active', True)]
-            failed_names = {api['name'] for api in active_failures}
+            sources_checked, sources_negative = self._source_counts(attempted_apis, active_failures)
             return None, [{
                 'error_type': 'unverified',
                 'error_details': self._build_unverified_error_details(attempted_apis, active_failures),
-                'sources_checked': len(attempted_apis),
-                'sources_negative': len([name for name in attempted_apis if name not in failed_names]),
+                'sources_checked': sources_checked,
+                'sources_negative': sources_negative,
             }], None
 
         # ── PHASE 1: Parallel API calls ──
@@ -2224,6 +2484,25 @@ class EnhancedHybridReferenceChecker:
                         failed_api['failure_detail'] = retry_failure_detail
                         failed_api['active'] = retry_failure_type not in ('none', 'not_found')
         
+        # PubMed as a last resort for references it was not asked about yet
+        # (those that did not look biomedical): medical works without DOIs or
+        # outside the other indexes are only found there.
+        if getattr(self, 'pubmed', None) and 'pubmed' not in attempted_apis:
+            self._append_attempted_api(attempted_apis, 'pubmed')
+            pm_data, pm_errors, pm_url, success, failure_type, failure_detail = self._try_api(
+                'pubmed', self.pubmed, reference,
+            )
+            if success and self._is_data_complete(pm_data, reference):
+                return pm_data, pm_errors, pm_url
+            if not success and failure_type not in ('none', 'not_found'):
+                failed_apis.append({
+                    'name': 'pubmed',
+                    'instance': self.pubmed,
+                    'failure_type': failure_type,
+                    'failure_detail': failure_detail,
+                    'active': True,
+                })
+
         # Prefer authoritative proceedings to incomplete database metadata.
         if getattr(self, 'official_proceedings', None):
             self._append_attempted_api(attempted_apis, 'official_proceedings')
@@ -2250,17 +2529,12 @@ class EnhancedHybridReferenceChecker:
 
         # PHASE 3.3: Official institutional indexes for technical reports.
         if getattr(self, 'institutional_reports', None):
-            self._append_attempted_api(attempted_apis, 'institutional_reports')
-            try:
-                report_data, report_errors, report_url = (
-                    self.institutional_reports.verify_reference(reference)
-                )
-            except Exception as exc:
-                logger.debug(f"Enhanced Hybrid: Institutional report check failed: {exc}")
-                report_data = None
-            if report_data:
+            report_result = self._call_direct(
+                'institutional_reports', self.institutional_reports, reference, attempted_apis, failed_apis,
+            )
+            if report_result is not None:
                 logger.debug("Enhanced Hybrid: Institutional report verification succeeded")
-                return report_data, report_errors, report_url
+                return report_result
 
         # PHASE 3.5: DataCite fallback. CrossRef/OpenAlex/Semantic Scholar
         # only inconsistently index DOIs registered through DataCite
@@ -2270,23 +2544,17 @@ class EnhancedHybridReferenceChecker:
         # a no-op (returns None fast) for any DOI it doesn't have, so this
         # never slows down the common CrossRef-covered case.
         if getattr(self, 'datacite', None):
-            self._append_attempted_api(attempted_apis, 'datacite')
-            try:
-                dc_data, dc_errors, dc_url = self.datacite.verify_reference(reference)
-            except Exception as exc:
-                logger.debug(f"Enhanced Hybrid: DataCite check failed: {exc}")
-                dc_data = None
-            if dc_data:
+            dc_result = self._call_direct('datacite', self.datacite, reference, attempted_apis, failed_apis)
+            if dc_result is not None:
                 logger.debug("Enhanced Hybrid: DataCite verification succeeded")
-                return dc_data, dc_errors, dc_url
+                return dc_result
 
         # If all APIs failed, return unverified with source tracking metadata
         active_failures = [api for api in failed_apis if api.get('active', True)]
         failed_count = len(active_failures)
         failed_api_names = {api['name'] for api in active_failures}
         failure_reason = self._build_unverified_error_details(attempted_apis, active_failures)
-        sources_checked = len(attempted_apis)
-        sources_negative = len([api_name for api_name in attempted_apis if api_name not in failed_api_names])
+        sources_checked, sources_negative = self._source_counts(attempted_apis, active_failures)
         
         if failed_count > 0:
             logger.debug(f"Enhanced Hybrid: Verification ended with {failed_count} active checker failures after {sources_checked} attempts")

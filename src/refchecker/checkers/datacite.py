@@ -111,14 +111,30 @@ class DataCiteChecker:
         doi = normalize_doi(doi)
         return doi if is_valid_doi_format(doi) else None
 
+    def not_applicable_reason(self, reference: Dict[str, Any]) -> Optional[str]:
+        """DataCite is looked up by DOI only: a reference without one cannot be asked."""
+        return None if self._extract_doi(reference) else "no_doi"
+
     def get_work_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
-        """Fetch a single DOI record's attributes from the DataCite API."""
+        """Fetch a single DOI record's attributes from the DataCite API.
+
+        Returns None when DataCite has no record for the DOI. Raises
+        ``requests.RequestException`` when DataCite could not answer
+        (network error, timeout, rate limit, server error), so that a
+        failed lookup is never mistaken for "no such DOI".
+        """
         try:
             resp = self.session.get(f"{API_BASE}/{doi}", timeout=self.timeout)
         except requests.RequestException as e:
             logger.debug(f"DataCite request failed for {doi}: {e}")
-            return None
+            raise
 
+        if resp.status_code == 429 or resp.status_code >= 500:
+            logger.debug(f"DataCite lookup for {doi} returned HTTP {resp.status_code}")
+            raise requests.exceptions.HTTPError(
+                f"{resp.status_code} DataCite {'rate limit exceeded' if resp.status_code == 429 else 'server error'}",
+                response=resp,
+            )
         if resp.status_code != 200:
             logger.debug(f"DataCite lookup for {doi} returned HTTP {resp.status_code}")
             return None
@@ -150,7 +166,16 @@ class DataCiteChecker:
         if not doi:
             return None, [], None
 
-        attributes = self.get_work_by_doi(doi)
+        try:
+            attributes = self.get_work_by_doi(doi)
+        except requests.exceptions.Timeout as exc:
+            return None, [{"error_type": "api_failure", "failure_type": "timeout",
+                           "error_details": f"DataCite request timed out: {exc}"}], None
+        except requests.RequestException as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            failure_type = "throttled" if status == 429 else "server_error"
+            return None, [{"error_type": "api_failure", "failure_type": failure_type,
+                           "error_details": f"DataCite request failed: {exc}"}], None
         if not attributes:
             logger.debug(f"DataCite: no record for DOI {doi}")
             return None, [], None

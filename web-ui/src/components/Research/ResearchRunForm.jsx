@@ -141,6 +141,13 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
         </Field>
       </div>
 
+      <Field label="Sources that count toward K (optional)" htmlFor="research-not-found-sources"
+        hint="With K > 0: only negative answers from these sources count, e.g. crossref,openalex,semantic_scholar,pubmed. Other sources are still asked and listed in source_answers. DBLP, ACL Anthology and proceedings indexes hold little outside computer science.">
+        <input id="research-not-found-sources" className={inputClass} style={inputStyle}
+          value={options.notFoundSources} onChange={(e) => set('notFoundSources')(e.target.value)}
+          placeholder="crossref,openalex,semantic_scholar,pubmed" />
+      </Field>
+
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Sample N papers" htmlFor="research-sample" hint="Empty: check every paper.">
           <input id="research-sample" type="number" min={1} className={inputClass} style={inputStyle}

@@ -22,6 +22,17 @@ Outcome model (``outcome`` column)
     never evidence that a work does not exist.
 ``not_checked``
     The reference was not sent for verification (e.g. a bare URL).
+
+Per-source answers (``source_answers`` column)
+----------------------------------------------
+Every source the checker considered is listed with what it returned:
+``matched``, ``found``, ``negative``, ``failed(<reason>)``,
+``not_applicable(<reason>)`` or ``skipped(<reason>)`` (see
+``refchecker.utils.source_trace``). Only ``negative`` answers count toward
+``n_sources_negative``; only ``failed`` answers make a reference
+indeterminate; sources that were not applicable or skipped count as
+neither. By construction ``n_sources_negative <= len(sources_queried) -
+len(sources_failed)``.
 """
 
 from __future__ import annotations
@@ -39,6 +50,17 @@ import time
 from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from refchecker.utils.source_trace import (
+    DOMAIN_LIMITED_SOURCES,
+    STATE_FAILED,
+    STATE_NEGATIVE,
+    answers_from_trace,
+    called_sources,
+    count_states,
+    failed_sources,
+    format_source_answers,
+    negative_sources,
+)
 from refchecker.utils.extraction_status import (
     EXIT_CODE_OK,
     EXIT_CODE_PARTIAL_FAILURE,
@@ -49,7 +71,9 @@ from refchecker.utils.extraction_status import (
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+# 3: source_answers and n_sources_negative_counted columns; sources_queried
+#    lists only sources actually called; grey-literature reference types.
+SCHEMA_VERSION = 3
 
 OUTCOME_VERIFIED = 'verified'
 OUTCOME_NOT_FOUND = 'not_found'
@@ -60,7 +84,10 @@ STAGE_DETERMINISTIC = 'deterministic'
 STAGE_LLM = 'llm'
 STAGE_WEB_SEARCH = 'llm_web_search'
 
-REFERENCE_TYPES = ('paper', 'book', 'thesis', 'dataset', 'software', 'web', 'standard', 'report', 'other')
+REFERENCE_TYPES = (
+    'paper', 'book', 'thesis', 'dataset', 'software', 'web', 'standard', 'report',
+    'meeting_abstract', 'guideline', 'instructions_for_use', 'regulatory', 'trial_registration', 'other',
+)
 # Types counted in the "academic-paper-like" denominator.
 ACADEMIC_TYPES = frozenset({'paper', 'thesis'})
 
@@ -77,7 +104,7 @@ REFERENCE_COLUMNS = [
     'matched_source', 'matched_id', 'matched_url', 'matched_title', 'matched_authors', 'matched_year',
     'matched_venue', 'verified_by',
     'title_similarity', 'author_match', 'first_author_match', 'year_delta',
-    'sources_queried', 'sources_failed', 'n_sources_negative',
+    'sources_queried', 'sources_failed', 'n_sources_negative', 'n_sources_negative_counted', 'source_answers',
     'hallucination_verdict', 'hallucination_explanation', 'deciding_stage', 'evidence_url',
     'flagged', 'flag_basis', 'from_cache', 'checked_at',
 ]
@@ -104,6 +131,73 @@ _STANDARD_RE = re.compile(r'\b(RFC\s?\d{3,5}|ISO(/IEC)?\s?\d{3,6}|IEEE\s+Std\.?|
 _THESIS_RE = re.compile(r"\b(ph\.?\s?d\.?\s+(thesis|dissertation)|doctoral\s+(thesis|dissertation)|master'?s?\s+thesis|m\.?sc\.?\s+thesis|dissertation|habilitation)\b", re.IGNORECASE)
 _REPORT_RE = re.compile(r'\b(technical\s+report|tech\.?\s+rep\.?|white\s?paper|working\s+paper|research\s+report|\bTR-\d+)\b', re.IGNORECASE)
 _BOOK_PUBLISHER_RE = re.compile(r"\b(springer|wiley|elsevier|cambridge\s+university\s+press|oxford\s+university\s+press|mit\s+press|crc\s+press|addison[- ]wesley|morgan\s+kaufmann|o'reilly|prentice\s+hall|academic\s+press|pearson|mcgraw[- ]hill|routledge|sage\s+publications|university\s+press)\b", re.IGNORECASE)
+_BOOK_PUBLISHER_RE_MEDICAL = re.compile(
+    r"\b(saunders|mosby|thieme|lippincott|churchill\s+livingstone|karger|blackwell|williams\s*(?:&|and)\s*wilkins|"
+    r"raven\s+press|year\s+book|butterworth|hodder|edward\s+arnold|grune\s*(?:&|and)\s*stratton|appleton)\b",
+    re.IGNORECASE,
+)
+# Grey literature: works that are mostly absent from bibliographic indexes.
+_TRIAL_REGISTRATION_RE = re.compile(
+    r'\b(NCT\d{8}|ISRCTN\d{6,}|EudraCT\s*(?:number\s*)?\d{4}-\d{6}|ACTRN\d{14}|ChiCTR[-\w]*\d{6,}|DRKS\d{8}|'
+    r'CTRI/\d{4}/\d+)\b',
+    re.IGNORECASE,
+)
+_TRIAL_REGISTRY_HOST_RE = re.compile(r'clinicaltrials\.gov|isrctn\.com|clinicaltrialsregister\.eu|anzctr\.org|chictr\.org', re.IGNORECASE)
+_REGULATORY_STRONG_RE = re.compile(
+    r'(\b510\s*\(\s*k\s*\)|\bMAUDE\b|\bpremarket\s+(?:notification|approval)|\bde\s+novo\s+(?:request|classification)|'
+    r'\bsafety\s+communication\b|\bfield\s+safety\s+notice\b|\bdevice\s+recall\b|\bFederal\s+Register\b|'
+    r'\bCode\s+of\s+Federal\s+Regulations\b|\b21\s*CFR\b|\bsummary\s+of\s+safety\s+and\s+effectiveness\b|'
+    r'\bmedical\s+device\s+reporting\b|\bEuropean\s+Public\s+Assessment\s+Report\b)',
+    re.IGNORECASE,
+)
+_REGULATORY_AGENCY_RE = re.compile(
+    r'(\bFDA\b|Food\s+and\s+Drug\s+Administration|\bEMA\b|European\s+Medicines\s+Agency|\bMHRA\b|'
+    r'Medicines\s+and\s+Healthcare\s+products\s+Regulatory\s+Agency|Health\s+Canada|\bPMDA\b|\bTGA\b|'
+    r'Therapeutic\s+Goods\s+Administration|Center\s+for\s+Devices\s+and\s+Radiological\s+Health|\bCDRH\b)',
+    re.IGNORECASE,
+)
+_REGULATORY_HOST_RE = re.compile(r'(fda\.gov|accessdata\.fda|ema\.europa\.eu|gov\.uk/drug-device|tga\.gov\.au|canada\.ca)', re.IGNORECASE)
+_IFU_RE = re.compile(
+    r"(\binstructions?\s+for\s+use\b|\bIFU\b|\bpackage\s+insert\b|\bprescribing\s+information\b|"
+    r"\b(?:user|operator'?s?|owner'?s?|service|technical|reference)\s+manual\b|\bproduct\s+(?:brochure|information|insert|"
+    r"monograph|labell?ing)\b|\bdirections\s+for\s+use\b|\btechnical\s+data\s+sheet\b)",
+    re.IGNORECASE,
+)
+_ABSTRACT_MARKER_RE = re.compile(
+    r'(\[\s*abstract\s*\]|\(\s*abstract\s*\)|\babstract\s*(?:no\.?|number|#)\s*\w+|\bmeeting\s+abstracts?\b|'
+    r'\babstracts?\s+(?:of|from)\s+the\b|\bposter\s+(?:presentation|session|abstract)\b|\boral\s+presentation\b|'
+    r'\bpresented\s+at\s+the\b|\bscientific\s+(?:meeting|sessions?)\s+abstracts?\b|\babstract\s+book\b)',
+    re.IGNORECASE,
+)
+_SUPPLEMENT_RE = re.compile(r'\bsuppl(?:ement)?\b\.?', re.IGNORECASE)
+_S_PAGE_RE = re.compile(r'(?:^|[\s:;,(p.])S\d{1,4}(?:\s*[-\u2013]\s*S?\d{1,4})?\b')
+_GUIDELINE_RE = re.compile(
+    r'(\bpractice\s+(?:guidelines?|parameters?|standards?|advisory)\b|\bclinical\s+(?:practice\s+)?guidelines?\b|'
+    r'\bguidelines?\s+(?:for|on)\b|\bguidance\s+(?:for|on)\b|\bposition\s+(?:statement|paper)\b|\bscientific\s+statement\b|'
+    r'\bconsensus\s+(?:statement|document|guidelines?|conference|report|recommendations?|criteria)\b|'
+    r'\b(?:quality\s+improvement|reporting|training|credentialing|performance|competency)\s+standards?\b|'
+    r'\bstandards?\s+(?:of|for)\s+(?:practice|care|training|reporting|performance)\b|\bappropriateness\s+criteria\b|'
+    r'\brecommendations?\s+(?:of|from)\s+the\b|\bexpert\s+(?:panel|consensus)\b)',
+    re.IGNORECASE,
+)
+_SOCIETY_RE = re.compile(
+    r'(?i:\b(society|societies|association|college|academy|council|federation|committee|task\s+force|working\s+group|'
+    r'collaborat\w+|consortium)\b)|\b[A-Z]{2,6}(?:/[A-Z]{2,6})+\b',
+)
+_CONSENSUS_RE = re.compile(r'\bconsensus\b', re.IGNORECASE)
+_BOOK_CHAPTER_RE = re.compile(r'(?:^|[.\s])In:\s|\bIn\s+[^.]{2,80}\(eds?\.?\)|\(eds?\.?\)|\beds?\.\s*[,:;]|\bedited\s+by\b', re.IGNORECASE)
+_EDITION_RE = re.compile(r'\b\d+(?:st|nd|rd|th)\s+ed(?:n|ition)?\b\.?|\b(?:revised|new)\s+edition\b', re.IGNORECASE)
+_PUBLISHER_CITY_RE = re.compile(
+    r"\b[A-Z][A-Za-z.]+(?:\s[A-Z][A-Za-z.]+)?(?:,\s*[A-Z]{2})?\s*:\s*[A-Z][\w&.' ]{1,60}?"
+    r"(?:Press|Publishers?|Publishing|Verlag|Company|Co\.|Inc\.?|Ltd\.?|Books|Saunders|Mosby|Elsevier|Springer|Wiley|"
+    r"Thieme|Lippincott|Williams|Wilkins|Raven|Churchill|Livingstone|Karger|Blackwell|McGraw[- ]Hill|Butterworths?|Arnold)\b"
+)
+_ACCESSED_RE = re.compile(
+    r'\b(?:accessed|retrieved|last\s+(?:visited|accessed)|cited|consulted)\b[^.;]{0,40}\b(?:19|20)\d{2}\b|\[\s*internet\s*\]|'
+    r'\bavailable\s+(?:at|from|online)\s*:',
+    re.IGNORECASE,
+)
+_JOURNAL_CITATION_RE = re.compile(r'\b(?:19|20)\d{2}\s*;\s*\d+\s*(?:\([^)]*\))?\s*:\s*[eS]?\d+')
 _VENUE_HINT_RE = re.compile(r'\b(journal|proceedings|proc\.|conference|transactions|trans\.|letters|review|symposium|workshop|annals|arxiv|preprint|bulletin|advances\s+in)\b', re.IGNORECASE)
 
 _BIBTEX_TYPE_MAP = {
@@ -122,20 +216,97 @@ _JATS_TYPE_MAP = {
 }
 
 
+# Explicit source types that grey-literature cues never override.
+_DEFINITE_SOURCE_TYPES = frozenset({
+    'book', 'inbook', 'booklet', 'collection', 'phdthesis', 'mastersthesis', 'thesis', 'dataset', 'software',
+    'techreport', 'report', 'manual', 'standard', 'patent',
+    'data', 'database', 'computer-program', 'legal',
+})
+
+
+def _grey_literature_type(reference: Dict[str, Any]) -> Optional[str]:
+    """Type for meeting abstracts, guidelines, IFUs, regulatory documents,
+    trial registrations, monographs/chapters and web pages, or None.
+
+    These are the reference kinds that bibliographic indexes mostly do not
+    hold, so analysts need to separate them from journal articles.
+    """
+    title = str(reference.get('title') or '')
+    venue = str(reference.get('venue') or reference.get('journal') or '')
+    raw = str(reference.get('raw_text') or '')
+    url = str(reference.get('url') or reference.get('cited_url') or '')
+    doi = str(reference.get('doi') or '')
+    pages = str(reference.get('pages') or reference.get('page') or '')
+    publisher = str(reference.get('publisher') or '')
+    blob = ' '.join(part for part in (title, venue, raw, publisher) if part)
+    journal_like = bool(_VENUE_HINT_RE.search(venue)) or bool(_JOURNAL_CITATION_RE.search(raw))
+
+    # Trial registrations: a registry record, not an article about the trial.
+    registry_text = _TRIAL_REGISTRATION_RE.search(blob) or _TRIAL_REGISTRY_HOST_RE.search(venue + ' ' + raw)
+    if _TRIAL_REGISTRY_HOST_RE.search(url) or (registry_text and not doi and not journal_like):
+        return 'trial_registration'
+    # Regulatory documents (clearances, adverse-event databases, notices).
+    if _REGULATORY_HOST_RE.search(url) and not doi:
+        return 'regulatory'
+    if _REGULATORY_STRONG_RE.search(blob) and not doi and not journal_like:
+        return 'regulatory'
+    if (_REGULATORY_AGENCY_RE.search(venue) or _REGULATORY_AGENCY_RE.search(publisher)) and not doi:
+        return 'regulatory'
+    if _REGULATORY_AGENCY_RE.search(' '.join((title, raw))) and not doi and not journal_like and not venue:
+        return 'regulatory'
+    # Manufacturer instructions for use, package inserts, manuals.
+    if _IFU_RE.search(blob) and not doi:
+        return 'instructions_for_use'
+    # Meeting abstracts: an explicit marker, or a supplement with S-pages.
+    if _ABSTRACT_MARKER_RE.search(blob):
+        return 'meeting_abstract'
+    supplement = _SUPPLEMENT_RE.search(' '.join((venue, raw, str(reference.get('issue') or ''), str(reference.get('volume') or ''))))
+    if supplement and (_S_PAGE_RE.search(' ' + pages) or _S_PAGE_RE.search(raw)):
+        return 'meeting_abstract'
+    # Practice guidelines, standards and position or consensus statements.
+    if _GUIDELINE_RE.search(' '.join((title, raw))):
+        return 'guideline'
+    if _CONSENSUS_RE.search(title) and _SOCIETY_RE.search(' '.join((title, venue, raw))):
+        return 'guideline'
+    # Books and chapters: "In: ... (eds)", editions, "City: Publisher".
+    if not journal_like:
+        if _BOOK_CHAPTER_RE.search(raw) or _EDITION_RE.search(blob):
+            return 'book'
+        if _PUBLISHER_CITY_RE.search(raw) or _PUBLISHER_CITY_RE.search(venue):
+            return 'book'
+        if _BOOK_PUBLISHER_RE_MEDICAL.search(' '.join((venue, raw, publisher))):
+            return 'book'
+    # Web pages: a URL with an access date and nothing that names a journal.
+    if url and not doi and not journal_like and _ACCESSED_RE.search(raw):
+        return 'web'
+    if not url and not doi and not journal_like and re.search(r'\[\s*internet\s*\]|https?://', raw, re.IGNORECASE) \
+            and _ACCESSED_RE.search(raw):
+        return 'web'
+    return None
+
+
 def classify_reference_type(reference: Dict[str, Any]) -> str:
     """Coarse reference type from documented heuristics.
 
-    Order: explicit source type (BibTeX entry type, JATS publication-type) →
-    standards → theses → dataset/software identifiers and hosts → reports →
-    arXiv/DOI/venue evidence of a paper → publisher-only evidence of a book →
-    bare URL → ``other``. The result feeds the "academic-paper-like"
-    denominator (``paper`` and ``thesis``); it is a heuristic and should be
-    spot-checked in the manual validation sample.
+    Order: grey-literature cues (trial registrations, regulatory documents,
+    instructions for use, meeting abstracts, guidelines and consensus
+    statements, books and chapters, web pages with an access date) unless the
+    source gave a definite type → explicit source type (BibTeX entry type,
+    JATS publication-type) → standards → theses → dataset/software
+    identifiers and hosts → reports → arXiv/DOI/venue evidence of a paper →
+    publisher-only evidence of a book → bare URL → ``other``. The result
+    feeds the "academic-paper-like" denominator (``paper`` and ``thesis``);
+    it is descriptive only, never changes a verification verdict, and should
+    be spot-checked in the manual validation sample.
     """
     bibtex_type = (reference.get('bibtex_type') or '').strip().lower()
+    jats_type = (reference.get('jats_publication_type') or '').strip().lower()
+    if bibtex_type not in _DEFINITE_SOURCE_TYPES and jats_type not in _DEFINITE_SOURCE_TYPES:
+        grey = _grey_literature_type(reference)
+        if grey:
+            return grey
     if bibtex_type in _BIBTEX_TYPE_MAP:  # @misc is deliberately absent: it says nothing
         return _BIBTEX_TYPE_MAP[bibtex_type]
-    jats_type = (reference.get('jats_publication_type') or '').strip().lower()
     if jats_type in _JATS_TYPE_MAP and jats_type not in ('other',):
         return _JATS_TYPE_MAP[jats_type]
 
@@ -200,13 +371,17 @@ def classify_outcome(
     reference_url: Optional[str],
     source_trace: Optional[Dict[str, Any]],
     min_negative_sources: int = 0,
+    count_sources: Sequence[str] = (),
 ) -> str:
     """Three-state outcome (plus ``not_checked``) for one reference.
 
     *min_negative_sources* relaxes the strict rule: when > 0, a reference with
     failed lookups is still ``not_found`` if at least that many sources
     answered negatively. The default (0) is strict: any failed lookup makes
-    an unmatched reference ``indeterminate``.
+    an unmatched reference ``indeterminate``. *count_sources*, when given,
+    limits the negatives that count toward *min_negative_sources* to those
+    sources (``--not-found-sources``). Sources that were not applicable or
+    skipped never count, either way.
     """
     error_codes, _warnings, _info = _codes(errors)
     unverified = 'unverified' in error_codes or any(
@@ -228,6 +403,20 @@ def classify_outcome(
         # Errors without a match and without an explicit "unverified": a URL
         # or identifier problem on a reference no source confirmed.
     trace = source_trace or {}
+    answers = answers_from_trace(trace)
+    if answers:
+        counts = count_states(answers)
+        n_failed = counts[STATE_FAILED]
+        n_negative = counts[STATE_NEGATIVE]
+        if not n_failed and not n_negative:
+            # Nothing could be asked (every source was not applicable or skipped).
+            return OUTCOME_INDETERMINATE
+        if not n_failed:
+            return OUTCOME_NOT_FOUND
+        counted = len(negative_sources(answers, count_sources)) if count_sources else n_negative
+        if min_negative_sources and counted >= min_negative_sources:
+            return OUTCOME_NOT_FOUND
+        return OUTCOME_INDETERMINATE
     queried = trace.get('queried') or []
     failed = trace.get('failed') or []
     negative = max(0, len(queried) - len({item.get('name') for item in failed}))
@@ -283,6 +472,8 @@ def _matched_fields(verified_data: Optional[Dict[str, Any]], reference_url: Opti
         matched_id = f"arxiv:{external.get('ArXiv') or data.get('arxivId')}"
     elif data.get('paperId'):
         matched_id = f"s2:{data['paperId']}"
+    elif data.get('pmid') or external.get('PubMed'):
+        matched_id = f"pmid:{data.get('pmid') or external.get('PubMed')}"
     elif data.get('doi') or data.get('DOI'):
         matched_id = f"doi:{data.get('doi') or data.get('DOI')}"
     elif data.get('id'):
@@ -307,7 +498,8 @@ def _matched_fields(verified_data: Optional[Dict[str, Any]], reference_url: Opti
         lowered = matched_url.lower()
         for host, name in (('semanticscholar.org', 'Semantic Scholar'), ('arxiv.org', 'ArXiv'),
                            ('openalex.org', 'OpenAlex'), ('dblp.org', 'DBLP'), ('openreview.net', 'OpenReview'),
-                           ('aclanthology.org', 'ACL Anthology'), ('doi.org', 'DOI')):
+                           ('aclanthology.org', 'ACL Anthology'), ('pubmed.ncbi.nlm.nih.gov', 'PubMed'),
+                           ('doi.org', 'DOI')):
             if host in lowered:
                 matched_source = name
                 break
@@ -378,11 +570,12 @@ def build_reference_row(
     source_trace: Optional[Dict[str, Any]] = None,
     min_negative_sources: int = 0,
     from_cache: bool = False,
+    count_sources: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Build the export row for one reference (before hallucination review)."""
     trace = source_trace or {}
     error_codes, warning_codes, info_codes = _codes(errors)
-    outcome = classify_outcome(errors, verified_data, reference_url, trace, min_negative_sources)
+    outcome = classify_outcome(errors, verified_data, reference_url, trace, min_negative_sources, count_sources)
     identifiable = bool(
         (reference.get('title') or '').strip() or reference.get('doi') or _arxiv_id(reference)
         or reference.get('pmid') or reference.get('url') or reference.get('cited_url')
@@ -400,18 +593,27 @@ def build_reference_row(
         verdict = 'verified_with_errors' if real_errors else ('verified_with_warnings' if warning_codes else 'verified')
     else:
         verdict = outcome
-    queried = list(trace.get('queried') or [])
-    failed = [
-        {'name': item.get('name', ''), 'reason': item.get('failure_type', '')}
-        for item in (trace.get('failed') or [])
-    ]
-    negative = max(0, len(queried) - len({item['name'] for item in failed}))
-    if not queried and not failed:
-        counted = [error for error in errors or [] if 'sources_checked' in error]
-        if counted:
-            negative = int(counted[0].get('sources_negative') or 0)
-    elif outcome == OUTCOME_VERIFIED:
-        negative = max(0, negative - 1)  # one of the answering sources is the match
+    answers = answers_from_trace(trace)
+    if trace.get('answers'):
+        queried = called_sources(answers)
+        failed = failed_sources(answers)
+        negative = len(negative_sources(answers))
+        negative_counted = len(negative_sources(answers, count_sources)) if count_sources else negative
+    else:
+        # A trace written before per-source states existed.
+        queried = list(trace.get('queried') or [])
+        failed = [
+            {'name': item.get('name', ''), 'reason': item.get('failure_type', '')}
+            for item in (trace.get('failed') or [])
+        ]
+        negative = max(0, len(queried) - len({item['name'] for item in failed}))
+        if not queried and not failed:
+            counted = [error for error in errors or [] if 'sources_checked' in error]
+            if counted:
+                negative = int(counted[0].get('sources_negative') or 0)
+        elif outcome == OUTCOME_VERIFIED:
+            negative = max(0, negative - 1)  # one of the answering sources is the match
+        negative_counted = len([name for name in negative_sources(answers, count_sources)]) if count_sources else negative
     details = []
     for error in errors or []:
         detail = error.get('error_details') or error.get('warning_details') or error.get('info_details') or ''
@@ -454,6 +656,8 @@ def build_reference_row(
         'sources_queried': queried,
         'sources_failed': failed,
         'n_sources_negative': negative,
+        'n_sources_negative_counted': negative_counted,
+        'source_answers': format_source_answers(answers),
         'hallucination_verdict': '',
         'hallucination_explanation': '',
         'deciding_stage': STAGE_DETERMINISTIC,
@@ -602,6 +806,15 @@ def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any
             if row.get('flagged'):
                 excluded['flagged_with_low_extraction_confidence'] += 1
 
+    from refchecker.utils.source_trace import parse_source_answers
+    source_counts: Dict[str, Counter] = defaultdict(Counter)
+    unmatched_source_counts: Dict[str, Counter] = defaultdict(Counter)
+    for row in rows:
+        for name, entry in parse_source_answers(row.get('source_answers') or '').items():
+            source_counts[name][entry.get('state', '')] += 1
+            if row.get('outcome') in (OUTCOME_NOT_FOUND, OUTCOME_INDETERMINATE):
+                unmatched_source_counts[name][entry.get('state', '')] += 1
+
     strata = []
     for (venue, year), members in sorted(by_stratum.items()):
         entry = {'venue': venue, 'year': year}
@@ -621,6 +834,12 @@ def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any
         'by_extraction_method': methods,
         'by_reference_type': dict(sorted(Counter(row.get('reference_type') for row in rows).items())),
         'flag_basis_counts': dict(sorted(Counter(row.get('flag_basis') for row in rows if row.get('flagged')).items())),
+        # What each source answered, over all references and over the
+        # unmatched ones (not_found + indeterminate) that the K rule decides.
+        'source_answer_counts': {name: dict(sorted(counts.items())) for name, counts in sorted(source_counts.items())},
+        'source_answer_counts_unmatched': {
+            name: dict(sorted(counts.items())) for name, counts in sorted(unmatched_source_counts.items())
+        },
         'excluded_or_qualified_references': dict(sorted(excluded.items())),
         'notes': [
             'Flags are candidates for manual review, not findings of fabrication.',
@@ -688,7 +907,19 @@ def _write_json(path: str, payload: Dict[str, Any]) -> None:
 
 
 def git_revision() -> str:
-    """Git SHA of the running checkout, or '' for an installed package."""
+    """Commit SHA of this build.
+
+    An installed wheel carries the SHA it was built from in
+    ``refchecker._build_info`` (written by ``build_package.py`` and the
+    release workflow). A source checkout without that file asks git.
+    Returns '' when neither is available.
+    """
+    try:
+        from refchecker._build_info import GIT_SHA  # type: ignore[import-not-found]
+        if GIT_SHA:
+            return str(GIT_SHA)
+    except Exception:
+        pass
     try:
         here = os.path.dirname(os.path.abspath(__file__))
         result = subprocess.run(
@@ -827,6 +1058,9 @@ def redact_config(config: Dict[str, Any]) -> Dict[str, Any]:
     return redacted
 
 
+_API_COUNT_KEYS = ('success', 'no_match', 'error', 'throttled', 'not_applicable', 'skipped', 'failure')
+
+
 class ResearchRun:
     """Research-mode state attached to the root checker and its bulk workers.
 
@@ -852,10 +1086,13 @@ class ResearchRun:
         contact_email: Optional[str] = None,
         ncbi_api_key: Optional[str] = None,
         embedded: bool = False,
+        not_found_sources: Sequence[str] = (),
     ) -> None:
         self.export = ResearchExport(export_prefix) if export_prefix else None
         self.structured_sources = tuple(structured_sources)
         self.min_negative_sources = int(min_negative_sources or 0)
+        # --not-found-sources: only negatives from these sources count toward K.
+        self.not_found_sources = tuple(not_found_sources or ())
         self.no_llm = bool(no_llm)
         self.retry_failed = bool(retry_failed)
         self.seed = seed
@@ -999,8 +1236,12 @@ class ResearchRun:
         for checker in list(self._worker_checkers):
             hybrid = getattr(checker, 'non_arxiv_checker', None)
             for name, stats in (getattr(hybrid, 'api_stats', None) or {}).items():
-                bucket = totals.setdefault(name, {'success': 0, 'failure': 0, 'throttled': 0})
-                for key in ('success', 'failure', 'throttled'):
+                # success: returned a record; no_match: answered without one;
+                # error: could not answer (throttled is the rate-limited part);
+                # not_applicable / skipped: not called. 'failure' is kept for
+                # older manifests and counts every call without a record.
+                bucket = totals.setdefault(name, {key: 0 for key in _API_COUNT_KEYS})
+                for key in _API_COUNT_KEYS:
                     bucket[key] += int(stats.get(key, 0) or 0)
         try:
             from refchecker.core.corpus import corpus_api_call_counts
@@ -1064,11 +1305,9 @@ class ResearchRun:
             'structured_sources': list(self.structured_sources),
             'thresholds': {
                 'not_found_min_negative_sources': self.min_negative_sources,
-                'not_found_rule': (
-                    'strict: any failed source lookup makes an unmatched reference indeterminate'
-                    if not self.min_negative_sources else
-                    f'relaxed: not_found when at least {self.min_negative_sources} sources answered negatively'
-                ),
+                'not_found_sources': list(self.not_found_sources),
+                'not_found_rule': self.not_found_rule(),
+                'domain_limited_sources': sorted(DOMAIN_LIMITED_SOURCES),
                 'academic_like_types': sorted(ACADEMIC_TYPES),
             },
             'config': redact_config(self.config),
@@ -1082,6 +1321,13 @@ class ResearchRun:
                 for entry in summary.get('by_extraction_method') or []
             ]
         return manifest
+
+    def not_found_rule(self) -> str:
+        if not self.min_negative_sources:
+            return 'strict: any failed source lookup makes an unmatched reference indeterminate'
+        among = (f" among {', '.join(self.not_found_sources)}" if self.not_found_sources else '')
+        return (f'relaxed: not_found when at least {self.min_negative_sources} sources{among} answered negatively '
+                '(not-applicable and skipped sources never count)')
 
     def write_manifest(self, status: str, summary: Optional[Dict[str, Any]] = None, exit_code: Optional[int] = None) -> None:
         if self.export:

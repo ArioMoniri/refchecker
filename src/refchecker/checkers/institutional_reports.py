@@ -46,6 +46,16 @@ class InstitutionalReportsChecker:
                 return index
         return None
 
+    def not_applicable_reason(self, reference: Dict[str, Any]) -> Optional[str]:
+        """Only report series with a known official index can be asked."""
+        if not self._index_for_reference(reference):
+            return 'no_known_report_index'
+        title = str(reference.get('title') or '').strip()
+        report_number = str(reference.get('volume') or reference.get('number') or '').strip()
+        if not title or not report_number.isdigit():
+            return 'no_title_or_report_number'
+        return None
+
     def verify_reference(
         self,
         reference: Dict[str, Any],
@@ -61,9 +71,12 @@ class InstitutionalReportsChecker:
             response = self.session.get(index['url'], timeout=self.timeout)
         except requests.RequestException as exc:
             logger.debug("Institutional report index request failed: %s", exc)
-            return None, [], None
+            # Could not ask: a failure, not an answer.
+            raise
         if response.status_code != 200:
-            return None, [], None
+            raise requests.exceptions.HTTPError(
+                f"{response.status_code} report index unavailable", response=response,
+            )
 
         soup = BeautifulSoup(response.content, 'html.parser')
         for row in soup.find_all('tr'):

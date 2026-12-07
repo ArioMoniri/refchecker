@@ -7,6 +7,9 @@ set -e  # Exit on any error
 echo "🧹 Cleaning previous builds..."
 rm -rf dist/ build/ src/*.egg-info/
 
+echo "🔖 Embedding the build commit..."
+python scripts/write_build_info.py
+
 echo "📦 Building package..."
 python -m build
 

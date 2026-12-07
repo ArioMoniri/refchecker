@@ -750,6 +750,11 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             checker.research_run = research_run
             if research_run is not None:
                 research_run.register_worker(checker)
+                # Per-run NCBI contact details for the PubMed source (the web
+                # UI passes them per run rather than through the environment).
+                hybrid = getattr(checker, 'non_arxiv_checker', None)
+                if hybrid is not None and hasattr(hybrid, 'set_contact_credentials'):
+                    hybrid.set_contact_credentials(research_run.contact_email, research_run.ncbi_api_key)
             while True:
                 job = job_queue.get()
                 try:
@@ -1273,6 +1278,7 @@ def _stage_research_rows(checker: Any, job: BulkPaperJob, paper: Any, research_r
         rows.append(build_reference_row(
             context, index + 1, reference, errors, reference_url, verified_data,
             source_trace=trace, min_negative_sources=research_run.min_negative_sources, from_cache=was_cached,
+            count_sources=getattr(research_run, 'not_found_sources', ()),
         ))
         entries.append(entry_by_reference.get(id(reference)))
     paper_row = dict(context)
@@ -1750,7 +1756,10 @@ def _batch_prefetch_ss_metadata(
                     result_tuple = (errors if errors else None, paper_url, paper_data)
                     # Resolved by identifier in one batch call; record that for
                     # reports, since the per-source cascade never runs for it.
-                    ref['_source_trace'] = {'queried': ['semantic_scholar_batch'], 'failed': []}
+                    ref['_source_trace'] = {
+                        'queried': ['semantic_scholar_batch'], 'failed': [],
+                        'answers': {'semantic_scholar_batch': {'state': 'matched', 'reason': ''}},
+                    }
                     verification_cache.put(ref, result_tuple)
                     resolved += 1
                 except Exception as exc:

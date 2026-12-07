@@ -143,7 +143,15 @@ class PackageBuilder:
         
         # Create dist directory
         self.dist_dir.mkdir(exist_ok=True)
-        
+
+        # Embed the commit SHA (src/refchecker/_build_info.py) so an installed
+        # wheel can report it in research manifests.
+        if not self.run_command(
+            [sys.executable, "scripts/write_build_info.py"],
+            "Embedding the build commit",
+        ):
+            return False
+
         # Build the package
         return self.run_command(
             [sys.executable, "-m", "build"],

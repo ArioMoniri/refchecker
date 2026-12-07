@@ -275,6 +275,7 @@ def research_args(directory: Path, options: Dict[str, Any], *, contact_email: Op
         no_llm=bool(options.get('no_llm')),
         structured_sources=options.get('structured_sources'),
         not_found_min_sources=int(options.get('not_found_min_sources') or 0),
+        not_found_sources=options.get('not_found_sources') or None,
         retry_failed=bool(options.get('retry_failed') if retry_failed is None else retry_failed),
         sample=options.get('sample'),
         sample_stratify_by=options.get('sample_stratify_by') or None,
