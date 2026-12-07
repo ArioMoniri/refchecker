@@ -775,26 +775,70 @@ def fetch_pmc_jats(pmcid: str, session: Any = None) -> Optional[str]:
 
 
 def convert_ids(identifier: str, session: Any = None) -> Dict[str, str]:
-    """Map a DOI/PMID/PMCID to its siblings via the PMC ID converter."""
+    """Map a DOI/PMID/PMCID to its siblings.
+
+    Uses the PMC ID converter, and falls back to E-utilities when the
+    converter does not answer (it is served from a different host and is
+    sometimes unavailable to automated clients).
+    """
+    try:
+        response = _http_get(
+            'https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/',
+            {'ids': identifier, 'format': 'json'},
+            session=session, retries=2,
+        )
+    except SourceUnavailable:
+        response = None
+    if response is not None and response.status_code == 200:
+        try:
+            records = response.json().get('records') or []
+        except ValueError:
+            records = []
+        if not records or records[0].get('status') == 'error':
+            return {}
+        record = records[0]
+        return {
+            'doi': str(record.get('doi') or ''),
+            'pmid': str(record.get('pmid') or ''),
+            'pmcid': str(record.get('pmcid') or ''),
+        }
+    return _convert_ids_eutils(identifier, session=session)
+
+
+def _convert_ids_eutils(identifier: str, session: Any = None) -> Dict[str, str]:
+    """DOI or PMID -> PMCID through E-utilities (esearch, then elink)."""
+    base = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/'
+    doi = identifier if _DOI_RE.match(identifier) else ''
+    pmid = identifier if identifier.isdigit() else ''
+    if doi:
+        response = _http_get(base + 'esearch.fcgi', {'db': 'pubmed', 'term': f'{doi}[doi]', 'retmode': 'json'}, session=session)
+        if response.status_code != 200:
+            raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}')
+        try:
+            found = (response.json().get('esearchresult') or {}).get('idlist') or []
+        except ValueError:
+            found = []
+        if len(found) != 1:  # none, or an ambiguous match we will not guess from
+            return {}
+        pmid = str(found[0])
+    if not pmid:
+        return {}
     response = _http_get(
-        'https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/',
-        {'ids': identifier, 'format': 'json'},
+        base + 'elink.fcgi',
+        {'dbfrom': 'pubmed', 'db': 'pmc', 'id': pmid, 'linkname': 'pubmed_pmc', 'retmode': 'json'},
         session=session,
     )
     if response.status_code != 200:
-        return {}
+        raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}')
+    pmcid = ''
     try:
-        records = response.json().get('records') or []
+        for linkset in response.json().get('linksets') or []:
+            for linkset_db in linkset.get('linksetdbs') or []:
+                if linkset_db.get('dbto') == 'pmc' and linkset_db.get('links'):
+                    pmcid = f"PMC{linkset_db['links'][0]}"
     except ValueError:
-        return {}
-    if not records or records[0].get('status') == 'error':
-        return {}
-    record = records[0]
-    return {
-        'doi': str(record.get('doi') or ''),
-        'pmid': str(record.get('pmid') or ''),
-        'pmcid': str(record.get('pmcid') or ''),
-    }
+        pass
+    return {'doi': doi, 'pmid': pmid, 'pmcid': pmcid}
 
 
 # ---------------------------------------------------------------------------

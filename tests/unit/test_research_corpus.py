@@ -337,6 +337,32 @@ def test_doi_falls_back_to_crossref_when_not_in_pmc(monkeypatch):
     assert result.paper.title == 'Crossref Paper'
 
 
+def test_id_conversion_falls_back_to_eutils_when_the_converter_refuses(monkeypatch):
+    calls = []
+    monkeypatch.setattr(corpus, '_http_get', _router({
+        'idconv': _Response(403),
+        'esearch.fcgi': _Response(200, {'esearchresult': {'idlist': ['30000001']}}),
+        'elink.fcgi': _Response(200, {'linksets': [{'linksetdbs': [{'dbto': 'pmc', 'links': ['7000001']}]}]}),
+        'efetch': _Response(200, text=JATS_XML),
+    }, calls))
+    result = fetch_structured_paper('doi', '10.1000/jt.2020.1')
+    assert result.extraction_method == 'pmc_jats' and result.paper.pmcid == 'PMC7000001'
+    assert [url.rsplit('/', 1)[-1] for url in calls[1:]] == ['esearch.fcgi', 'elink.fcgi', 'efetch.fcgi']
+
+    calls.clear()
+    result = fetch_structured_paper('pmid', '30000001')
+    assert result.extraction_method == 'pmc_jats'
+    assert not any('esearch' in url for url in calls)  # a PMID needs no DOI search
+
+
+def test_ambiguous_doi_search_is_not_guessed_from(monkeypatch):
+    monkeypatch.setattr(corpus, '_http_get', _router({
+        'idconv': SourceUnavailable('pmc.ncbi.nlm.nih.gov: HTTP 503'),
+        'esearch.fcgi': _Response(200, {'esearchresult': {'idlist': ['1', '2']}}),
+    }, []))
+    assert corpus.convert_ids('10.1000/x') == {}
+
+
 def test_no_reference_list_is_a_lookup_error_not_an_outage(monkeypatch):
     message = dict(CROSSREF_MESSAGE, reference=[])
     monkeypatch.setattr(corpus, '_http_get', _router({
