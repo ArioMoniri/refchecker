@@ -646,12 +646,36 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
     _safe_print(f'\nBulk check: {len(input_specs)} papers queued' + (f' ({dropped} duplicate(s) removed)' if dropped else ''))
 
     # --- Resume support: load checkpoint if available ---
+    research_run = getattr(root_checker, 'research_run', None)
     checkpoint_path = _get_checkpoint_path(getattr(root_checker, 'report_file', None))
+    if research_run is not None and research_run.export is not None:
+        # The research export owns its resume state so the per-reference
+        # files and the checkpoint can never disagree.
+        checkpoint_path = research_run.checkpoint_path
     result_map: Dict[int, BulkPaperResult] = {}
     if checkpoint_path:
         result_map = _load_checkpoint(checkpoint_path, input_specs)
+        if research_run is not None and research_run.retry_failed:
+            retried = [index for index, previous in result_map.items() if previous.fatal_error]
+            for index in retried:
+                del result_map[index]
+            if retried:
+                _safe_print(f'🔁 Retrying {len(retried)} previously failed paper(s) (--retry-failed)')
+        if research_run is not None and research_run.export is not None:
+            research_run.export.reconcile(previous.input_spec for previous in result_map.values())
+            if result_map or os.path.exists(checkpoint_path):
+                # Rewrite so stale entries (retried, or from a different list) are gone.
+                with open(checkpoint_path, 'w', encoding='utf-8') as handle:
+                    for index in sorted(result_map):
+                        handle.write(json.dumps(asdict(result_map[index]), ensure_ascii=False, default=str) + '\n')
         if result_map:
             _safe_print(f'♻️  Resuming: {len(result_map)}/{len(input_specs)} papers already completed (checkpoint: {os.path.basename(checkpoint_path)})')
+
+    if research_run is not None:
+        research_run.input_specs = list(input_specs)
+        research_run.resumed_papers = len(result_map)
+        research_run.resumed_failed = sum(1 for previous in result_map.values() if previous.fatal_error)
+        research_run.write_manifest('running')
 
     reporter = BulkProgressReporter(total_papers=len(input_specs))
     # Fast-forward reporter counts for already-completed papers
@@ -689,6 +713,9 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
 
         def worker() -> None:
             checker = config.create_worker_checker()
+            checker.research_run = research_run
+            if research_run is not None:
+                research_run.register_worker(checker)
             while True:
                 job = job_queue.get()
                 try:
@@ -728,10 +755,22 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             _finalize_hallucination_on_result(result, pending_halluc)
             result_map[result.index] = result
             reporter.report(result)
+            if research_run is not None and research_run.export is not None:
+                # Reference rows are written before the checkpoint entry, so a
+                # run killed in between redoes this paper instead of losing it.
+                fallback = _research_fallback_paper(result, research_run)
+                research_run.complete_paper(
+                    result.index, fallback,
+                    llm_entries=[task[1] for task in pending_halluc],
+                )
+            elif research_run is not None and result.fatal_error:
+                research_run.papers_failed += 1
             # Save to checkpoint incrementally
             if checkpoint_path:
                 _save_checkpoint(checkpoint_path, result)
             completed += 1
+            if research_run is not None:
+                research_run.report_progress(len(result_map), len(input_specs), completed)
 
         job_queue.join()
         # Worker threads should have finished by now; use a generous
@@ -760,6 +799,19 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
 
     # Remove checkpoint file on successful completion unless a caller wants to
     # preserve it as an incremental corpus artifact.
+    if research_run is not None and research_run.export is not None:
+        summary = research_run.export.finalize()
+        research_run.write_manifest('completed', summary=summary, exit_code=research_run.exit_code())
+        overall = summary['overall']
+        _safe_print(
+            f"Research export: {overall['references_all']} references from {overall['papers_ok']} papers "
+            f"({overall['papers_failed']} failed, {overall['papers_no_references']} without references) "
+            f"-> {research_run.export.prefix}.*"
+        )
+        # Keep the checkpoint: re-running the same command is then a no-op
+        # that regenerates the tables, and --retry-failed can pick up failures.
+        return
+
     if checkpoint_path and os.getenv('REFCHECKER_KEEP_CHECKPOINT'):
         _safe_print(f'Checkpoint file kept: {os.path.basename(checkpoint_path)}')
     elif checkpoint_path and os.path.exists(checkpoint_path):
@@ -788,7 +840,23 @@ def _process_bulk_paper_job(
     try:
         from refchecker.core.refchecker import resolve_input_spec
 
-        resolved_paper_id, local_path = resolve_input_spec(job.input_spec)
+        research_run = getattr(checker, 'research_run', None)
+        checker.extraction_method = ''
+        checker._last_reference_results = []
+        checker._research_duplicates_removed = 0
+        checker._research_extraction_notes = []
+        structured = _resolve_structured_spec(checker, job, research_run)
+        if structured is not None:
+            return _process_structured_paper(
+                checker=checker, job=job, structured=structured, debug_mode=debug_mode,
+                extraction_batcher=extraction_batcher, hallucination_pool=hallucination_pool, verification_cache=verification_cache,
+                start_time=start_time, research_run=research_run,
+            )
+        if checker.fatal_error:
+            return _build_bulk_result(checker, job, job.input_spec, job.input_spec, start_time), []
+
+        from refchecker.core.corpus import prepare_local_spec
+        resolved_paper_id, local_path = resolve_input_spec(prepare_local_spec(job.input_spec))
         if resolved_paper_id:
             paper = checker.get_paper_metadata(resolved_paper_id)
             if not paper:
@@ -814,6 +882,7 @@ def _process_bulk_paper_job(
         bibliography = cached_bibliography(checker.cache_dir, job.input_spec, llm_cache_identity)
         if bibliography is not None:
             phase_times['extract_bib'] = time.perf_counter() - _t
+            checker.extraction_method = 'bibliography_cache'
         else:
             bibliography = extract_bibliography_bulk(checker, paper, debug_mode=debug_mode, extraction_batcher=extraction_batcher)
             cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
@@ -822,7 +891,9 @@ def _process_bulk_paper_job(
             return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url), []
 
         if len(bibliography) > 1:
+            before_dedup = len(bibliography)
             bibliography = checker._deduplicate_bibliography_entries(bibliography)
+            checker._research_duplicates_removed = before_dedup - len(bibliography)
 
         checker.total_papers_processed = 1
         checker.total_references_processed = len(bibliography)
@@ -847,6 +918,7 @@ def _process_bulk_paper_job(
         phase_times['hallucination_submit'] = time.perf_counter() - _t
         # Hallucination LLM calls run concurrently in the pool.  The
         # main loop will wait for and apply results before reporting.
+        _stage_research_rows(checker, job, paper, research_run, verification_cache)
 
         # Print phase timing and API stats for this paper
         total_elapsed = time.perf_counter() - start_time
@@ -886,6 +958,240 @@ def _process_bulk_paper_job(
         checker.fatal_error = True
         checker.fatal_error_message = str(exc)
         return _build_bulk_result(checker, job, paper_id or job.input_spec, title or job.input_spec, start_time), []
+
+
+def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any) -> Any:
+    """Fetch a structured reference list for DOI/PMID/PMCID/OpenAlex specs.
+
+    Returns a ``StructuredResult`` or ``None`` when the spec is not a
+    structured identifier. On failure sets ``checker.fatal_error`` with a
+    message that says whether the paper has no reference list or the source
+    could not be reached.
+    """
+    from refchecker.core import corpus
+
+    spec_type, identifier = corpus.detect_spec_type(job.input_spec)
+    if spec_type not in corpus.STRUCTURED_SPEC_TYPES:
+        return None
+    sources = research_run.structured_sources if research_run is not None else corpus.DEFAULT_STRUCTURED_SOURCES
+    if not sources:
+        checker.fatal_error = True
+        checker.fatal_error_message = (
+            f'{job.input_spec}: structured reference sources are disabled (--structured-sources none); '
+            'provide a PDF, arXiv id or source file instead.'
+        )
+        return None
+    try:
+        return corpus.fetch_structured_paper(spec_type, identifier, sources=sources)
+    except corpus.SourceUnavailable as exc:
+        checker.fatal_error = True
+        checker.fatal_error_message = f'source_unavailable: {exc}'
+    except LookupError as exc:
+        checker.fatal_error = True
+        checker.fatal_error_message = f'no_structured_references: {exc}'
+    return None
+
+
+def _parse_unstructured_references(
+    checker: Any,
+    references: List[Dict[str, Any]],
+    extraction_batcher: BulkLLMExtractionBatcher,
+) -> List[Dict[str, Any]]:
+    """Parse deposited references that arrived only as a citation string.
+
+    Some publishers deposit unstructured strings with Crossref. They are
+    parsed with the configured LLM extractor; identifiers the publisher
+    deposited (DOI) are kept. Without an extractor they stay unparsed and are
+    reported as ``not_checked`` rather than guessed at.
+    """
+    pending = [index for index, ref in enumerate(references) if not ref.get('title') and ref.get('raw_text')]
+    if not pending:
+        return references
+    notes = getattr(checker, '_research_extraction_notes', None)
+    if notes is None:
+        notes = checker._research_extraction_notes = []
+    if not getattr(checker, 'llm_extractor', None):
+        notes.append(
+            f'{len(pending)} of {len(references)} references from the structured source are untagged citation '
+            'strings; they are not parsed without an LLM extractor and are reported as not_checked'
+        )
+        return references
+    text = '\n'.join(f'[{position}] {references[index]["raw_text"]}' for position, index in enumerate(pending, 1))
+    try:
+        parsed = extraction_batcher.extract_references(checker, text)
+    except Exception as exc:
+        logger.warning('Could not parse unstructured deposited references: %s', exc)
+        parsed = []
+    if len(parsed) != len(pending):
+        notes.append(
+            f'LLM parsing of {len(pending)} untagged citation strings returned {len(parsed)} entries; '
+            'left unparsed to avoid misaligning identifiers'
+        )
+        return references
+    merged = list(references)
+    for index, parsed_ref in zip(pending, parsed):
+        original = references[index]
+        combined = dict(parsed_ref)
+        combined['raw_text'] = original.get('raw_text') or combined.get('raw_text', '')
+        if original.get('doi'):
+            combined['doi'] = original['doi']
+            combined.setdefault('url', original.get('url') or '')
+            if not combined.get('url'):
+                combined['url'] = original.get('url') or ''
+        combined.setdefault('type', 'non-arxiv')
+        merged[index] = combined
+    checker.extraction_method = f'{checker.extraction_method}+llm'
+    notes.append(f'{len(pending)} untagged citation strings parsed with the LLM extractor')
+    return merged
+
+
+def _process_structured_paper(
+    *,
+    checker: Any,
+    job: BulkPaperJob,
+    structured: Any,
+    debug_mode: bool,
+    extraction_batcher: BulkLLMExtractionBatcher,
+    hallucination_pool: AsyncHallucinationPool,
+    verification_cache: BulkVerificationCache,
+    start_time: float,
+    research_run: Any,
+) -> tuple:
+    """Verify a paper whose references came from a structured source.
+
+    Uses exactly the same verification, hallucination and recording calls as
+    PDF/LaTeX papers; only the extraction step differs.
+    """
+    paper = structured.paper
+    paper._input_spec = job.input_spec
+    paper_id = paper.get_short_id()
+    title = paper.title or paper_id
+    source_url = paper.canonical_url or job.input_spec
+    checker.extraction_method = structured.extraction_method
+    checker._research_extraction_notes = list(structured.notes)
+
+    bibliography = _parse_unstructured_references(checker, list(structured.references), extraction_batcher)
+    if len(bibliography) > 1:
+        before_dedup = len(bibliography)
+        bibliography = checker._deduplicate_bibliography_entries(bibliography)
+        checker._research_duplicates_removed = before_dedup - len(bibliography)
+
+    checker.total_papers_processed = 1
+    checker.total_references_processed = len(bibliography)
+    checker.total_arxiv_refs = sum(1 for ref in bibliography if ref.get('type') == 'arxiv')
+    checker.total_non_arxiv_refs = sum(1 for ref in bibliography if ref.get('type') == 'non-arxiv')
+    checker.total_other_refs = sum(1 for ref in bibliography if ref.get('type') == 'other')
+
+    # A citation string that was never parsed into a title or identifier
+    # cannot be looked up; sending it to the sources would only produce a
+    # meaningless "not found". Keep it in the export as not_checked.
+    def _searchable(ref: Dict[str, Any]) -> bool:
+        return bool((ref.get('title') or '').strip() or ref.get('doi') or ref.get('url') or ref.get('pmid'))
+
+    searchable = [ref for ref in bibliography if _searchable(ref)]
+    checker.batch_prefetch_arxiv_references(searchable)
+    _batch_prefetch_ss_metadata(searchable, checker, verification_cache)
+    _verify_bibliography_silent(checker, paper, searchable, debug_mode=debug_mode, verification_cache=verification_cache)
+    verified_by_id = {id(reference): (reference, result, cached) for reference, result, cached in checker._last_reference_results}
+    checker._last_reference_results = [
+        verified_by_id.get(id(ref), (ref, (None, None, None), False)) for ref in bibliography
+    ]
+    pending_halluc = _submit_hallucination_assessments_async(checker, hallucination_pool)
+    _stage_research_rows(checker, job, paper, research_run, verification_cache)
+
+    checker.papers_with_errors = 1 if checker.total_errors_found else 0
+    checker.papers_with_warnings = 1 if checker.total_warnings_found else 0
+    checker.papers_with_info = 1 if checker.total_info_found else 0
+    result = _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url)
+    return result, pending_halluc
+
+
+def _research_paper_context(checker: Any, job: BulkPaperJob, paper: Any, research_run: Any) -> Dict[str, Any]:
+    from refchecker.core.corpus import detect_spec_type
+
+    strata = dict((research_run.strata or {}).get(job.input_spec) or {}) if research_run is not None else {}
+    paper_year = None
+    if paper is not None and getattr(paper, 'year_known', True):
+        paper_year = getattr(getattr(paper, 'published', None), 'year', None)
+    if paper is not None and (getattr(paper, 'file_path', None) and not getattr(paper, 'is_url', False)):
+        paper_year = None  # local files carry the current year as a placeholder
+    venue = (getattr(paper, 'venue', '') or '') if paper is not None else ''
+    return {
+        'paper_id': paper.get_short_id() if paper is not None else job.input_spec,
+        'input_spec': job.input_spec,
+        'spec_type': detect_spec_type(job.input_spec)[0],
+        'paper_title': (getattr(paper, 'title', '') or '') if paper is not None else '',
+        'paper_year': strata.get('year') or paper_year,
+        'paper_venue': strata.get('venue') or venue,
+        'paper_url': checker._get_source_paper_url(paper) if paper is not None and hasattr(checker, '_get_source_paper_url') else job.input_spec,
+        'extraction_method': getattr(checker, 'extraction_method', '') or '',
+        'extraction_notes': '; '.join(getattr(checker, '_research_extraction_notes', []) or []),
+        'n_duplicates_removed': getattr(checker, '_research_duplicates_removed', 0),
+        'strata': strata,
+    }
+
+
+def _stage_research_rows(checker: Any, job: BulkPaperJob, paper: Any, research_run: Any, verification_cache: Optional[BulkVerificationCache]) -> None:
+    """Build one export row per reference and hand them to the research run.
+
+    Rows are staged, not written: the hallucination review may still change
+    an entry, so the main loop finalizes and writes them.
+    """
+    if research_run is None or research_run.export is None:
+        return
+    from refchecker.core.research_export import PAPER_STATUS_OK, build_reference_row
+
+    context = _research_paper_context(checker, job, paper, research_run)
+    entry_by_reference = {
+        id(entry.get('original_reference')): entry
+        for entry in checker.errors
+        if entry.get('original_reference') is not None
+    }
+    rows: List[Dict[str, Any]] = []
+    entries: List[Optional[Dict[str, Any]]] = []
+    for index, (reference, result, was_cached) in enumerate(getattr(checker, '_last_reference_results', []) or []):
+        errors, reference_url, verified_data = result
+        cache_key = _normalize_cache_key(reference)
+        trace = reference.get('_source_trace')
+        if trace:
+            research_run.remember_trace(cache_key, trace)
+        else:
+            trace = research_run.recall_trace(cache_key)
+        rows.append(build_reference_row(
+            context, index + 1, reference, errors, reference_url, verified_data,
+            source_trace=trace, min_negative_sources=research_run.min_negative_sources, from_cache=was_cached,
+        ))
+        entries.append(entry_by_reference.get(id(reference)))
+    paper_row = dict(context)
+    paper_row.pop('strata', None)
+    paper_row.update({'status': PAPER_STATUS_OK, 'failure_reason': ''})
+    for key, value in (context.get('strata') or {}).items():
+        paper_row[f'stratum_{key}'] = value
+    research_run.stage_paper(job.index, paper_row, rows, entries)
+
+
+def _research_fallback_paper(result: BulkPaperResult, research_run: Any) -> Dict[str, Any]:
+    """Paper row for a job that produced no staged rows (failed or empty)."""
+    from refchecker.core.corpus import detect_spec_type
+    from refchecker.core.research_export import PAPER_STATUS_FAILED, PAPER_STATUS_OK
+
+    strata = dict((research_run.strata or {}).get(result.input_spec) or {})
+    row = {
+        'paper_id': result.paper_id or result.input_spec,
+        'input_spec': result.input_spec,
+        'spec_type': detect_spec_type(result.input_spec)[0],
+        'status': PAPER_STATUS_FAILED if result.fatal_error else PAPER_STATUS_OK,
+        'failure_reason': (result.fatal_error_message or '') if result.fatal_error else '',
+        'paper_title': result.title if result.title != result.input_spec else '',
+        'paper_year': strata.get('year') or None,
+        'paper_venue': strata.get('venue') or '',
+        'paper_url': result.source_url,
+        'extraction_method': '',
+        'elapsed_seconds': round(result.elapsed_seconds, 2),
+    }
+    for key, value in strata.items():
+        row[f'stratum_{key}'] = value
+    return row
 
 
 def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: str, start_time: float, source_url: str = '') -> BulkPaperResult:
@@ -943,11 +1249,14 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
     paper_id = paper.get_short_id()
     logger.debug('Bulk extracting bibliography for paper %s: %s', paper_id, getattr(paper, 'title', ''))
 
+    checker.extraction_method = ''
     bibtex_content = get_bibtex_content(paper)
     if bibtex_content:
+        checker.extraction_method = 'latex_source'
         return parse_references_bulk(checker, bibtex_content, extraction_batcher)
 
     if hasattr(paper, 'is_text_refs') and paper.is_text_refs:
+        checker.extraction_method = 'text_file'
         try:
             with open(paper.file_path, 'r', encoding='utf-8') as handle:
                 bibliography_text = handle.read()
@@ -962,8 +1271,10 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
         if latex_format['is_latex']:
             latex_references = extract_latex_references(text, paper.file_path)
             if latex_references:
+                checker.extraction_method = 'latex_file'
                 return latex_references
     elif hasattr(paper, 'is_bibtex') and paper.is_bibtex:
+        checker.extraction_method = 'bibtex_file'
         try:
             with open(paper.file_path, 'r', encoding='utf-8', errors='ignore') as handle:
                 bib_content = handle.read()
@@ -1036,8 +1347,15 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
             'PDF text extraction and pdftotext fallback did not produce a recognizable bibliography section.',
         )
         return []
+    is_latex_paper = bool(getattr(paper, 'is_latex', False))
     references = parse_references_bulk(checker, bibliography_text, extraction_batcher)
     if references or checker.llm_extractor:
+        if is_latex_paper:
+            checker.extraction_method = 'latex_file'
+        elif checker.llm_extractor and not getattr(checker, 'used_regex_extraction', False):
+            checker.extraction_method = 'pdf_llm'
+        else:
+            checker.extraction_method = 'pdf_text_regex'
         return references
 
     try:
@@ -1057,6 +1375,7 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
         if grobid_references:
             checker.fatal_error = False
             checker.fatal_error_message = None
+            checker.extraction_method = 'pdf_grobid'
             return grobid_references
     except Exception as exc:
         logger.debug('GROBID fallback failed for %s: %s', paper_id, exc)
@@ -1227,6 +1546,9 @@ def _batch_prefetch_ss_metadata(
                         paper_url = construct_semantic_scholar_url(paper_data['paperId'])
 
                     result_tuple = (errors if errors else None, paper_url, paper_data)
+                    # Resolved by identifier in one batch call; record that for
+                    # reports, since the per-source cascade never runs for it.
+                    ref['_source_trace'] = {'queried': ['semantic_scholar_batch'], 'failed': []}
                     verification_cache.put(ref, result_tuple)
                     resolved += 1
                 except Exception as exc:
@@ -1388,6 +1710,13 @@ def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence
             ordered_results.append(cached_results[index])
         else:
             ordered_results.append(fresh_results[index])
+
+    # Every reference with its result (verified ones included) for exports that
+    # need a full denominator; the error dataset only keeps problem references.
+    checker._last_reference_results = [
+        (reference, result, index in cached_results)
+        for index, (reference, result) in enumerate(zip(bibliography, ordered_results))
+    ]
 
     for reference, result in zip(bibliography, ordered_results):
         errors, reference_url, verified_data = result
