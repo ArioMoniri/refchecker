@@ -386,8 +386,8 @@ def test_identifier_papers_keep_their_own_address_not_an_arxiv_link(pipeline):
 
 
 @pytest.mark.parametrize('paper, source_url, expected', [
-    (StructuredPaper('doi:10.1016/j.jvir.2020.01.001', canonical_url='https://doi.org/10.1016/j.jvir.2020.01.001'),
-     '', 'https://doi.org/10.1016/j.jvir.2020.01.001'),
+    (StructuredPaper('doi:10.1000/example.2020.001', canonical_url='https://doi.org/10.1000/example.2020.001'),
+     '', 'https://doi.org/10.1000/example.2020.001'),
     (SimpleNamespace(file_path='x.pdf', is_url=False, get_short_id=lambda: '2401.00001'),
      'file:///x.pdf', 'https://arxiv.org/abs/2401.00001'),
     (SimpleNamespace(file_path='paper.pdf', is_url=False, get_short_id=lambda: 'local_paper'),
