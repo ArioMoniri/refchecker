@@ -6,6 +6,10 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.3.2 · desktop v0.10.1 — local crash reports
+
+- **Local crash reports**: when the app, web UI, CLI or a bulk run crashes, a redacted report (no API keys, emails, home folder or paper contents) is saved on your computer — never sent. See them in **Settings → Crash reports** or with `--crash-reports`, and file one on GitHub with a single click after reviewing it. Opt out with `REFCHECKER_NO_CRASH_REPORTS=1`.
+
 ### v3.3.0 · desktop v0.10.0 — accuracy, research-scale checking, update notices
 
 **More accurate verification (CLI, web, desktop and bulk alike)**
