@@ -376,3 +376,25 @@ def test_cache_hit_carries_the_source_trace_whichever_paper_finishes_first():
     second = {'title': 'A real paper shared by both', 'authors': ['Ann Author'], 'year': 2020}
     assert cache.get(second) is not None
     assert second['_source_trace'] == ANSWERED
+
+
+def test_identifier_papers_keep_their_own_address_not_an_arxiv_link(pipeline):
+    """DOI/PMID/PMCID inputs must be linked to their own page in exports."""
+    result = pipeline.run(['pmcid:PMC3'])
+    assert result.papers['pmcid:PMC3']['paper_url'] == 'https://pmc.example/PMC3'
+    assert {row['paper_url'] for row in result.rows} == {'https://pmc.example/PMC3'}
+
+
+@pytest.mark.parametrize('paper, source_url, expected', [
+    (StructuredPaper('doi:10.1000/example.2020.001', canonical_url='https://doi.org/10.1000/example.2020.001'),
+     '', 'https://doi.org/10.1000/example.2020.001'),
+    (SimpleNamespace(file_path='x.pdf', is_url=False, get_short_id=lambda: '2401.00001'),
+     'file:///x.pdf', 'https://arxiv.org/abs/2401.00001'),
+    (SimpleNamespace(file_path='paper.pdf', is_url=False, get_short_id=lambda: 'local_paper'),
+     'file:///paper.pdf', 'file:///paper.pdf'),
+    (SimpleNamespace(file_path='https://example.org/p.pdf', is_url=True, get_short_id=lambda: 'url_p'),
+     'https://example.org/p.pdf', 'https://example.org/p.pdf'),
+    (SimpleNamespace(get_short_id=lambda: '2401.00002'), '', 'https://arxiv.org/abs/2401.00002'),
+])
+def test_paper_report_url(paper, source_url, expected):
+    assert ArxivReferenceChecker._paper_report_url(None, paper, source_url) == expected

@@ -570,6 +570,24 @@ class ArxivReferenceChecker:
 
         return f"https://arxiv.org/abs/{source_paper.get_short_id()}"
 
+    def _paper_report_url(self, paper, source_url=''):
+        """URL shown for *paper* in reports and research exports.
+
+        Papers that know their own address (DOI, PMID, PMCID or OpenAlex
+        inputs carry ``canonical_url``) use it; arXiv papers get their
+        abstract page; local files and URLs keep their source address.
+        """
+        canonical = getattr(paper, 'canonical_url', '') or ''
+        if canonical:
+            return canonical
+        paper_id = paper.get_short_id()
+        if not hasattr(paper, 'file_path'):
+            return f"https://arxiv.org/abs/{paper_id}"
+        is_url_source = getattr(paper, 'is_url', False)
+        if not is_url_source and not paper_id.startswith(('local_', 'url_')):
+            return f"https://arxiv.org/abs/{paper_id}"
+        return source_url
+
     def _format_paper_authors(self, paper):
         """Format paper authors for reports across arXiv and synthetic local/url papers."""
         authors = getattr(paper, 'authors', []) or []
@@ -4386,16 +4404,7 @@ class ArxivReferenceChecker:
                 is_local_source = hasattr(paper, 'file_path') and not is_url_source
                 is_openreview_source = 'openreview.net' in (source_url or '').lower()
                 
-                # Set appropriate URL based on paper type
-                if hasattr(paper, 'file_path') and not is_url_source and not paper_id.startswith('local_') and not paper_id.startswith('url_'):
-                    # Regular ArXiv paper
-                    paper_url = f"https://arxiv.org/abs/{paper_id}"
-                elif hasattr(paper, 'file_path'):
-                    # Local file or URL in single- or multi-paper mode.
-                    paper_url = source_url
-                else:
-                    # Fallback to ArXiv URL
-                    paper_url = f"https://arxiv.org/abs/{paper_id}"
+                paper_url = self._paper_report_url(paper, source_url)
                 
                 
                 # Log paper info
