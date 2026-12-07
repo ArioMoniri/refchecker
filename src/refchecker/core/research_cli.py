@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from refchecker.core import corpus
 from refchecker.core.research_export import ResearchExport, ResearchRun
@@ -88,15 +88,48 @@ def validate_research_args(args: Any) -> Optional[str]:
     return None
 
 
-def _write_validation_sample(args: Any, export: ResearchExport) -> int:
+def write_validation_sample_for_export(
+    export: ResearchExport, n: int, seed: int = 0, flagged_fraction: float = 0.5,
+) -> Dict[str, Any]:
+    """Draw the blinded rater sheet + key for a finished research export.
+
+    Shared by ``--validation-sample`` and the web UI. Raises ``ValueError``
+    when the export has no reference rows or the options are invalid.
+    """
     _papers, rows = export.load()
     if not rows:
-        print(f'Error: no reference rows found for {export.prefix} (run with --research-export first)')
-        return EXIT_ERROR
-    result = validation.write_validation_sample(
-        rows, export.prefix, args.validation_sample, seed=args.seed,
-        flagged_fraction=args.validation_flagged_fraction,
+        raise ValueError(f'no reference rows found for {export.prefix} (run with --research-export first)')
+    return validation.write_validation_sample(
+        rows, export.prefix, int(n), seed=seed, flagged_fraction=float(flagged_fraction),
     )
+
+
+def validation_result_path(key_path: str) -> str:
+    """Where the score for *key_path* is written (``PREFIX.validation_result.json``)."""
+    if key_path.endswith('.validation_key.json'):
+        return key_path[:-len('.validation_key.json')] + '.validation_result.json'
+    return os.path.splitext(key_path)[0] + '.validation_result.json'
+
+
+def score_validation_files(key_path: str, sheet_paths: Sequence[str],
+                           output_path: Optional[str] = None) -> Tuple[Dict[str, Any], str]:
+    """Score completed rater sheets and write the result JSON. Shared by CLI and web UI."""
+    result = validation.score_validation(key_path, sheet_paths)
+    output_path = output_path or validation_result_path(key_path)
+    with open(output_path, 'w', encoding='utf-8') as handle:
+        json.dump(result, handle, indent=2, ensure_ascii=False)
+        handle.write('\n')
+    return result, output_path
+
+
+def _write_validation_sample(args: Any, export: ResearchExport) -> int:
+    try:
+        result = write_validation_sample_for_export(
+            export, args.validation_sample, seed=args.seed, flagged_fraction=args.validation_flagged_fraction,
+        )
+    except ValueError as exc:
+        print(f'Error: {exc}')
+        return EXIT_ERROR
     frame = result['frame']
     print(
         f"Validation sample: {frame['sampled'][validation.STRATUM_FLAGGED]} flagged + "
@@ -116,17 +149,12 @@ def run_validation_only(args: Any) -> Optional[int]:
     if score:
         key_path, sheet_paths = score[0], score[1:]
         try:
-            result = validation.score_validation(key_path, sheet_paths)
+            result, output_path = score_validation_files(key_path, sheet_paths)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f'Error: {exc}')
             return EXIT_ERROR
         for line in validation.format_score(result):
             print(line)
-        base = key_path[:-len('.validation_key.json')] if key_path.endswith('.validation_key.json') else os.path.splitext(key_path)[0]
-        output_path = base + '.validation_result.json'
-        with open(output_path, 'w', encoding='utf-8') as handle:
-            json.dump(result, handle, indent=2, ensure_ascii=False)
-            handle.write('\n')
         print(f'  Written: {output_path}')
         return EXIT_OK
 
@@ -141,13 +169,25 @@ def run_validation_only(args: Any) -> Optional[int]:
     return None
 
 
-def prepare_research_inputs(args: Any) -> Tuple[List[str], Dict[str, Dict[str, str]]]:
+def prepare_research_inputs(args: Any, allow_local: bool = True) -> Tuple[List[str], Dict[str, Dict[str, str]]]:
     """Load, sample and expand ``--paper-list``.
 
     Returns ``(input_specs, strata)`` where *strata* maps each expanded spec
     to the extra CSV columns of its row (venue, year, ...).
+
+    With ``allow_local=False`` (servers) every entry must be a remote
+    identifier (URL, arXiv id, DOI, PMID, PMCID, OpenAlex id); local paths,
+    directories and globs are rejected and the filesystem is never read.
     """
     entries = corpus.load_corpus_entries(args.paper_list)
+    if not allow_local:
+        bad = corpus.unsupported_remote_specs(entry.spec for entry in entries)
+        if bad:
+            shown = ', '.join(bad[:3]) + (f' (and {len(bad) - 3} more)' if len(bad) > 3 else '')
+            raise ValueError(
+                'Unsupported paper identifier(s): ' + shown + '. Use URLs, arXiv ids, DOIs, PMIDs, '
+                'PMCIDs or OpenAlex ids (doi:..., pmid:..., pmcid:PMC..., openalex:W...).'
+            )
     total = len(entries)
     if getattr(args, 'sample', None):
         entries = corpus.sample_entries(
@@ -158,7 +198,7 @@ def prepare_research_inputs(args: Any) -> Tuple[List[str], Dict[str, Dict[str, s
     specs: List[str] = []
     strata: Dict[str, Dict[str, str]] = {}
     for entry in entries:
-        for spec in corpus.expand_input_specs([entry.spec]):
+        for spec in corpus.expand_input_specs([entry.spec], allow_local=allow_local):
             if spec not in strata:
                 specs.append(spec)
                 strata[spec] = dict(entry.metadata)
@@ -167,15 +207,106 @@ def prepare_research_inputs(args: Any) -> Tuple[List[str], Dict[str, Dict[str, s
     return specs, {spec: meta for spec, meta in strata.items() if meta}
 
 
+def build_llm_config(
+    *,
+    no_llm: bool = False,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    endpoint: Optional[str] = None,
+    hallucination_provider: Optional[str] = None,
+    hallucination_model: Optional[str] = None,
+    hallucination_api_key: Optional[str] = None,
+    hallucination_endpoint: Optional[str] = None,
+    parallel_chunks: Optional[bool] = None,
+    max_chunk_workers: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """The ``llm_config`` the shared checker takes, from already-resolved options.
+
+    ``None`` means "no LLM override" (the checker's own config decides);
+    ``{'disabled': True}`` is the deterministic ``--no-llm`` mode. Credentials
+    are resolved by the caller (CLI prompt / env, or the web UI's per-user keys).
+    """
+    if no_llm:
+        return {'disabled': True}
+    if not provider:
+        return None
+    config: Dict[str, Any] = {'provider': provider, 'model': model, 'api_key': api_key, 'endpoint': endpoint}
+    if parallel_chunks is not None:
+        config['parallel_chunks'] = bool(parallel_chunks)
+    if max_chunk_workers is not None:
+        config['max_chunk_workers'] = max_chunk_workers
+    if hallucination_provider:
+        config['hallucination_provider'] = hallucination_provider
+        config['hallucination_model'] = hallucination_model
+        config['hallucination_api_key'] = hallucination_api_key
+        config['hallucination_endpoint'] = hallucination_endpoint
+    elif hallucination_model:
+        config['hallucination_model'] = hallucination_model
+    return config
+
+
+def research_command_line(args: Any) -> List[str]:
+    """The equivalent ``academic-refchecker`` arguments for a research run (redacted).
+
+    Lets a run started from another entry point (the web UI) be reproduced on
+    the CLI; credentials are masked by :func:`redact_command_line`.
+    """
+    argv: List[str] = []
+    if getattr(args, 'paper_list', None):
+        argv += ['--paper-list', os.path.basename(args.paper_list)]
+    if getattr(args, 'research_export', None):
+        argv += ['--research-export', os.path.basename(args.research_export)]
+    if getattr(args, 'no_llm', False):
+        argv.append('--no-llm')
+    if getattr(args, 'structured_sources', None) is not None:
+        argv += ['--structured-sources', str(args.structured_sources)]
+    if getattr(args, 'not_found_min_sources', 0):
+        argv += ['--not-found-min-sources', str(args.not_found_min_sources)]
+    if getattr(args, 'retry_failed', False):
+        argv.append('--retry-failed')
+    if getattr(args, 'sample', None):
+        argv += ['--sample', str(args.sample)]
+        if getattr(args, 'sample_stratify_by', None):
+            argv += ['--sample-stratify-by', args.sample_stratify_by]
+    if getattr(args, 'seed', None) is not None:
+        argv += ['--seed', str(args.seed)]
+    if getattr(args, 'llm_provider', None):
+        argv += ['--llm-provider', args.llm_provider]
+        if getattr(args, 'llm_model', None):
+            argv += ['--llm-model', args.llm_model]
+    if getattr(args, 'hallucination_provider', None):
+        argv += ['--hallucination-provider', args.hallucination_provider]
+        if getattr(args, 'hallucination_model', None):
+            argv += ['--hallucination-model', args.hallucination_model]
+    if getattr(args, 'contact_email', None):
+        argv += ['--contact-email', args.contact_email]
+    if getattr(args, 'ncbi_api_key', None):
+        argv += ['--ncbi-api-key', args.ncbi_api_key]
+    return redact_command_line(argv)
+
+
 def build_research_run(
     args: Any,
     input_specs: Optional[Sequence[str]],
     strata: Optional[Dict[str, Dict[str, str]]],
     llm_config: Optional[Dict[str, Any]],
+    *,
+    command_line: Optional[Sequence[str]] = None,
+    progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
+    embedded: bool = False,
 ) -> Optional[ResearchRun]:
-    """Create the research run for a bulk invocation, or None for the classic single-paper path."""
+    """Create the research run for a bulk invocation, or None for the classic single-paper path.
+
+    The CLI calls this with parsed arguments; the web UI calls it with a
+    namespace carrying the same attribute names plus its progress / stop
+    hooks (``embedded=True``: no stderr progress, logging left alone).
+    """
     if input_specs is None:
         return None
+    contact_email = getattr(args, 'contact_email', None) or os.getenv('REFCHECKER_CONTACT_EMAIL') or None
+    ncbi_api_key = getattr(args, 'ncbi_api_key', None) or os.getenv('NCBI_API_KEY') or None
     export_prefix = getattr(args, 'research_export', None)
     config = {
         'paper_list': getattr(args, 'paper_list', None),
@@ -194,12 +325,12 @@ def build_research_run(
             if getattr(args, attr, None)
         },
         'semantic_scholar_api_key': bool(getattr(args, 'semantic_scholar_api_key', None) or os.getenv('SEMANTIC_SCHOLAR_API_KEY')),
-        'contact_email_set': bool(os.getenv('REFCHECKER_CONTACT_EMAIL')),
-        'ncbi_api_key_set': bool(os.getenv('NCBI_API_KEY')),
+        'contact_email_set': bool(contact_email),
+        'ncbi_api_key_set': bool(ncbi_api_key),
         'llm': {key: value for key, value in (llm_config or {}).items()},
         'report_file': getattr(args, 'report_file', None),
         'report_format': getattr(args, 'report_format', None),
-        'command_line': redact_command_line(sys.argv[1:]),
+        'command_line': redact_command_line(list(command_line) if command_line is not None else sys.argv[1:]),
     }
     return ResearchRun(
         export_prefix=export_prefix,
@@ -210,8 +341,27 @@ def build_research_run(
         seed=getattr(args, 'seed', None),
         config=config,
         strata=strata or {},
-        progress_stream=sys.stderr if export_prefix else None,
+        progress_stream=sys.stderr if export_prefix and not embedded else None,
+        progress_callback=progress_callback,
+        should_stop=should_stop,
+        contact_email=contact_email,
+        ncbi_api_key=ncbi_api_key,
+        embedded=embedded,
     )
+
+
+def run_research(checker: Any, args: Any, research_run: ResearchRun, input_specs: Sequence[str]) -> Optional[int]:
+    """Run a research job on *checker* and return its exit code (see :func:`finish_research_run`).
+
+    The one sequence shared by the CLI and the web UI: attach the run, check
+    every paper through the shared bulk pipeline, then do the post-run steps
+    (validation sample, exit code). A run stopped by its host returns 130.
+    """
+    checker.research_run = research_run
+    checker.run(debug_mode=bool(getattr(args, 'debug', False)), input_specs=list(input_specs))
+    if research_run.cancelled:
+        return EXIT_INTERRUPTED
+    return finish_research_run(args, research_run)
 
 
 def finish_research_run(args: Any, research_run: ResearchRun) -> Optional[int]:

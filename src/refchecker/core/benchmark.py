@@ -301,6 +301,59 @@ def load_benchmark(
     return items
 
 
+def parse_fabricated_values(value: Optional[str]) -> Optional[List[str]]:
+    """Parse a comma-separated ``--benchmark-fabricated-values`` string (None = defaults)."""
+    if not value:
+        return None
+    values = [part.strip() for part in str(value).split(',') if part.strip()]
+    return values or None
+
+
+def inspect_benchmark(path: str, max_label_values: int = 50) -> Dict[str, Any]:
+    """Describe a benchmark file before running it: columns and what would be auto-detected.
+
+    Returns the column names, the row count, the label / text columns that
+    :func:`load_benchmark` would pick, the distinct values of the label column
+    (with counts) and which of them the defaults treat as fabricated or valid.
+    Raises ``ValueError`` for an empty or unreadable file.
+    """
+    rows = _read_rows(path)
+    if not rows:
+        raise ValueError(f'Benchmark file {path} contains no records')
+    columns: List[str] = []
+    for row in rows[:50]:
+        for key in row:
+            if key not in columns:
+                columns.append(key)
+    label_column = _pick_column(rows, None, LABEL_COLUMN_CANDIDATES, 'label', required=False)
+    text_column = _pick_column(rows, None, TEXT_COLUMN_CANDIDATES, 'reference text', required=False)
+    has_structured_title = any(
+        isinstance(row.get('fields'), dict) and row['fields'].get('title') or row.get('title')
+        for row in rows[:50]
+    )
+
+    def _values(column: Optional[str]) -> List[Dict[str, Any]]:
+        if not column:
+            return []
+        counts: Counter = Counter(str(row.get(column, '')).strip() for row in rows)
+        return [{'value': value, 'count': count} for value, count in counts.most_common(max_label_values)]
+
+    label_values = _values(label_column)
+    return {
+        'columns': columns,
+        'rows': len(rows),
+        'label_column': label_column,
+        'text_column': text_column,
+        'has_structured_title': bool(has_structured_title),
+        'label_values': label_values,
+        'default_fabricated_values': sorted(DEFAULT_FABRICATED_VALUES),
+        'default_valid_values': sorted(DEFAULT_VALID_VALUES),
+        'detected_fabricated_values': [
+            item['value'] for item in label_values if item['value'].lower() in DEFAULT_FABRICATED_VALUES
+        ],
+    }
+
+
 def sample_items(items: Sequence[BenchmarkItem], sample_size: Optional[int], seed: int = 0) -> List[BenchmarkItem]:
     """Deterministic sample stratified by (label, group).
 
@@ -709,6 +762,7 @@ def run_benchmark(
     max_failed_sources: int = 0,
     progress: Optional[Callable[[int, int, BenchmarkOutcome], None]] = None,
     max_workers: int = 1,
+    should_stop: Optional[Callable[[], bool]] = None,
 ) -> Tuple[List[BenchmarkOutcome], Dict[str, Any]]:
     """Evaluate *items* and return ``(outcomes, summary)``.
 
@@ -718,6 +772,9 @@ def run_benchmark(
     finished references are not re-run (indeterminate ones are retried unless
     *retry_indeterminate* is false).  *max_workers* > 1 verifies references
     concurrently, as the bulk path does; results keep the input order.
+    *should_stop* is polled before each reference; once it returns true no new
+    reference is started and the summary covers the finished ones (marked
+    ``cancelled``). The results file stays resumable.
     """
     results_path = f'{output_prefix}.results.jsonl' if output_prefix else ''
     previous = _load_previous_outcomes(results_path)
@@ -739,10 +796,14 @@ def run_benchmark(
 
     lock = threading.Lock()
     finished = [0]
+    stopped = [False]
 
-    def _evaluate(item: BenchmarkItem) -> BenchmarkOutcome:
+    def _evaluate(item: BenchmarkItem) -> Optional[BenchmarkOutcome]:
         outcome = kept.get(item.item_id)
         fresh = outcome is None
+        if fresh and should_stop is not None and (stopped[0] or should_stop()):
+            stopped[0] = True
+            return None
         if fresh:
             outcome = evaluate_item(checker, item)
         with lock:
@@ -764,8 +825,56 @@ def run_benchmark(
         if handle:
             handle.close()
 
+    outcomes = [outcome for outcome in outcomes if outcome is not None]
     summary = summarize(outcomes, max_failed_sources=max_failed_sources)
+    if stopped[0]:
+        summary['cancelled'] = True
+        summary['planned'] = len(items)
     if output_prefix:
         with open(f'{output_prefix}.summary.json', 'w', encoding='utf-8') as summary_handle:
             json.dump(summary, summary_handle, indent=2, ensure_ascii=False)
     return outcomes, summary
+
+
+def run_benchmark_file(
+    checker: Any,
+    path: str,
+    *,
+    label_column: Optional[str] = None,
+    text_column: Optional[str] = None,
+    group_column: Optional[str] = None,
+    fabricated_values: Optional[Iterable[str]] = None,
+    sample_size: Optional[int] = None,
+    seed: int = 0,
+    max_failed_sources: int = 0,
+    output_prefix: Optional[str] = None,
+    progress: Optional[Callable[[int, int, BenchmarkOutcome], None]] = None,
+    max_workers: int = 1,
+    should_stop: Optional[Callable[[], bool]] = None,
+    on_loaded: Optional[Callable[[List[BenchmarkItem]], None]] = None,
+) -> Tuple[List[BenchmarkItem], List[BenchmarkOutcome], Dict[str, Any]]:
+    """Load, sample and run a benchmark file: the one sequence the CLI and web UI share.
+
+    Returns ``(items, outcomes, summary)``. Raises ``ValueError`` / ``OSError``
+    when the file cannot be loaded. *on_loaded* is called with the sampled
+    items before any reference is checked.
+    """
+    items = load_benchmark(
+        path,
+        label_column=label_column,
+        text_column=text_column,
+        group_column=group_column,
+        fabricated_values=list(fabricated_values) if fabricated_values else None,
+    )
+    items = sample_items(items, sample_size, seed=seed)
+    if on_loaded is not None:
+        on_loaded(items)
+    outcomes, summary = run_benchmark(
+        checker, items,
+        output_prefix=output_prefix,
+        max_failed_sources=max_failed_sources,
+        progress=progress,
+        max_workers=max_workers,
+        should_stop=should_stop,
+    )
+    return items, outcomes, summary

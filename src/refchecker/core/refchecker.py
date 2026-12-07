@@ -259,36 +259,31 @@ def resolve_input_spec(input_spec):
 
 def _run_benchmark_cli(checker, args):
     """Score the checker against a labelled reference file (``--benchmark``)."""
-    from refchecker.core.benchmark import format_summary, load_benchmark, run_benchmark, sample_items
-
-    fabricated_values = None
-    if args.benchmark_fabricated_values:
-        fabricated_values = [v.strip() for v in args.benchmark_fabricated_values.split(',') if v.strip()]
-    try:
-        items = load_benchmark(
-            args.benchmark,
-            label_column=args.benchmark_label_column,
-            text_column=args.benchmark_text_column,
-            group_column=args.benchmark_group_column,
-            fabricated_values=fabricated_values,
-        )
-    except (OSError, ValueError) as exc:
-        print(f"Error: {exc}")
-        return 1
-    items = sample_items(items, args.benchmark_sample, seed=args.benchmark_seed)
-    print(f"Benchmark: {len(items)} labelled references from {args.benchmark}")
+    # Shared with the web UI's Benchmark page (refchecker.core.benchmark).
+    from refchecker.core.benchmark import format_summary, parse_fabricated_values, run_benchmark_file
 
     def _progress(position, total, outcome):
         if position % 10 == 0 or position == total:
             print(f"  [{position}/{total}] last: {outcome.state}", flush=True)
 
-    _, summary = run_benchmark(
-        checker, items,
-        output_prefix=args.benchmark_output,
-        max_failed_sources=args.benchmark_max_failed_sources,
-        progress=_progress,
-        max_workers=1 if args.disable_parallel else args.max_workers,
-    )
+    try:
+        _, _, summary = run_benchmark_file(
+            checker, args.benchmark,
+            label_column=args.benchmark_label_column,
+            text_column=args.benchmark_text_column,
+            group_column=args.benchmark_group_column,
+            fabricated_values=parse_fabricated_values(args.benchmark_fabricated_values),
+            sample_size=args.benchmark_sample,
+            seed=args.benchmark_seed,
+            max_failed_sources=args.benchmark_max_failed_sources,
+            output_prefix=args.benchmark_output,
+            progress=_progress,
+            max_workers=1 if args.disable_parallel else args.max_workers,
+            on_loaded=lambda items: print(f"Benchmark: {len(items)} labelled references from {args.benchmark}"),
+        )
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}")
+        return 1
     print()
     print(format_summary(summary))
     if args.benchmark_output:
@@ -8016,46 +8011,35 @@ def main():
                 print(f"Error: {e}")
                 return 1
     
-    # Process LLM configuration overrides
-    llm_config = None
-    if args.no_llm:
-        llm_config = {'disabled': True}
+    # Process LLM configuration overrides (credentials are resolved here; the
+    # config itself is built by the shared helper the web UI uses too)
+    from refchecker.core.research_cli import build_llm_config
+    api_key = h_api_key = None
     if args.llm_provider:
         # Get API key interactively if needed for LLM provider
         api_key = get_llm_api_key_interactive(args.llm_provider)
         if api_key is None and args.llm_provider not in ('vllm', 'litellm'):
             print(f"Error: API key is required for {args.llm_provider} provider.")
             return 1
-        
-        llm_config = {
-            'provider': args.llm_provider,
-            'model': args.llm_model,
-            'api_key': api_key,
-            'endpoint': args.llm_endpoint
-        }
-        
-        # Handle parallel chunk processing arguments
-        if args.llm_parallel_chunks is not None:
-            llm_config['parallel_chunks'] = True
-        elif args.llm_no_parallel_chunks:
-            llm_config['parallel_chunks'] = False
-            
-        if args.llm_max_chunk_workers is not None:
-            llm_config['max_chunk_workers'] = args.llm_max_chunk_workers
-
         # Handle separate hallucination provider
         if args.hallucination_provider:
             h_api_key = get_llm_api_key_interactive(args.hallucination_provider)
             if h_api_key is None and args.hallucination_provider != 'litellm':
                 print(f"Error: API key is required for hallucination provider {args.hallucination_provider}.")
                 return 1
-            llm_config['hallucination_provider'] = args.hallucination_provider
-            llm_config['hallucination_model'] = args.hallucination_model
-            llm_config['hallucination_api_key'] = h_api_key
-            llm_config['hallucination_endpoint'] = args.hallucination_endpoint
-        elif args.hallucination_model:
-            # Previously ignored unless --hallucination-provider was also given.
-            llm_config['hallucination_model'] = args.hallucination_model
+    llm_config = build_llm_config(
+        no_llm=args.no_llm,
+        provider=args.llm_provider,
+        model=args.llm_model,
+        api_key=api_key,
+        endpoint=args.llm_endpoint,
+        hallucination_provider=args.hallucination_provider,
+        hallucination_model=args.hallucination_model,
+        hallucination_api_key=h_api_key,
+        hallucination_endpoint=args.hallucination_endpoint,
+        parallel_chunks=True if args.llm_parallel_chunks is not None else (False if args.llm_no_parallel_chunks else None),
+        max_chunk_workers=args.llm_max_chunk_workers,
+    )
     
     # Get Semantic Scholar API key from command line or environment variable
     semantic_scholar_api_key = args.semantic_scholar_api_key or os.getenv('SEMANTIC_SCHOLAR_API_KEY')
@@ -8085,22 +8069,20 @@ def main():
         
         research_run = build_research_run(args, input_specs, research_strata, llm_config)
         if research_run is not None:
-            checker.research_run = research_run
-
-        # Run the checker
-        checker.run(
-            debug_mode=args.debug,
-            specific_paper_id=paper_id,
-            local_pdf_path=local_pdf_path,
-            input_specs=input_specs,
-        )
-
-        if research_run is not None:
-            from refchecker.core.research_cli import finish_research_run
-            research_exit_code = finish_research_run(args, research_run)
+            # Same sequence as the web UI's research runs (shared core).
+            from refchecker.core.research_cli import run_research
+            research_exit_code = run_research(checker, args, research_run, input_specs)
             if research_exit_code is not None:
                 return research_exit_code
-        
+        else:
+            # Run the checker
+            checker.run(
+                debug_mode=args.debug,
+                specific_paper_id=paper_id,
+                local_pdf_path=local_pdf_path,
+                input_specs=input_specs,
+            )
+
         # Zero extracted references must not look like success: a single-paper run
         # (or a bulk run in which every paper failed) exits non-zero.
         from refchecker.utils.extraction_status import extraction_failure_exit_code

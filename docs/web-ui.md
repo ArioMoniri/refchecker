@@ -166,6 +166,35 @@ separate ChatGPT connection in LLM settings continues to handle plan usage.
 - upload a ZIP containing supported paper files
 - assign an optional batch label for history organization
 
+### Research export and benchmark
+
+The web UI and the desktop app run the CLI's research mode and benchmark
+through the same shared core (`refchecker.core.research_cli` and
+`refchecker.core.benchmark`), so results match `academic-refchecker
+--research-export` and `--benchmark` for the same input and options. See
+[RESEARCH.md](RESEARCH.md#in-the-web-ui-and-desktop-app) for the workflow.
+
+- **Bulk → Research export**: paste identifiers/URLs or upload a CSV/TXT/TSV
+  paper list; options match the CLI (no-LLM, structured sources, not-found
+  minimum sources, sample N + stratify column + seed, retry failed, contact
+  e-mail, NCBI key). The contact e-mail and NCBI key are used for that run
+  only and never stored or returned.
+- **Sidebar → Research & Benchmark** lists your runs with live progress, Stop /
+  Resume / Delete, downloads for every export file, **Make validation sheet**
+  and **Score rater sheets** (precision and false-omission rate with Wilson
+  95% intervals, Cohen's/Fleiss' kappa). Flags are candidates for manual
+  review, not findings.
+- **Benchmark** tab: upload a labelled CSV/JSONL/JSON file, override the
+  detected label/text/group columns and fabricated values, set sample size,
+  seed and max failed sources, run with live progress and Stop, then read the
+  confusion matrix and precision/recall/FPR per rule and per group, and
+  download `results.jsonl` / `summary.json`.
+
+Runs are stored under the app's data directory and, in multi-user mode, are
+visible only to the user who started them; each run uses that user's own LLM
+and Semantic Scholar keys, resolved as for a normal check. Server paper lists
+accept identifiers and URLs only (no local paths).
+
 ## Verification Sources
 
 API-backed lookups:
@@ -294,6 +323,18 @@ Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-pa
 | GET | `/api/watermark/providers` | Watermark providers (vendor detectors listed as disabled) and stored key-profile summaries (never the keys) |
 | POST | `/api/watermark/profiles` | Store a SynthID-Text key profile (admin-only in multi-user mode) |
 | DELETE | `/api/watermark/profiles/{name}` | Delete a stored key profile (admin-only in multi-user mode) |
+| POST | `/api/research/runs` | Start a research export (multipart: `paper_list` file or `identifiers`, CLI options, LLM fields) |
+| GET | `/api/research/runs?kind=research\|benchmark` | List the current user's research runs and benchmarks |
+| GET | `/api/research/runs/{run_id}` | One run: status, progress, summary, files, validation result |
+| POST | `/api/research/runs/{run_id}/resume` | Resume a stopped research run (finished papers are kept) |
+| POST | `/api/research/runs/{run_id}/cancel` | Stop a running research run or benchmark |
+| DELETE | `/api/research/runs/{run_id}` | Delete a run and its files |
+| GET | `/api/research/runs/{run_id}/files/{name}` | Download an export file (fixed names only, e.g. `references.csv`, `summary.json`) |
+| POST | `/api/research/runs/{run_id}/validation-sample` | Make a blinded validation sheet + key (`{n, flagged_fraction, seed}`) |
+| POST | `/api/research/runs/{run_id}/validation-score` | Score uploaded rater sheets against the run's key |
+| POST | `/api/research/validation-score` | Score rater sheets against an uploaded key (nothing is kept) |
+| POST | `/api/benchmark/runs` | Upload a labelled benchmark file; returns detected columns and label values |
+| POST | `/api/benchmark/runs/{run_id}/start` | Run or resume a benchmark with column/label overrides |
 
 ### WebSocket
 
@@ -308,6 +349,10 @@ Common message types:
 - `summary_update`
 - `completed`
 - `error`
+
+Research runs and benchmarks use their run id as the session id and send
+`run_started`, `run_progress` (`{completed, total, ...}`) and `run_finished`
+(`{status, error}`).
 
 ## Hallucination Check Flow
 
