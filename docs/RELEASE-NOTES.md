@@ -6,6 +6,29 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.3.0 · desktop v0.10.0 — accuracy, research-scale checking, update notices
+
+**More accurate verification (CLI, web, desktop and bulk alike)**
+- Fewer false errors on real references: errata, book reviews and reshuffled titles are no longer accepted as the cited work; a source that failed or rate-limited is reported as *could not check*, never *not found*; a blocked web page is no longer counted as verified.
+- Names, venues and years are compared more carefully: glued or ALL-CAPS names, HTML entities and broken characters, "Chris" vs "Christopher M.", group authors, NAACL-HLT/EMNLP/PNAS variants.
+- **New severity rules:** a year in the future, or citing the wrong journal/conference (same kind of venue), is now an **error**; a one-year gap is accepted from every source; preprint vs published and conference vs journal version stay warnings.
+- A DOI that belongs to a different paper, or does not exist, is now reported.
+- Raw citation strings and bibliographies are parsed without an LLM far more reliably (title found for 98% of HALLMARK citations, up from 42%).
+
+**Research at scale**
+- `academic-refchecker` research mode for large paper lists: resumable runs, per-source traces, three-state outcomes (verified / not found / could not check), documented exit codes, CSV/JSONL exports.
+- `--benchmark` scores RefChecker against a labelled reference file (precision, recall, false-positive rate with confidence intervals).
+
+**AI-text detection**
+- Current model lists fetched live from each provider (`--list-models`), newer detectors, add any Hugging Face detector by id, calibrate on your own human-written text.
+- Optional SynthID-Text watermark check with your own keys, and PDF provenance metadata (both advisory).
+
+**Everything else**
+- **Update banner**: the app, web UI and CLI tell you when a new release is out and show these notes. The desktop app no longer installs updates silently.
+- Send corrected references to Zotero / EndNote / Mendeley (RIS export), BibTeX month/page fixes, report and UI consistency fixes.
+
+### Earlier releases
+
 - **v0.9.22** — **Article-tools layout + "sometimes missing" fixes.** The four on-demand article tools (**Retractions · Gap-finder · Citation-numbering · Chat & Summarize**) now sit in a tidy **2×2 button grid**; clicking one opens its details **full-width directly below** (one at a time — the buttons never shift). **Fix: the native document viewer no longer comes up empty** for pasted text / `.bib` / `.bbl` sources (the extracted text is now served). **Fix: inline "cited in…" contexts no longer silently vanish** on a re-check — when references load from cache the manuscript body is re-read so citation contexts (and AI detection) have text to work with. Settings: the **Accounts & Teams** label is left-aligned and the panel header shows the full name. *(The "Citation numbering — n/a · mixed citation styles" message is honest abstention, not a bug: flagging a genuinely mixed-style paper would be a false alarm.)*
 - **v0.9.21** — **Progress + chips.** **Fix: the reference progress can no longer read past 100%** (`28/23 · 122%`, `59/43`) — `total_refs` is reconciled to the real reference count across the backend and the UI, so the bar always lands at 100%. The **"Filter by issue" chips** are aligned to the button design-system (one 8px radius, colour-only hover/selected, proper toggle semantics). *(Release builds are now pinned via a committed `Cargo.lock` so a drifting Rust dependency can't break a desktop build.)*
 - **v0.9.20** — **Reliability + polish.** **Fix (P0): checks no longer get stuck `in_progress` forever** — a reconciler finalizes orphaned checks (e.g. after a restart or a hung detection) on startup *and* on demand, and AI detection is now hard-bounded so it always returns. **AI-generated-text result no longer gets trapped** behind a stuck finalization. The **Share card/video counts now match the results bar exactly** (errors are no longer double-counted with hallucinations). **Author matching** handles Brazilian/Iberian names where the cited surname is a middle compound (`de Oliveira SD` ↔ `Danilo de Oliveira Silva`). Each reference gets a **Funding** button (opens the funder/grant data, like Abstract). The walkthrough **video shows only in the Share popup** (not the stats summary), and the **accounts/sign-in text is left-aligned**.

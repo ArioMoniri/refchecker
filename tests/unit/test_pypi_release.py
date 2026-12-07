@@ -124,3 +124,34 @@ def test_version_writes_refresh_stale_checkouts_and_retry_competing_pushes(
     assert git(tmp_path, "--git-dir", str(remote), "show", "main:concurrent.txt") == "Concurrent source change"
     if scenario == "competing_push":
         assert "attempt 2" in stdout
+
+
+def test_hand_made_minor_bump_is_released_as_is(tmp_path):
+    """3.3.0 in the version file after tag v3.2.1 is released as v3.3.0."""
+    bash = shutil.which("bash")
+    if not bash or os.name == "nt":
+        pytest.skip("Bash is required to execute the release workflow")
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "work"
+    git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    git(tmp_path, "clone", str(remote), str(work))
+    git(work, "config", "user.name", "Release test")
+    git(work, "config", "user.email", "release-test@example.invalid")
+    write_version(work, "3.2.1")
+    git(work, "add", ".")
+    git(work, "commit", "-m", "Initial version")
+    git(work, "tag", "v3.2.1")
+    write_version(work, "3.3.0")
+    git(work, "add", ".")
+    git(work, "commit", "-m", "Release 3.3.0")
+    git(work, "push", "--tags", "origin", "main")
+
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    section = workflow.split("    - name: Commit version bump\n", 1)[1].split("    - name:", 1)[0]
+    script = textwrap.dedent(section.split("run: |\n", 1)[1])
+    output = tmp_path / "github-output"
+    env = dict(os.environ, GITHUB_REF_NAME="main", GITHUB_OUTPUT=str(output))
+    subprocess.run([bash, "-c", script], cwd=work, env=env, check=True, capture_output=True, text=True)
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
+    assert values["new_version"] == "3.3.0"
+    assert values["current_version"] == "3.2.1"
