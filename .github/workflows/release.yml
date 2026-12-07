@@ -89,16 +89,27 @@ jobs:
       run: |
         twine upload dist/* --verbose
     
+    # Human-readable notes (shown by the in-app update banner and
+    # `academic-refchecker --check-update`): the docs/RELEASE-NOTES.md section
+    # for this version, if any, plus the commit subjects since the previous
+    # v* tag (automated "Bump version" commits excluded).
+    - name: Build release notes
+      env:
+        NEW_VERSION: ${{ steps.commit_version.outputs.new_version }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        python scripts/build_release_notes.py \
+          --version "$NEW_VERSION" \
+          --tag-prefix v \
+          --repo "$GH_REPO" \
+          --output release-notes.md
+        cat release-notes.md
+
     - name: Create GitHub Release
       run: |
         gh release create "v${{ steps.commit_version.outputs.new_version }}" \
           --title "Release v${{ steps.commit_version.outputs.new_version }}" \
-          --notes "Automated release v${{ steps.commit_version.outputs.new_version }}
-        
-        Previous version: v${{ steps.commit_version.outputs.current_version }}
-        
-        Changes:
-        - Auto-incremented version from ${{ steps.commit_version.outputs.current_version }} to ${{ steps.commit_version.outputs.new_version }}"
+          --notes-file release-notes.md
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
