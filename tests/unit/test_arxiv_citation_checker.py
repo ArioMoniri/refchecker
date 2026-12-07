@@ -377,7 +377,7 @@ class TestVerifyReference:
     @pytest.mark.parametrize(
         ('arxiv_id', 'cited_year', 'version_years'),
         [
-            ('2412.15115', 2025, {2024, 2025}),
+            ('2412.15115', 2026, {2024, 2026}),
             ('1610.02424', 2018, {2016, 2018}),
         ],
     )

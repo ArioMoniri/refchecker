@@ -155,13 +155,16 @@ class TestRawUrlVerification(unittest.TestCase):
         self.assertEqual(verified_data['url'], 'https://example.com/paper.pdf')
     
     @patch('refchecker.checkers.webpage_checker.WebPageChecker._respectful_request')
-    def test_403_blocked_no_venue_verified(self, mock_request):
-        """Test 403 blocked resource without venue - should be verified."""
-        # Mock a 403 response
+    def test_403_blocked_no_venue_is_indeterminate(self, mock_request):
+        """A 403 on an arbitrary host says nothing about the reference.
+
+        It used to verify, echoing the cited metadata as the match, which let
+        fabricated references with made-up URLs through.
+        """
         mock_response = Mock()
         mock_response.status_code = 403
         mock_request.return_value = mock_response
-        
+
         reference = {
             'title': 'Blocked Resource',
             'authors': ['Test Author'],
@@ -169,13 +172,67 @@ class TestRawUrlVerification(unittest.TestCase):
             'url': 'https://example.com/blocked'
             # No venue specified
         }
-        
+
         verified_data, errors, url = self.webpage_checker.verify_raw_url_for_unverified_reference(reference)
-        
+
+        self.assertIsNone(verified_data)
+        self.assertEqual(errors, [{
+            'error_type': 'unverified',
+            'error_details': 'paper not verified; cited URL could not be accessed',
+        }])
+        self.assertEqual(url, 'https://example.com/blocked')
+
+    @patch('refchecker.checkers.webpage_checker.WebPageChecker._respectful_request')
+    def test_403_blocked_official_content_host_still_verified(self, mock_request):
+        """Model-card / docs hosts that block bots keep the benefit of the doubt."""
+        mock_response = Mock()
+        mock_response.status_code = 403
+        mock_request.return_value = mock_response
+
+        reference = {
+            'title': 'Some Model: weights and model card',
+            'authors': ['Some Lab'],
+            'year': 2025,
+            'url': 'https://huggingface.co/some-lab/some-model',
+        }
+
+        verified_data, errors, url = self.webpage_checker.verify_raw_url_for_unverified_reference(reference)
+
         self.assertIsNotNone(verified_data)
-        self.assertEqual(len(errors), 0)
-        self.assertEqual(verified_data['venue'], 'Web Page')
+        self.assertEqual(errors, [])
         self.assertTrue(verified_data['web_metadata']['access_blocked'])
+
+    @patch('refchecker.checkers.webpage_checker.WebPageChecker._respectful_request')
+    def test_403_blocked_page_is_not_verified_by_the_web_page_check(self, mock_request):
+        """verify_reference must not return the cited metadata for a blocked page."""
+        mock_response = Mock()
+        mock_response.status_code = 403
+        mock_request.return_value = mock_response
+
+        reference = {
+            'title': 'A fabricated paper',
+            'authors': ['Nobody Real'],
+            'year': 2025,
+            'url': 'https://research.example.org/docs/fabricated',
+        }
+
+        verified_data, errors, url = self.webpage_checker.verify_reference(reference)
+
+        self.assertIsNone(verified_data)
+        self.assertEqual([e.get('error_type') for e in errors], ['unverified'])
+
+    def test_title_words_scattered_over_a_listing_page_do_not_reference_the_paper(self):
+        """A proceedings volume page contains every word of any plausible title."""
+        cited = {'model-agnostic', 'debiasing', 'neural', 'natural', 'language', 'inference'}
+        filler = ' '.join(f'entry{i} paper about something else entirely' for i in range(40))
+        listing = (
+            f'model-agnostic meta-learning {filler} debiasing word embeddings {filler} '
+            f'neural machine translation {filler} natural questions {filler} '
+            f'language models {filler} causal inference'
+        )
+        self.assertFalse(self.webpage_checker._title_words_cooccur(cited, listing))
+        page = f'{filler} model-agnostic debiasing for neural natural language inference {filler}'
+        self.assertTrue(self.webpage_checker._title_words_cooccur(cited, page))
 
     @patch('refchecker.checkers.webpage_checker.WebPageChecker._respectful_request')
     def test_403_blocked_academic_venue_not_treated_as_url_references_paper(self, mock_request):

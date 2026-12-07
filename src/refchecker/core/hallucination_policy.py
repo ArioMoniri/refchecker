@@ -174,6 +174,27 @@ def _detect_non_paper_source(error_entry: Dict[str, Any]) -> Optional[Dict[str, 
     if not source_like:
         return None
 
+    # A marker word alone does not make a reference a non-paper source:
+    # "MedQA: A dataset ...", "... Software Architectures" and "SoftwareKG"
+    # are titles of papers (real or fabricated).  The reference has to BE a
+    # resource: it points at a repository/dataset host and names no academic
+    # venue, or its venue field itself says what it is ("GitHub repository",
+    # "Hugging Face dataset", "Software release").
+    orig = error_entry.get('original_reference') or {}
+    venue_text = ' '.join(
+        str(v or '') for v in (
+            error_entry.get('ref_venue_cited'), orig.get('venue'),
+            orig.get('journal'), orig.get('booktitle'),
+        )
+    ).lower().strip()
+    venue_names_resource = any(marker in venue_text for marker in _NON_PAPER_SOURCE_MARKERS) or any(
+        token in venue_text
+        for token in ('github', 'hugging face', 'huggingface', 'zenodo', 'release', 'web page', 'online')
+    )
+    has_academic_venue = bool(venue_text) and not venue_names_resource
+    if not (venue_names_resource or (has_non_paper_host and not has_academic_venue)):
+        return None
+
     return {
         'verdict': 'UNLIKELY',
         'explanation': (
@@ -1607,6 +1628,8 @@ def _reverify_with_llm_metadata(
         if 'info_type' in e and 'error_type' not in e and 'warning_type' not in e:
             new_errors.append(e)
 
+    from refchecker.utils.error_utils import apply_severity_policy
+    apply_severity_policy(new_errors, reference)
     return new_errors
 
 

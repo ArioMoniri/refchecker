@@ -802,7 +802,12 @@ class EnhancedHybridReferenceChecker:
                     toks.pop()
                 if toks:
                     for t in toks[-2:]:
-                        if len(t) >= 3:
+                        # The 3-character floor filters Latin initials; names
+                        # in other scripts (e.g. CJK) are routinely 1-2
+                        # characters and must still count as surnames, or a
+                        # record by entirely different authors looks like
+                        # "overlap unknown" and is never rejected.
+                        if len(t) >= 3 or not t.isascii():
                             out.add(t)
             return out
 
@@ -963,6 +968,54 @@ class EnhancedHybridReferenceChecker:
                 return True
         return False
 
+    @staticmethod
+    def _has_identity_errors(errors) -> bool:
+        """True when a match disputes WHO wrote or WHAT the cited work is.
+
+        Author and title mismatches reported at error severity are the two
+        findings that mark a reference as wrong (and feed the deterministic
+        hallucination pre-screen).  Year/venue/URL notes do not count.
+        """
+        return any(
+            (error.get('error_type') or '') in ('author', 'title')
+            for error in errors or []
+        )
+
+    def _is_identifier_anchored_match(self, reference, verified_data) -> bool:
+        """True when the match was selected by an identifier the citation carries."""
+        if not isinstance(verified_data, dict):
+            return False
+        ext = verified_data.get('externalIds') or {}
+        cited_doi = self._cited_doi(reference)
+        if cited_doi:
+            matched = verified_data.get('doi') or verified_data.get('DOI') or ext.get('DOI') or ext.get('doi') or ''
+            if matched and normalize_doi(str(matched)) == cited_doi:
+                return True
+        matched_arxiv = str(ext.get('ArXiv') or ext.get('arxiv') or '').lower()
+        if matched_arxiv:
+            cited_text = ' '.join(
+                str(reference.get(key) or '')
+                for key in ('url', 'cited_url', 'venue', 'journal', 'eprint', 'arxiv_id')
+            ).lower()
+            if matched_arxiv.split('v')[0] in cited_text:
+                return True
+        return False
+
+    def _wants_second_opinion(self, reference, verified_data, errors) -> bool:
+        """Should another source be consulted before this match is reported?
+
+        A title-search match whose authors or title contradict the citation
+        is as likely to be the wrong record (a duplicate or partial index
+        entry, an erratum, a review, a reprint, an unrelated paper with the
+        same title) as it is to be a wrong citation.  Before reporting the
+        contradiction, the other sources are asked; a source that holds a
+        record agreeing with the citation settles it.  Identifier-anchored
+        matches are exempt: the citation itself selected that record.
+        """
+        if not self._has_identity_errors(errors):
+            return False
+        return not self._is_identifier_anchored_match(reference, verified_data)
+
     def _verify_arxiv_parallel(self, reference, failed_apis, attempted_apis):
         """Run ArXiv citation + Semantic Scholar API in parallel for ArXiv refs.
         
@@ -1091,7 +1144,10 @@ class EnhancedHybridReferenceChecker:
         """
         last_crossref_result = None
         last_openalex_result = None
-        
+        # First complete match that contradicts the cited authors/title; it is
+        # reported only if no other source holds a record that agrees.
+        disputed_result = None
+
         # Try Semantic Scholar first — it succeeds ~92% of the time.
         # Skip SS when the local DB (233M papers) already returned not_found:
         # if it's not in the DB, it's almost certainly not on the SS API either,
@@ -1101,7 +1157,13 @@ class EnhancedHybridReferenceChecker:
             verified_data, errors, url, success, failure_type, failure_detail = self._try_api('semantic_scholar', self.semantic_scholar, reference)
             if success:
                 if self._is_data_complete(verified_data, reference):
-                    return (verified_data, errors, url), {}
+                    if not self._wants_second_opinion(reference, verified_data, errors):
+                        return (verified_data, errors, url), {}
+                    logger.debug(
+                        "Enhanced Hybrid: semantic_scholar match disputes the cited authors/title "
+                        "without an identifier anchor; asking the other sources before reporting it"
+                    )
+                    disputed_result = (verified_data, errors, url)
             elif failure_type not in ('none', 'not_found'):
                 failed_apis.append({
                     'name': 'semantic_scholar',
@@ -1153,11 +1215,25 @@ class EnhancedHybridReferenceChecker:
                     })
                 if success:
                     if self._is_data_complete(verified_data, reference):
-                        return (verified_data, errors, url), {}
+                        if not self._wants_second_opinion(reference, verified_data, errors):
+                            if disputed_result is not None:
+                                logger.debug(
+                                    f"Enhanced Hybrid: {api_name} holds a record that agrees with the "
+                                    "citation; using it instead of the disputed match"
+                                )
+                            return (verified_data, errors, url), {}
+                        if disputed_result is None:
+                            disputed_result = (verified_data, errors, url)
+                        continue
                     if api_name == 'crossref':
                         last_crossref_result = (verified_data, errors, url)
                     elif api_name == 'openalex':
                         last_openalex_result = (verified_data, errors, url)
+
+        if disputed_result is not None:
+            # Every source that has the work disputes the citation (or no other
+            # source has it): report the first finding, as before.
+            return disputed_result, {}
 
         arxiv_title_result = self._try_arxiv_title_search(reference, attempted_apis)
         if arxiv_title_result is not None:
@@ -1572,7 +1648,133 @@ class EnhancedHybridReferenceChecker:
 
         return verified_data, errors or [], url
 
+    @staticmethod
+    def _record_dois(verified_data: Dict[str, Any]) -> List[str]:
+        """Every DOI the matched record is known by, normalised."""
+        values = [verified_data.get('DOI'), verified_data.get('doi')]
+        external_ids = verified_data.get('externalIds')
+        if isinstance(external_ids, dict):
+            values.append(external_ids.get('DOI'))
+        dois = []
+        for value in values:
+            if isinstance(value, str) and value.strip():
+                dois.append(normalize_doi(value))
+        return dois
+
+    def _add_cited_doi_identity_error(
+        self,
+        verified_data: Optional[Dict[str, Any]],
+        errors: Optional[List[Dict[str, Any]]],
+        reference: Dict[str, Any],
+    ) -> None:
+        """Report a cited DOI that names another work or does not exist.
+
+        Two cases the per-source DOI comparison cannot see:
+
+        * the record was fetched *by* the cited DOI and neither its title
+          nor its authors are the cited ones -- the DOI belongs to a different
+          work, which is an identifier problem and not merely a title/author
+          discrepancy;
+        * the record was found by title in a source that carries no DOI for
+          it (arXiv, DBLP, ...), so a made-up DOI went unchecked. Only a
+          definitive "no such DOI" from doi.org is reported; a failed lookup
+          says nothing.
+
+        Appends to ``errors`` in place. ArXiv DOIs are left to the arXiv-ID
+        checks.
+        """
+        if not isinstance(verified_data, dict) or errors is None:
+            return
+        cited_doi = self._cited_doi(reference)
+        if not cited_doi or cited_doi.startswith('10.48550/arxiv.'):
+            return
+        for entry in errors:
+            if (entry.get('error_type') in ('doi', 'unverified', 'api_failure')
+                    or entry.get('warning_type') == 'doi'):
+                return
+
+        record_dois = self._record_dois(verified_data)
+        if cited_doi in record_dois:
+            has_title_error = any(e.get('error_type') == 'title' for e in errors)
+            matched_title = verified_data.get('title') or ''
+            if isinstance(matched_title, list):
+                matched_title = matched_title[0] if matched_title else ''
+            # A different work has a different title *and* different authors.
+            # A typo in the title, a translated title or a retitled version
+            # keeps the authors, and is the title check's business.
+            has_author_error = any(
+                (e.get('error_type') or '').startswith('author') for e in errors
+            )
+            title_sim = 1.0
+            if has_title_error and has_author_error and matched_title:
+                from refchecker.utils.text_utils import compare_titles_with_latex_cleaning
+                title_sim = compare_titles_with_latex_cleaning(
+                    reference.get('title') or '', matched_title,
+                )
+            if title_sim < 0.25:
+                errors.append({
+                    'error_type': 'doi',
+                    'error_details': (
+                        f"Cited DOI {cited_doi} belongs to a different work: "
+                        f"'{matched_title}'"
+                    ),
+                })
+            return
+
+        from refchecker.utils import doi_utils
+        if doi_utils.doi_is_unregistered(cited_doi):
+            error = {
+                'error_type': 'doi',
+                'error_details': f"Cited DOI {cited_doi} does not exist (not registered at doi.org)",
+            }
+            if record_dois:
+                error['ref_doi_correct'] = record_dois[0]
+            errors.append(error)
+
+    @staticmethod
+    def _add_title_wording_warning(
+        verified_data: Optional[Dict[str, Any]],
+        errors: Optional[List[Dict[str, Any]]],
+        reference: Dict[str, Any],
+    ) -> None:
+        """Warn when the matched title replaces a word of the cited title.
+
+        Appends to ``errors`` in place. Silent when a title error or warning
+        is already present, or when nothing was matched.
+        """
+        if not isinstance(verified_data, dict) or errors is None:
+            return
+        cited_title = reference.get('title') or ''
+        matched_title = verified_data.get('title') or ''
+        if isinstance(matched_title, list):
+            matched_title = matched_title[0] if matched_title else ''
+        if not cited_title or not isinstance(matched_title, str) or not matched_title:
+            return
+        for entry in errors:
+            if (entry.get('error_type') in ('title', 'unverified', 'api_failure')
+                    or entry.get('warning_type') == 'title'):
+                return
+        from refchecker.utils.text_utils import find_title_word_substitutions, strip_latex_commands
+        cited_clean = strip_latex_commands(cited_title)
+        substitutions = find_title_word_substitutions(cited_clean, matched_title)
+        if not substitutions:
+            return
+        from refchecker.utils.error_utils import format_title_mismatch
+        changed = '; '.join(f"'{a}' vs '{b}'" for a, b in substitutions)
+        errors.append({
+            'warning_type': 'title',
+            'warning_details': format_title_mismatch(cited_clean, matched_title)
+            + f" (wording differs: {changed})",
+            'ref_title_correct': matched_title,
+        })
+
     def verify_reference(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
+        """Verify a reference and apply the shared severity policy."""
+        from refchecker.utils.error_utils import apply_severity_policy
+        verified_data, errors, url = self._verify_reference_impl(reference)
+        return verified_data, apply_severity_policy(errors, reference), url
+
+    def _verify_reference_impl(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         """Verify a reference and apply post-processing checks.
 
         This is the single entry point used by CLI, WebUI, and bulk paths.
@@ -1598,6 +1800,14 @@ class EnhancedHybridReferenceChecker:
         verified_data, errors, url = self._postprocess_verification(
             verified_data, errors, url, reference,
         )
+
+        # A fuzzy title match can hide a swapped word ('towards' for 'for',
+        # 'Estimation' for 'Prediction'): say so instead of passing silently.
+        self._add_title_wording_warning(verified_data, errors, reference)
+
+        # The cited DOI is an identity claim of its own: report it when it
+        # names another work or does not exist, even if the title matched.
+        self._add_cited_doi_identity_error(verified_data, errors, reference)
 
         # Cross-attribution: after a primary match lands, ask the
         # secondary signal sources (Paperclip + Wikidata) whether they
@@ -2077,7 +2287,27 @@ class EnhancedHybridReferenceChecker:
         try:
             verified_data, errors, url = self.openreview.verify_reference_by_search(reference)
             duration = time.time() - start_time
-            
+
+            # The forum URL here came from OpenReview's own search, not from
+            # the citation.  When its metadata cannot be fetched (API error,
+            # browser-verification page) the checker answers "unverified:
+            # Paper not found on OpenReview".  That is a failed lookup, not a
+            # finding about the reference: returning it as a result would
+            # replace the summary of what every other source said.
+            if verified_data is None and errors and all(
+                (error.get('error_type') or '') in ('unverified', 'api_failure') for error in errors
+            ):
+                self._update_api_stats('openreview', False, duration)
+                logger.debug(
+                    f"Enhanced Hybrid: OpenReview search hit could not be read in {duration:.2f}s; "
+                    "treating as a failed lookup"
+                )
+                return None, [], None, False, 'other', self._format_failure_detail(
+                    'openreview',
+                    'other',
+                    'search result metadata could not be retrieved',
+                )
+
             # Consider it successful if we found data or verification errors
             success = verified_data is not None or len(errors) > 0
             self._update_api_stats('openreview', success, duration)

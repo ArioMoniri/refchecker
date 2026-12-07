@@ -198,6 +198,27 @@ def looks_like_two_full_names(first_part, second_part):
 
 
 def parse_authors_with_initials(authors_text):
+    """Parse an author list (see ``_parse_authors_with_initials_impl``).
+
+    The list conjunction is not part of a name: "A, B, and C" used to give
+    ``['A', 'B', 'and C']``, and the last author then failed to match the
+    record ("and Shuo Shang" vs "Shuo Shang").
+    """
+    authors = _parse_authors_with_initials_impl(authors_text)
+    if not isinstance(authors, list):
+        return authors
+    cleaned = []
+    for author in authors:
+        if isinstance(author, str):
+            stripped = re.sub(r'^\s*(?:and|&)\s+(?=\S)', '', author, flags=re.IGNORECASE)
+            # Keep a name that is literally "And ..." only when nothing else
+            # would remain; otherwise drop the conjunction.
+            author = stripped if stripped.strip() else author
+        cleaned.append(author)
+    return cleaned
+
+
+def _parse_authors_with_initials_impl(authors_text):
     """
     Parse author list that may contain initials, handling various formats:
     - BibTeX format: "Surname1, Given1, Surname2, Given2" -> ["Given1 Surname1", "Given2 Surname2"]
@@ -2766,7 +2787,21 @@ def is_name_match(name1: str, name2: str) -> bool:
                     # Check if first letter of full first name matches first letter of abbreviated first name
                     if abbrev_parts[0][0] == full_parts[0].rstrip('.'):
                         return True
-                
+
+                # "Christopher M. Bishop" vs "Chris Bishop": a short form of
+                # the same given name, with the middle initial omitted.  (Two
+                # plain "First Last" names already match on the first initial
+                # alone further down; a prefix is the stricter test.)
+                first_a = abbrev_parts[0].rstrip('.')
+                first_f = full_parts[0].rstrip('.')
+                if (
+                    '.' not in abbrev_parts[0] and '.' not in full_parts[0]
+                    and min(len(first_a), len(first_f)) >= 3
+                    and (first_a.startswith(first_f) or first_f.startswith(first_a))
+                    and all(len(part.rstrip('.')) == 1 for part in abbrev_parts[1:-1])
+                ):
+                    return True
+
                 combined_abbrev_first = ' '.join(abbrev_parts[:-1])  # All but last
                 if not _matches_name_part(combined_abbrev_first, full_parts[0]):
                     return False
@@ -3672,6 +3707,94 @@ def _is_garbage_author_name(name: str) -> bool:
     return False
 
 
+_GLUED_AUTHOR_NAME_RE = re.compile(
+    r"^([A-Z\u00c0-\u00de][a-z\u00df-\u00ff'\u2019\-]+(?:[A-Z\u00c0-\u00de][a-z\u00df-\u00ff'\u2019\-]+)?)"
+    r"([A-Z\u00c0-\u00de][a-z\u00df-\u00ff\-]+(?:\s+[A-Z]\.?)*)$"
+)
+
+
+def _deglue_concatenated_author_names(names: list) -> list:
+    """Undo ``FamilyGiven`` concatenation in database author lists.
+
+    Some index records (notably ACM Digital Library deposits that reach
+    OpenAlex) store every author as family name immediately followed by the
+    given name with no separator: ``PedregosaFabian``, ``VaroquauxGa\u00ebl``.
+    No citation spells a name that way, so every author of such a record
+    "mismatches" and the reference is reported with zero author overlap.
+
+    The rewrite to ``Given Family`` is applied only when at least two thirds
+    of the names in the list (and at least three names) have that shape, so a
+    genuine single-token name (``LeCun``, ``McDonald``, a consortium) inside a
+    normal list is left alone.
+    """
+    if not names or len(names) < 2:
+        return names
+    matches = [_GLUED_AUTHOR_NAME_RE.match(str(name).strip()) for name in names]
+    glued = [m for m, name in zip(matches, names) if m and ' ' not in str(name).strip().split('.')[0].strip()]
+    if len(glued) < 3 or len(glued) * 3 < len(names) * 2:
+        return names
+    fixed = []
+    for name, m in zip(names, matches):
+        if m and ' ' not in str(name).strip().split('.')[0].strip():
+            fixed.append(f"{m.group(2)} {m.group(1)}")
+        else:
+            fixed.append(name)
+    return fixed
+
+
+_MOJIBAKE_MARKER_RE = re.compile('[\u00c2\u00c3\u00c4\u00c5\u00e2][\u0080-\u00bf\u2018-\u203a\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc\u20ac\u2122]')
+
+
+def repair_author_name_encoding(name):
+    """Undo HTML-entity and mojibake damage in a person name.
+
+    ``d&apos;Amore`` -> ``d'Amore``; ``MÃ¼ller`` -> ``Müller``.  Anything that
+    is not a string, or shows neither kind of damage, is returned unchanged.
+    The mojibake repair is only kept when the round trip is lossless and
+    removes every damage marker.
+    """
+    if not isinstance(name, str) or not name:
+        return name
+    repaired = name
+    if '&' in repaired and ';' in repaired:
+        repaired = html.unescape(repaired)
+    if _MOJIBAKE_MARKER_RE.search(repaired):
+        for codec in ('cp1252', 'latin-1'):
+            try:
+                candidate = repaired.encode(codec).decode('utf-8')
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                continue
+            if not _MOJIBAKE_MARKER_RE.search(candidate):
+                repaired = candidate
+                break
+    return repaired
+
+
+def _decapitalise_author_name(name: str) -> str:
+    """'LOUIS K. C. CHAN' -> 'Louis K. C. Chan'; anything else unchanged.
+
+    Only a name written wholly in capitals that contains a real word (four or
+    more letters) is touched, and within it only tokens that can be words
+    (two or more letters with a vowel) -- 'LK', 'JR' and single initials stay.
+    """
+    if not isinstance(name, str):
+        return name
+    letters = [ch for ch in name if ch.isalpha()]
+    if len(letters) < 4 or not all(ch.isupper() for ch in letters):
+        return name
+    tokens = name.split()
+    if not any(sum(ch.isalpha() for ch in token) >= 4 for token in tokens):
+        return name
+    out = []
+    for token in tokens:
+        core = [ch for ch in token if ch.isalpha()]
+        if len(core) >= 2 and any(ch in 'AEIOUYÀÁÂÄÃÅÈÉÊËÌÍÎÏÒÓÔÖÕØÙÚÛÜ' for ch in core):
+            out.append(token.title())
+        else:
+            out.append(token)
+    return ' '.join(out)
+
+
 def _authors_are_permutation(cited_names: list, correct_names: list) -> bool:
     """
     True if two equal-length author lists name the same people in any order.
@@ -3717,7 +3840,12 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
         correct_names = [author.get('name', '') for author in correct_authors]
     else:
         correct_names = correct_authors[:]  # Make a copy to avoid modifying original
-    
+
+    # Undo encoding damage on either side before comparing: HTML entities
+    # ("d&apos;Amore") and UTF-8 read as Latin-1 ("MÃ¼ller").
+    correct_names = [repair_author_name_encoding(name) for name in correct_names]
+    cited_authors = [repair_author_name_encoding(name) for name in (cited_authors or [])]
+
     # Clean up correct author names and handle potential duplicates
     # Some databases may have duplicate entries or empty names
     cleaned_correct_names = []
@@ -3737,8 +3865,11 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
     if non_garbage and len(non_garbage) < len(cleaned_correct_names):
         cleaned_correct_names = non_garbage
 
-    correct_names = cleaned_correct_names
-    
+    correct_names = _deglue_concatenated_author_names(cleaned_correct_names)
+    # Some publishers deposit names in capitals ('LOUIS K. C. CHAN'); the
+    # name matcher reads all-capital tokens as runs of initials.
+    correct_names = [_decapitalise_author_name(name) for name in correct_names]
+
     # Helper function to detect "et al" variations
     def is_et_al_variant(text):
         """Check if text is purely an 'et al' variant"""
@@ -3896,6 +4027,28 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
                 "Authors match (consortium/group author stands in for the "
                 "remaining members)"
             )
+
+    # Group-only authorship: the citation names just the collective ('ATLAS
+    # Collaboration', 'GBD 2016 Disease and Injury Incidence and Prevalence
+    # Collaborators' -- PubMed's own form) while the index lists the individual
+    # members.  There is no personal name to compare, so this is neither a
+    # match failure nor evidence of a different paper.  A record that itself
+    # carries a (different) group name is still compared below.
+    if (
+        len(cleaned_cited) == 1
+        and correct_names
+        and _is_group_author(cleaned_cited[0])
+        and (
+            re.search(r'collaborat|consortium|investigators|committee|task\s+force',
+                      cleaned_cited[0], re.IGNORECASE)
+            or len(cleaned_cited[0].split()) >= 3
+        )
+        and not any(_is_group_author(name) for name in correct_names)
+    ):
+        return True, (
+            "Authors not compared (citation names only the group; the "
+            "record lists its individual members)"
+        )
 
     def any_cited_author_matches():
         return any(
@@ -6064,18 +6217,35 @@ def normalize_extracted_title_artifacts(title: str) -> str:
     return re.sub(r'\s+', ' ', title).strip()
 
 
+_PLACEHOLDER_TITLE_RE = re.compile(
+    r'^\W*(?:unknown\s+title|title\s+unknown|untitled|no\s+title|title\s+not\s+available|'
+    r'unknown|n\s*/?\s*a|none|null|title)\W*$',
+    re.IGNORECASE,
+)
+
+
+def is_placeholder_title(title) -> bool:
+    """'Unknown Title', 'Untitled', 'N/A' ...: what a parser or an index writes
+    when it has no title.  Two placeholders are not the same work, so a
+    placeholder never matches anything (indexes hold records literally
+    titled 'Title Unknown')."""
+    return bool(_PLACEHOLDER_TITLE_RE.match(str(title or '')))
+
+
 def calculate_title_similarity(title1: str, title2: str) -> float:
     """
     Calculate similarity between two titles using multiple approaches
-    
+
     Args:
         title1: First title
         title2: Second title
-        
+
     Returns:
         Similarity score between 0 and 1
     """
     if not title1 or not title2:
+        return 0.0
+    if is_placeholder_title(title1) or is_placeholder_title(title2):
         return 0.0
 
     title1 = normalize_extracted_title_artifacts(strip_latex_commands(strip_html_markup(title1)))
@@ -6280,8 +6450,17 @@ def calculate_title_similarity(title1: str, title2: str) -> float:
     # For titles with high word overlap, boost the score
     overlap_ratio = intersection / min(len(words1_filtered), len(words2_filtered))
     if overlap_ratio >= 0.9 and jaccard_score >= 0.7:
-        # High overlap suggests they are likely the same paper
-        return max(0.85, jaccard_score)
+        # High overlap suggests they are likely the same paper -- provided the
+        # shared words also appear in a similar arrangement.  A bag-of-words
+        # test alone equates "Reinforcement Learning: An Introduction" with
+        # "An Introduction to Deep Reinforcement Learning": every word of the
+        # shorter title occurs in the longer one, yet they are different
+        # books.  Short titles made of common field vocabulary are exactly
+        # where this happens, so require the character sequences to agree too.
+        import difflib
+        sequence_ratio = difflib.SequenceMatcher(None, t1_normalized, t2_normalized).ratio()
+        if sequence_ratio >= 0.6:
+            return max(0.85, jaccard_score)
     
     # Calculate word order similarity for key phrases
     # This helps catch cases like "BLACKSMITH: Rowhammering in the Frequency Domain"
@@ -6363,6 +6542,47 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
 
     if not venue1 or not venue2:
         return bool(venue1 != venue2)
+
+    # Same name up to case, diacritics, punctuation and hyphenation
+    # ('Endocrinologia, diabetes y nutricion' / 'Endocrinología, Diabetes y
+    # Nutrición'; 'Laryngorhinootologie' / 'Laryngo-Rhino-Otologie').
+    # HTML entities ('Ciência &amp; Educação') and LaTeX escapes ('\\&') are
+    # encoding, not a different venue.
+    import html as _html
+
+    def _venue_letters(venue_text: str, keep_unknown: bool = False) -> str:
+        text = _html.unescape(str(venue_text))
+        folded = unicodedata.normalize('NFKD', text)
+        folded = ''.join(ch for ch in folded if not unicodedata.combining(ch))
+        allowed = r'[^a-z0-9\ufffd]' if keep_unknown else r'[^a-z0-9]'
+        return re.sub(allowed, '', folded.lower())
+
+    _letters1, _letters2 = _venue_letters(venue1), _venue_letters(venue2)
+    if _letters1 and _letters1 == _letters2:
+        return False
+
+    # A mis-decoded character ('Zeitschrift f\ufffdr Rheumatologie') stands
+    # for one or two letters of the other spelling.
+    for _damaged, _other in ((venue1, venue2), (venue2, venue1)):
+        if '\ufffd' in str(_damaged):
+            _pattern = ''.join(
+                '[a-z0-9]{0,2}' if ch == '\ufffd' else re.escape(ch)
+                for ch in _venue_letters(_damaged, keep_unknown=True)
+            )
+            if _pattern and re.fullmatch(_pattern, _venue_letters(_other)):
+                return False
+
+    # A trailing country designator is part of some journals' formal names
+    # and absent from others' ('Proc Natl Acad Sci U S A' / 'Proceedings of
+    # the National Academy of Sciences').  Compare without it.
+    _COUNTRY_SUFFIX_RE = (
+        r'[\s,]+(?:of\s+the\s+united\s+states\s+of\s+america|u\.?\s?s\.?\s?a\.?)\s*$'
+    )
+    _v1_core = re.sub(_COUNTRY_SUFFIX_RE, '', venue1, flags=re.IGNORECASE)
+    _v2_core = re.sub(_COUNTRY_SUFFIX_RE, '', venue2, flags=re.IGNORECASE)
+    if (_v1_core != venue1 or _v2_core != venue2) and _v1_core.strip() and _v2_core.strip():
+        if not are_venues_substantially_different(_v1_core, _v2_core, citation_style, paper_title):
+            return False
 
     # Multi-journal reporting-guideline co-publication (PRISMA / CONSORT / …):
     # citing one journal's copy is correct even if the matched record is another
@@ -6458,6 +6678,9 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
                 # Special cases that don't follow standard acronym patterns
                 'neurips': 'neural information processing systems',  # Special case
                 'nips': 'neural information processing systems',     # old name for neurips
+                # NAACL drops "Chapter of the" and is usually cited "NAACL-HLT"
+                'naacl-hlt': 'north american chapter of the association for computational linguistics',
+                'naacl': 'north american chapter of the association for computational linguistics',
             }
             # Sort by length (longest first) to ensure longer matches take precedence
             for abbrev, expansion in sorted(common_abbrevs.items(), key=lambda x: len(x[0]), reverse=True):
@@ -6786,13 +7009,29 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
             # Looks like acronym if it's all caps and 2-8 chars, or mixed case but short
             return (text.isupper() and 2 <= len(text) <= 8) or (len(text) <= 6 and any(c.isupper() for c in text))
         
+        def _is_plain_capitalised_word(word):
+            """'Nature', 'Neural', 'Annals': an ordinary word, not an acronym.
+
+            (When it is the WHOLE venue string, Case 4 below still tests it
+            as a possible acronym of the other venue.)
+            """
+            core = re.sub(r'[^A-Za-z]', '', word)
+            return len(core) >= 4 and core[0].isupper() and core[1:].islower()
+
+        # Publisher / society / country tokens that many unrelated venues
+        # share; they do not identify a venue.
+        _NON_IDENTIFYING_ACRONYMS = {
+            'ieee', 'acm', 'aaai', 'siam', 'usenix', 'ifip', 'asme', 'spie',
+            'iet', 'cvf', 'rsj', 'usa', 'us', 'uk', 'eu',
+        }
+
         def extract_potential_acronyms(text):
             """Extract potential acronyms from text"""
             acronyms = []
             
             # Look for standalone acronyms at the beginning of text
             words = text.strip().split()
-            if words and is_likely_acronym(words[0]):
+            if words and is_likely_acronym(words[0]) and not _is_plain_capitalised_word(words[0]):
                 acronyms.append(words[0].lower())
             
             # Look for acronyms in patterns like "EMNLP 2024" or "NeurIPS, 2023"
@@ -6846,6 +7085,11 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
                 if len(important_words) >= 2:
                     important_acronym = ''.join(w[0] for w in important_words)[:8]
                     possible_acronyms.append(important_acronym)
+                # ... and without "in", which most acronyms drop
+                # (EMNLP = Empirical Methods in Natural Language Processing).
+                no_in_words = [w for w in important_words if w != 'in']
+                if len(no_in_words) >= 3 and no_in_words != important_words:
+                    possible_acronyms.append(''.join(w[0] for w in no_in_words)[:8])
             
             # Check if the provided acronym matches any of our generated possibilities
             acronym_lower = acronym.lower()
@@ -6870,7 +7114,7 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
             # Check if any acronyms match directly
             for acr1 in acronyms1:
                 for acr2 in acronyms2:
-                    if acr1.lower() == acr2.lower():
+                    if acr1.lower() == acr2.lower() and acr1.lower() not in _NON_IDENTIFYING_ACRONYMS:
                         return True
         
         # Case 4: Check if one entire venue name is an acronym of the other
@@ -6954,7 +7198,40 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
     # If either venue has no meaningful words, consider them different
     if not words1 or not words2:
         return True
-    
+
+    # One name contained verbatim in the other ("North American Chapter of
+    # the Association for Computational Linguistics" inside "Conference of
+    # the North American Chapter of the Association for Computational
+    # Linguistics: Human Language Technologies") is the same venue named
+    # more or less fully.  Needs four meaningful words: short names recur as
+    # the head of other venues ("Nature" / "Nature Methods").
+    def _meaningful_sequence(norm):
+        norm = re.sub(r'\([^)]*\)', ' ', norm)
+        return [w for w in re.sub(r'[^\w\s]', ' ', norm).split() if w not in stop_words]
+
+    seq1 = _meaningful_sequence(norm1)
+    seq2 = _meaningful_sequence(norm2)
+    short_seq, long_seq = (seq1, seq2) if len(seq1) <= len(seq2) else (seq2, seq1)
+    if len(short_seq) >= 4 and any(
+        long_seq[i:i + len(short_seq)] == short_seq
+        for i in range(len(long_seq) - len(short_seq) + 1)
+    ):
+        return False
+
+    # A one-word venue against a longer name that adds identifying words is
+    # a different venue: "Nature" is not "Nature Methods", "Science" is not
+    # "Science Advances", "Circulation" is not "Circulation Research".  The
+    # coverage rule below would call them the same (the single word is 100%
+    # covered).
+    _generic_venue_words = {
+        'journal', 'magazine', 'proceedings', 'online', 'print', 'international',
+        'conference', 'annual', 'meeting', 'symposium', 'workshop', 'series',
+    }
+    if len(short_seq) == 1 and len(short_seq[0]) >= 4:
+        extra = [w for w in long_seq if w != short_seq[0] and w not in _generic_venue_words]
+        if short_seq[0] in long_seq and extra:
+            return True
+
     def words_are_similar(word1, word2):
         """Check if two words are similar (roots, abbreviations, etc.)"""
         # Exact match
@@ -7046,6 +7323,61 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
     return coverage < 0.8
 
 
+# Titles of works that are ABOUT another work (errata, reviews, comments,
+# replies).  Bibliographic indexes list these under a title that embeds the
+# original title verbatim ("Correction: X", "Review of \"X\"", "X: Erratum"),
+# so substring/Jaccard title similarity scores them >= 0.9 against "X".  They
+# are different records with different authors/venues/years; matching them
+# produces false author errors and, downstream, false hallucination flags.
+_DERIVATIVE_TITLE_PREFIX_RE = re.compile(
+    r"""^[\s\[("'\u201c\u2018]*(?:
+        (?:author|publisher|editorial)?\s*correction(?:s)?(?:\s+(?:to|for|notice))?
+      | corrigend(?:um|a)(?:\s+to)?
+      | errat(?:um|a)(?:\s+(?:to|for))?
+      | addend(?:um|a)(?:\s+to)?
+      | retraction(?:\s+(?:note|notice))?(?:\s+(?:to|of))?
+      | retracted(?:\s+article)?
+      | expression\s+of\s+concern
+      | publisher'?s?\s+note
+      | (?:book\s+)?reviews?\s+of
+      | book\s+reviews?
+      | comment(?:s|ary)?\s+on
+      | repl(?:y|ies)\s+to
+      | rejoinder(?:\s+to)?
+    )\b""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_DERIVATIVE_TITLE_SUFFIX_RE = re.compile(
+    r"""[\s:;.,(\[\u2013\u2014-]+(?:
+        errat(?:um|a) | corrigend(?:um|a) | (?:author\s+|publisher\s+)?correction
+      | retraction(?:\s+(?:note|notice))? | book\s+review | (?:a\s+)?comment | (?:a\s+)?reply
+      | rejoinder
+    )[\s)\].]*$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def is_derivative_work_title(cited_title: str, found_title: str) -> bool:
+    """Return True when ``found_title`` denotes a correction/review/comment
+    about a work while ``cited_title`` denotes the work itself.
+
+    Used by candidate selection so that e.g. ``Correction: Initial sequencing
+    and analysis of the human genome`` or ``Review of "SciPy 1.0: ..."`` is
+    never accepted as the match for the original article.  A citation that is
+    itself to the erratum/review (its own title carries the marker) is not
+    affected.
+    """
+    if not cited_title or not found_title:
+        return False
+    cited = strip_latex_commands(str(cited_title)).strip()
+    found = strip_html_markup(str(found_title)).strip()
+
+    def _marked(title: str) -> bool:
+        return bool(_DERIVATIVE_TITLE_PREFIX_RE.search(title) or _DERIVATIVE_TITLE_SUFFIX_RE.search(title))
+
+    return _marked(found) and not _marked(cited)
+
+
 def find_best_match(search_results, cleaned_title, year=None, authors=None):
     """
     Find the best match from search results using similarity scoring
@@ -7061,7 +7393,9 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
     """
     if not search_results:
         return None, 0
-    
+    if is_placeholder_title(cleaned_title):
+        return None, 0
+
     # Collect all results with their scores for stable sorting
     scored_results = []
     
@@ -7070,7 +7404,39 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
         
         # Calculate similarity score using utility function
         score = calculate_title_similarity(cleaned_title, result_title)
-        
+        title_score = score
+
+        # An erratum / review / comment about the cited work embeds its title
+        # but is a different record: push it below the acceptance threshold
+        # so the original (if present in the result list) wins and, if it is
+        # absent, the checker reports "not found" instead of a wrong match.
+        if is_derivative_work_title(cleaned_title, result_title):
+            score -= 0.5
+
+        # Resolve the first-author match up front: an exact title by the same
+        # first author is the cited work even when the cited year is far off
+        # (reprints and new editions of books, or a plainly wrong year that
+        # must be reported as a year mismatch rather than hide the paper).
+        first_author_matches = False
+        if authors and len(authors) > 0:
+            _result_authors = result.get('authors') or result.get('author') or []
+            if not _result_authors and result.get('authorships'):
+                _result_authors = [
+                    (a.get('author') or {}).get('display_name', '')
+                    for a in result.get('authorships') or []
+                ]
+            if _result_authors:
+                _first = _result_authors[0]
+                if isinstance(_first, dict):
+                    _first = _first.get('name') or ' '.join(
+                        part for part in (_first.get('given'), _first.get('family')) if part
+                    )
+                try:
+                    first_author_matches = bool(_first) and is_name_match(authors[0], str(_first))
+                except Exception:
+                    first_author_matches = False
+        same_work_despite_year = title_score >= 0.95 and first_author_matches
+
         # Year alignment: small bonus when years match, growing penalty
         # when the gap exceeds plausible reprint / accepted-vs-published
         # drift. Without a penalty a strong title match silently grabs a
@@ -7088,6 +7454,8 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
                     score += 0.05
                 elif year_gap <= 3:
                     pass  # neutral — reprints / preprint vs journal drift
+                elif same_work_despite_year:
+                    pass  # exact title + same first author: keep, the year check reports the gap
                 elif year_gap <= 5:
                     # Likely wrong paper — small penalty
                     score -= 0.25
@@ -7108,21 +7476,19 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
         # and adding +0.2 there would exactly cancel the year penalty,
         # letting a different-paper-same-surname candidate sneak past
         # the SIMILARITY_THRESHOLD when the title is only fuzzy-matched.
-        if authors and len(authors) > 0 and (year_gap is None or year_gap <= 3):
-            result_authors = result.get('authors', [])
-            if result_authors and len(result_authors) > 0:
-                cited_first_author = authors[0]
-                result_first_author = result_authors[0]
-
-                # Extract author name from different formats
-                if isinstance(result_first_author, dict):
-                    result_first_author_name = result_first_author.get('name', '')
-                else:
-                    result_first_author_name = str(result_first_author)
-
-                # Check if first authors match using existing name matching logic
-                if is_name_match(cited_first_author, result_first_author_name):
-                    score += 0.2  # Significant bonus for first author match
+        # Records in the Semantic Scholar/DBLP shape (``authors``) keep the
+        # long-standing behaviour.  CrossRef (``author``) and OpenAlex
+        # (``authorships``) records only get the bonus as a tie-breaker between
+        # candidates whose title already clears the threshold, so it can pick
+        # the right one of several same-title records without lifting a merely
+        # similar title over the acceptance bar.
+        legacy_author_shape = bool(result.get('authors'))
+        if (
+            first_author_matches
+            and (year_gap is None or year_gap <= 3 or same_work_despite_year)
+            and (legacy_author_shape or title_score >= 0.8)
+        ):
+            score += 0.2  # Significant bonus for first author match
         
         scored_results.append((score, result))
     
@@ -7418,3 +7784,71 @@ def normalize_venue_for_display(venue: str) -> str:
         return ""
     
     return venue_text
+
+
+def _title_tokens_for_substitution(title: str) -> List[str]:
+    text = unicodedata.normalize('NFKD', title or '')
+    text = ''.join(ch for ch in text if not unicodedata.combining(ch)).lower()
+    text = re.sub(r'\\[a-z]+', ' ', text)
+    return re.sub(r'[^a-z0-9]+', ' ', text).split()
+
+
+def _title_words_equivalent(word_a: str, word_b: str) -> bool:
+    """Spelling, plural or hyphenation variants of the same word."""
+    if word_a == word_b or word_a.rstrip('s') == word_b.rstrip('s'):
+        return True
+    from difflib import SequenceMatcher
+    return SequenceMatcher(None, word_a, word_b).ratio() >= 0.75
+
+
+def find_title_word_substitutions(cited_title: str, matched_title: str) -> List[tuple]:
+    """Words of the cited title that the matched record replaces with others.
+
+    Fuzzy title matching accepts a title in which one word was swapped for a
+    different one ('... Heuristics towards Oversubscription Planning' against
+    '... Heuristics for Oversubscription Planning', 'Estimation' against
+    'Prediction').  The record is very likely the cited work, but the citation
+    does not quote its title, so callers surface the difference as a warning.
+
+    Only substitutions are reported.  Words that are merely missing on one
+    side (an omitted subtitle, a truncated record title), spelling, plural and
+    hyphenation variants, numbers and markup debris are not, and neither is
+    anything when the two titles share fewer than three words -- that is a
+    different title, which is the title check's business, not this one's.
+
+    Returns a list of ``(cited_words, matched_words)`` pairs.
+    """
+    from difflib import SequenceMatcher
+
+    cited = _title_tokens_for_substitution(cited_title)
+    matched = _title_tokens_for_substitution(matched_title)
+    if not cited or not matched:
+        return []
+
+    substitutions = []
+    shared = 0
+    opcodes = SequenceMatcher(None, cited, matched, autojunk=False).get_opcodes()
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag == 'equal':
+            shared += i2 - i1
+            continue
+        if tag != 'replace':
+            continue
+        cited_words, matched_words = cited[i1:i2], matched[j1:j2]
+        if len(cited_words) > 2 or len(matched_words) > 2:
+            continue
+        # 'data set' vs 'dataset', 'pre training' vs 'pretraining'
+        if _title_words_equivalent(''.join(cited_words), ''.join(matched_words)):
+            continue
+        if len(cited_words) == len(matched_words) and all(
+            _title_words_equivalent(a, b) for a, b in zip(cited_words, matched_words)
+        ):
+            continue
+        # Numbers, single letters and formula debris are not wording.
+        if not all(w.isalpha() and len(w) >= 2 for w in cited_words + matched_words):
+            continue
+        substitutions.append((' '.join(cited_words), ' '.join(matched_words)))
+
+    if shared < 3:
+        return []
+    return substitutions
