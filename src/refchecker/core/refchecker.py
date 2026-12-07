@@ -325,6 +325,7 @@ class ArxivReferenceChecker:
         self.report_file = report_file
         self.report_format = report_format
         self.last_bibliography_extraction_method = None
+        self.extraction_failures = []
 
         # Initialize optional LLM hallucination verifier
         # If a separate hallucination provider is specified, use it; otherwise
@@ -594,6 +595,7 @@ class ArxivReferenceChecker:
             'total_warnings_found': self.total_warnings_found,
             'total_info_found': self.total_info_found,
             'total_unverified_refs': self.total_unverified_refs,
+            'papers_extraction_failed': len(getattr(self, 'extraction_failures', None) or []),
         }
 
     def _build_structured_report_records(self):
@@ -620,10 +622,47 @@ class ArxivReferenceChecker:
 
     def write_structured_report(self, payload=None):
         """Write structured output for downstream triage workflows."""
-        if not self.report_file or self.fatal_error:
+        # A fatal error normally suppresses the report, except when the failure is
+        # itself recorded data (a paper whose references could not be extracted).
+        if not self.report_file or (self.fatal_error and not getattr(self, 'extraction_failures', None)):
             return
         payload = payload or self._build_structured_report_payload()
         self.report_builder.write_structured_report(payload)
+
+    def record_extraction_failure(self, paper, reason=None, input_spec=None):
+        """Record that no references could be extracted from ``paper``.
+
+        Shared by the CLI and bulk paths (and mirrored by the WebUI through
+        ``refchecker.utils.extraction_status``): the failure becomes an explicit
+        ``error_type='extraction_failed'`` record in the json/jsonl/csv report so
+        an empty reference list can never be mistaken for a clean paper.
+        """
+        from refchecker.utils.extraction_status import build_extraction_failure_entry
+
+        try:
+            source_authors = self._format_paper_authors(paper)
+        except Exception:
+            source_authors = ''
+        published = getattr(paper, 'published', None)
+        try:
+            source_url = self._get_source_paper_url(paper)
+        except Exception:
+            source_url = input_spec or ''
+        entry = build_extraction_failure_entry(
+            source_paper_id=paper.get_short_id() if hasattr(paper, 'get_short_id') else (input_spec or ''),
+            source_title=getattr(paper, 'title', '') or '',
+            source_authors=source_authors,
+            source_year=getattr(published, 'year', None),
+            source_url=source_url,
+            reason=reason or getattr(self, 'fatal_error_message', None),
+            extraction_method=getattr(self, 'last_bibliography_extraction_method', None),
+            llm_available=bool(getattr(self, 'llm_extractor', None)),
+        )
+        if not hasattr(self, 'extraction_failures') or self.extraction_failures is None:
+            self.extraction_failures = []
+        self.extraction_failures.append(entry)
+        self.errors.append(entry)
+        return entry
 
     def _set_fatal_source_error(self, paper, reason, debug_mode=False):
         """Mark source-paper acquisition failures as fatal with actionable context."""
@@ -4183,7 +4222,8 @@ class ArxivReferenceChecker:
         self.total_unverified_refs = 0
         self.used_regex_extraction = False
         self.used_unreliable_extraction = False  # Only set for fallback regex parsing, not BibTeX
-        
+        self.extraction_failures = []
+
         try:
             # Get papers to process
             raw_input_specs = input_specs or []
@@ -4330,6 +4370,13 @@ class ArxivReferenceChecker:
                     )
                     if not debug_mode:
                         print(f"   Bibliography extraction: {self._format_bibliography_extraction_method()}")
+                    if not bibliography:
+                        # Zero references is an extraction failure, not a clean paper.
+                        failure = self.record_extraction_failure(
+                            paper, input_spec=getattr(paper, '_input_spec', None))
+                        logger.error(failure['error_details'])
+                        if not debug_mode:
+                            print(f"\n  ❌  Reference extraction failed: {failure['error_details']}")
                     # Save to cache if enabled
                     from refchecker.utils.cache_utils import cache_bibliography, llm_cache_identity_from_extractor
                     llm_cache_identity = llm_cache_identity_from_extractor(self.llm_extractor)
@@ -4421,8 +4468,12 @@ class ArxivReferenceChecker:
             self._cleanup_resources()
             
             # If fatal error occurred, remove generated outputs to avoid confusion.
+            # The structured report is kept when it documents an extraction failure.
             if self.fatal_error:
-                for output_path in [self.verification_output_file, self.report_file]:
+                stale_outputs = [self.verification_output_file]
+                if not self.extraction_failures:
+                    stale_outputs.append(self.report_file)
+                for output_path in stale_outputs:
                     if not output_path:
                         continue
                     try:
@@ -4523,7 +4574,8 @@ class ArxivReferenceChecker:
                     print(f"\n💾 Detailed results saved to: {self.verification_output_file}")
         
         # Write all accumulated errors to file at the end of the run
-        self.write_all_errors_to_file()
+        if not (self.fatal_error and self.extraction_failures):
+            self.write_all_errors_to_file()
         # Write structured report when a report file is requested.
         if structured_payload is None and self.report_file:
             structured_payload = self._build_structured_report_payload()
@@ -4889,6 +4941,18 @@ class ArxivReferenceChecker:
             except Exception as e:
                 logger.warning(f"LLM reference extraction failed: {e}")
 
+        # Deterministic extraction (no LLM, or the LLM produced nothing): heuristic
+        # plain-text parser for numbered and author-year reference lists.
+        fatal_error_before_fallback = self.fatal_error
+        heuristic_references = self._parse_references_heuristic(bibliography_text)
+        if heuristic_references:
+            logger.warning(
+                "Using deterministic plain-text reference extraction "
+                f"({len(heuristic_references)} references, lower confidence than LLM/GROBID extraction)"
+            )
+            self.fatal_error = fatal_error_before_fallback
+            return heuristic_references
+
         if expected_numbered_count:
             deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
             if deterministic_references:
@@ -4896,8 +4960,9 @@ class ArxivReferenceChecker:
                     "Using deterministic numbered-reference extraction "
                     f"({len(deterministic_references)} references)"
                 )
+                self.fatal_error = fatal_error_before_fallback
                 return deterministic_references
-        
+
         if not self.llm_extractor:
             logger.warning("No LLM extractor configured for reference extraction")
             self.fatal_error = True
@@ -4905,12 +4970,65 @@ class ArxivReferenceChecker:
             logger.warning("LLM extraction failed; skipping this paper's references")
         return []
     
+    def _parse_references_heuristic(self, bibliography_text):
+        """Deterministic (no-LLM, no-GROBID) parsing of a plain-text reference list.
+
+        Uses the shared heuristic parser for numbered (``[1]``, ``1.``, ``[Abc+15]``)
+        and author-year lists.  The older numbered-list parser is kept as a second
+        opinion and wins only when it yields clearly more usable references.
+        Results are heuristic: every reference is tagged
+        ``extraction_confidence='low'`` and ``used_unreliable_extraction`` is set.
+        """
+        if not bibliography_text or not bibliography_text.strip():
+            return []
+        from refchecker.utils.plaintext_reference_parser import (
+            MIN_ACCEPTABLE_QUALITY, parse_plaintext_references, plaintext_quality,
+        )
+
+        try:
+            heuristic = parse_plaintext_references(bibliography_text)
+        except Exception as exc:  # heuristics must never abort a run
+            logger.warning(f"Heuristic plain-text reference parsing failed: {exc}")
+            heuristic = []
+        heuristic_score = len(heuristic) * plaintext_quality(heuristic)
+
+        legacy = []
+        try:
+            from refchecker.utils.biblatex_parser import detect_biblatex_format, parse_biblatex_references
+            if detect_biblatex_format(bibliography_text):
+                legacy = parse_biblatex_references(bibliography_text)
+        except Exception as exc:
+            logger.debug(f"Legacy numbered-reference parsing failed: {exc}")
+            legacy = []
+        legacy_score = len(legacy) * plaintext_quality(legacy)
+
+        if legacy and legacy_score > heuristic_score * 1.15:
+            logger.debug(
+                "Numbered-list parser kept over heuristic parser "
+                f"(score {legacy_score:.1f} vs {heuristic_score:.1f})"
+            )
+            self.used_regex_extraction = True
+            return legacy
+
+        if not heuristic or plaintext_quality(heuristic) < MIN_ACCEPTABLE_QUALITY:
+            if heuristic:
+                logger.warning(
+                    "Heuristic plain-text parser found "
+                    f"{len(heuristic)} entries but only {plaintext_quality(heuristic):.0%} have a usable "
+                    "title and authors; rejecting them"
+                )
+            return []
+
+        self.used_regex_extraction = True
+        self.used_unreliable_extraction = True
+        return heuristic
+
     def _parse_standard_acm_natbib_references(self, bibliography_text):
         """
         Parse references using regex for standard ACM/natbib format (both ACM Reference Format and simple natbib)
         """
         references = []
-        
+
         # Detect which format we're dealing with
         is_acm_format = re.search(r'\\bibfield\{author\}\{.*?\\bibinfo\{person\}', bibliography_text)
         
@@ -6661,9 +6779,11 @@ class ArxivReferenceChecker:
                 except Exception as e:
                     logger.warning(f"Could not save debug BibTeX file for {paper_id}: {e}")
             
-            # Check if this is LaTeX thebibliography format (e.g., from .bbl files)
-            if '\\begin{thebibliography}' in bibtex_content and '\\bibitem' in bibtex_content:
-                logger.info(f"Detected LaTeX thebibliography format, using extract_latex_references")
+            # Check if this is a compiled LaTeX bibliography (thebibliography /
+            # \bibitem list or a biblatex datalist, e.g. from .bbl files)
+            from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
+            if is_compiled_latex_bibliography(bibtex_content):
+                logger.info("Detected compiled LaTeX bibliography, using extract_latex_references")
                 self.last_bibliography_extraction_method = 'bbl'
                 # Use None for file_path since this is content from .bbl files
                 references = extract_latex_references(bibtex_content, None)
@@ -7367,7 +7487,10 @@ class ArxivReferenceChecker:
             'grobid': 'GROBID fallback',
             'llm': 'LLM extraction',
         }
-        return labels.get(method, method or 'unknown')
+        label = labels.get(method, method or 'unknown')
+        if method in ('pdf', 'text') and getattr(self, 'used_unreliable_extraction', False):
+            label += ' (deterministic heuristics, lower confidence)'
+        return label
     
 
     def _display_unverified_error_with_subreason(self, reference, reference_url, errors, debug_mode, print_output):
@@ -7985,10 +8108,21 @@ def main():
             input_specs=input_specs,
         )
         
+        # Zero extracted references must not look like success: a single-paper run
+        # (or a bulk run in which every paper failed) exits non-zero.
+        from refchecker.utils.extraction_status import extraction_failure_exit_code
+        failure_exit_code = extraction_failure_exit_code(
+            failed_papers=len(getattr(checker, 'extraction_failures', None) or []),
+            total_papers=max(getattr(checker, 'total_papers_processed', 0), 1),
+        )
+        if failure_exit_code:
+            return failure_exit_code
+
         # Check for fatal errors that occurred during runtime
         if checker.fatal_error:
             return 1
-            
+        return 0
+
     except KeyboardInterrupt:
         print("\n✗ Process interrupted by user.")
         return 1

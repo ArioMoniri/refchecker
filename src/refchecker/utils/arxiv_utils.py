@@ -94,6 +94,160 @@ def extract_arxiv_id_from_paper(paper):
     return arxiv_id
 
 
+def _decode_source_bytes(data):
+    """Decode a source file as text; returns None for binary content."""
+    if b'\x00' in data[:4096]:
+        return None
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError:
+        try:
+            return data.decode('latin-1')
+        except UnicodeDecodeError:
+            return None
+
+
+def _read_arxiv_source_archive(path):
+    """Read the text files of an arXiv e-print payload.
+
+    arXiv serves either a (gzipped) tar archive or, for single-file submissions,
+    a bare gzipped .tex file.  PDF-only submissions yield no files.
+
+    Returns:
+        Dict {member name: text content}
+    """
+    import gzip
+
+    extracted_files = {}
+    try:
+        with tarfile.open(path, 'r:*') as tar:
+            for member in tar.getmembers():
+                if not member.isfile():
+                    continue
+                try:
+                    handle = tar.extractfile(member)
+                    if not handle:
+                        continue
+                    text_content = _decode_source_bytes(handle.read())
+                    if text_content is not None:
+                        extracted_files[member.name] = text_content
+                except Exception as e:
+                    logger.debug(f"Could not extract {member.name}: {e}")
+                    continue
+        return extracted_files
+    except tarfile.ReadError:
+        pass
+
+    # Single-file submission: gzip-compressed TeX (or plain TeX)
+    try:
+        with open(path, 'rb') as handle:
+            raw = handle.read()
+        if raw[:2] == b'\x1f\x8b':
+            raw = gzip.decompress(raw)
+        if raw[:4] == b'%PDF':
+            return {}
+        text_content = _decode_source_bytes(raw)
+        if text_content and ('\\begin{document}' in text_content or '\\bibitem' in text_content
+                             or '\\documentclass' in text_content or '\\documentstyle' in text_content):
+            extracted_files['main.tex'] = text_content
+    except Exception as e:
+        logger.debug(f"Could not read single-file arXiv source: {e}")
+    return extracted_files
+
+
+def _bibliography_entry_keys(content):
+    """Citation keys of a compiled bibliography (bibitem keys or biblatex entry keys)."""
+    import re
+    from refchecker.utils.bbl_parser import split_bibitems
+
+    keys = [key for _, key, _ in split_bibitems(content)]
+    if not keys:
+        keys = re.findall(r'\\entry\s*\{([^{}]+)\}\s*\{[^{}]*\}', content)
+    return keys
+
+
+def select_bbl_content(bbl_files, main_tex_name=None):
+    """Combine the .bbl files of an arXiv source without duplicating references.
+
+    Submissions often ship the same bibliography twice (``main.bbl`` plus a copy
+    under another name or directory).  The .bbl matching the main .tex file is
+    taken first; further files are appended only when they contribute entries
+    that have not been seen yet.
+
+    Returns:
+        Combined .bbl content, or None when there are no .bbl files
+    """
+    if not bbl_files:
+        return None
+
+    main_stem = os.path.splitext(os.path.basename(main_tex_name))[0] if main_tex_name else None
+
+    def sort_key(item):
+        name = item[0]
+        stem = os.path.splitext(os.path.basename(name))[0]
+        return (0 if main_stem and stem == main_stem else 1, name.count('/'), name)
+
+    selected = []
+    seen_keys = set()
+    for name, content in sorted(bbl_files.items(), key=sort_key):
+        keys = _bibliography_entry_keys(content)
+        if not keys:
+            continue
+        new_keys = [key for key in keys if key not in seen_keys]
+        if not new_keys:
+            logger.debug(f"Skipping duplicate .bbl file: {name}")
+            continue
+        seen_keys.update(keys)
+        selected.append(content)
+
+    if not selected:
+        # No recognisable entries anywhere; keep the previous behaviour of
+        # returning the raw content so callers can report an empty bibliography.
+        return '\n\n'.join(bbl_files.values())
+    return '\n\n'.join(selected)
+
+
+def extract_inline_thebibliography(tex_files, main_tex_name=None):
+    """Return thebibliography environment(s) written directly in .tex sources.
+
+    Many papers (e.g. arXiv 1706.03762) paste the compiled bibliography into the
+    main .tex file instead of shipping a .bbl.  Commented-out lines are ignored.
+
+    Returns:
+        The bibliography environment text, or None if no .tex file has one
+    """
+    import re
+    from refchecker.utils.latex_text import strip_latex_comments
+
+    if not tex_files:
+        return None
+
+    candidates = []
+    for name, content in tex_files.items():
+        if '\\bibitem' not in content:
+            continue
+        uncommented = '\n'.join(strip_latex_comments(line) for line in content.split('\n'))
+        blocks = re.findall(
+            r'\\begin\s*\{thebibliography\}.*?\\end\s*\{thebibliography\}',
+            uncommented,
+            re.DOTALL,
+        )
+        if not blocks:
+            # unterminated environment (\end lives in another file or is missing)
+            start = re.search(r'\\begin\s*\{thebibliography\}', uncommented)
+            if start:
+                blocks = [uncommented[start.start():] + '\n\\end{thebibliography}']
+        block_text = '\n\n'.join(blocks)
+        entry_count = len(re.findall(r'\\bibitem(?![A-Za-z@])', block_text))
+        if entry_count:
+            candidates.append((name == main_tex_name, entry_count, name, block_text))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return candidates[0][3]
+
+
 def download_arxiv_source(arxiv_id):
     """
     Download LaTeX source files from ArXiv for a given ArXiv ID.
@@ -117,60 +271,47 @@ def download_arxiv_source(arxiv_id):
             temp_path = temp_file.name
         
         try:
-            # Extract the tar.gz file
-            with tarfile.open(temp_path, 'r:gz') as tar:
-                extracted_files = {}
-                
-                for member in tar.getmembers():
-                    if member.isfile():
-                        try:
-                            content = tar.extractfile(member)
-                            if content:
-                                # Try to decode as text
-                                try:
-                                    text_content = content.read().decode('utf-8')
-                                    extracted_files[member.name] = text_content
-                                except UnicodeDecodeError:
-                                    try:
-                                        text_content = content.read().decode('latin-1')
-                                        extracted_files[member.name] = text_content
-                                    except UnicodeDecodeError:
-                                        # Skip binary files
-                                        continue
-                        except Exception as e:
-                            logger.debug(f"Could not extract {member.name}: {e}")
-                            continue
-            
+            extracted_files = _read_arxiv_source_archive(temp_path)
+
             # Find main .tex file, .bib files, and .bbl files
-            tex_files = {name: content for name, content in extracted_files.items() if name.endswith('.tex')}
-            bib_files = {name: content for name, content in extracted_files.items() if name.endswith('.bib')}
-            bbl_files = {name: content for name, content in extracted_files.items() if name.endswith('.bbl')}
-            
+            tex_files = {name: content for name, content in extracted_files.items() if name.lower().endswith('.tex')}
+            bib_files = {name: content for name, content in extracted_files.items() if name.lower().endswith('.bib')}
+            bbl_files = {name: content for name, content in extracted_files.items() if name.lower().endswith('.bbl')}
+
             # Find the main tex file (usually the one with documentclass or largest file)
             main_tex_content = None
+            main_tex_name = None
             if tex_files:
                 # Look for file with \documentclass
                 for name, content in tex_files.items():
                     if '\\documentclass' in content:
                         main_tex_content = content
+                        main_tex_name = name
                         logger.debug(f"Found main tex file: {name}")
                         break
-                
+
                 # If no documentclass found, take the largest file
                 if not main_tex_content:
                     largest_file = max(tex_files.items(), key=lambda x: len(x[1]))
                     main_tex_content = largest_file[1]
+                    main_tex_name = largest_file[0]
                     logger.debug(f"Using largest tex file: {largest_file[0]}")
-            
+
             # Process .bib files using shared logic
             bib_content = select_and_filter_bib_files(bib_files, main_tex_content, tex_files)
-            
-            # Combine all bbl file contents  
-            bbl_content = None
-            if bbl_files:
-                bbl_content = '\n\n'.join(bbl_files.values())
+            if tex_files:
+                _remember_source_tex(arxiv_id, tex_files)
+
+            # Compiled bibliography: .bbl files (de-duplicated), otherwise a
+            # thebibliography environment written directly in the .tex source.
+            bbl_content = select_bbl_content(bbl_files, main_tex_name)
+            if bbl_content:
                 logger.debug(f"Found {len(bbl_files)} .bbl files")
-            
+            else:
+                bbl_content = extract_inline_thebibliography(tex_files, main_tex_name)
+                if bbl_content:
+                    logger.debug("Using thebibliography environment embedded in the .tex source")
+
             if main_tex_content or bib_content or bbl_content:
                 logger.info(f"Successfully downloaded ArXiv source for {arxiv_id}")
                 return main_tex_content, bib_content, bbl_content
@@ -294,6 +435,25 @@ def select_and_filter_bib_files(bib_files, main_tex_content, tex_files):
         return raw_bib_content
 
 
+CITE_COMMAND_PATTERN = r'\\[A-Za-z]*cite[A-Za-z]*\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^{}]+)\}'
+
+# Uncommented .tex text of recently downloaded arXiv sources, keyed by arXiv id.
+# Used to check which .bib entries a paper really cites (see get_bibtex_content).
+_SOURCE_TEX_CACHE = {}
+_SOURCE_TEX_CACHE_LIMIT = 8
+
+
+def _remember_source_tex(arxiv_id, tex_files):
+    from refchecker.utils.latex_text import strip_latex_comments
+
+    combined = '\n'.join(
+        strip_latex_comments(line) for content in tex_files.values() for line in content.split('\n')
+    )
+    _SOURCE_TEX_CACHE[arxiv_id] = combined
+    while len(_SOURCE_TEX_CACHE) > _SOURCE_TEX_CACHE_LIMIT:
+        _SOURCE_TEX_CACHE.pop(next(iter(_SOURCE_TEX_CACHE)))
+
+
 def extract_cited_keys_from_tex(tex_files, main_tex_content):
     """
     Extract all citation keys from TeX files.
@@ -312,9 +472,10 @@ def extract_cited_keys_from_tex(tex_files, main_tex_content):
     for tex_content in tex_files.values():
         all_tex_content += "\n" + tex_content
         
-    # Find all \cite{...} commands
-    cite_pattern = r'\\cite\{([^}]+)\}'
-    matches = re.findall(cite_pattern, all_tex_content)
+    # Find all citation commands: \cite{...}, natbib (\citep, \citet, \citealp,
+    # \citeauthor, ...) and biblatex (\parencite, \textcite, \autocite, ...)
+    # variants, with optional [pre][post] arguments.
+    matches = re.findall(CITE_COMMAND_PATTERN, all_tex_content)
     
     for match in matches:
         # Handle multiple citations: \cite{key1,key2,key3}
@@ -496,19 +657,74 @@ def get_bibtex_content(paper):
         # and the only authoritative source of which references a paper actually cites.
         # .bib files may contain entire shared databases (e.g., full ACL Anthology).
         if bbl_content:
-            bbl_entry_count = len(re.findall(r'\\bibitem[\[\{]', bbl_content))
+            bbl_entry_count = len(_bibliography_entry_keys(bbl_content))
             if bbl_entry_count > 0:
-                logger.info(f"Using .bbl files from ArXiv source ({bbl_entry_count} entries)")
+                logger.info(f"Using compiled bibliography from ArXiv source ({bbl_entry_count} entries)")
                 return bbl_content
             else:
-                logger.debug(f"Found .bbl file but it appears empty")
-        
+                logger.debug("Found .bbl file but it appears empty")
+
         if bib_content:
             bib_entry_count = len(re.findall(r'@\w+\s*\{', bib_content))
+            cited_bib = None
+            if source_bib_fallback_enabled():
+                cited_bib = _cited_only_bib_content(bib_content, _SOURCE_TEX_CACHE.get(arxiv_id) or tex_content)
+            if cited_bib:
+                logger.info("Using citation-filtered .bib entries from ArXiv source (REFCHECKER_USE_SOURCE_BIB)")
+                return cited_bib
             logger.debug(f"Skipping .bib file ({bib_entry_count} entries) — not authoritative, falling back to PDF extraction")
-        
+
         logger.debug(f"No usable .bbl file found for ArXiv paper {arxiv_id}")
     
     return None
 
 
+def source_bib_fallback_enabled():
+    """Opt-in switch for using cited .bib entries when a source has no compiled bibliography.
+
+    Off by default: the .bbl-only policy stays in force unless the environment
+    variable ``REFCHECKER_USE_SOURCE_BIB`` is set to a truthy value.  The switch
+    is read by the shared core, so it applies to the CLI, bulk and WebUI paths alike.
+    """
+    return os.environ.get('REFCHECKER_USE_SOURCE_BIB', '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _cited_only_bib_content(bib_content, tex_content):
+    """Return .bib content restricted to the keys the paper cites, or None.
+
+    A .bib file is only trustworthy as "the paper's reference list" when it can
+    be filtered down to the citation keys used in the .tex source.  When no
+    citation keys can be found, when ``\\nocite{*}`` is used, or when nothing
+    matches, the .bib is rejected (None) and the caller falls back to the PDF.
+    """
+    import re
+    from refchecker.utils.bibtex_parser import parse_bibtex_entries
+    from refchecker.utils.latex_text import strip_latex_comments
+
+    if not bib_content or not tex_content:
+        return None
+    tex = '\n'.join(strip_latex_comments(line) for line in tex_content.split('\n'))
+    if re.search(r'\\nocite\s*\{\s*\*\s*\}', tex):
+        return None
+    cited_keys = set()
+    for match in re.finditer(CITE_COMMAND_PATTERN, tex):
+        cited_keys.update(key.strip() for key in match.group(1).split(',') if key.strip())
+    if not cited_keys:
+        return None
+    try:
+        entries = parse_bibtex_entries(bib_content)
+    except Exception as e:
+        logger.debug(f"Could not parse .bib content for citation filtering: {e}")
+        return None
+    cited_entries = []
+    seen = set()
+    for entry in entries:
+        key = entry.get('key', '')
+        if key in cited_keys and key not in seen:
+            seen.add(key)
+            cited_entries.append(entry)
+    # Require that the .bib actually covers the paper's citations; otherwise the
+    # references live elsewhere and a partial list would silently drop entries.
+    if not cited_entries or len(cited_entries) < 0.8 * len(cited_keys):
+        return None
+    return reconstruct_bibtex_content(cited_entries, bib_content)
