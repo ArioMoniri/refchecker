@@ -137,6 +137,18 @@ def _form_default_value(value):
     default = value.default
     return None if str(default) == 'PydanticUndefined' else default
 
+
+def _stored_watermark_profile(value) -> Optional[str]:
+    """A request may only name a profile stored on the server.
+
+    The CLI accepts a path to a profile file; over HTTP that would let a caller
+    make the server open arbitrary files, so anything that is not a plain
+    stored-profile name is dropped.
+    """
+    name = (value or "").strip() if isinstance(value, str) else ""
+    return name if name and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) else None
+
+
 UPLOAD_CHUNK_SIZE = 1024 * 1024
 MAX_UPLOAD_FILE_BYTES = int(os.environ.get("MAX_UPLOAD_FILE_BYTES", str(25 * 1024 * 1024)))
 # Bulk-mode caps. Defaults raised in v0.7.42 after a user reported a
@@ -1326,6 +1338,10 @@ class BatchUrlsRequest(BaseModel):
     # R61: the FE's chosen multi-detector run-set. >1 key routes through
     # multi_run.run_detectors (compare); empty/1 keeps the single-detector path.
     ai_detection_detectors: Optional[List[str]] = None
+    # Opt-in watermark / provenance checks: a stored profile name (never a
+    # path) for the keyed SynthID-Text test, and the PDF metadata read.
+    watermark_profile: Optional[str] = None
+    provenance_metadata: bool = False
     detection_mode: str = "both"
 
 
@@ -1364,6 +1380,10 @@ class TeamMemberAdd(BaseModel):
     # R61: the FE's chosen multi-detector run-set. >1 key routes through
     # multi_run.run_detectors (compare); empty/1 keeps the single-detector path.
     ai_detection_detectors: Optional[List[str]] = None
+    # Opt-in watermark / provenance checks: a stored profile name (never a
+    # path) for the keyed SynthID-Text test, and the PDF metadata read.
+    watermark_profile: Optional[str] = None
+    provenance_metadata: bool = False
     detection_mode: str = "both"
 
 
@@ -2355,6 +2375,8 @@ async def start_check(
     # R61: repeated form field — one value per chosen detector key. FastAPI
     # collects the repeats into a list; >1 routes through the compare path.
     ai_detection_detectors: Optional[List[str]] = Form(None),
+    watermark_profile: Optional[str] = Form(None),
+    provenance_metadata: bool = Form(False),
     detection_mode: str = Form("both"),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
@@ -2399,6 +2421,8 @@ async def start_check(
         ai_detection_consent = _form_default_value(ai_detection_consent)
         ai_detection_service = _form_default_value(ai_detection_service)
         detection_mode = _form_default_value(detection_mode)
+        watermark_profile = _stored_watermark_profile(_form_default_value(watermark_profile))
+        provenance_metadata = bool(_form_default_value(provenance_metadata))
         semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(
             _form_default_value(semantic_scholar_api_key)
         )
@@ -2615,6 +2639,7 @@ async def start_check(
                 ai_detection_consent=ai_detection_consent,
                 ai_detection_service=ai_detection_service,
                 ai_detection_detectors=ai_detection_detectors,
+                watermark_profile=watermark_profile, provenance_metadata=provenance_metadata,
                 paperclip_api_key=paperclip_api_key,
                 detection_mode=detection_mode,
             )
@@ -2665,6 +2690,8 @@ async def run_check(
     ai_detection_detectors: Optional[List[str]] = None,
     paperclip_api_key: Optional[str] = None,
     detection_mode: str = "both",
+    watermark_profile: Optional[str] = None,
+    provenance_metadata: bool = False,
 ):
     """
     Run reference check in background and emit progress updates
@@ -2792,6 +2819,7 @@ async def run_check(
             ai_detection_consent=ai_detection_consent,
             ai_detection_service=ai_detection_service,
             ai_detection_detectors=ai_detection_detectors,
+                watermark_profile=watermark_profile, provenance_metadata=provenance_metadata,
             paperclip_api_key=paperclip_api_key,
             detection_mode=detection_mode,
         )
@@ -2844,6 +2872,7 @@ async def run_check(
             cache_hit=cache_hit,
             bibliography_source_kind=bibliography_source_kind,
             ai_detection=result.get("ai_detection"),
+            watermark=result.get("watermark"),
         )
 
         await _log_usage_event_safe(
@@ -5208,6 +5237,8 @@ async def start_batch_check(
                     ai_detection_consent=request.ai_detection_consent,
                     ai_detection_service=request.ai_detection_service,
                     ai_detection_detectors=getattr(request, 'ai_detection_detectors', None),
+                    watermark_profile=_stored_watermark_profile(getattr(request, 'watermark_profile', None)),
+                    provenance_metadata=bool(getattr(request, 'provenance_metadata', False)),
                     detection_mode=getattr(request, 'detection_mode', 'both'),
                     paperclip_api_key=paperclip_api_key,
                 )
@@ -5265,6 +5296,8 @@ async def start_batch_check_files(
     # R61: repeated form field — one value per chosen detector key. FastAPI
     # collects the repeats into a list; >1 routes through the compare path.
     ai_detection_detectors: Optional[List[str]] = Form(None),
+    watermark_profile: Optional[str] = Form(None),
+    provenance_metadata: bool = Form(False),
     detection_mode: str = Form("both"),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
@@ -5293,6 +5326,8 @@ async def start_batch_check_files(
         ai_detection_consent = _form_default_value(ai_detection_consent)
         ai_detection_service = _form_default_value(ai_detection_service)
         detection_mode = _form_default_value(detection_mode)
+        watermark_profile = _stored_watermark_profile(_form_default_value(watermark_profile))
+        provenance_metadata = bool(_form_default_value(provenance_metadata))
 
         if not files or len(files) == 0:
             raise HTTPException(status_code=400, detail="No files provided")
@@ -5485,6 +5520,7 @@ async def start_batch_check_files(
                     ai_detection_consent=ai_detection_consent,
                     ai_detection_service=ai_detection_service,
                     ai_detection_detectors=ai_detection_detectors,
+                watermark_profile=watermark_profile, provenance_metadata=provenance_metadata,
                     paperclip_api_key=paperclip_api_key,
                     detection_mode=detection_mode,
                 )
@@ -10540,6 +10576,58 @@ async def ai_detection_model_delete(current_user: UserInfo = Depends(require_use
         _require_admin(current_user)
     from refchecker.ai_detection import model_manager
     return model_manager.delete_model()
+
+
+@app.get("/api/watermark/providers")
+async def watermark_list_providers(current_user: UserInfo = Depends(require_user)):
+    """Watermark provider roster and the stored keyed-profile summaries.
+
+    Vendor providers are listed as unavailable with the reason; profile
+    summaries never include the watermarking keys.
+    """
+    from refchecker import watermark
+    from refchecker.watermark import profiles, providers
+    return {
+        "providers": providers.list_providers(),
+        "profiles": profiles.list_profiles(),
+        "disclaimer": watermark.DISCLAIMER,
+    }
+
+
+@app.post("/api/watermark/profiles")
+async def watermark_save_profile(
+    payload: Dict[str, Any] = Body(...),
+    current_user: UserInfo = Depends(require_user),
+):
+    """Store a keyed SynthID-Text profile (admin-gated in multi-user mode).
+
+    The keys are written to the server's profile directory and never returned.
+    """
+    if is_multiuser_mode():
+        _require_admin(current_user)
+    from refchecker.watermark import profiles
+    try:
+        return {"profile": profiles.save_profile(payload)}
+    except profiles.ProfileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/watermark/profiles/{name}")
+async def watermark_delete_profile(
+    name: str,
+    current_user: UserInfo = Depends(require_user),
+):
+    """Delete a stored keyed profile (admin-gated in multi-user mode)."""
+    if is_multiuser_mode():
+        _require_admin(current_user)
+    from refchecker.watermark import profiles
+    try:
+        removed = profiles.delete_profile(name)
+    except profiles.ProfileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"Unknown watermark profile: {name}")
+    return {"removed": name}
 
 
 @app.get("/api/ai-detection/detectors")

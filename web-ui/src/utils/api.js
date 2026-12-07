@@ -165,6 +165,13 @@ export const cancelDatabaseDownload = (database) => api.post('/databases/downloa
 // the only view of the local DB in multi-user mode, where db_path is hidden.
 export const getDatabaseStatus = () => api.get('/databases/status')
 
+// Watermark / provenance checks: provider roster and stored key profiles.
+// Profile summaries never include the keys.
+export const getWatermarkProviders = () => api.get('/watermark/providers')
+export const saveWatermarkProfile = (profile) => api.post('/watermark/profiles', profile)
+export const deleteWatermarkProfile = (name) =>
+  api.delete(`/watermark/profiles/${encodeURIComponent(name)}`)
+
 // AI-generated-text detection: local model management
 export const getAIDetectionModelStatus = () => api.get('/ai-detection/model/status')
 // Explicit (off the status-poll hot path) check for a newer model revision on HF.

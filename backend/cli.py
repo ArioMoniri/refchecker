@@ -312,6 +312,26 @@ def build_check_parser(subparsers=None):
                         help="Opt out of cross-source enrichment backfill "
                              "(counts/abstract/tldr/funding). Enrichment is ON by default.")
 
+    # --- watermark / provenance checks (opt-in, local, advisory) ------------
+    parser.add_argument("--watermark-profile", default=None, metavar="NAME_OR_PATH",
+                        help="Test the manuscript text for a SynthID-Text watermark made with "
+                             "YOUR OWN keys: a stored profile name or a path to a profile JSON "
+                             "(tokenizer, keys, ngram_len). Cannot check text from Gemini, "
+                             "Claude, ChatGPT or other hosted models; 'not detected' is not "
+                             "evidence of human authorship.")
+    parser.add_argument("--provenance-metadata", action="store_true",
+                        help="Report the PDF's producer/creator tool, XMP source type and "
+                             "whether a C2PA manifest is embedded. Context only: this metadata "
+                             "is trivially removed or forged.")
+    parser.add_argument("--list-watermark-providers", action="store_true",
+                        help="List watermark providers (including the vendor detectors that "
+                             "are not publicly available) and stored key profiles, then exit. "
+                             "Honors --json. Needs no --paper.")
+    parser.add_argument("--save-watermark-profile", default=None, metavar="PATH",
+                        help="Validate a profile JSON and store it under its name, then exit.")
+    parser.add_argument("--remove-watermark-profile", default=None, metavar="NAME",
+                        help="Delete a stored watermark profile, then exit.")
+
     # --- AI-generated-text detection (opt-in; R56) -------------------------
     parser.add_argument("--ai-detection", choices=["local", "api"], default=None,
                         help="Opt in to AI-generated-text detection on the manuscript body "
@@ -812,6 +832,8 @@ def _build_checker(args):
         ai_detection_consent=bool(args.ai_detection_consent),
         ai_detection_service=args.ai_detection_service,
         ai_detection_detectors=selected_detectors,
+        watermark_profile=getattr(args, "watermark_profile", None),
+        provenance_metadata=bool(getattr(args, "provenance_metadata", False)),
         detection_mode=detection_mode,
         enrich_enabled=(not args.no_enrich),
     )
@@ -872,6 +894,8 @@ async def _analyze_paper(args):
     }
     if "ai_detection" in result:
         output["ai_detection"] = result.get("ai_detection")
+    if "watermark" in result:
+        output["watermark"] = result.get("watermark")
 
     # --- inline-citation numbering/ordering --------------------------------
     if args.check_citation_order:
@@ -950,6 +974,14 @@ def _print_human_report(output):
         if sg.get("note"):
             print(f"  note: {sg['note']}")
 
+    wm = output.get("watermark")
+    if isinstance(wm, dict):
+        from refchecker.watermark import summary_lines
+        print()
+        print("Watermark / provenance (advisory)")
+        for line in summary_lines(wm):
+            print(f"  {line}")
+
     ai = output.get("ai_detection")
     if ai is not None and isinstance(ai, dict):
         print()
@@ -984,8 +1016,70 @@ def _print_human_report(output):
                 print(f"    (document-band: {agree})")
 
 
+def run_watermark_admin(args):
+    """Paper-less watermark commands: list providers, save or remove a profile."""
+    from refchecker import watermark
+    from refchecker.watermark import profiles, providers
+
+    if getattr(args, "save_watermark_profile", None):
+        try:
+            with open(os.path.expanduser(args.save_watermark_profile), "r", encoding="utf-8") as fh:
+                view = profiles.save_profile(json.load(fh))
+        except (OSError, ValueError) as e:  # ProfileError is a ValueError
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+        print(f"Stored watermark profile '{view['name']}' "
+              f"({view['depth']} keys, fingerprint {view['fingerprint']}).")
+        return 0
+
+    if getattr(args, "remove_watermark_profile", None):
+        try:
+            removed = profiles.delete_profile(args.remove_watermark_profile)
+        except profiles.ProfileError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+        if not removed:
+            print(f"Error: no stored watermark profile named "
+                  f"'{args.remove_watermark_profile}'.", file=sys.stderr)
+            return 1
+        print(f"Removed watermark profile '{args.remove_watermark_profile}'.")
+        return 0
+
+    payload = {"providers": providers.list_providers(),
+               "profiles": profiles.list_profiles(),
+               "disclaimer": watermark.DISCLAIMER}
+    if getattr(args, "json", False):
+        json.dump(payload, sys.stdout, indent=2, ensure_ascii=False)
+        sys.stdout.write("\n")
+        return 0
+    print("Watermark providers")
+    for p in payload["providers"]:
+        state = "available" if p["available"] else "NOT AVAILABLE"
+        print(f"  {p['key']:<16} {state:<14} {p['label']}")
+        print(f"      {p['description']}")
+        if p.get("reason"):
+            print(f"      {p['reason']}")
+    print()
+    if payload["profiles"]:
+        print("Stored key profiles (use with --watermark-profile NAME)")
+        for v in payload["profiles"]:
+            print(f"  {v['name']}: tokenizer={v['tokenizer']} keys={v['depth']} "
+                  f"ngram_len={v['ngram_len']} fingerprint={v['fingerprint']}")
+    else:
+        print("No stored key profiles. Add one with --save-watermark-profile PATH, "
+              "or pass a profile file to --watermark-profile.")
+    print()
+    print(payload["disclaimer"])
+    return 0
+
+
 def run_check(args):
     """Handler for the ``check`` subcommand."""
+    if (getattr(args, "list_watermark_providers", False)
+            or getattr(args, "save_watermark_profile", None)
+            or getattr(args, "remove_watermark_profile", None)):
+        return run_watermark_admin(args)
+
     # Registry-only query: no paper, no pipeline. Honors --json.
     if getattr(args, "list_detectors", False):
         return run_list_detectors(args)
