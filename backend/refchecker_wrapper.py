@@ -2964,6 +2964,11 @@ class ProgressRefChecker:
                 "api_key": self.ai_detection_api_key,
                 "consent": self.ai_detection_consent,
             }
+        elif backend == "local" and self.ai_detection_detectors:
+            # The first selected detector is the primary result. Without this a
+            # single non-default selection was ignored and the default detector
+            # ran instead (the multi path below only handles >1 selections).
+            opts = {"detector": self.ai_detection_detectors[0]}
 
         # Use a 'phase' event (message-only) rather than 'progress' so it never
         # touches the numeric progress bar — a bare 'progress' with no

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import DetectorFinder from './DetectorFinder'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useKeyStore } from '../../stores/useKeyStore'
 import { useAiDetectionStore } from '../../stores/useAiDetectionStore'
@@ -681,7 +682,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="py-1">
           <div className="font-medium mb-1" style={{ color: 'var(--color-text-primary)' }}>Detection engine</div>
           {[
-            ['local', 'Local model (offline, calibrated)', 'desklib DeBERTa — runs on your machine after a one-time download. Recommended for reproducibility.'],
+            ['local', 'Local model (offline)', 'An open detector that runs on your machine after a one-time download. Reproducible; see each detector below for whether it has a calibrated threshold.'],
             ['llm-judge', 'LLM judge (uses hallucination-check LLM)', 'Reuses the same provider, API key, and model selected for hallucination checks. No download, but scores are uncalibrated.'],
             ['api', 'External API (Pangram / GPTZero)', 'Sends manuscript text to a third-party service. Requires a key and explicit consent.'],
           ].map(([id, label, desc]) => (
@@ -850,7 +851,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
                 Install one or more open-source detectors and run them side by side. Each shows its
                 own verdict — there is no blended “ensemble” score. Heavy (Tier-2) detectors download
-                multi-GB models and need extra RAM.
+                multi-GB models and need extra RAM. A detector marked <em>uncalibrated</em> has no
+                documented low-false-positive threshold, so it can report at most “medium”.
               </div>
               {/* R61 — run-selection helper. Only INSTALLED detectors can be put
                   into the run set (the store guards this); an empty selection
@@ -890,6 +892,28 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                               Installed
                             </span>
                           )}
+                          {d.legacy && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                              title="Trained on older generators; kept for comparison only."
+                              style={{ color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}>
+                              Legacy
+                            </span>
+                          )}
+                          {d.custom && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                              title="Added by you from Hugging Face; not reviewed by RefChecker."
+                              style={{ color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}>
+                              User-added
+                            </span>
+                          )}
+                          {d.installable !== false && d.calibrated === false && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                              data-testid={`uncalibrated-${d.key}`}
+                              title="No documented or user-calibrated low-false-positive threshold. Results are capped at “medium”. Calibrate with: refchecker-webui check --calibrate-detector KEY --human-text PATH"
+                              style={{ color: 'var(--color-warning)', border: '1px solid var(--color-warning)' }}>
+                              Uncalibrated
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
                           {[d.arch, sizeLabel, d.license].filter(Boolean).join(' · ')}
@@ -909,6 +933,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                         )}
                         {d.raid_note && (
                           <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>{d.raid_note}</div>
+                        )}
+                        {d.calibrated && d.threshold != null && (
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                            “High” at score ≥ {Number(d.threshold).toFixed(3)} — {d.threshold_source}
+                          </div>
                         )}
                         {heavy && (
                           <div className="text-xs mt-1 rounded p-1.5"
@@ -944,7 +973,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => aiDetection.removeDetectorByKey(d.key)}
+                            onClick={() => aiDetection.removeDetectorByKey(d.key, { unregister: !!d.custom })}
                             className="px-3 py-1.5 rounded-lg text-sm font-medium border"
                             style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)', opacity: busy ? 0.5 : 1, cursor: busy ? 'not-allowed' : 'pointer' }}
                           >
@@ -962,6 +991,16 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                             {busy ? 'Installing…' : (unavailable ? 'Unavailable' : 'Install')}
                           </button>
                         )}
+                        {d.custom && !d.installed && !busy && (
+                          <button
+                            type="button"
+                            onClick={() => aiDetection.removeDetectorByKey(d.key, { unregister: true })}
+                            className="px-3 py-1.5 rounded-lg text-sm font-medium border"
+                            style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}
+                          >
+                            Forget
+                          </button>
+                        )}
                       </div>
                     </div>
                     {busy && (
@@ -975,6 +1014,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </ul>
           </div>
         )}
+
+        {backend === 'local' && <DetectorFinder />}
 
         {/* LLM-judge note */}
         {backend === 'llm-judge' && (
@@ -997,6 +1038,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               >
                 <option value="pangram">Pangram</option>
                 <option value="gptzero">GPTZero</option>
+                <option value="sapling">Sapling</option>
                 <option value="assetfeed">AssetFeed</option>
               </select>
               {aiDetection.service === 'assetfeed' && (
@@ -1138,6 +1180,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               ['distil-labs/distil-ai-slop-detector', 'https://github.com/distil-labs/distil-ai-slop-detector'],
               ['Pangram', 'https://www.pangram.com'],
               ['GPTZero', 'https://gptzero.me'],
+              ['Sapling', 'https://sapling.ai/ai-content-detector'],
               ['AssetFeed', 'https://assetfeed.com/ai-content-detector'],
             ].map(([label, url]) => (
               <button

@@ -29,8 +29,11 @@ from .base import (
     OPERATING_POINT,
     DISCLAIMER,
     BAND_HIGH,
+    UNCALIBRATED_NOTE,
+    band_for_threshold,
     band_from_probability,
     band_rank,
+    operating_point_text,
     iter_windows,
     make_inconclusive,
     make_unavailable,
@@ -78,20 +81,79 @@ def _ai_positive_index(id2label: Optional[Dict]) -> Optional[int]:
     return matches[0] if len(matches) == 1 else None
 
 
+def _human_index(id2label: Optional[Dict]) -> Optional[int]:
+    """Index of the single class that denotes human-written text, or None.
+
+    Used for >2-class detectors (human / ai / ai-edited / humanized …), whose
+    headline score is ``1 − P(human)``. Like :func:`_ai_positive_index` this
+    returns None rather than guess when the labels are not explicit.
+    """
+    if not id2label:
+        return None
+    matches = []
+    for idx, label in id2label.items():
+        lab = str(label).strip().lower().replace("-", "_").replace(" ", "_")
+        if lab in ("human", "human_written", "real", "human_text"):
+            matches.append(int(idx))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _token_budget(config, hint=None) -> int:
+    """Per-window token cap that this encoder can actually accept.
+
+    The default 768-token window overflows encoders with 512 learned positions
+    (RoBERTa reports 514 and reserves two), which raises an index error inside
+    the embedding layer. Clamp to the model's own limit; an explicit registry
+    ``max_tokens`` wins when it is smaller.
+    """
+    budget = _MAX_TOKENS
+    max_pos = getattr(config, "max_position_embeddings", None)
+    if isinstance(max_pos, int) and max_pos > 0:
+        model_type = str(getattr(config, "model_type", "") or "").lower()
+        reserved = 2 if model_type in ("roberta", "xlm-roberta", "longformer", "camembert") else 0
+        budget = min(budget, max_pos - reserved)
+    if isinstance(hint, int) and hint > 0:
+        budget = min(budget, hint)
+    return max(16, budget)
+
+
 class LocalDetectorBackend(DetectionBackend):
     name = "local"
 
-    def __init__(self, check_id=None):
-        self.model_version = f"local:{model_manager.MODEL_REPO}"
+    def __init__(self, check_id=None, detector: Optional[str] = None):
+        # ``detector`` selects WHICH installed local detector runs: a built-in
+        # registry key or a user-added ``hf:<repo>`` one. Unknown keys are kept
+        # so detect() can report them honestly instead of silently running the
+        # default model under another name.
+        requested = (detector or "").strip()
+        entry = model_manager.get_detector(requested) if requested else None
+        if requested and entry is None:
+            self.detector_key = requested.lower()
+            self._entry: Optional[Dict] = None
+        else:
+            self._entry = entry or model_manager.get_detector(model_manager.DEFAULT_DETECTOR)
+            self.detector_key = str(self._entry["key"])
+        repo = (self._entry or {}).get("repo") or self.detector_key
+        self.model_version = f"local:{repo}"
         self.check_id = check_id
+
+    def _installed(self) -> bool:
+        if self._entry is None or not self._entry.get("installable"):
+            return False
+        return model_manager.is_detector_installed(self.detector_key)
 
     @property
     def available(self) -> bool:
-        return model_manager.is_model_installed() and model_manager.deps_available()
+        return self._installed() and model_manager.deps_available()
 
     def detect(self, text: str, *, title: Optional[str] = None) -> AIDetectionResult:
         body, wc = prepared_text(text)
-        if not model_manager.is_model_installed():
+        if self._entry is None:
+            return make_unavailable("unknown_detector", self.name, wc,
+                                    detail=f"No such detector: {self.detector_key}")
+        if not self._entry.get("installable"):
+            return make_unavailable("detector_not_runnable", self.name, wc)
+        if not self._installed():
             return make_unavailable("model_not_installed", self.name, wc)
         if not model_manager.deps_available():
             return make_unavailable("deps_not_installed", self.name, wc)
@@ -99,8 +161,14 @@ class LocalDetectorBackend(DetectionBackend):
         if reason:
             return make_inconclusive(reason, self.name, wc)
 
+        # This detector's own "high" cut: a user calibration, else a model-card
+        # low-FPR operating point, else None → uncalibrated, capped at medium.
+        eff = model_manager.effective_threshold(self.detector_key)
+        high_cut = eff["high"]
+
         try:
-            engine = _get_engine()
+            engine = (_get_engine() if self.detector_key == model_manager.DEFAULT_DETECTOR
+                      else load(self.detector_key))
         except Exception as exc:  # noqa: BLE001
             detail = _format_load_error(exc)
             logger.warning("Local detector load failed: %s", detail)
@@ -133,8 +201,13 @@ class LocalDetectorBackend(DetectionBackend):
             return make_unavailable("inference_failed", self.name, wc, detail=detail)
 
         doc_score = round(sum(probs) / len(probs), 3)
-        raw_band = band_from_probability(doc_score)
+        raw_band = band_for_threshold(doc_score, high_cut)
         band = raw_band
+        # Did the "no calibrated threshold" cap hold this result at medium?
+        # (It would have been 'high' under the old shared heuristic cut.)
+        capped_uncalibrated = (
+            high_cut is None and doc_score >= HIGH_THRESHOLD and len(windows) >= 2
+        )
         # A standalone 'high' document band requires >= 2 assessable windows
         # (the mean already needed broad agreement to clear HIGH_THRESHOLD). A
         # lone high-scoring window stays advisory — cap it at medium so a single
@@ -154,7 +227,12 @@ class LocalDetectorBackend(DetectionBackend):
         # AI-detection result panel already surfaces that the local model ran;
         # the cost/token meter is for PAID LLM work only.
 
-        spans = _agreeing_spans(windows, probs, orig_idx) if band_rank(band) >= band_rank(BAND_MEDIUM) else []
+        # Passages are surfaced against the detector's own cut when it has
+        # one; an uncalibrated detector falls back to the shared heuristic for
+        # passage highlighting only (the document band stays capped).
+        span_cut = high_cut if high_cut is not None else HIGH_THRESHOLD
+        spans = (_agreeing_spans(windows, probs, orig_idx, span_cut)
+                 if band_rank(band) >= band_rank(BAND_MEDIUM) else [])
 
         # Descriptive visualisation payloads (donut distribution, per-page
         # bands, representative sentences). Best-effort — never fail the result.
@@ -168,22 +246,29 @@ class LocalDetectorBackend(DetectionBackend):
             band=band,
             overall_score=surfaced_score,
             confidence="medium",
-            summary=_summary(band, surfaced_score, len(windows)),
+            summary=_summary(band, surfaced_score, len(windows))
+            + (" " + UNCALIBRATED_NOTE if high_cut is None else ""),
             spans=spans,
             backend_used=self.name,
             model_version=self.model_version,
-            operating_point=OPERATING_POINT,
+            operating_point=operating_point_text(high_cut, eff["source"]),
             word_count=wc,
             disclaimer=DISCLAIMER,
             probability_distribution=dist,
             per_page_scores=per_page,
             top_ai_sentences=top_ai,
             top_human_sentences=top_human,
+            detector_key=self.detector_key,
+            calibrated=bool(eff["calibrated"]),
+            high_threshold=high_cut,
+            threshold_source=eff["source"],
+            band_capped=capped_uncalibrated,
         )
 
 
 def _agreeing_spans(windows: List[str], probs: List[float],
-                    orig_idx: List[int]) -> List[SuspectSpan]:
+                    orig_idx: List[int],
+                    high_cut: float = HIGH_THRESHOLD) -> List[SuspectSpan]:
     """Surface windows above the high threshold that have a high neighbour.
 
     Corroboration requires a neighbour that is BOTH list-adjacent AND
@@ -195,10 +280,10 @@ def _agreeing_spans(windows: List[str], probs: List[float],
     spans: List[SuspectSpan] = []
     n = len(windows)
     for i, p in enumerate(probs):
-        if p < HIGH_THRESHOLD:
+        if p < high_cut:
             continue
-        left_high = (i > 0 and probs[i - 1] >= HIGH_THRESHOLD and orig_idx[i] - orig_idx[i - 1] == 1)
-        right_high = (i < n - 1 and probs[i + 1] >= HIGH_THRESHOLD and orig_idx[i + 1] - orig_idx[i] == 1)
+        left_high = (i > 0 and probs[i - 1] >= high_cut and orig_idx[i] - orig_idx[i - 1] == 1)
+        right_high = (i < n - 1 and probs[i + 1] >= high_cut and orig_idx[i + 1] - orig_idx[i] == 1)
         if not (left_high or right_high):
             continue
         agree = int(bool(left_high)) + int(bool(right_high))
@@ -350,7 +435,8 @@ def _format_load_error(exc: Exception) -> str:
     return msg[:500]
 
 
-def _build_engine_at(model_dir_path, head: Optional[str] = None):
+def _build_engine_at(model_dir_path, head: Optional[str] = None,
+                     hints: Optional[Dict] = None):
     """Construct an inference engine for the weights at ``model_dir_path``.
 
     ``head`` is the registry's per-arch head hint ('custom_mean_pool' for
@@ -368,12 +454,19 @@ def _build_engine_at(model_dir_path, head: Optional[str] = None):
     built = None
     if onnx_file.is_file():
         try:
-            built = _OnnxEngine(path, str(onnx_file))
+            built = _OnnxEngine(path, str(onnx_file), hints)
         except Exception as exc:  # noqa: BLE001
             logger.warning("ONNX engine unavailable, falling back to torch: %s", exc)
     if built is None:
-        built = _TorchEngine(path)
+        built = _TorchEngine(path, hints)
     return built
+
+
+def _entry_hints(entry: Optional[Dict]) -> Dict:
+    """The registry fields an engine needs (class orientation, token cap)."""
+    entry = entry or {}
+    return {k: entry[k] for k in ("ai_index", "human_index", "max_tokens")
+            if entry.get(k) is not None}
 
 
 def _get_engine():
@@ -409,10 +502,10 @@ def load(detector_key: str):
     not installable (Tier-2 heavy), or not installed — callers MUST treat a
     raise as "abstain", never fabricate a score.
     """
-    key = (detector_key or "").strip().lower()
-    entry = model_manager.get_detector(key)
+    entry = model_manager.get_detector(detector_key)
     if not entry:
         raise ValueError(f"unknown detector: {detector_key!r}")
+    key = str(entry["key"])
     if not entry.get("installable"):
         raise ValueError(f"detector {key!r} is not runnable in this build")
     if key == model_manager.DEFAULT_DETECTOR:
@@ -431,9 +524,17 @@ def load(detector_key: str):
             runtime_manager.ensure_on_path()
         except Exception as exc:  # noqa: BLE001
             logger.debug("ensure_on_path before engine load failed: %s", exc)
-        built = _build_engine_at(model_manager.detector_dir(key), head=str(entry.get("head")))
+        built = _build_engine_at(model_manager.detector_dir(key),
+                                 head=str(entry.get("head")),
+                                 hints=_entry_hints(entry))
         _engines[key] = built
         return built
+
+
+def unload(detector_key: str) -> None:
+    """Drop a cached engine (after its weights are removed or re-registered)."""
+    with _engine_lock:
+        _engines.pop((detector_key or "").strip().lower(), None)
 
 
 def _load_checkpoint_state_dict(model_dir: str):
@@ -452,14 +553,22 @@ def _load_checkpoint_state_dict(model_dir: str):
         binp = os.path.join(model_dir, fname)
         if os.path.isfile(binp):
             import torch
-            return torch.load(binp, map_location="cpu")
+            # weights_only: a .bin checkpoint is a pickle. Never unpickle
+            # arbitrary objects from a downloaded model file.
+            return torch.load(binp, map_location="cpu", weights_only=True)
     return None
 
 
 class _TorchEngine:
-    """transformers + torch runtime for the desklib custom model."""
+    """transformers + torch runtime: desklib-style mean-pool heads and
+    standard ``*ForSequenceClassification`` heads.
 
-    def __init__(self, model_dir: str):
+    ``hints`` carries the registry entry's ``ai_index`` / ``human_index`` /
+    ``max_tokens`` so class orientation and the token budget never have to be
+    guessed from the checkpoint.
+    """
+
+    def __init__(self, model_dir: str, hints: Optional[Dict] = None):
         import warnings
         import torch
         from transformers import AutoTokenizer, AutoConfig, AutoModel
@@ -500,10 +609,10 @@ class _TorchEngine:
         # load_state_dict(strict=False) — so a bare nn.Module is both sufficient
         # and immune to that API drift (verified: identical scores).
         class _DesklibModel(nn.Module):
-            def __init__(self, config):
+            def __init__(self, config, n_out=1):
                 super().__init__()
                 self.model = AutoModel.from_config(config)
-                self.classifier = nn.Linear(config.hidden_size, 1)
+                self.classifier = nn.Linear(config.hidden_size, n_out)
 
             def forward(self, input_ids, attention_mask=None, **_):
                 outputs = self.model(input_ids, attention_mask=attention_mask)
@@ -514,8 +623,16 @@ class _TorchEngine:
                 pooled = summed / counts
                 return self.classifier(pooled)
 
-        self._ai_index: Optional[int] = None
+        hints = hints or {}
+        # Explicit class orientation from the registry entry (a built-in entry
+        # whose repo has no usable id2label, or a user-supplied override).
+        self._ai_index: Optional[int] = (
+            int(hints["ai_index"]) if hints.get("ai_index") is not None else None)
+        self._human_index: Optional[int] = (
+            int(hints["human_index"]) if hints.get("human_index") is not None else None)
+        self._n_out = 1
         self._std = None
+        self._max_tokens = _MAX_TOKENS
 
         # Load the desklib checkpoint by building the architecture and loading
         # the weights DIRECTLY from the checkpoint file — version-robust.
@@ -538,12 +655,43 @@ class _TorchEngine:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             config = AutoConfig.from_pretrained(model_dir, local_files_only=True)
+        self._max_tokens = _token_budget(config, hints.get("max_tokens"))
         state_dict = _load_checkpoint_state_dict(model_dir)
 
-        if state_dict is not None and any(k.startswith("classifier") for k in state_dict):
+        # A desklib-style checkpoint is recognised by its top-level
+        # ``classifier.weight`` over a ``model.*`` encoder. Standard
+        # ``*ForSequenceClassification`` checkpoints (RoBERTa, ModernBERT, …)
+        # also have ``classifier.*`` keys, but their encoder lives under the
+        # architecture's own prefix (``roberta.``, ``model.`` + ``head.``), and
+        # they must go through the transformers head below.
+        archs = [str(a) for a in (getattr(config, "architectures", None) or [])]
+        declares_std_head = any(a.endswith("ForSequenceClassification") for a in archs)
+        is_mean_pool = (
+            state_dict is not None
+            and not declares_std_head
+            and "classifier.weight" in state_dict
+            and any(k.startswith("model.") for k in state_dict)
+        )
+        if is_mean_pool:
+            n_out = int(state_dict["classifier.weight"].shape[0])
+            if n_out > 1:
+                # Multi-class mean-pool head (e.g. human / ai / ai_edited /
+                # humanized): the score is 1 − P(human) when the human class
+                # is known, else P(ai). Never guess the orientation.
+                labels = getattr(config, "id2label", None)
+                if self._human_index is None and self._ai_index is None:
+                    self._ai_index = _ai_positive_index(labels)
+                    if self._ai_index is None:
+                        self._human_index = _human_index(labels)
+                if self._human_index is None and self._ai_index is None:
+                    raise ValueError(
+                        f"Cannot determine which of the {n_out} output classes "
+                        "is 'human' or 'AI' for this detector; refusing to "
+                        "guess. Set the AI class index explicitly.")
+            self._n_out = n_out
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                model = _DesklibModel(config)
+                model = _DesklibModel(config, n_out)
                 result = model.load_state_dict(state_dict, strict=False)
             missing = list(getattr(result, "missing_keys", []) or [])
             missing_clf = [k for k in missing if k.startswith("classifier")]
@@ -570,9 +718,16 @@ class _TorchEngine:
             self.model = None
             self._std.eval()
             num_labels = int(getattr(self._std.config, "num_labels", 1) or 1)
-            if num_labels > 1:
-                self._ai_index = _ai_positive_index(getattr(self._std.config, "id2label", None))
-                if self._ai_index is None:
+            for name, idx in (("ai_index", self._ai_index), ("human_index", self._human_index)):
+                if idx is not None and not (0 <= int(idx) < max(num_labels, 1)):
+                    raise ValueError(
+                        f"{name}={idx} is outside this model's {num_labels} classes.")
+            if num_labels > 1 and self._ai_index is None and self._human_index is None:
+                labels = getattr(self._std.config, "id2label", None)
+                self._ai_index = _ai_positive_index(labels)
+                if self._ai_index is None and num_labels > 2:
+                    self._human_index = _human_index(labels)
+                if self._ai_index is None and self._human_index is None:
                     # Refuse to guess which class is "AI" — guessing can invert
                     # the score and flag human text as AI.
                     raise ValueError(
@@ -592,23 +747,28 @@ class _TorchEngine:
         with self._infer_lock, warnings.catch_warnings(), torch.no_grad():
             warnings.simplefilter("ignore")
             enc = self.tokenizer(
-                text, truncation=True, max_length=_MAX_TOKENS, return_tensors="pt"
+                text, truncation=True, max_length=self._max_tokens, return_tensors="pt"
             )
             if self.model is not None:
-                logit = self.model(enc["input_ids"], attention_mask=enc["attention_mask"])
-                return float(torch.sigmoid(logit).squeeze().item())
-            out = self._std(**enc).logits
-            if out.shape[-1] == 1:
-                return float(torch.sigmoid(out).squeeze().item())
-            probs = torch.softmax(out, dim=-1).squeeze()
+                out = self.model(enc["input_ids"], attention_mask=enc["attention_mask"])
+                if self._n_out == 1:
+                    return float(torch.sigmoid(out).squeeze().item())
+            else:
+                out = self._std(**enc).logits
+                if out.shape[-1] == 1:
+                    return float(torch.sigmoid(out).squeeze().item())
+            probs = torch.softmax(out, dim=-1).reshape(-1)
+            if self._human_index is not None:
+                return float(1.0 - probs[self._human_index].item())
             return float(probs[self._ai_index].item())
 
 
 class _OnnxEngine:
     """onnxruntime runtime (used only if a model.onnx with a head exists)."""
 
-    def __init__(self, model_dir: str, onnx_path: str):
+    def __init__(self, model_dir: str, onnx_path: str, hints: Optional[Dict] = None):
         import warnings
+        hints = hints or {}
         import onnxruntime as ort
         from transformers import AutoTokenizer, AutoConfig
         import numpy as np
@@ -629,31 +789,43 @@ class _OnnxEngine:
         self.input_names = {i.name for i in self.session.get_inputs()}
         # Resolve the AI-positive class index from the config for multi-class
         # heads (single-logit heads use sigmoid and ignore this).
-        self._ai_index: Optional[int] = None
+        self._ai_index: Optional[int] = (
+            int(hints["ai_index"]) if hints.get("ai_index") is not None else None)
+        self._human_index: Optional[int] = (
+            int(hints["human_index"]) if hints.get("human_index") is not None else None)
+        self._max_tokens = _MAX_TOKENS
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 cfg = AutoConfig.from_pretrained(model_dir, local_files_only=True)
-            if int(getattr(cfg, "num_labels", 1) or 1) > 1:
-                self._ai_index = _ai_positive_index(getattr(cfg, "id2label", None))
+            self._max_tokens = _token_budget(cfg, hints.get("max_tokens"))
+            labels = getattr(cfg, "id2label", None)
+            if (self._ai_index is None and self._human_index is None
+                    and int(getattr(cfg, "num_labels", 1) or 1) > 1):
+                self._ai_index = _ai_positive_index(labels)
+                if self._ai_index is None and len(labels or {}) > 2:
+                    self._human_index = _human_index(labels)
         except Exception:  # noqa: BLE001
-            self._ai_index = None
+            pass
 
     def score(self, text: str) -> float:
         np = self.np
         with self._infer_lock:
             enc = self.tokenizer(
-                text, truncation=True, max_length=_MAX_TOKENS, return_tensors="np"
+                text, truncation=True, max_length=self._max_tokens, return_tensors="np"
             )
             feeds = {k: v for k, v in enc.items() if k in self.input_names}
             out = self.session.run(None, feeds)[0]
         arr = np.asarray(out).reshape(-1)
         if arr.size == 1:
             return float(1.0 / (1.0 + np.exp(-arr[0])))
-        if self._ai_index is None:
+        if self._ai_index is None and self._human_index is None:
             raise ValueError(
                 "Multi-class ONNX detector has no resolvable AI-positive class; "
                 "refusing to guess which logit means 'AI'."
             )
         e = np.exp(arr - arr.max())
-        return float((e / e.sum())[self._ai_index])
+        probs = e / e.sum()
+        if self._human_index is not None:
+            return float(1.0 - probs[self._human_index])
+        return float(probs[self._ai_index])
