@@ -518,12 +518,38 @@ class OpenReviewReferenceChecker:
             "just a moment", "please verify you are a human",
         }
 
+    # ------------------------------------------------------------------
+    # "Not found" vs "could not look": per-thread record of whether the last
+    # metadata lookup was refused (403/429/5xx, no response, or a
+    # browser-verification page) rather than answered.
+    # ------------------------------------------------------------------
+    def _lookup_flags(self):
+        import threading
+        state = self.__dict__.get('_lookup_state')
+        if state is None:
+            state = self.__dict__.setdefault('_lookup_state', threading.local())
+        return state
+
+    def _note_lookup_blocked(self) -> None:
+        self._lookup_flags().blocked = True
+
+    def last_lookup_was_blocked(self) -> bool:
+        return bool(getattr(self._lookup_flags(), 'blocked', False))
+
+    @staticmethod
+    def _response_is_an_answer(response) -> bool:
+        """200 and 404 are answers; anything else means we were not served."""
+        return response is not None and getattr(response, 'status_code', None) in (200, 404)
+
     def _get_paper_metadata_uncached(self, paper_id: str) -> Optional[Dict[str, Any]]:
+        self._lookup_flags().blocked = False
         # Try API endpoints (v2 first, then v1)
         for api_base in (self.api_v2_url, self.api_url):
             api_url = f"{api_base}/notes?id={paper_id}"
             response = self._respectful_request(api_url)
-            
+            if not self._response_is_an_answer(response):
+                self._note_lookup_blocked()
+
             if response and response.status_code == 200:
                 try:
                     data = response.json()
@@ -536,10 +562,12 @@ class OpenReviewReferenceChecker:
         # Fall back to web scraping
         forum_url = f"{self.base_url}/forum?id={paper_id}"
         response = self._respectful_request(forum_url)
-        
+        if not self._response_is_an_answer(response):
+            self._note_lookup_blocked()
+
         if not response or response.status_code != 200:
             return None
-        
+
         return self._parse_web_page(response.text, forum_url)
     
     def _parse_api_response(self, note: Dict[str, Any]) -> Dict[str, Any]:
@@ -629,6 +657,7 @@ class OpenReviewReferenceChecker:
             for heading in headings
         ):
             logger.warning("OpenReview browser verification prevented metadata lookup for %s", url)
+            self._note_lookup_blocked()
             return None
         
         # Extract paper ID from URL
@@ -782,10 +811,18 @@ class OpenReviewReferenceChecker:
         # Get paper metadata
         paper_data = self.get_paper_metadata(paper_id)
         if not paper_data:
+            if self.last_lookup_was_blocked():
+                # OpenReview refused the lookup (rate limit / browser
+                # verification).  That is not "no such paper": report a failed
+                # lookup so the caller keeps what the other sources said.
+                return None, [{
+                    "error_type": "api_failure",
+                    "error_details": "OpenReview lookup was blocked (rate limit or browser verification)",
+                }], None
             return None, [{"error_type": "unverified", "error_details": "Paper not found on OpenReview"}], openreview_url
-        
+
         logger.debug(f"Found OpenReview paper: {paper_data.get('title', 'Untitled')}")
-        
+
         # Verify the reference against the paper data
         errors = []
         

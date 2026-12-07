@@ -25,6 +25,7 @@ Usage:
 """
 
 import requests
+import threading
 import time
 import logging
 import re
@@ -100,15 +101,36 @@ class CrossRefReferenceChecker:
         self.request_delay = 0.05  # 50ms between requests (20 req/sec conservative)
         self.max_retries = 3
         self.backoff_factor = 2
-    
+        # Per-thread record of lookups that exhausted their retries (429,
+        # 5xx, timeouts).  The checker is shared by the parallel workers, so
+        # this must not be a plain attribute.
+        self._lookup_state = threading.local()
+
+    def _reset_lookup_failures(self) -> None:
+        self._lookup_state.failures = []
+
+    def _note_lookup_failure(self, what: str) -> None:
+        """Record that a lookup failed (as opposed to returning no results)."""
+        failures = getattr(self._lookup_state, 'failures', None)
+        if failures is None:
+            failures = self._lookup_state.failures = []
+        failures.append(what)
+
+    def _lookup_failure_count(self) -> int:
+        return len(getattr(self._lookup_state, 'failures', None) or [])
+
     def search_works(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         cache_q = f"{query}|{year}|{limit}"
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_works', cache_q)
         if hit is not None:
             return hit
+        failures_before = self._lookup_failure_count()
         result = self._search_works_uncached(query, year, limit)
-        cache_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_works', cache_q, result)
+        # Never cache a failed lookup: an empty list written here would be
+        # replayed as "CrossRef has no such work" on every later run.
+        if self._lookup_failure_count() == failures_before:
+            cache_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_works', cache_q, result)
         return result
 
     def _search_works_uncached(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
@@ -166,6 +188,7 @@ class CrossRefReferenceChecker:
         
         # If we get here, all retries failed
         logger.warning(f"Failed to search CrossRef after {self.max_retries} attempts")
+        self._note_lookup_failure('title search: rate limited or unavailable')
         return []
     
     def search_works_bibliographic(
@@ -190,8 +213,10 @@ class CrossRefReferenceChecker:
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_bib', cache_q)
         if hit is not None:
             return hit
+        failures_before = self._lookup_failure_count()
         result = self._search_works_bibliographic_uncached(bib_string, year, limit)
-        cache_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_bib', cache_q, result)
+        if self._lookup_failure_count() == failures_before:
+            cache_api_response(getattr(self, 'cache_dir', None), 'crossref', 'search_bib', cache_q, result)
         return result
 
     def _search_works_bibliographic_uncached(
@@ -239,6 +264,7 @@ class CrossRefReferenceChecker:
                 logger.debug(f"CrossRef bib request failed: {e}. Retrying in {wait_time:.2f}s")
                 time.sleep(wait_time)
         logger.warning(f"CrossRef bibliographic search failed after {self.max_retries} attempts")
+        self._note_lookup_failure('bibliographic search: rate limited or unavailable')
         return []
 
     def _build_bibliographic_query(self, reference: Dict[str, Any]) -> str:
@@ -330,6 +356,7 @@ class CrossRefReferenceChecker:
         
         # If we get here, all retries failed
         logger.error(f"Failed to get work by DOI from CrossRef after {self.max_retries} attempts")
+        self._note_lookup_failure('DOI lookup: rate limited or unavailable')
         return None
     
     def compare_authors(self, cited_authors: List[str], crossref_authors: List[Dict[str, Any]]) -> Tuple[bool, str]:
@@ -546,64 +573,71 @@ class CrossRefReferenceChecker:
             - url: URL of the work if found, None otherwise
         """
         errors = []
-        
+        self._reset_lookup_failures()
+
         # Extract reference data
         title = reference.get('title', '')
         authors = reference.get('authors', [])
         year = reference.get('year', 0)
         url = reference.get('url', '')
         raw_text = reference.get('raw_text', '')
-        
+
         # If we have a DOI, try to get the work directly
         doi = None
         if 'doi' in reference and reference['doi']:
             doi = reference['doi']
         elif url:
             doi = extract_doi_from_url(url)
-        
+
         work_data = None
-        
+
         if doi:
             # Try to get the work by DOI
             work_data = self.get_work_by_doi(doi)
-            
+
             if work_data:
                 logger.debug(f"Found work by DOI in CrossRef: {doi}")
             else:
                 logger.debug(f"Could not find work with DOI in CrossRef: {doi}")
-        
+
         # If we couldn't get the work by DOI, try searching by title
         if not work_data and title:
             # Clean up the title for search using centralized utility function
             cleaned_title = clean_title_for_search(title)
-            
-            # Search for the work
-            search_results = self.search_works(cleaned_title, year)
-            
-            # Process search results for CrossRef format
-            processed_results = []
-            for result in search_results:
-                # CrossRef title format: ["Title of the Paper"]
-                result_titles = result.get('title', [])
-                if result_titles:
-                    result_title = result_titles[0] if isinstance(result_titles, list) else str(result_titles)
-                    # Create a normalized result for the utility function
-                    processed_result = dict(result)
-                    processed_result['title'] = result_title
-                    processed_result['publication_year'] = self.extract_best_publication_year(result)
-                    processed_results.append(processed_result)
-            
-            if processed_results:
-                best_match, best_score = find_best_match(processed_results, cleaned_title, year, authors)
 
+            def _title_search(search_year):
+                processed_results = []
+                for result in self.search_works(cleaned_title, search_year):
+                    # CrossRef title format: ["Title of the Paper"]
+                    result_titles = result.get('title', [])
+                    if result_titles:
+                        result_title = result_titles[0] if isinstance(result_titles, list) else str(result_titles)
+                        # Create a normalized result for the utility function
+                        processed_result = dict(result)
+                        processed_result['title'] = result_title
+                        processed_result['publication_year'] = self.extract_best_publication_year(result)
+                        processed_results.append(processed_result)
+                if not processed_results:
+                    logger.debug(f"No works found for title in CrossRef: {cleaned_title}")
+                    return None
+                best_match, best_score = find_best_match(processed_results, cleaned_title, year, authors)
                 # Use match if score is good enough
                 if best_match and best_score >= SIMILARITY_THRESHOLD:
-                    work_data = best_match
                     logger.debug(f"Found work by title in CrossRef with score {best_score:.2f}: {cleaned_title}")
-                else:
-                    logger.debug(f"No good title match found in CrossRef (best score: {best_score:.2f})")
-            else:
-                logger.debug(f"No works found for title in CrossRef: {cleaned_title}")
+                    return best_match
+                logger.debug(f"No good title match found in CrossRef (best score: {best_score:.2f})")
+                return None
+
+            # The first query is restricted to the cited year.  CrossRef
+            # dates a work by its first online/print date, so a correct
+            # citation to the other date (or to a reprint/later edition), and
+            # any citation whose year is simply wrong, is invisible to that
+            # query.  Retry once without the year restriction: the year check
+            # below then reports the difference instead of the reference
+            # ending up "not found".
+            work_data = _title_search(year)
+            if not work_data and year:
+                work_data = _title_search(None)
 
         # Bibliographic-string fallback: when title-only search misses
         # (typically because the PDF extractor mangled the title or the
@@ -647,6 +681,15 @@ class CrossRefReferenceChecker:
 
         # If we still couldn't find the work, return no verification
         if not work_data:
+            if self._lookup_failure_count():
+                # At least one lookup never got an answer.  Report that the
+                # check could not be completed rather than "no such work".
+                detail = '; '.join(dict.fromkeys(self._lookup_state.failures))
+                logger.debug(f"CrossRef lookup inconclusive: {detail}")
+                return None, [{
+                    'error_type': 'api_failure',
+                    'error_details': f'CrossRef API failed: {detail}',
+                }], None
             logger.debug("Could not find matching work in CrossRef")
             return None, [], None
 

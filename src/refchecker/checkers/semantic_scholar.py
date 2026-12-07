@@ -24,6 +24,7 @@ Usage:
 """
 
 import requests
+import threading
 import time
 import logging
 import re
@@ -31,7 +32,7 @@ import html
 from typing import Dict, List, Tuple, Optional, Any, Union
 from refchecker.utils.doi_utils import extract_doi_from_url, is_valid_doi_format
 from refchecker.utils.url_utils import construct_semantic_scholar_url
-from refchecker.utils.text_utils import normalize_text, clean_title_basic, find_best_match, is_name_match, are_venues_substantially_different, calculate_title_similarity, compare_authors, clean_title_for_search, strip_latex_commands, compare_titles_with_latex_cleaning
+from refchecker.utils.text_utils import normalize_text, clean_title_basic, find_best_match, is_name_match, are_venues_substantially_different, calculate_title_similarity, compare_authors, clean_title_for_search, strip_latex_commands, compare_titles_with_latex_cleaning, is_derivative_work_title
 from refchecker.utils.error_utils import format_title_mismatch
 from refchecker.utils.arxiv_rate_limiter import ArXivRateLimiter, arxiv_cached_get
 from refchecker.config.settings import get_config
@@ -100,7 +101,13 @@ class NonArxivReferenceChecker:
         self.max_retries = 3  # Reduced from 5 to limit timeout accumulation
         self.backoff_factor = 1.5  # Reduced from 2 for faster retries
         
-        # Track API failures for Enhanced Hybrid Checker
+        # Track API failures for Enhanced Hybrid Checker.  The checker
+        # instance is shared by the parallel verification workers, so the
+        # failure flags are kept per thread (see the properties below): with a
+        # plain attribute one reference's rate-limit failure was reset by, or
+        # attributed to, another reference being verified concurrently, and a
+        # 429 could surface as "paper not found".
+        self._thread_state = threading.local()
         self._api_failed = False
         self._failure_reason = None
         self._api_key_rejected = False
@@ -140,6 +147,42 @@ class NonArxivReferenceChecker:
         self._api_key_rejected = True
         return True
     
+    @property
+    def _api_failed(self) -> bool:
+        return getattr(self._thread_state, 'api_failed', False)
+
+    @_api_failed.setter
+    def _api_failed(self, value: bool) -> None:
+        self._thread_state.api_failed = bool(value)
+
+    @property
+    def _failure_reason(self) -> Optional[str]:
+        return getattr(self._thread_state, 'failure_reason', None)
+
+    @_failure_reason.setter
+    def _failure_reason(self, value: Optional[str]) -> None:
+        self._thread_state.failure_reason = value
+
+    @staticmethod
+    def _no_cited_author_in_record(cited_authors: Any, record_authors: Any) -> bool:
+        """True when the citation names authors and none of them is on the record."""
+        cited = []
+        for author in cited_authors or []:
+            name = str(author.get('name', '') if isinstance(author, dict) else author).strip()
+            if name and name.lower().strip('. ') not in ('', 'et al', 'others', 'and others', 'etc', '\u2026'):
+                cited.append(name)
+        record = []
+        for author in record_authors or []:
+            name = str(author.get('name', '') if isinstance(author, dict) else author).strip()
+            if name:
+                record.append(name)
+        if not cited or not record:
+            return False
+        try:
+            return not any(is_name_match(c, r) for c in cited for r in record)
+        except Exception:
+            return False
+
     def search_paper(self, query: str, year: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Search for papers matching the query
@@ -955,18 +998,51 @@ class NonArxivReferenceChecker:
             # If it finds a match (even partial), use it and skip the search.
             # Only fall through to the slower search if match returns nothing.
             match_result = self.match_paper_by_title(cleaned_title)
+            # The match endpoint returns exactly one record for a title.  When
+            # several records share it (duplicate/partial records, a reprint, an
+            # erratum or a review indexed under the same title) that one record
+            # is often not the cited work.  Such a candidate is only tentative:
+            # the relevance search below gets a chance to find the record the
+            # citation's own authors are on.
+            suspect_match = False
             if match_result:
                 match_title = match_result.get('title', '')
                 match_score = calculate_title_similarity(
                     normalize_text(cleaned_title),
                     normalize_text(match_title),
                 )
-                if match_score >= SIMILARITY_THRESHOLD:
+                if match_score >= SIMILARITY_THRESHOLD and is_derivative_work_title(title, match_title):
+                    logger.debug(f"Title match is an erratum/review/comment about the cited work, not the work: {match_title}")
+                    suspect_match = True
+                elif match_score >= SIMILARITY_THRESHOLD:
                     paper_data = match_result
                     found_title = match_title
                     logger.debug(f"Found paper by title match with similarity {match_score:.2f}: {cleaned_title}")
+                    if self._no_cited_author_in_record(authors, match_result.get('authors')):
+                        logger.debug("Title match shares no author with the citation; looking for a better record")
+                        suspect_match = True
                 else:
                     logger.debug(f"Title match returned low-score result ({match_score:.2f}), skipping search")
+
+            if suspect_match:
+                alternatives = [
+                    candidate for candidate in (self.search_paper(cleaned_title, year) or [])
+                    if candidate.get('paperId') != match_result.get('paperId')
+                    and not is_derivative_work_title(title, candidate.get('title', ''))
+                    and not self._no_cited_author_in_record(authors, candidate.get('authors'))
+                ]
+                if not authors:
+                    # No authors to tell records apart: only an exact-title,
+                    # non-derivative alternative replaces a derivative match.
+                    alternatives = [
+                        candidate for candidate in alternatives
+                        if calculate_title_similarity(cleaned_title, candidate.get('title', '')) >= 0.95
+                    ]
+                best_alt, best_alt_score = find_best_match(alternatives, cleaned_title, year, authors)
+                if best_alt and best_alt_score >= SIMILARITY_THRESHOLD:
+                    paper_data = best_alt
+                    found_title = best_alt.get('title', '')
+                    logger.debug(f"Replaced suspect title match with search result (score {best_alt_score:.2f}): {found_title}")
 
             # Fall back to relevance search ONLY if match endpoint returned nothing
             if not paper_data and not match_result:
@@ -988,7 +1064,10 @@ class NonArxivReferenceChecker:
             # Author-based fallback: when title search fails, try searching by
             # first author + key title words. Handles arXiv papers that changed
             # titles between versions.
-            if not paper_data and authors and len(authors) > 0 and title:
+            # Skipped once the API has stopped answering for this reference:
+            # further queries only deepen the rate limit, and the hybrid
+            # checker retries the whole lookup later.
+            if not paper_data and authors and len(authors) > 0 and title and not self._api_failed:
                 first_author = authors[0]
                 if len(first_author) > 3 and first_author.lower() not in ('et al', 'et al.', 'others'):
                     # Build a combined query: first author + a few distinctive title words
@@ -1103,7 +1182,7 @@ class NonArxivReferenceChecker:
         elif not paper_data and raw_text and arxiv_id_mismatch_detected:
             logger.debug(f"Skipping raw text search due to ArXiv ID mismatch detected")
         
-        if not paper_data and raw_text and not arxiv_id_mismatch_detected:
+        if not paper_data and raw_text and not arxiv_id_mismatch_detected and not self._api_failed:
             # Extract and normalize a reasonable search query from the raw text
             search_query = raw_text.replace('\n', ' ').strip()
             
@@ -1207,7 +1286,9 @@ class NonArxivReferenceChecker:
             paper_year=paper_year,
             use_flexible_validation=True,
             context={'arxiv_match': arxiv_id_match,
-                     'cited_doi': reference.get('doi') or reference.get('DOI')}
+                     'cited_doi': reference.get('doi') or reference.get('DOI'),
+                     'record': paper_data,
+                     'cited_venue': reference.get('journal') or reference.get('venue')}
         )
         if year_warning:
             errors.append(year_warning)

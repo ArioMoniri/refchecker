@@ -792,7 +792,9 @@ class LocalNonArxivReferenceChecker:
             cited_year=year,
             paper_year=paper_year,
             year_tolerance=year_tolerance,
-            context={'cited_doi': reference.get('doi') or reference.get('DOI')}
+            context={'cited_doi': reference.get('doi') or reference.get('DOI'),
+                     'record': paper_data,
+                     'cited_venue': reference.get('journal') or reference.get('venue')}
         )
         if year_warning:
             logger.debug(f"{self._log_prefix}: Year issue - {year_warning.get('warning_details', '')}")
