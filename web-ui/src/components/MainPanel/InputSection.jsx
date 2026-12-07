@@ -12,12 +12,9 @@ import { useShallow } from 'zustand/react/shallow'
 import { useFileUpload } from '../../hooks/useFileUpload'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
-
-function getConfigApiKey(keyStore, config) {
-  if (!config) return null
-  return keyStore.getKey(`llm:${config.id}`) ||
-    (config.provider === 'litellm' ? null : keyStore.getKey(config.provider))
-}
+import { getConfigApiKey } from '../../utils/llmRequestFields'
+import ResearchRunForm from '../Research/ResearchRunForm'
+import { useResearchStore } from '../../stores/useResearchStore'
 
 /**
  * Collect the opt-in AI-detection request fields, or null when disabled.
@@ -101,6 +98,10 @@ export default function InputSection() {
   const [bulkUrls, setBulkUrls] = useState('')
   const [bulkFiles, setBulkFiles] = useState([])
   const [bulkMode, setBulkMode] = useState('urls') // urls or files
+  // Research export: the batch form's counterpart of the CLI's
+  // --paper-list ... --research-export (results open in the Research panel).
+  const [researchExport, setResearchExport] = useState(false)
+  const openResearch = useResearchStore(s => s.open)
   const [isSubmitting, setIsSubmitting] = useState(false)
   
   const { 
@@ -596,6 +597,34 @@ export default function InputSection() {
         )}
 
         {inputMode === 'bulk' && (
+          <label
+            className="flex items-center gap-2 mb-3 text-sm cursor-pointer"
+            style={{ color: 'var(--color-text-primary)' }}
+            title="Write a per-reference research export (CSV/JSONL, summary, manifest) instead of individual reports"
+          >
+            <input
+              type="checkbox"
+              checked={researchExport}
+              onChange={(e) => setResearchExport(e.target.checked)}
+              disabled={isChecking}
+              data-testid="research-export-toggle"
+            />
+            <span>Research export</span>
+            <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
+              corpus audit with downloadable CSV/JSONL, same as the CLI&apos;s --research-export
+            </span>
+          </label>
+        )}
+
+        {inputMode === 'bulk' && researchExport && (
+          <ResearchRunForm
+            initialIdentifiers={bulkUrls}
+            disabled={isChecking}
+            onStarted={(run) => openResearch('research', run.run_id)}
+          />
+        )}
+
+        {inputMode === 'bulk' && !researchExport && (
           <BulkInputZone
             bulkMode={bulkMode}
             setBulkMode={setBulkMode}
@@ -624,7 +653,7 @@ export default function InputSection() {
           </Button>
         )}
 
-        {!isChecking && !isComplete && inputMode === 'bulk' && (
+        {!isChecking && !isComplete && inputMode === 'bulk' && !researchExport && (
           <Button 
             onClick={handleBulkSubmit}
             loading={isSubmitting}

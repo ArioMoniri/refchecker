@@ -5,6 +5,7 @@ import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useAuthStore } from '../../stores/useAuthStore'
+import { useResearchStore } from '../../stores/useResearchStore'
 import { logger } from '../../utils/logger'
 
 const MIN_WIDTH = 220
@@ -25,6 +26,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
   const status = useCheckStore(s => s.status)
   const reset = useCheckStore(s => s.reset)
   const { toggleSettings } = useSettingsStore()
+  const openResearch = useResearchStore(s => s.open)
   const isAuthLoading = useAuthStore(s => s.isLoading)
   const [width, setWidth] = useState(() => {
     const saved = localStorage.getItem(STORAGE_KEY)
@@ -147,8 +149,30 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
         <HistoryList />
       </div>
 
-      {/* Settings button */}
+      {/* Research & Benchmark + Settings buttons */}
       <div className="flex-shrink-0 px-3 py-2">
+        <button
+          onClick={() => {
+            openResearch('research')
+            onMobileClose?.()
+          }}
+          className="flex items-center gap-2 w-full px-3 py-2 rounded-md text-sm transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
+          style={{ color: 'var(--color-text-secondary)' }}
+          title="Research exports and benchmark"
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            className="w-4 h-4"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={2}
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M9 3h6M10 3v6l-5 9a2 2 0 001.8 3h10.4a2 2 0 001.8-3l-5-9V3" />
+            <path strokeLinecap="round" strokeLinejoin="round" d="M7.5 14h9" />
+          </svg>
+          <span>Research &amp; Benchmark</span>
+        </button>
         <button
           onClick={toggleSettings}
           className="flex items-center gap-2 w-full px-3 py-2 rounded-md text-sm transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"

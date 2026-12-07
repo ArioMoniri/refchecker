@@ -190,6 +190,9 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Local databases for offline / faster verification | ✅ | ✅ | ✅ `--database-dir` / `--s2-db` / … | ✅ | Same resolver across surfaces |
 | Structured machine-readable output | ✅ | ✅ | ✅ `--json` | ✅ (JSON responses) | Progress to **stderr**, JSON to **stdout** |
 | Bulk / batch checking | ✅ | ✅ | ✅ (`academic-refchecker --paper-list` / `--openreview`) | ✅ | See [Bulk Checking](#bulk-checking) |
+| Research export (per-reference CSV/JSONL · papers · summary · manifest; no-LLM mode, sampling, resume) | ✅ Bulk → **Research export** | ✅ | ✅ `--paper-list … --research-export PREFIX` | ✅ `POST /api/research/runs` | Same `refchecker.core.research_cli` run sequence on every surface; flags are candidates for review, not findings. See [docs/RESEARCH.md](docs/RESEARCH.md) |
+| Validation sheets + rater scoring (Wilson 95% CI · false-omission · Cohen's/Fleiss' kappa) | ✅ Research & Benchmark panel | ✅ | ✅ `--validation-sample N` · `--validation-score KEY SHEET…` | ✅ `/api/research/runs/{id}/validation-*` | Same `refchecker.core.validation` code |
+| Benchmark against a labelled set (confusion matrix · precision/recall/FPR per rule · per group) | ✅ Research & Benchmark panel | ✅ | ✅ `--benchmark FILE` | ✅ `POST /api/benchmark/runs` | Same `refchecker.core.benchmark` code; column / label overrides in the UI |
 | Native PDF viewers (find · in-PDF citation links · color coding · pinch-zoom) | ✅ | ✅ | — | — | Interactive UI surface (R02/R28/R42) |
 | Seen-library graphs (radial + Obsidian-style 3D) + per-paper citation graph | ✅ | ✅ | — | — | Interactive UI surface |
 | Similar papers + "Cites & Refs" + common-works view | ✅ | ✅ | — | — | Interactive UI surface |

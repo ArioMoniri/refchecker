@@ -6,6 +6,15 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.0 · desktop v0.11.0 — research mode and benchmark in the web UI and desktop app
+
+- **Research export in the app**: in **Bulk**, tick **Research export** to audit a list of papers (paste identifiers or upload a CSV/TXT list). It has the same options as the command line — deterministic no-LLM mode, structured sources, sampling with a stratify column and seed, retrying failed papers — and shows live progress. Stop a run at any time and resume it later; finished papers are kept.
+- **Download every file**: references (CSV and JSONL), papers, summary (JSON and CSV) and the manifest, from the new **Research & Benchmark** panel in the sidebar.
+- **Check flags by hand**: make a blinded validation sheet from a finished run, then upload the completed rater sheets to see flag precision and the false-omission rate with 95% intervals, and Cohen's or Fleiss' kappa. Flags are candidates for manual review, not findings.
+- **Benchmark in the app**: upload a labelled CSV/JSONL/JSON file, check or change the detected label, text and group columns, run it with live progress, and see the confusion matrix, precision, recall and false-positive rate for each rule and each group. Download the results and summary.
+- Everyone can use both, with their own API keys. On a shared server, runs and their files are visible only to the person who started them, and the optional contact e-mail and NCBI key are used for that run only and never saved.
+- The app, the command line and bulk runs use the same code, so the same papers and settings give the same results.
+
 ### v3.3.2 · desktop v0.10.1 — local crash reports
 
 - **Local crash reports**: when the app, web UI, CLI or a bulk run crashes, a redacted report (no API keys, emails, home folder or paper contents) is saved on your computer — never sent. See them in **Settings → Crash reports** or with `--crash-reports`, and file one on GitHub with a single click after reviewing it. Opt out with `REFCHECKER_NO_CRASH_REPORTS=1`.

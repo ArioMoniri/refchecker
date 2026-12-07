@@ -37,7 +37,7 @@ import threading
 import uuid
 import time
 from collections import Counter, defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from refchecker.utils.extraction_status import (
     EXIT_CODE_OK,
@@ -842,6 +842,11 @@ class ResearchRun:
         config: Optional[Dict[str, Any]] = None,
         strata: Optional[Dict[str, Dict[str, str]]] = None,
         progress_stream: Any = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        should_stop: Optional[Callable[[], bool]] = None,
+        contact_email: Optional[str] = None,
+        ncbi_api_key: Optional[str] = None,
+        embedded: bool = False,
     ) -> None:
         self.export = ResearchExport(export_prefix) if export_prefix else None
         self.structured_sources = tuple(structured_sources)
@@ -852,6 +857,16 @@ class ResearchRun:
         self.config = dict(config or {})
         self.strata = dict(strata or {})
         self.progress_stream = progress_stream
+        # Hooks for an embedding host (the web UI): a progress sink, a stop
+        # flag polled before each paper, and per-run contact details that are
+        # applied on the worker thread (never written to the manifest).
+        self.progress_callback = progress_callback
+        self.should_stop = should_stop
+        self.contact_email = contact_email or None
+        self.ncbi_api_key = ncbi_api_key or None
+        # Embedded runs share a process with other work: leave logging alone.
+        self.embedded = bool(embedded)
+        self.cancelled = False
         self.started_at = utc_now()
         self.session_id = uuid.uuid4().hex[:12]
         self._start_clock = time.perf_counter()
@@ -871,6 +886,18 @@ class ResearchRun:
     @property
     def checkpoint_path(self) -> Optional[str]:
         return self.export.checkpoint_jsonl if self.export else None
+
+    def stop_requested(self) -> bool:
+        """True once the host asked the run to stop (no new papers are started)."""
+        if self.cancelled:
+            return True
+        if self.should_stop is not None:
+            try:
+                if self.should_stop():
+                    self.cancelled = True
+            except Exception:
+                pass
+        return self.cancelled
 
     # -- worker side ------------------------------------------------------
     def register_worker(self, checker: Any) -> None:
@@ -928,14 +955,28 @@ class ResearchRun:
 
     def report_progress(self, completed: int, total: int, session_completed: int) -> None:
         """One progress line with ETA on stderr (stdout stays parseable)."""
+        elapsed = time.perf_counter() - self._start_clock
+        remaining = max(0, total - completed)
+        eta_seconds = elapsed / session_completed * remaining if session_completed > 0 and remaining else None
+        if self.progress_callback is not None:
+            try:
+                self.progress_callback({
+                    'completed': completed,
+                    'total': total,
+                    'failed': self.papers_failed + self.resumed_failed,
+                    'no_references': self.papers_no_references,
+                    'references': self.references_done,
+                    'elapsed_seconds': round(elapsed, 1),
+                    'eta_seconds': round(eta_seconds, 1) if eta_seconds is not None else None,
+                })
+            except Exception as exc:
+                logger.debug('Research progress callback failed: %s', exc)
         stream = self.progress_stream
         if stream is None:
             return
-        elapsed = time.perf_counter() - self._start_clock
-        remaining = max(0, total - completed)
         eta = ''
-        if session_completed > 0 and remaining:
-            seconds = elapsed / session_completed * remaining
+        if eta_seconds is not None:
+            seconds = eta_seconds
             eta = f' eta {int(seconds // 3600):d}h{int(seconds % 3600 // 60):02d}m{int(seconds % 60):02d}s'
         try:
             stream.write(
