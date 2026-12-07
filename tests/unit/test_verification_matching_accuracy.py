@@ -24,6 +24,9 @@ from refchecker.utils.text_utils import (
     find_best_match,
     is_derivative_work_title,
     is_name_match,
+    is_placeholder_title,
+    parse_authors_with_initials,
+    repair_author_name_encoding,
 )
 
 SIMILARITY_THRESHOLD = 0.8
@@ -674,3 +677,85 @@ def test_short_given_name_with_omitted_middle_initial_matches():
 def test_different_given_name_with_middle_initial_still_differs():
     assert not is_name_match('Christopher M. Bishop', 'Carl Bishop')
     assert not is_name_match('Christopher M. Bishop', 'Christine Bishop')
+
+
+# --------------------------------------------------------------------------
+# Placeholder titles, damaged names, list conjunctions
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize('title', ['Unknown Title', 'Title Unknown', 'Untitled', 'N/A', '[No title]'])
+def test_placeholder_titles_are_recognised(title):
+    assert is_placeholder_title(title)
+
+
+@pytest.mark.parametrize('title', ['Unknown Pleasures of Deep Learning', 'Attention is all you need', 'Untitled Goose Game: a study'])
+def test_real_titles_are_not_placeholders(title):
+    assert not is_placeholder_title(title)
+
+
+def test_placeholder_title_never_matches_a_record():
+    assert calculate_title_similarity('Unknown Title', 'Title Unknown') == 0.0
+    assert calculate_title_similarity('Unknown Title', 'Unknown Title') == 0.0
+    record = {'title': 'Title Unknown', 'publication_year': 2020}
+    assert find_best_match([record], 'Unknown Title', 2020, []) == (None, 0)
+
+
+def test_html_entities_and_mojibake_in_names_are_repaired():
+    assert repair_author_name_encoding('Marco d&apos;Amore') == "Marco d'Amore"
+    assert repair_author_name_encoding('J\u00c3\u00bcrgen M\u00c3\u00bcller') == 'J\u00fcrgen M\u00fcller'
+    # Correct names are left alone.
+    assert repair_author_name_encoding('Fran\u00e7ois Chollet') == 'Fran\u00e7ois Chollet'
+    match, message = compare_authors(['Marco d&apos;Amore', 'Jane Roe'], [{'name': "Marco d'Amore"}, {'name': 'Jane Roe'}])
+    assert match, message
+    match, message = compare_authors(['J\u00c3\u00bcrgen M\u00c3\u00bcller'], [{'name': 'J\u00fcrgen M\u00fcller'}])
+    assert match, message
+
+
+def test_list_conjunction_is_not_part_of_the_last_author():
+    assert parse_authors_with_initials('Yan Liu, Wei Zhang, and Shuo Shang') == ['Yan Liu', 'Wei Zhang', 'Shuo Shang']
+    assert parse_authors_with_initials('Andy Anderson, and Andrew Ng') == ['Andy Anderson', 'Andrew Ng']
+
+
+# --------------------------------------------------------------------------
+# Non-paper-source detection must not key on a word in the title
+# --------------------------------------------------------------------------
+
+def _entry(title, venue='', url='', error_type='unverified'):
+    return {
+        'error_type': error_type,
+        'error_details': 'Paper not found by any checker',
+        'ref_title': title,
+        'ref_venue_cited': venue,
+        'ref_url_cited': url,
+        'original_reference': {'title': title, 'venue': venue, 'url': url},
+    }
+
+
+@pytest.mark.parametrize('title, venue', [
+    ('MedQA: A dataset for medical question answering', 'Applied Sciences'),
+    ('ACID: Aerial-captured image dataset for scene understanding', 'CVPR'),
+    ('SoftwareKG: a knowledge graph of software mentions', ''),
+    ('Architectural Styles and the Design of Network-based Software Architectures', ''),
+    ('A survey of documentation practices in machine learning', 'NeurIPS'),
+])
+def test_marker_word_in_a_paper_title_is_not_a_non_paper_source(title, venue):
+    from refchecker.core.hallucination_policy import _detect_non_paper_source
+    assert _detect_non_paper_source(_entry(title, venue)) is None
+
+
+def test_paper_with_repository_link_and_academic_venue_is_still_a_paper():
+    from refchecker.core.hallucination_policy import _detect_non_paper_source
+    entry = _entry('MedQA: A dataset for medical question answering', 'Applied Sciences',
+                   'https://github.com/someone/medqa')
+    assert _detect_non_paper_source(entry) is None
+
+
+@pytest.mark.parametrize('title, venue, url', [
+    ('Some model weights and dataset release', '', 'https://huggingface.co/datasets/org/name'),
+    ('fastlib: software release v2', 'GitHub repository', 'https://github.com/org/fastlib'),
+    ('Adult census income', 'UCI Machine Learning Repository', ''),
+])
+def test_actual_resources_are_still_recognised(title, venue, url):
+    from refchecker.core.hallucination_policy import _detect_non_paper_source
+    result = _detect_non_paper_source(_entry(title, venue, url))
+    assert result is not None and result['verdict'] == 'UNLIKELY'

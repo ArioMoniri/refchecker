@@ -166,6 +166,27 @@ def normalize_text(text):
 
 
 def parse_authors_with_initials(authors_text):
+    """Parse an author list (see ``_parse_authors_with_initials_impl``).
+
+    The list conjunction is not part of a name: "A, B, and C" used to give
+    ``['A', 'B', 'and C']``, and the last author then failed to match the
+    record ("and Shuo Shang" vs "Shuo Shang").
+    """
+    authors = _parse_authors_with_initials_impl(authors_text)
+    if not isinstance(authors, list):
+        return authors
+    cleaned = []
+    for author in authors:
+        if isinstance(author, str):
+            stripped = re.sub(r'^\s*(?:and|&)\s+(?=\S)', '', author, flags=re.IGNORECASE)
+            # Keep a name that is literally "And ..." only when nothing else
+            # would remain; otherwise drop the conjunction.
+            author = stripped if stripped.strip() else author
+        cleaned.append(author)
+    return cleaned
+
+
+def _parse_authors_with_initials_impl(authors_text):
     """
     Parse author list that may contain initials, handling various formats:
     - BibTeX format: "Surname1, Given1, Surname2, Given2" -> ["Given1 Surname1", "Given2 Surname2"]
@@ -3672,6 +3693,34 @@ def _deglue_concatenated_author_names(names: list) -> list:
     return fixed
 
 
+_MOJIBAKE_MARKER_RE = re.compile('[\u00c2\u00c3\u00c4\u00c5\u00e2][\u0080-\u00bf\u2018-\u203a\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc\u20ac\u2122]')
+
+
+def repair_author_name_encoding(name):
+    """Undo HTML-entity and mojibake damage in a person name.
+
+    ``d&apos;Amore`` -> ``d'Amore``; ``MÃ¼ller`` -> ``Müller``.  Anything that
+    is not a string, or shows neither kind of damage, is returned unchanged.
+    The mojibake repair is only kept when the round trip is lossless and
+    removes every damage marker.
+    """
+    if not isinstance(name, str) or not name:
+        return name
+    repaired = name
+    if '&' in repaired and ';' in repaired:
+        repaired = html.unescape(repaired)
+    if _MOJIBAKE_MARKER_RE.search(repaired):
+        for codec in ('cp1252', 'latin-1'):
+            try:
+                candidate = repaired.encode(codec).decode('utf-8')
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                continue
+            if not _MOJIBAKE_MARKER_RE.search(candidate):
+                repaired = candidate
+                break
+    return repaired
+
+
 def _decapitalise_author_name(name: str) -> str:
     """'LOUIS K. C. CHAN' -> 'Louis K. C. Chan'; anything else unchanged.
 
@@ -3742,7 +3791,12 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
         correct_names = [author.get('name', '') for author in correct_authors]
     else:
         correct_names = correct_authors[:]  # Make a copy to avoid modifying original
-    
+
+    # Undo encoding damage on either side before comparing: HTML entities
+    # ("d&apos;Amore") and UTF-8 read as Latin-1 ("MÃ¼ller").
+    correct_names = [repair_author_name_encoding(name) for name in correct_names]
+    cited_authors = [repair_author_name_encoding(name) for name in (cited_authors or [])]
+
     # Clean up correct author names and handle potential duplicates
     # Some databases may have duplicate entries or empty names
     cleaned_correct_names = []
@@ -6081,18 +6135,35 @@ def normalize_extracted_title_artifacts(title: str) -> str:
     return re.sub(r'\s+', ' ', title).strip()
 
 
+_PLACEHOLDER_TITLE_RE = re.compile(
+    r'^\W*(?:unknown\s+title|title\s+unknown|untitled|no\s+title|title\s+not\s+available|'
+    r'unknown|n\s*/?\s*a|none|null|title)\W*$',
+    re.IGNORECASE,
+)
+
+
+def is_placeholder_title(title) -> bool:
+    """'Unknown Title', 'Untitled', 'N/A' ...: what a parser or an index writes
+    when it has no title.  Two placeholders are not the same work, so a
+    placeholder never matches anything (indexes hold records literally
+    titled 'Title Unknown')."""
+    return bool(_PLACEHOLDER_TITLE_RE.match(str(title or '')))
+
+
 def calculate_title_similarity(title1: str, title2: str) -> float:
     """
     Calculate similarity between two titles using multiple approaches
-    
+
     Args:
         title1: First title
         title2: Second title
-        
+
     Returns:
         Similarity score between 0 and 1
     """
     if not title1 or not title2:
+        return 0.0
+    if is_placeholder_title(title1) or is_placeholder_title(title2):
         return 0.0
 
     title1 = normalize_extracted_title_artifacts(strip_latex_commands(strip_html_markup(title1)))
@@ -7223,7 +7294,9 @@ def find_best_match(search_results, cleaned_title, year=None, authors=None):
     """
     if not search_results:
         return None, 0
-    
+    if is_placeholder_title(cleaned_title):
+        return None, 0
+
     # Collect all results with their scores for stable sorting
     scored_results = []
     
