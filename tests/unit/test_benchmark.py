@@ -369,3 +369,9 @@ def test_cli_benchmark_mode(tmp_path, monkeypatch, capsys):
     assert cli.main() == 1
     monkeypatch.setattr('sys.argv', ['refchecker', '--benchmark', str(tmp_path / 'missing.csv')])
     assert cli.main() == 1
+
+
+def test_truncated_author_list_is_rendered_as_others():
+    item = BenchmarkItem(item_id='t', fabricated=False,
+                         fields={'title': 'A Paper', 'author': ['Wenke Huang', 'et al.']})
+    assert 'author = {Wenke Huang and others}' in item_to_bibtex(item)

@@ -336,6 +336,9 @@ def _bibtex_value(value: Any) -> str:
                 entry = entry.get('name') or ' '.join(
                     str(entry.get(part) or '') for part in ('given', 'family')).strip()
             if entry:
+                # BibTeX spells a truncated author list "and others".
+                if re.fullmatch(r'et\.?\s*al\.?', str(entry).strip(), re.IGNORECASE):
+                    entry = 'others'
                 names.append(str(entry))
         value = ' and '.join(names)
     text = str(value).replace('\r', ' ').replace('\n', ' ')
