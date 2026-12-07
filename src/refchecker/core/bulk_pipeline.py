@@ -1088,7 +1088,10 @@ def _parse_unstructured_references(
     ``extraction_confidence='low'``. Strings neither can parse stay unparsed
     and are reported as ``not_checked``.
     """
-    pending = [index for index, ref in enumerate(references) if not ref.get('title') and ref.get('raw_text')]
+    pending = [
+        index for index, ref in enumerate(references)
+        if not ref.get('title') and ref.get('raw_text') and not ref.get('raw_text_synthesized')
+    ]
     if not pending:
         return references
     notes = getattr(checker, '_research_extraction_notes', None)

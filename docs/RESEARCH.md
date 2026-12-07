@@ -100,7 +100,7 @@ list instead of parsing a PDF. Each paper records which one it used in
 | `extraction_method` | Source | Notes |
 |---|---|---|
 | `pmc_jats` | PubMed Central full-text XML | Tagged fields per reference. References the publisher supplied as untagged text are parsed from the citation string (`extraction_confidence` `low` without an LLM). |
-| `crossref_deposited` | References the publisher deposited with Crossref | Often only first author and title; some publishers deposit one unparsed string per reference (parsed the same way), or nothing. |
+| `crossref_deposited` | References the publisher deposited with Crossref | Often only the first author, so author errors from this source concern the first author only. Some publishers (Elsevier among them) often deposit no article title: such a reference is verified by its DOI alone, with no title check, and is never searched by author and journal. Some publishers deposit one unparsed string per reference (parsed the same way), or nothing. |
 | `openalex_referenced_works` | OpenAlex outgoing citations | **Opt-in.** Lists only references OpenAlex resolved to a real work, so a fabricated reference cannot appear. Not usable for fabrication rates. |
 | `latex_source_bbl`, `latex_source_bib`, `latex_file`, `bibtex_file`, `text_file` | arXiv source (compiled `.bbl` or `.bib`) or local files | Author-supplied fields. |
 | `pdf_llm`, `pdf_grobid`, `pdf_text_regex`, `pdf_text_heuristic` | PDF text | Subject to extraction errors; see [Caveats](#caveats). `pdf_text_heuristic` is the deterministic parser used when neither an LLM nor GROBID is available, and is the least reliable. |

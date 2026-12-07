@@ -626,8 +626,11 @@ def parse_jats_reference(ref: ET.Element) -> Optional[Dict[str, Any]]:
     data_title = _text(_find_first(citation, 'data-title'))
     title = article_title or chapter_title or data_title
     venue = source
-    if not title:
+    is_journal_citation = publication_type in ('journal', 'journal-article', 'article')
+    if not title and not is_journal_citation:
         # Books, reports and web pages put the cited work's title in <source>.
+        # A journal citation's <source> is the journal: an untitled journal
+        # citation keeps an empty title and is identified by its DOI.
         title, venue = source, ''
     if not venue:
         venue = _text(_find_first(citation, 'publisher-name'))
@@ -695,6 +698,9 @@ def parse_jats_reference(ref: ET.Element) -> Optional[Dict[str, Any]]:
         'type': ref_type,
         'raw_text': raw_text,
         'jats_publication_type': publication_type,
+        # <element-citation> is tagged fields only; its text is not a
+        # citation string that could be re-parsed.
+        'raw_text_synthesized': _local(citation.tag) == 'element-citation',
     }
     if pmid:
         reference['pmid'] = pmid
@@ -874,6 +880,9 @@ def _crossref_reference(item: Dict[str, Any]) -> Dict[str, Any]:
         'type': 'non-arxiv' if (title or doi) else 'other',
         'raw_text': raw_text,
         'crossref_doi_asserted_by': item.get('doi-asserted-by', ''),
+        # No citation string was deposited: raw_text was assembled from the
+        # structured fields, so it must not be re-parsed or searched as one.
+        'raw_text_synthesized': not unstructured,
         'first_author_only': bool(author),
     }
     return reference

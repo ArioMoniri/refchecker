@@ -645,7 +645,10 @@ class CrossRefReferenceChecker:
         # the raw citation string. query.bibliographic is purpose-built
         # for unstructured bib lines and frequently recovers papers the
         # title path drops.
-        if not work_data:
+        # A raw_text assembled from structured fields (author, year, journal)
+        # is not a citation string: searched loosely it finds some other
+        # paper by the same author, so only a real citation string is used.
+        if not work_data and not (not title and reference.get('raw_text_synthesized')):
             bib_query = self._build_bibliographic_query(reference)
             if bib_query and len(bib_query) >= 20:
                 logger.debug(f"Trying CrossRef bibliographic search: {bib_query[:80]}...")
