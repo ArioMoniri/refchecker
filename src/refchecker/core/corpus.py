@@ -1,0 +1,1170 @@
+"""Corpus inputs for research-scale runs.
+
+This module turns a heterogeneous list of paper identifiers (arXiv ids, DOIs,
+PMIDs, PMCIDs, OpenAlex ids, URLs, files, directories, globs) into paper specs
+the bulk pipeline can process, and fetches *structured* reference lists where
+a publisher or repository provides one.
+
+Structured sources are preferred over PDF text because PDF extraction is the
+largest known source of false "fabricated reference" flags in corpus audits.
+Every paper records the ``extraction_method`` that produced its references so
+downstream analyses can stratify by it.
+
+Extraction methods produced here:
+
+``pmc_jats``
+    Reference list parsed from the PubMed Central JATS XML of the article.
+    Contains every reference the publisher deposited, matched or not.
+``crossref_deposited``
+    References the publisher deposited with Crossref. Contains unmatched
+    references too (as unstructured strings), but coverage depends on the
+    publisher.
+``openalex_referenced_works``
+    OpenAlex's resolved outgoing citations. **Only references OpenAlex could
+    match to a real work are present**, so a fabricated reference can never
+    appear in this list. It is therefore opt-in and unsuitable for estimating
+    fabrication rates; it is offered for metadata-accuracy audits only.
+"""
+
+from __future__ import annotations
+
+import csv
+import glob as _glob
+import hashlib
+import logging
+import os
+import random
+import re
+import threading
+import time
+import xml.etree.ElementTree as ET
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
+
+SUPPORTED_FILE_EXTENSIONS = ('.pdf', '.tex', '.txt', '.bib', '.bbl')
+# .bbl is handled by copying through the LaTeX reader, see ``prepare_local_spec``.
+
+SPEC_ARXIV = 'arxiv'
+SPEC_DOI = 'doi'
+SPEC_PMID = 'pmid'
+SPEC_PMCID = 'pmcid'
+SPEC_OPENALEX = 'openalex'
+SPEC_FILE = 'file'
+SPEC_DIRECTORY = 'directory'
+SPEC_GLOB = 'glob'
+SPEC_URL = 'url'
+SPEC_UNKNOWN = 'unknown'
+
+STRUCTURED_SPEC_TYPES = frozenset({SPEC_DOI, SPEC_PMID, SPEC_PMCID, SPEC_OPENALEX})
+
+METHOD_PMC_JATS = 'pmc_jats'
+METHOD_CROSSREF = 'crossref_deposited'
+METHOD_OPENALEX = 'openalex_referenced_works'
+DEFAULT_STRUCTURED_SOURCES = (METHOD_PMC_JATS, METHOD_CROSSREF)
+ALL_STRUCTURED_SOURCES = (METHOD_PMC_JATS, METHOD_CROSSREF, METHOD_OPENALEX)
+_SOURCE_ALIASES = {
+    'jats': METHOD_PMC_JATS, 'pmc': METHOD_PMC_JATS, METHOD_PMC_JATS: METHOD_PMC_JATS,
+    'crossref': METHOD_CROSSREF, METHOD_CROSSREF: METHOD_CROSSREF,
+    'openalex': METHOD_OPENALEX, METHOD_OPENALEX: METHOD_OPENALEX,
+}
+
+_DOI_RE = re.compile(r'^10\.\d{4,9}/\S+$')
+_ARXIV_DOI_RE = re.compile(r'^10\.48550/arxiv\.(.+)$', re.IGNORECASE)
+_PMCID_RE = re.compile(r'^PMC\d+$', re.IGNORECASE)
+_OPENALEX_RE = re.compile(r'^W\d{4,}$')
+_NEW_ARXIV_RE = re.compile(r'^\d{4}\.\d{4,5}(v\d+)?$')
+_OLD_ARXIV_RE = re.compile(r'^[a-z\-]+(\.[A-Z]{2})?/\d{7}(v\d+)?$')
+
+
+# ---------------------------------------------------------------------------
+# Spec detection and expansion
+# ---------------------------------------------------------------------------
+
+def parse_structured_sources(value: Optional[str]) -> Tuple[str, ...]:
+    """Parse a ``--structured-sources`` value into canonical method names."""
+    if value is None:
+        return DEFAULT_STRUCTURED_SOURCES
+    value = value.strip().lower()
+    if value in ('', 'none', 'off'):
+        return ()
+    if value == 'all':
+        return ALL_STRUCTURED_SOURCES
+    sources: List[str] = []
+    for part in value.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        if part not in _SOURCE_ALIASES:
+            raise ValueError(
+                f"Unknown structured source '{part}'. Use a comma-separated list of: jats, crossref, openalex"
+            )
+        canonical = _SOURCE_ALIASES[part]
+        if canonical not in sources:
+            sources.append(canonical)
+    return tuple(sources)
+
+
+def detect_spec_type(spec: str) -> Tuple[str, str]:
+    """Classify one input line.
+
+    Returns ``(spec_type, normalized_identifier)``. Explicit prefixes
+    (``doi:``, ``pmid:``, ``pmcid:``, ``openalex:``, ``arxiv:``) always win; a
+    bare integer is treated as a PMID only when it is 5-9 digits long and no
+    file of that name exists.
+    """
+    raw = (spec or '').strip()
+    if not raw:
+        return SPEC_UNKNOWN, ''
+    lower = raw.lower()
+
+    for prefix, spec_type in (
+        ('doi:', SPEC_DOI), ('pmid:', SPEC_PMID), ('pmcid:', SPEC_PMCID),
+        ('pmc:', SPEC_PMCID), ('openalex:', SPEC_OPENALEX), ('arxiv:', SPEC_ARXIV),
+    ):
+        if lower.startswith(prefix):
+            ident = raw[len(prefix):].strip()
+            if spec_type == SPEC_PMCID and not ident.upper().startswith('PMC'):
+                ident = 'PMC' + ident
+            if spec_type == SPEC_PMCID:
+                ident = ident.upper()
+            if spec_type == SPEC_DOI:
+                arxiv_match = _ARXIV_DOI_RE.match(ident)
+                if arxiv_match:
+                    return SPEC_ARXIV, arxiv_match.group(1)
+                ident = ident.lower()
+            if spec_type == SPEC_OPENALEX:
+                ident = ident.rsplit('/', 1)[-1].upper()
+            return spec_type, ident
+
+    if lower.startswith('http://') or lower.startswith('https://'):
+        doi_match = re.match(r'^https?://(?:dx\.)?doi\.org/(10\.\S+)$', raw, re.IGNORECASE)
+        if doi_match:
+            doi = doi_match.group(1)
+            arxiv_match = _ARXIV_DOI_RE.match(doi)
+            if arxiv_match:
+                return SPEC_ARXIV, arxiv_match.group(1)
+            return SPEC_DOI, doi.lower()
+        pmc_match = re.search(r'ncbi\.nlm\.nih\.gov/(?:pmc/)?articles/(PMC\d+)', raw, re.IGNORECASE)
+        if pmc_match:
+            return SPEC_PMCID, pmc_match.group(1).upper()
+        pmid_match = re.match(r'^https?://pubmed\.ncbi\.nlm\.nih\.gov/(\d+)/?', raw, re.IGNORECASE)
+        if pmid_match:
+            return SPEC_PMID, pmid_match.group(1)
+        oa_match = re.match(r'^https?://(?:api\.)?openalex\.org/(?:works/)?(W\d+)', raw, re.IGNORECASE)
+        if oa_match:
+            return SPEC_OPENALEX, oa_match.group(1).upper()
+        if 'arxiv.org/' in lower:
+            return SPEC_ARXIV, raw
+        return SPEC_URL, raw
+
+    expanded = os.path.expanduser(raw)
+    if os.path.isdir(expanded):
+        return SPEC_DIRECTORY, expanded
+    if os.path.isfile(expanded):
+        return SPEC_FILE, expanded
+    if any(ch in raw for ch in '*?[') and _glob.has_magic(expanded):
+        return SPEC_GLOB, expanded
+
+    if _PMCID_RE.match(raw):
+        return SPEC_PMCID, raw.upper()
+    if _DOI_RE.match(raw):
+        arxiv_match = _ARXIV_DOI_RE.match(raw)
+        if arxiv_match:
+            return SPEC_ARXIV, arxiv_match.group(1)
+        return SPEC_DOI, raw.lower()
+    if _OPENALEX_RE.match(raw):
+        return SPEC_OPENALEX, raw.upper()
+    if _NEW_ARXIV_RE.match(raw) or _OLD_ARXIV_RE.match(raw):
+        return SPEC_ARXIV, raw
+    if raw.isdigit() and 5 <= len(raw) <= 9:
+        return SPEC_PMID, raw
+    return SPEC_UNKNOWN, raw
+
+
+def canonical_spec(spec_type: str, identifier: str) -> str:
+    """Return the canonical string stored in checkpoints and reports."""
+    if spec_type == SPEC_DOI:
+        return f'doi:{identifier}'
+    if spec_type == SPEC_PMID:
+        return f'pmid:{identifier}'
+    if spec_type == SPEC_PMCID:
+        return f'pmcid:{identifier}'
+    if spec_type == SPEC_OPENALEX:
+        return f'openalex:{identifier}'
+    return identifier
+
+
+def _list_directory(path: str, recursive: bool = True) -> List[str]:
+    found: List[str] = []
+    if recursive:
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                if name.lower().endswith(SUPPORTED_FILE_EXTENSIONS):
+                    found.append(os.path.join(root, name))
+    else:
+        for name in os.listdir(path):
+            full = os.path.join(path, name)
+            if os.path.isfile(full) and name.lower().endswith(SUPPORTED_FILE_EXTENSIONS):
+                found.append(full)
+    return sorted(found)
+
+
+def expand_input_specs(specs: Iterable[str]) -> List[str]:
+    """Expand directories and globs, canonicalise identifiers, keep order.
+
+    Lines that cannot be classified are kept verbatim so the pipeline records
+    them as a per-paper failure instead of silently dropping them.
+    """
+    expanded: List[str] = []
+    seen: set = set()
+
+    def _add(value: str) -> None:
+        if value not in seen:
+            seen.add(value)
+            expanded.append(value)
+
+    for spec in specs:
+        spec_type, ident = detect_spec_type(spec)
+        if spec_type == SPEC_DIRECTORY:
+            for path in _list_directory(ident):
+                _add(path)
+        elif spec_type == SPEC_GLOB:
+            for path in sorted(_glob.glob(ident, recursive=True)):
+                if os.path.isdir(path):
+                    for nested in _list_directory(path):
+                        _add(nested)
+                elif path.lower().endswith(SUPPORTED_FILE_EXTENSIONS):
+                    _add(path)
+        elif spec_type in STRUCTURED_SPEC_TYPES:
+            _add(canonical_spec(spec_type, ident))
+        elif spec_type == SPEC_ARXIV and not ident.lower().startswith('http'):
+            _add(ident)
+        else:
+            _add(spec.strip())
+    return expanded
+
+
+# ---------------------------------------------------------------------------
+# Paper list files (plain text or CSV) and sampling
+# ---------------------------------------------------------------------------
+
+_ID_COLUMNS = ('id', 'paper', 'paper_id', 'spec', 'identifier', 'doi', 'pmcid', 'pmid', 'arxiv_id', 'arxiv', 'openalex_id', 'url', 'path', 'file')
+
+
+@dataclass
+class CorpusEntry:
+    spec: str
+    metadata: Dict[str, str] = field(default_factory=dict)
+
+
+def load_corpus_entries(list_path: str) -> List[CorpusEntry]:
+    """Load a paper list.
+
+    Plain text: one identifier per line, ``#`` comments and blanks ignored.
+    CSV/TSV (by extension): the identifier is taken from the first column
+    named one of ``id, paper, paper_id, spec, identifier, doi, pmcid, pmid,
+    arxiv_id, arxiv, openalex_id, url, path, file``; all other columns (e.g.
+    ``venue``, ``year``) are kept as per-paper metadata for stratified
+    sampling and per-stratum summaries.
+    """
+    lower = list_path.lower()
+    entries: List[CorpusEntry] = []
+    if lower.endswith('.csv') or lower.endswith('.tsv'):
+        delimiter = '\t' if lower.endswith('.tsv') else ','
+        with open(list_path, 'r', encoding='utf-8-sig', newline='') as handle:
+            reader = csv.DictReader(handle, delimiter=delimiter)
+            fieldnames = [name for name in (reader.fieldnames or []) if name]
+            lowered = {name.strip().lower(): name for name in fieldnames}
+            id_column = next((lowered[name] for name in _ID_COLUMNS if name in lowered), None)
+            if id_column is None:
+                raise ValueError(
+                    f"{list_path}: no identifier column found. Expected one of: {', '.join(_ID_COLUMNS)}"
+                )
+            for row in reader:
+                spec = (row.get(id_column) or '').strip()
+                if not spec or spec.startswith('#'):
+                    continue
+                if id_column.strip().lower() in ('doi', 'pmid', 'pmcid', 'openalex_id') and ':' not in spec.split('/')[0]:
+                    prefix = id_column.strip().lower().replace('_id', '')
+                    if not spec.lower().startswith('http'):
+                        spec = f'{prefix}:{spec}'
+                metadata = {
+                    key.strip().lower(): (value or '').strip()
+                    for key, value in row.items()
+                    if key and key != id_column
+                }
+                entries.append(CorpusEntry(spec=spec, metadata=metadata))
+    else:
+        with open(list_path, 'r', encoding='utf-8-sig') as handle:
+            for line in handle:
+                spec = line.strip()
+                if spec and not spec.startswith('#'):
+                    entries.append(CorpusEntry(spec=spec))
+    if not entries:
+        raise ValueError(f"No paper specifications found in {list_path}")
+    return entries
+
+
+def sample_entries(
+    entries: Sequence[CorpusEntry],
+    n: int,
+    seed: int = 0,
+    stratify_by: Optional[str] = None,
+) -> List[CorpusEntry]:
+    """Draw a reproducible random sample of *n* entries.
+
+    With *stratify_by* (a metadata column), the sample is allocated
+    proportionally across strata using largest-remainder rounding, with at
+    least one paper per non-empty stratum when *n* allows. The original list
+    order is preserved in the output so runs are comparable.
+    """
+    if n <= 0:
+        raise ValueError('--sample must be a positive integer')
+    total = len(entries)
+    if n >= total:
+        return list(entries)
+    rng = random.Random(seed)
+    indices = list(range(total))
+
+    if not stratify_by:
+        chosen = set(rng.sample(indices, n))
+        return [entries[i] for i in indices if i in chosen]
+
+    key = stratify_by.strip().lower()
+    strata: Dict[str, List[int]] = defaultdict(list)
+    for index, entry in enumerate(entries):
+        strata[entry.metadata.get(key, '')].append(index)
+    if len(strata) == 1 and '' in strata:
+        raise ValueError(f"--sample-stratify-by '{stratify_by}': no such column in the paper list")
+
+    names = sorted(strata)
+    quotas = {name: n * len(strata[name]) / total for name in names}
+    alloc = {name: int(quotas[name]) for name in names}
+    if n >= len(names):
+        for name in names:
+            if alloc[name] == 0:
+                alloc[name] = 1
+    remaining = n - sum(alloc.values())
+    if remaining > 0:
+        order = sorted(names, key=lambda name: (-(quotas[name] - int(quotas[name])), name))
+        cursor = 0
+        while remaining > 0 and cursor < 10 * len(order):
+            name = order[cursor % len(order)]
+            if alloc[name] < len(strata[name]):
+                alloc[name] += 1
+                remaining -= 1
+            cursor += 1
+    elif remaining < 0:
+        order = sorted(names, key=lambda name: (-alloc[name], name))
+        cursor = 0
+        while remaining < 0 and cursor < 10 * len(order):
+            name = order[cursor % len(order)]
+            if alloc[name] > 1:
+                alloc[name] -= 1
+                remaining += 1
+            cursor += 1
+
+    chosen: set = set()
+    for name in names:
+        take = min(alloc[name], len(strata[name]))
+        chosen.update(rng.sample(strata[name], take))
+    return [entries[i] for i in indices if i in chosen]
+
+
+def hash_specs(specs: Sequence[str]) -> str:
+    """Stable SHA-256 of the ordered input list (for the run manifest)."""
+    digest = hashlib.sha256()
+    for spec in specs:
+        digest.update(spec.encode('utf-8', errors='replace'))
+        digest.update(b'\n')
+    return digest.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# HTTP access with per-host politeness
+# ---------------------------------------------------------------------------
+
+class SourceUnavailable(Exception):
+    """A structured source could not be reached (rate limit, outage)."""
+
+
+class _HostThrottle:
+    """Minimum spacing between requests to the same host, across threads."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_allowed: Dict[str, float] = {}
+
+    def wait(self, host: str, min_interval: float) -> None:
+        with self._lock:
+            now = time.monotonic()
+            slot = max(now, self._next_allowed.get(host, 0.0))
+            self._next_allowed[host] = slot + min_interval
+        delay = slot - now
+        if delay > 0:
+            time.sleep(delay)
+
+
+_THROTTLE = _HostThrottle()
+_HOST_INTERVALS = {
+    'eutils.ncbi.nlm.nih.gov': 0.34,   # 3 req/s without an API key
+    'pmc.ncbi.nlm.nih.gov': 0.34,
+    'api.crossref.org': 0.2,
+    'api.openalex.org': 0.11,
+}
+_CALL_COUNTS: Dict[str, Dict[str, int]] = defaultdict(lambda: {'ok': 0, 'failed': 0})
+_CALL_LOCK = threading.Lock()
+
+
+def corpus_api_call_counts() -> Dict[str, Dict[str, int]]:
+    """Snapshot of structured-source request counts (for the manifest)."""
+    with _CALL_LOCK:
+        return {host: dict(counts) for host, counts in _CALL_COUNTS.items()}
+
+
+def _contact_email() -> Optional[str]:
+    return os.getenv('REFCHECKER_CONTACT_EMAIL') or None
+
+
+def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: float = 30.0, retries: int = 3,
+              session: Any = None) -> Any:
+    """GET with per-host throttling and bounded retry on 429/5xx.
+
+    Raises :class:`SourceUnavailable` when the host keeps failing, so callers
+    can distinguish "no such record" (a 404 response is returned) from "could
+    not ask".
+    """
+    import requests
+    from urllib.parse import urlparse
+
+    host = urlparse(url).netloc
+    params = dict(params or {})
+    email = _contact_email()
+    headers = {'User-Agent': 'RefChecker (https://github.com/markrussinovich/refchecker)' + (f'; mailto:{email}' if email else '')}
+    if email and host in ('api.crossref.org', 'api.openalex.org'):
+        params.setdefault('mailto', email)
+    if host.endswith('ncbi.nlm.nih.gov'):
+        params.setdefault('tool', 'refchecker')
+        if email:
+            params.setdefault('email', email)
+        ncbi_key = os.getenv('NCBI_API_KEY')
+        if ncbi_key and host == 'eutils.ncbi.nlm.nih.gov':
+            params.setdefault('api_key', ncbi_key)
+    if host == 'api.openalex.org' and os.getenv('OPENALEX_API_KEY'):
+        params.setdefault('api_key', os.getenv('OPENALEX_API_KEY'))
+
+    interval = _HOST_INTERVALS.get(host, 0.2)
+    if host == 'eutils.ncbi.nlm.nih.gov' and os.getenv('NCBI_API_KEY'):
+        interval = 0.11
+    getter = (session or requests).get
+    last_error = ''
+    for attempt in range(retries):
+        _THROTTLE.wait(host, interval)
+        try:
+            response = getter(url, params=params, headers=headers, timeout=timeout)
+        except Exception as exc:  # network error
+            last_error = str(exc)
+            with _CALL_LOCK:
+                _CALL_COUNTS[host]['failed'] += 1
+            time.sleep(min(2 ** attempt, 8))
+            continue
+        if response.status_code == 429 or response.status_code >= 500:
+            last_error = f'HTTP {response.status_code}'
+            with _CALL_LOCK:
+                _CALL_COUNTS[host]['failed'] += 1
+            retry_after = response.headers.get('Retry-After') if hasattr(response, 'headers') else None
+            try:
+                delay = float(retry_after) if retry_after else 2 ** attempt
+            except (TypeError, ValueError):
+                delay = 2 ** attempt
+            time.sleep(min(delay, 10))
+            continue
+        with _CALL_LOCK:
+            _CALL_COUNTS[host]['ok'] += 1
+        return response
+    raise SourceUnavailable(f'{host}: {last_error or "request failed"}')
+
+
+# ---------------------------------------------------------------------------
+# Structured paper object
+# ---------------------------------------------------------------------------
+
+class _Published:
+    def __init__(self, year: Optional[int]) -> None:
+        import datetime
+        self.year = int(year) if year else datetime.datetime.now().year
+
+
+class StructuredPaper:
+    """Paper object compatible with the checker's arXiv/local paper interface."""
+
+    is_url = False
+    is_latex = False
+    is_text_refs = False
+    is_bibtex = False
+    file_path = None
+    pdf_url = None
+
+    def __init__(self, paper_id: str, title: str = '', authors: Optional[List[str]] = None,
+                 year: Optional[int] = None, venue: str = '', canonical_url: str = '',
+                 doi: str = '', pmid: str = '', pmcid: str = '', openalex_id: str = '') -> None:
+        self.external_paper_id = paper_id
+        self.title = title or paper_id
+        self.authors = list(authors or [])
+        self.published = _Published(year)
+        self.year_known = bool(year)
+        self.venue = venue or ''
+        self.canonical_url = canonical_url or ''
+        self.doi = doi or ''
+        self.pmid = pmid or ''
+        self.pmcid = pmcid or ''
+        self.openalex_id = openalex_id or ''
+
+    def get_short_id(self) -> str:
+        return self.external_paper_id
+
+
+@dataclass
+class StructuredResult:
+    paper: StructuredPaper
+    references: List[Dict[str, Any]]
+    extraction_method: str
+    notes: List[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# JATS (PubMed Central)
+# ---------------------------------------------------------------------------
+
+def _local(tag: str) -> str:
+    return tag.rsplit('}', 1)[-1] if isinstance(tag, str) else ''
+
+
+def _text(element: Optional[ET.Element]) -> str:
+    if element is None:
+        return ''
+    return re.sub(r'\s+', ' ', ''.join(element.itertext())).strip()
+
+
+def _spaced_text(element: Optional[ET.Element]) -> str:
+    """Element text with a space between child elements (for raw citation strings)."""
+    if element is None:
+        return ''
+    parts = [piece.strip() for piece in element.itertext()]
+    text = ' '.join(piece for piece in parts if piece)
+    return re.sub(r'\s+([,.;:)\]])', r'\1', text)
+
+
+def _undouble(text: str) -> str:
+    """Collapse a string that is the same citation written twice (seen in ACM deposits)."""
+    text = re.sub(r'\s+', ' ', text or '').strip()
+    half = len(text) // 2
+    if half > 20:
+        for split in range(max(0, half - 3), min(len(text), half + 4)):
+            first, second = text[:split].strip(), text[split:].strip()
+            if first and first == second:
+                return first
+    return text
+
+
+def _find_first(element: ET.Element, *names: str) -> Optional[ET.Element]:
+    wanted = set(names)
+    for child in element.iter():
+        if _local(child.tag) in wanted:
+            return child
+    return None
+
+
+def _find_all(element: ET.Element, name: str) -> List[ET.Element]:
+    return [child for child in element.iter() if _local(child.tag) == name]
+
+
+def _jats_names(element: ET.Element) -> List[str]:
+    names: List[str] = []
+    for child in element.iter():
+        tag = _local(child.tag)
+        if tag in ('name', 'string-name'):
+            surname = _text(_find_first(child, 'surname'))
+            given = _text(_find_first(child, 'given-names'))
+            if surname or given:
+                full = f'{given} {surname}'.strip() if given else surname
+            else:
+                full = _text(child)
+            if full:
+                names.append(full)
+        elif tag == 'collab':
+            collab = _text(child)
+            if collab:
+                names.append(collab)
+    return names
+
+
+def _extract_year(text: str) -> Optional[int]:
+    match = re.search(r'(?<!\d)(1[5-9]\d{2}|20\d{2})(?!\d)', text or '')
+    return int(match.group(1)) if match else None
+
+
+def parse_jats_reference(ref: ET.Element) -> Optional[Dict[str, Any]]:
+    """Convert one JATS ``<ref>`` into the checker's reference dict."""
+    citation = _find_first(ref, 'element-citation', 'mixed-citation', 'citation', 'nlm-citation')
+    if citation is None:
+        raw_text = _spaced_text(ref)
+        if not raw_text:
+            return None
+        return {
+            'title': '', 'authors': [], 'year': _extract_year(raw_text), 'venue': '', 'journal': '',
+            'url': '', 'doi': '', 'type': 'other', 'raw_text': raw_text, 'jats_publication_type': '',
+        }
+
+    publication_type = (citation.get('publication-type') or citation.get('citation-type') or '').strip().lower()
+    article_title = _text(_find_first(citation, 'article-title'))
+    source = _text(_find_first(citation, 'source'))
+    chapter_title = _text(_find_first(citation, 'chapter-title'))
+    data_title = _text(_find_first(citation, 'data-title'))
+    title = article_title or chapter_title or data_title
+    venue = source
+    if not title:
+        # Books, reports and web pages put the cited work's title in <source>.
+        title, venue = source, ''
+    if not venue:
+        venue = _text(_find_first(citation, 'publisher-name'))
+
+    authors: List[str] = []
+    for group in _find_all(citation, 'person-group'):
+        if (group.get('person-group-type') or 'author') in ('author', 'allauthors', ''):
+            authors.extend(_jats_names(group))
+    if not authors:
+        authors = _jats_names(citation)
+    if _find_first(citation, 'etal') is not None and authors and authors[-1].lower() != 'et al.':
+        authors.append('et al.')
+
+    year = _extract_year(_text(_find_first(citation, 'year')))
+    doi = pmid = pmcid = arxiv_id = ''
+    for pub_id in _find_all(citation, 'pub-id'):
+        id_type = (pub_id.get('pub-id-type') or '').lower()
+        value = _text(pub_id)
+        if id_type == 'doi' and not doi:
+            doi = re.sub(r'^https?://(dx\.)?doi\.org/', '', value, flags=re.IGNORECASE)
+        elif id_type == 'pmid' and not pmid:
+            pmid = value
+        elif id_type in ('pmcid', 'pmc') and not pmcid:
+            pmcid = value
+        elif id_type == 'arxiv' and not arxiv_id:
+            arxiv_id = value
+
+    url = ''
+    for link in _find_all(citation, 'ext-link') + _find_all(citation, 'uri'):
+        href = ''
+        for attr, attr_value in link.attrib.items():
+            if _local(attr) == 'href':
+                href = attr_value
+        href = href or _text(link)
+        if href.startswith('http'):
+            if 'doi.org/' in href and not doi:
+                doi = re.sub(r'^https?://(dx\.)?doi\.org/', '', href, flags=re.IGNORECASE)
+            elif not url:
+                url = href
+    raw_text = _spaced_text(citation)
+    if not arxiv_id:
+        arxiv_match = re.search(r'arxiv[:\s]*(\d{4}\.\d{4,5})', raw_text, re.IGNORECASE)
+        if arxiv_match:
+            arxiv_id = arxiv_match.group(1)
+    if not year:
+        year = _extract_year(raw_text) if not title else year
+
+    ref_type = 'non-arxiv'
+    if arxiv_id:
+        url = url or f'https://arxiv.org/abs/{arxiv_id}'
+        ref_type = 'arxiv'
+    elif doi:
+        url = url or f'https://doi.org/{doi}'
+    elif not title:
+        ref_type = 'other'
+
+    reference: Dict[str, Any] = {
+        'title': title,
+        'authors': authors,
+        'year': year,
+        'venue': venue,
+        'journal': venue,
+        'url': url,
+        'doi': doi,
+        'type': ref_type,
+        'raw_text': raw_text,
+        'jats_publication_type': publication_type,
+    }
+    if pmid:
+        reference['pmid'] = pmid
+    if pmcid:
+        reference['pmcid'] = pmcid
+    label = _text(_find_first(ref, 'label'))
+    if label:
+        reference['label'] = label
+    return reference
+
+
+def parse_jats_article(xml_text: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Parse JATS XML into ``(paper_metadata, references)``.
+
+    Raises ``ValueError`` when the XML has no ``<article>`` (for example the
+    error document PMC returns for articles outside the open-access subset).
+    """
+    root = ET.fromstring(xml_text)
+    article = root if _local(root.tag) == 'article' else _find_first(root, 'article')
+    if article is None:
+        raise ValueError('No <article> element in JATS response')
+    front = _find_first(article, 'front')
+    front = front if front is not None else article
+    meta: Dict[str, Any] = {
+        'title': _text(_find_first(front, 'article-title')),
+        'venue': _text(_find_first(front, 'journal-title')),
+        'authors': [], 'year': None, 'doi': '', 'pmid': '', 'pmcid': '',
+    }
+    for group in _find_all(front, 'contrib-group'):
+        for contrib in _find_all(group, 'contrib'):
+            if (contrib.get('contrib-type') or 'author') == 'author':
+                meta['authors'].extend(_jats_names(contrib))
+    for article_id in _find_all(front, 'article-id'):
+        id_type = (article_id.get('pub-id-type') or '').lower()
+        value = _text(article_id)
+        if id_type == 'doi':
+            meta['doi'] = value
+        elif id_type == 'pmid':
+            meta['pmid'] = value
+        elif id_type in ('pmc', 'pmcid') and not meta['pmcid']:
+            meta['pmcid'] = value if value.upper().startswith('PMC') else f'PMC{value}'
+    years = []
+    for pub_date in _find_all(front, 'pub-date'):
+        year = _extract_year(_text(_find_first(pub_date, 'year')))
+        if year:
+            years.append(year)
+    if years:
+        meta['year'] = min(years)
+
+    references: List[Dict[str, Any]] = []
+    back = _find_first(article, 'back')
+    scope = back if back is not None else article
+    for ref_list in _find_all(scope, 'ref-list'):
+        for ref in ref_list:
+            if _local(ref.tag) != 'ref':
+                continue
+            parsed = parse_jats_reference(ref)
+            if parsed:
+                references.append(parsed)
+        if references:
+            break  # nested ref-lists are iterated by the outer one
+    return meta, references
+
+
+def fetch_pmc_jats(pmcid: str, session: Any = None) -> Optional[str]:
+    """Download the JATS XML for a PMCID, or None when PMC has no full text."""
+    response = _http_get(
+        'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi',
+        {'db': 'pmc', 'id': pmcid, 'retmode': 'xml'},
+        session=session,
+    )
+    if response.status_code != 200:
+        return None
+    text = response.text or ''
+    if '<article' not in text:
+        return None
+    return text
+
+
+def convert_ids(identifier: str, session: Any = None) -> Dict[str, str]:
+    """Map a DOI/PMID/PMCID to its siblings.
+
+    Uses the PMC ID converter, and falls back to E-utilities when the
+    converter does not answer (it is served from a different host and is
+    sometimes unavailable to automated clients).
+    """
+    try:
+        response = _http_get(
+            'https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/',
+            {'ids': identifier, 'format': 'json'},
+            session=session, retries=2,
+        )
+    except SourceUnavailable:
+        response = None
+    if response is not None and response.status_code == 200:
+        try:
+            records = response.json().get('records') or []
+        except ValueError:
+            records = []
+        if not records or records[0].get('status') == 'error':
+            return {}
+        record = records[0]
+        return {
+            'doi': str(record.get('doi') or ''),
+            'pmid': str(record.get('pmid') or ''),
+            'pmcid': str(record.get('pmcid') or ''),
+        }
+    return _convert_ids_eutils(identifier, session=session)
+
+
+def _convert_ids_eutils(identifier: str, session: Any = None) -> Dict[str, str]:
+    """DOI or PMID -> PMCID through E-utilities (esearch, then elink)."""
+    base = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/'
+    doi = identifier if _DOI_RE.match(identifier) else ''
+    pmid = identifier if identifier.isdigit() else ''
+    if doi:
+        response = _http_get(base + 'esearch.fcgi', {'db': 'pubmed', 'term': f'{doi}[doi]', 'retmode': 'json'}, session=session)
+        if response.status_code != 200:
+            raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}')
+        try:
+            found = (response.json().get('esearchresult') or {}).get('idlist') or []
+        except ValueError:
+            found = []
+        if len(found) != 1:  # none, or an ambiguous match we will not guess from
+            return {}
+        pmid = str(found[0])
+    if not pmid:
+        return {}
+    response = _http_get(
+        base + 'elink.fcgi',
+        {'dbfrom': 'pubmed', 'db': 'pmc', 'id': pmid, 'linkname': 'pubmed_pmc', 'retmode': 'json'},
+        session=session,
+    )
+    if response.status_code != 200:
+        raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}')
+    pmcid = ''
+    try:
+        for linkset in response.json().get('linksets') or []:
+            for linkset_db in linkset.get('linksetdbs') or []:
+                if linkset_db.get('dbto') == 'pmc' and linkset_db.get('links'):
+                    pmcid = f"PMC{linkset_db['links'][0]}"
+    except ValueError:
+        pass
+    return {'doi': doi, 'pmid': pmid, 'pmcid': pmcid}
+
+
+# ---------------------------------------------------------------------------
+# Crossref deposited references
+# ---------------------------------------------------------------------------
+
+def _crossref_reference(item: Dict[str, Any]) -> Dict[str, Any]:
+    unstructured = _undouble(item.get('unstructured') or '')
+    title = (item.get('article-title') or '').strip()
+    venue = (item.get('journal-title') or '').strip()
+    volume_title = (item.get('volume-title') or item.get('series-title') or '').strip()
+    if not title and volume_title:
+        title, volume_title = volume_title, ''
+    if not venue:
+        venue = volume_title
+    author = (item.get('author') or '').strip()
+    year = _extract_year(str(item.get('year') or ''))
+    doi = (item.get('DOI') or '').strip()
+    raw_text = unstructured or ' '.join(
+        part for part in (author, f"({item.get('year')})" if item.get('year') else '', title, venue) if part
+    )
+    if not year and unstructured:
+        year = _extract_year(unstructured)
+    reference: Dict[str, Any] = {
+        'title': title,
+        # Crossref deposits only the first author for structured references.
+        'authors': ([author, 'et al.'] if author else []),
+        'year': year,
+        'venue': venue,
+        'journal': venue,
+        'url': f'https://doi.org/{doi}' if doi else '',
+        'doi': doi,
+        'type': 'non-arxiv' if (title or doi) else 'other',
+        'raw_text': raw_text,
+        'crossref_doi_asserted_by': item.get('doi-asserted-by', ''),
+        'first_author_only': bool(author),
+    }
+    return reference
+
+
+def fetch_crossref_work(doi: str, session: Any = None) -> Optional[Dict[str, Any]]:
+    from urllib.parse import quote
+    response = _http_get(f'https://api.crossref.org/works/{quote(doi, safe="/")}', session=session)
+    if response.status_code != 200:
+        return None
+    try:
+        return response.json().get('message') or None
+    except ValueError:
+        return None
+
+
+def _crossref_paper_meta(message: Dict[str, Any]) -> Dict[str, Any]:
+    year = None
+    for key in ('published-print', 'published-online', 'published', 'issued', 'created'):
+        parts = ((message.get(key) or {}).get('date-parts') or [[None]])[0]
+        if parts and parts[0]:
+            year = int(parts[0])
+            break
+    authors = [
+        ' '.join(part for part in (person.get('given'), person.get('family')) if part) or person.get('name', '')
+        for person in (message.get('author') or [])
+    ]
+    return {
+        'title': ' '.join(message.get('title') or [])[:500],
+        'venue': ' '.join(message.get('container-title') or []),
+        'authors': [author for author in authors if author],
+        'year': year,
+        'doi': (message.get('DOI') or '').lower(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# OpenAlex
+# ---------------------------------------------------------------------------
+
+_OPENALEX_SELECT = 'id,doi,title,publication_year,authorships,primary_location,ids,type'
+
+
+def fetch_openalex_work(work_ref: str, session: Any = None) -> Optional[Dict[str, Any]]:
+    """Fetch one OpenAlex work. *work_ref* is ``W…``, ``doi:…`` or ``pmid:…``."""
+    response = _http_get(
+        f'https://api.openalex.org/works/{work_ref}',
+        {'select': _OPENALEX_SELECT + ',referenced_works'},
+        session=session,
+    )
+    if response.status_code != 200:
+        return None
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _openalex_meta(work: Dict[str, Any]) -> Dict[str, Any]:
+    source = ((work.get('primary_location') or {}).get('source') or {})
+    ids = work.get('ids') or {}
+    return {
+        'title': work.get('title') or '',
+        'venue': source.get('display_name') or '',
+        'authors': [
+            (authorship.get('author') or {}).get('display_name', '')
+            for authorship in (work.get('authorships') or [])
+            if (authorship.get('author') or {}).get('display_name')
+        ],
+        'year': work.get('publication_year'),
+        'doi': re.sub(r'^https?://doi\.org/', '', work.get('doi') or '', flags=re.IGNORECASE).lower(),
+        'pmid': (ids.get('pmid') or '').rsplit('/', 1)[-1],
+        'pmcid': (ids.get('pmcid') or '').rsplit('/', 1)[-1],
+        'openalex_id': (work.get('id') or '').rsplit('/', 1)[-1],
+    }
+
+
+def fetch_openalex_references(work: Dict[str, Any], session: Any = None) -> List[Dict[str, Any]]:
+    """Materialise ``referenced_works`` into reference dicts (resolved works only)."""
+    ids = [ref.rsplit('/', 1)[-1] for ref in (work.get('referenced_works') or [])]
+    by_id: Dict[str, Dict[str, Any]] = {}
+    for start in range(0, len(ids), 50):
+        chunk = ids[start:start + 50]
+        response = _http_get(
+            'https://api.openalex.org/works',
+            {'filter': 'openalex:' + '|'.join(chunk), 'per-page': 50, 'select': _OPENALEX_SELECT},
+            session=session,
+        )
+        if response.status_code != 200:
+            raise SourceUnavailable(f'api.openalex.org: HTTP {response.status_code}')
+        for item in (response.json().get('results') or []):
+            by_id[(item.get('id') or '').rsplit('/', 1)[-1]] = item
+    references: List[Dict[str, Any]] = []
+    for work_id in ids:
+        item = by_id.get(work_id)
+        if not item:
+            continue
+        meta = _openalex_meta(item)
+        doi = meta['doi']
+        references.append({
+            'title': meta['title'],
+            'authors': meta['authors'],
+            'year': meta['year'],
+            'venue': meta['venue'],
+            'journal': meta['venue'],
+            'url': f'https://doi.org/{doi}' if doi else (item.get('id') or ''),
+            'doi': doi,
+            'type': 'non-arxiv',
+            'raw_text': '',
+            'openalex_id': work_id,
+        })
+    return references
+
+
+# ---------------------------------------------------------------------------
+# Orchestration
+# ---------------------------------------------------------------------------
+
+def _paper_from_meta(paper_id: str, meta: Dict[str, Any], canonical_url: str) -> StructuredPaper:
+    return StructuredPaper(
+        paper_id=paper_id,
+        title=meta.get('title') or '',
+        authors=meta.get('authors') or [],
+        year=meta.get('year'),
+        venue=meta.get('venue') or '',
+        canonical_url=canonical_url,
+        doi=meta.get('doi') or '',
+        pmid=meta.get('pmid') or '',
+        pmcid=meta.get('pmcid') or '',
+        openalex_id=meta.get('openalex_id') or '',
+    )
+
+
+def fetch_structured_paper(
+    spec_type: str,
+    identifier: str,
+    sources: Sequence[str] = DEFAULT_STRUCTURED_SOURCES,
+    session: Any = None,
+) -> StructuredResult:
+    """Resolve a DOI/PMID/PMCID/OpenAlex id to a structured reference list.
+
+    Tries the enabled sources in a fixed order (JATS, Crossref, OpenAlex) and
+    returns the first that yields references. Raises ``LookupError`` when the
+    paper is known but no enabled source has a reference list, and
+    :class:`SourceUnavailable` when every attempt failed for transport
+    reasons (so the caller can report "could not check", not "no references").
+    """
+    if spec_type not in STRUCTURED_SPEC_TYPES:
+        raise ValueError(f'Not a structured identifier type: {spec_type}')
+    sources = tuple(sources)
+    notes: List[str] = []
+    unavailable: List[str] = []
+    doi = identifier if spec_type == SPEC_DOI else ''
+    pmid = identifier if spec_type == SPEC_PMID else ''
+    pmcid = identifier if spec_type == SPEC_PMCID else ''
+    openalex_id = identifier if spec_type == SPEC_OPENALEX else ''
+    paper_id = canonical_spec(spec_type, identifier)
+    fallback_meta: Dict[str, Any] = {}
+    openalex_work: Optional[Dict[str, Any]] = None
+
+    def _load_openalex() -> Optional[Dict[str, Any]]:
+        nonlocal openalex_work, doi, pmid, pmcid
+        if openalex_work is not None:
+            return openalex_work
+        ref = openalex_id or (f'doi:{doi}' if doi else (f'pmid:{pmid}' if pmid else (f'pmcid:{pmcid}' if pmcid else '')))
+        if not ref:
+            return None
+        try:
+            openalex_work = fetch_openalex_work(ref, session=session)
+        except SourceUnavailable as exc:
+            unavailable.append(str(exc))
+            return None
+        if openalex_work:
+            meta = _openalex_meta(openalex_work)
+            fallback_meta.update({key: value for key, value in meta.items() if value and not fallback_meta.get(key)})
+            doi = doi or meta['doi']
+            pmid = pmid or meta['pmid']
+            pmcid = pmcid or meta['pmcid']
+        return openalex_work
+
+    # An OpenAlex id carries no other identifier, so resolve it first.
+    if spec_type == SPEC_OPENALEX:
+        _load_openalex()
+
+    if METHOD_PMC_JATS in sources:
+        if not pmcid and (doi or pmid):
+            try:
+                mapped = convert_ids(doi or pmid, session=session)
+                pmcid = mapped.get('pmcid') or ''
+                doi = doi or mapped.get('doi') or ''
+                pmid = pmid or mapped.get('pmid') or ''
+            except SourceUnavailable as exc:
+                unavailable.append(str(exc))
+        if pmcid:
+            try:
+                xml_text = fetch_pmc_jats(pmcid, session=session)
+            except SourceUnavailable as exc:
+                unavailable.append(str(exc))
+                xml_text = None
+            if xml_text:
+                try:
+                    meta, references = parse_jats_article(xml_text)
+                except (ET.ParseError, ValueError) as exc:
+                    notes.append(f'pmc_jats: unparseable XML ({exc})')
+                    references, meta = [], {}
+                if references:
+                    meta.setdefault('pmcid', pmcid)
+                    meta['pmcid'] = meta.get('pmcid') or pmcid
+                    meta['doi'] = meta.get('doi') or doi
+                    meta['pmid'] = meta.get('pmid') or pmid
+                    url = f'https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/'
+                    return StructuredResult(_paper_from_meta(paper_id, meta, url), references, METHOD_PMC_JATS, notes)
+                if meta:
+                    fallback_meta.update({key: value for key, value in meta.items() if value})
+                    notes.append('pmc_jats: article has no reference list in PMC')
+            else:
+                notes.append('pmc_jats: no full text available from PMC for this article')
+        else:
+            notes.append('pmc_jats: article is not in PubMed Central')
+
+    if METHOD_CROSSREF in sources:
+        if not doi:
+            _load_openalex()
+        if doi:
+            try:
+                message = fetch_crossref_work(doi, session=session)
+            except SourceUnavailable as exc:
+                unavailable.append(str(exc))
+                message = None
+            if message:
+                meta = _crossref_paper_meta(message)
+                fallback_meta.update({key: value for key, value in meta.items() if value and not fallback_meta.get(key)})
+                deposited = message.get('reference') or []
+                if deposited:
+                    references = [_crossref_reference(item) for item in deposited]
+                    blank = [ref for ref in references if not (ref['title'] or ref['doi'] or ref['raw_text'])]
+                    if blank:
+                        notes.append(f'crossref_deposited: {len(blank)} deposited reference(s) had no content and were dropped')
+                        references = [ref for ref in references if ref not in blank]
+                    meta['pmid'], meta['pmcid'] = pmid, pmcid
+                    return StructuredResult(
+                        _paper_from_meta(paper_id, meta, f'https://doi.org/{doi}'), references, METHOD_CROSSREF, notes,
+                    )
+                notes.append('crossref_deposited: publisher deposited no references for this DOI')
+            elif not unavailable:
+                notes.append('crossref_deposited: DOI not registered with Crossref')
+        else:
+            notes.append('crossref_deposited: no DOI known for this article')
+
+    if METHOD_OPENALEX in sources:
+        work = _load_openalex()
+        if work and work.get('referenced_works'):
+            try:
+                references = fetch_openalex_references(work, session=session)
+            except SourceUnavailable as exc:
+                unavailable.append(str(exc))
+                references = []
+            if references:
+                meta = _openalex_meta(work)
+                notes.append(
+                    'openalex_referenced_works lists only references OpenAlex resolved to a real work; '
+                    'fabricated references cannot appear, so do not use this paper for fabrication rates'
+                )
+                url = f'https://doi.org/{meta["doi"]}' if meta['doi'] else (work.get('id') or '')
+                return StructuredResult(_paper_from_meta(paper_id, meta, url), references, METHOD_OPENALEX, notes)
+        elif work is not None:
+            notes.append('openalex_referenced_works: OpenAlex has no outgoing citations for this work')
+
+    detail = '; '.join(notes) or 'no structured source enabled'
+    if unavailable:
+        raise SourceUnavailable(
+            f'Could not retrieve a structured reference list for {paper_id}: '
+            + '; '.join(dict.fromkeys(unavailable)) + (f' ({detail})' if notes else '')
+        )
+    raise LookupError(f'No structured reference list available for {paper_id}: {detail}')
+
+
+def prepare_local_spec(path: str) -> str:
+    """Return a path the existing local-file reader accepts.
+
+    ``.bbl`` files are LaTeX; the reader keys on the extension, so expose them
+    under a ``.tex`` name next to the system temp dir rather than teaching
+    every reader a new suffix.
+    """
+    if not path.lower().endswith('.bbl'):
+        return path
+    import tempfile
+    digest = hashlib.sha1(os.path.abspath(path).encode('utf-8')).hexdigest()[:12]
+    target_dir = os.path.join(tempfile.gettempdir(), 'refchecker_bbl')
+    os.makedirs(target_dir, exist_ok=True)
+    target = os.path.join(target_dir, f'{os.path.splitext(os.path.basename(path))[0]}_{digest}.tex')
+    with open(path, 'r', encoding='utf-8', errors='ignore') as source, open(target, 'w', encoding='utf-8') as sink:
+        sink.write(source.read())
+    return target

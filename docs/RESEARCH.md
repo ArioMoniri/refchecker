@@ -1,0 +1,483 @@
+# Auditing a corpus for fabricated references
+
+This guide covers running RefChecker over hundreds or thousands of papers to
+estimate how many references do not correspond to a real work. It describes
+the workflow, the output schema, and the limits of what the numbers mean.
+
+Everything here runs through the same bulk pipeline and verification core as
+`--paper-list` has always used. Research mode adds identifier inputs,
+structured reference sources, a per-reference export and a validation
+workflow around it.
+
+> **A flag is a candidate, not a finding.** The tool reports references it
+> could not match. Whether a reference is fabricated is decided by people in
+> the validation step, and the published number should be the validated one.
+
+## Contents
+
+- [Quick start](#quick-start)
+- [1. Build the paper list](#1-build-the-paper-list)
+- [2. Run the audit](#2-run-the-audit)
+- [3. Read the outputs](#3-read-the-outputs)
+- [4. Validate by hand](#4-validate-by-hand)
+- [5. Report](#5-report)
+- [Output schema](#output-schema)
+- [Exit codes](#exit-codes)
+- [Caveats](#caveats)
+- [Replicating published designs](#replicating-published-designs)
+- [Path parity](#path-parity)
+
+## Quick start
+
+```bash
+export REFCHECKER_CONTACT_EMAIL=you@university.edu   # polite pools (Crossref, OpenAlex, NCBI)
+```
+
+```bash
+academic-refchecker --paper-list corpus.csv --no-llm \
+  --research-export out/audit --validation-sample 200 --seed 1
+```
+
+That writes `out/audit.references.csv` (one row per reference),
+`out/audit.papers.csv`, `out/audit.summary.json`, `out/audit.manifest.json`
+and a blinded rating sheet. If the run is interrupted, run the same command
+again; it continues where it stopped.
+
+## 1. Build the paper list
+
+`--paper-list` takes a text file with one paper per line, or a CSV/TSV.
+Lines can mix identifier types:
+
+| Line | Treated as |
+|---|---|
+| `2301.00001`, `arxiv:2301.00001`, `https://arxiv.org/abs/2301.00001` | arXiv paper |
+| `10.1371/journal.pone.0230416`, `doi:…`, `https://doi.org/…` | DOI |
+| `PMC7029158`, `pmcid:PMC7029158`, a PMC article URL | PubMed Central id |
+| `pmid:32046819`, `32046819` (5–9 digits), a PubMed URL | PubMed id |
+| `W2741809807`, `openalex:W…`, an OpenAlex work URL | OpenAlex work |
+| `paper.pdf`, `refs.bib`, `main.bbl`, `main.tex`, `refs.txt` | local file |
+| `corpus/`, `corpus/**/*.pdf` | every supported file in the directory or glob |
+| `https://…/paper.pdf`, an OpenReview URL | remote PDF |
+
+A line the tool cannot classify is kept and reported as a failed paper, so the
+denominator is never silently reduced. arXiv DOIs (`10.48550/arXiv.…`) are
+treated as arXiv papers. A prefix (`doi:`, `pmid:`, `pmcid:`, `openalex:`,
+`arxiv:`) always wins over guessing.
+
+In a CSV the identifier comes from the first column named `id`, `paper`,
+`paper_id`, `spec`, `identifier`, `doi`, `pmcid`, `pmid`, `arxiv_id`, `arxiv`,
+`openalex_id`, `url`, `path` or `file`. Other columns are kept as strata.
+Columns named `venue` and `year` feed the per-venue/year summary; every extra
+column appears in the export as `stratum_<column>`.
+
+```csv
+doi,venue,year
+10.1371/journal.pone.0230416,PLOS ONE,2020
+10.1145/3292500.3330701,KDD,2019
+```
+
+### Sampling
+
+```bash
+academic-refchecker --paper-list corpus.csv --sample 500 --sample-stratify-by venue --seed 1 \
+  --no-llm --research-export out/audit
+```
+
+`--sample N` draws N papers with a seeded generator, so the same seed and list
+give the same sample. With `--sample-stratify-by COLUMN` the sample is
+allocated proportionally across the values of that CSV column, with at least
+one paper per stratum when N allows. The list hash and the seed are recorded
+in the manifest.
+
+## 2. Run the audit
+
+### Where the reference list comes from
+
+For DOI, PMID, PMCID and OpenAlex inputs the tool reads a structured reference
+list instead of parsing a PDF. Each paper records which one it used in
+`extraction_method`:
+
+| `extraction_method` | Source | Notes |
+|---|---|---|
+| `pmc_jats` | PubMed Central full-text XML | Tagged fields per reference. References the publisher supplied as untagged text are parsed from the citation string (`extraction_confidence` `low` without an LLM). |
+| `crossref_deposited` | References the publisher deposited with Crossref | Often only first author and title; some publishers deposit one unparsed string per reference (parsed the same way), or nothing. |
+| `openalex_referenced_works` | OpenAlex outgoing citations | **Opt-in.** Lists only references OpenAlex resolved to a real work, so a fabricated reference cannot appear. Not usable for fabrication rates. |
+| `latex_source_bbl`, `latex_source_bib`, `latex_file`, `bibtex_file`, `text_file` | arXiv source (compiled `.bbl` or `.bib`) or local files | Author-supplied fields. |
+| `pdf_llm`, `pdf_grobid`, `pdf_text_regex`, `pdf_text_heuristic` | PDF text | Subject to extraction errors; see [Caveats](#caveats). `pdf_text_heuristic` is the deterministic parser used when neither an LLM nor GROBID is available, and is the least reliable. |
+
+`--structured-sources` chooses the sources and their order of preference is
+fixed (JATS, then Crossref, then OpenAlex). The default is `jats,crossref`.
+Use `all` to add OpenAlex, or `none` to refuse identifier inputs that have no
+PDF.
+
+A paper with no reference list in any enabled source is recorded as
+`extraction_failed` with `failure_reason` starting
+`no_structured_references:`. A source that could not be reached gives status
+`failed` and a reason starting `source_unavailable:`. These are different
+situations and are reported separately. `extraction_failed` is the same
+status the ordinary reports (`--report-file`) use for a paper whose
+bibliography could not be extracted.
+
+### Deterministic mode
+
+`--no-llm` guarantees that no LLM is called: no LLM extraction, no LLM
+hallucination review, no web search. Two runs over the same inputs then differ
+only where the bibliographic APIs answer differently. The manifest records
+`deterministic_no_llm: true`.
+
+In this mode:
+
+- arXiv papers are read from their LaTeX source (`.bbl` or `.bib`), which
+  needs no LLM.
+- PDFs without a GROBID server are parsed with deterministic heuristics
+  (`pdf_text_heuristic`). A paper where that finds nothing usable is
+  `extraction_failed` rather than reported as having zero references.
+- Untagged citation strings from JATS or Crossref are parsed with the same
+  deterministic parser and then verified like any other reference. They are
+  marked `extraction_confidence` `low`. Identifiers the source supplied (DOI,
+  URL) are kept. A string the parser cannot split into fields is exported as
+  `not_checked` with the info code `unparsed_reference`.
+
+Treat `low` rows with care: a mis-split title will not be found in any
+database and looks like a fabricated reference. The summary counts them
+(`references_low_extraction_confidence`, and
+`flagged_with_low_extraction_confidence` among the flags) so that rates can
+be reported with and without them.
+
+Without `--no-llm`, an LLM provider (`--llm-provider`) parses those strings
+and the hallucination review runs as in a normal check. The manifest then
+records the model ids and token usage.
+
+### Not found, or could not check
+
+Each reference gets one of four outcomes:
+
+| `outcome` | Meaning |
+|---|---|
+| `verified` | A source returned a matching record. Metadata disagreements are in `error_codes`. |
+| `not_found` | Every source that was asked answered, and none had the work. |
+| `indeterminate` | No match, and at least one source could not answer (rate limit, timeout, outage). |
+| `not_checked` | Not sent for verification: an unparsed citation string, or a reference the checker skips. |
+
+A failed lookup is never counted as evidence that a work does not exist.
+`sources_queried` and `sources_failed` list what was asked and what failed for
+every reference.
+
+By default the rule is strict: one failed source makes an unmatched reference
+`indeterminate`. `--not-found-min-sources K` relaxes it, so a reference is
+`not_found` once at least K sources answered negatively even if others
+failed. The rule in force is written to the manifest.
+
+A reference is `flagged` when the outcome is `not_found`, or when the shared
+hallucination policy returned LIKELY. `indeterminate` and `not_checked`
+references are never flagged. `flag_basis` says which rule applied.
+
+### Rate limits and keys
+
+| Option or variable | Effect |
+|---|---|
+| `--contact-email` / `REFCHECKER_CONTACT_EMAIL` | Sent to Crossref, OpenAlex and NCBI for their polite pools. |
+| `--ncbi-api-key` / `NCBI_API_KEY` | Raises the NCBI E-utilities limit from 3 to 10 requests per second. |
+| `--semantic-scholar-api-key` / `SEMANTIC_SCHOLAR_API_KEY` | Strongly recommended. Without it Semantic Scholar throttles quickly and many references end up `indeterminate`. |
+| `OPENALEX_API_KEY` | Sent to OpenAlex when set. |
+| `--database-dir`, `--s2-db`, `--openalex-db`, `--crossref-db`, `--dblp-db` | Local database snapshots. The most reliable way to avoid `indeterminate` at scale. |
+
+Requests to each structured source are spaced per host, and per-API limits in
+the verification core apply as in any other run. Request counts per source are
+recorded in the manifest.
+
+### Resuming
+
+Rows are appended and synced to disk after every paper, and progress is kept
+in `PREFIX.checkpoint.jsonl`. After a crash or Ctrl-C, run the same command
+again. Finished papers are skipped, the paper in flight is redone, and rows
+from a half-written paper are removed first, so no reference is counted twice.
+
+Failed papers are not retried on a plain resume. Add `--retry-failed` to run
+them again, for example after an outage.
+
+Progress goes to stderr, one line per finished paper with an ETA:
+
+```
+[refchecker] 412/2000 papers  failed=9 no_refs=2 refs=15873 elapsed 5120s eta 5h28m51s
+```
+
+## 3. Read the outputs
+
+| File | Content |
+|---|---|
+| `PREFIX.references.jsonl` / `.csv` | One row per reference. The JSONL is written incrementally; the CSV is rebuilt at the end. |
+| `PREFIX.papers.jsonl` / `.csv` | One row per paper: status, failure reason, extraction method, counts. |
+| `PREFIX.summary.json` | Overall, per venue/year, per extraction method, per reference type, and exclusion counts. |
+| `PREFIX.summary.csv` | The venue/year table. |
+| `PREFIX.manifest.json` | Tool version, git SHA, options, thresholds, model ids, seed, input hash, sessions, API call counts, LLM usage. |
+| `PREFIX.checkpoint.jsonl` | Resume state. Keep it with the outputs. |
+
+The summary reports every rate over two denominators: all references, and
+academic-paper-like references (`reference_type` of `paper` or `thesis`). It
+also counts papers with at least 1, 2 and 4 flagged references.
+
+Check three things before using any rate:
+
+1. `papers_failed` and `papers_no_references`. Those papers are outside the
+   denominator.
+2. `indeterminate_share`. If it is high, the run was throttled. Add API keys
+   or local databases and rerun rather than interpret the result.
+3. `excluded_or_qualified_references`, which counts `not_checked`,
+   `no_title_parsed`, non-academic and low-extraction-confidence references.
+
+## 4. Validate by hand
+
+```bash
+academic-refchecker --research-export out/audit --validation-sample 200 --seed 1
+```
+
+This can be run with the audit or afterwards. It writes:
+
+- `out/audit.validation_sheet.csv`: the references to rate, in random order,
+  with no tool verdict. Give a copy to each rater.
+- `out/audit.validation_key.json`: which stratum each item belongs to. Keep
+  it away from raters.
+
+The sample has two strata: flagged references, and unflagged references the
+tool verified. The second gives an estimate of what the tool missed.
+`--validation-flagged-fraction` sets the split (default 0.5). Indeterminate
+and unchecked references are not sampled; the key records how many were
+excluded.
+
+Raters fill `rater_label` with `exists`, `fabricated` or `unsure`. Then:
+
+```bash
+academic-refchecker --validation-score out/audit.validation_key.json rater1.csv rater2.csv
+```
+
+The result (also saved as `out/audit.validation_result.json`) contains:
+
+- Flag precision with a Wilson 95% interval, overall and by flag basis and
+  extraction method.
+- The false-omission rate among unflagged references, with its interval.
+- Inter-rater agreement: percent agreement and Fleiss' kappa, plus Cohen's
+  kappa for two raters.
+- A stratum-weighted estimate of fabricated references among the references
+  the tool could check.
+
+With several raters the majority label is used; ties count as `unsure`, and
+unsure items are left out of the proportions.
+
+## 5. Report
+
+A reproducible report states:
+
+- The corpus definition, the list hash and seed, and how many papers failed
+  or had no references, by reason.
+- The share of papers per `extraction_method`, with rates shown separately.
+- Both denominators.
+- The share of `indeterminate` references and the not-found rule used.
+- The validated precision and false-omission rate with intervals, and the
+  agreement statistic.
+- Tool version and git SHA from the manifest, and whether an LLM was used.
+
+## Output schema
+
+### `PREFIX.references.*`
+
+In CSV, list fields are joined with `; ` and `sources_failed` is written as
+`name:reason` pairs. `schema_version` is 2 (version 2 added
+`extraction_confidence` and `n_low_confidence`, and renamed the paper status
+`no_references_extracted` to `extraction_failed`).
+
+| Column | Description |
+|---|---|
+| `schema_version` | Export schema version. |
+| `paper_id`, `input_spec` | Identifier of the citing paper, and the list line it came from. |
+| `paper_title`, `paper_year`, `paper_venue`, `paper_url` | Citing paper. Venue and year come from the list when it has those columns. |
+| `extraction_method` | How the reference list was obtained (see above). |
+| `extraction_confidence` | `normal`, or `low` when the fields of this reference were split out of a free-text citation string by deterministic heuristics. |
+| `ref_index` | Position in the reference list, from 1. |
+| `raw_text` | Citation string as given by the source, when available. |
+| `ref_title`, `ref_authors`, `ref_year`, `ref_venue`, `ref_doi`, `ref_arxiv_id`, `ref_url` | Parsed fields of the cited reference. |
+| `reference_type` | `paper`, `book`, `thesis`, `dataset`, `software`, `web`, `standard`, `report` or `other`. Heuristic. |
+| `academic_like` | True for `paper` and `thesis`. |
+| `outcome` | `verified`, `not_found`, `indeterminate` or `not_checked`. |
+| `verdict` | `verified`, `verified_with_warnings`, `verified_with_errors`, or the outcome. |
+| `error_codes`, `warning_codes`, `info_codes`, `error_details` | Findings of the shared checker (title, author, year, venue, doi, url, unverified, …). |
+| `matched_source`, `matched_id`, `matched_url` | Database and record that matched. |
+| `matched_title`, `matched_authors`, `matched_year`, `matched_venue` | Metadata of the matched record. |
+| `verified_by` | All sources that confirmed the match, when more than one did. |
+| `title_similarity` | 0–1 similarity between cited and matched title. |
+| `author_match`, `first_author_match` | Whether the author lists agree, and whether the first surnames agree. |
+| `year_delta` | Cited year minus matched year. |
+| `sources_queried` | Sources asked for this reference. |
+| `sources_failed` | Sources that could not answer, with the reason. |
+| `n_sources_negative` | Sources that answered without a match. |
+| `hallucination_verdict`, `hallucination_explanation` | Result of the shared hallucination policy, when it ran. |
+| `deciding_stage` | `deterministic`, `llm` or `llm_web_search`. |
+| `evidence_url` | Link supporting the outcome. |
+| `flagged`, `flag_basis` | Candidate for manual review, and why (`not_found` or `hallucination_likely`). |
+| `from_cache` | The result was reused from an identical reference in another paper of this run. |
+| `checked_at` | UTC timestamp. |
+| `stratum_<column>` | Extra columns from a CSV paper list (JSONL only). |
+
+### `PREFIX.papers.*`
+
+| Column | Description |
+|---|---|
+| `paper_id`, `input_spec`, `spec_type` | Paper and how its list line was classified. |
+| `status` | `ok`; `extraction_failed` (no reference list could be obtained); or `failed` (any other error, such as a source that could not be reached). |
+| `failure_reason` | Why a paper is not `ok`. |
+| `paper_title`, `paper_year`, `paper_venue`, `paper_url` | Paper metadata. |
+| `extraction_method`, `extraction_notes` | Reference source and anything notable about it. |
+| `n_references`, `n_academic_like` | Denominators. |
+| `n_verified`, `n_not_found`, `n_indeterminate`, `n_not_checked` | Outcome counts. |
+| `n_low_confidence` | References with `extraction_confidence` `low`. |
+| `n_with_errors` | Verified references with a metadata error. |
+| `n_flagged`, `n_flagged_academic_like` | Flag counts. |
+| `n_duplicates_removed` | Duplicate reference entries dropped before checking. |
+| `elapsed_seconds`, `completed_at` | Timing. |
+
+### `PREFIX.manifest.json`
+
+`tool_version`, `git_sha`, `status`, `deterministic_no_llm`, `model_ids`,
+`seed`, `input_list_sha256`, `input_count`, `structured_sources`,
+`thresholds`, `config` (credentials replaced by `<set>`), `counts`,
+`excluded_or_qualified_references`, and `sessions`. Each session has start and
+end time, status, exit code, papers resumed and processed, API call counts per
+source and LLM usage. A session that never wrote a final status is marked
+`aborted` by the next one.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Every paper was processed and yielded references. |
+| 1 | Configuration, start-up or other fatal error. |
+| 2 | The run finished and some papers, but not all, are not `ok`. See `papers.csv`. Only with `--research-export`. |
+| 3 | No paper yielded references: a single paper whose bibliography could not be extracted, or a list in which every paper failed. |
+| 130 | Interrupted. Outputs so far are valid; rerun to resume. |
+
+The codes are the same for every way of running the checker. Without
+`--research-export` there is no per-paper table, so a list in which only some
+papers failed exits 0 and records the failures in the report
+(`extraction_failed` records); code 3 still applies when nothing was
+extracted at all.
+
+## Caveats
+
+**Extraction errors look like fabrication.** A title cut at a line break, two
+references merged, or a header parsed as a reference will not be found in any
+database. Badalova and Mayr (arXiv:2607.22693) compared several detection
+tools, this one included, and name reference-extraction errors, incomplete
+metadata, limited database coverage and inconsistent verification results as
+the main limits. Prefer structured sources and author-supplied files, report
+rates by `extraction_method`, and expect PDF-derived rates to be higher for
+reasons unrelated to fabrication.
+
+**Database coverage is uneven.** Books, theses, reports, standards, datasets,
+software, non-English work and very recent preprints are often absent from
+Crossref, OpenAlex, Semantic Scholar and DBLP. That is why the academic-like
+denominator exists. `reference_type` is a heuristic and is worth checking in
+the validation sample.
+
+**A real title does not make a real reference.** A reference can combine a
+real title with invented authors or venue. Those are `verified` with
+`author` errors rather than `not_found`. If your definition of fabrication
+includes substantial author mismatches, select them from `error_codes`,
+`author_match` and `first_author_match`, and validate them the same way.
+
+**Structured sources have their own gaps.** Crossref deposits depend on the
+publisher and frequently carry only the first author. PMC covers its
+open-access subset. OpenAlex outgoing citations contain only resolved works
+and cannot show a fabricated reference.
+
+**Unparsed references are excluded, not cleared.** A citation string that
+could not be split into fields is `not_checked`. A corpus where many
+references are `not_checked` has a smaller effective denominator than
+`n_references` suggests; `no_title_parsed` in the summary gives the count.
+
+**Heuristically parsed references are flagged more often.** References with
+`extraction_confidence` `low` were split out of free text without an LLM.
+Report flag rates with and without them, and oversample them in validation
+if they are a large share of the corpus.
+
+**Throttling changes the result.** Without API keys or local databases a large
+run produces many `indeterminate` references. They are excluded from flags, so
+a throttled run under-reports. Compare `indeterminate_share` between runs
+before comparing rates.
+
+**LLM stages are not deterministic.** With an LLM enabled, extraction and the
+hallucination review can differ between runs. Record the model ids from the
+manifest, and use `--no-llm` when exact reproducibility matters more than
+recall.
+
+**Duplicates across papers are independent observations of one lookup.** The
+same reference cited by many papers is verified once and reused
+(`from_cache`). An error in that lookup repeats in every paper citing it.
+
+**The databases change.** A reference not found today may be indexed later,
+and records get corrected. Keep the manifest date with any published figure.
+
+## Replicating published designs
+
+### Proceedings audit with paper-level thresholds
+
+Russinovich, Kumar and Salem, *Phantom References: Hallucinated Citations That
+Survive Peer Review at Top-Tier Conferences* (arXiv:2607.00738), audit accepted
+camera-ready papers from ICLR, ICML, NeurIPS and USENIX Security. They count
+identity-level failures (no matching work, or a substantial author-list
+mismatch), exclude ordinary drift in venue and year, report rates over all
+references and over academic-paper-like references, and report the share of
+papers with at least one and at least two likely hallucinated references.
+
+To follow that design:
+
+```bash
+academic-refchecker --openreview iclr2025 --openreview-status accepted \
+  --llm-provider anthropic --research-export out/iclr2025 --validation-sample 300 --seed 1
+```
+
+or pass a CSV of accepted papers with `venue` and `year` columns to
+`--paper-list`. Use `papers_with_ge1_flag` and `papers_with_ge2_flags` from
+the summary, both denominators, and the per-venue/year table. Their pipeline
+escalates unresolved references to web-search re-verification, which
+corresponds to running with an LLM provider rather than `--no-llm`;
+`deciding_stage` then shows which references were decided at that stage.
+
+### Large preprint and repository corpora
+
+Zhao et al., *LLM hallucinations in the wild: Large-scale evidence from
+non-existent citations*, audit 111 million references across 2.5 million
+papers from arXiv, bioRxiv, SSRN and PubMed Central, matching against an index
+built from Semantic Scholar and OpenAlex. A design at that scale needs local
+database snapshots rather than live APIs:
+
+```bash
+academic-refchecker --update-databases --database-dir ~/refchecker-db
+```
+
+```bash
+academic-refchecker --paper-list pmc_sample.csv --sample 20000 --sample-stratify-by year --seed 1 \
+  --database-dir ~/refchecker-db --no-llm --not-found-min-sources 2 \
+  --research-export out/pmc --validation-sample 400
+```
+
+PMC ids resolve to JATS reference lists, so no PDF parsing is involved for
+that part of the corpus. Sampling by year gives the time series; the
+false-omission estimate from the validation step bounds what a conservative
+count misses.
+
+### Journal samples by DOI
+
+For a journal or publisher sample, list DOIs. PMC full text is used where the
+article is in PMC, and Crossref deposits otherwise. Check
+`by_extraction_method` in the summary: a journal whose publisher deposits no
+references will show up as failed papers with `no_structured_references`, and
+those need PDFs instead.
+
+## Path parity
+
+Research mode lives in the shared core (`refchecker.core.corpus`,
+`research_export`, `validation`, `research_cli`) and is driven by the bulk
+pipeline that the CLI, the bulk scripts and the Web UI batch runner share.
+Verification, matching and the hallucination policy are unchanged; the export
+reads their results. The options above are exposed in the CLI. The Web UI does
+not yet offer the research export or identifier inputs.

@@ -433,6 +433,9 @@ class ArxivReferenceChecker:
             or (llm_config or {}).get('provider')
         )
         try:
+            if llm_disabled:
+                # Deterministic mode: web search is LLM-backed, so it stays off.
+                raise RuntimeError('LLM use disabled')
             from refchecker.checkers.web_search import create_web_search_checker
             searcher = create_web_search_checker(preferred_provider=web_search_provider)
             if searcher.available:
@@ -464,7 +467,7 @@ class ArxivReferenceChecker:
             semantic_scholar_api_key=semantic_scholar_api_key,
             db_path=self.db_path,
             db_paths=self.db_paths,
-            contact_email=None,
+            contact_email=os.getenv('REFCHECKER_CONTACT_EMAIL') or None,
             enable_openalex=True,
             enable_crossref=True,
             debug_mode=debug_mode,
@@ -4275,7 +4278,10 @@ class ArxivReferenceChecker:
                 elif local_pdf_path:
                     raw_input_specs = [local_pdf_path]
 
-            if len(raw_input_specs) > 1:
+            # Research runs (per-reference export, DOI/PMID/PMCID/OpenAlex
+            # inputs) always use the bulk pipeline, even for one paper, so a
+            # single implementation produces the export rows.
+            if len(raw_input_specs) > 1 or getattr(self, 'research_run', None) is not None:
                 from refchecker.core.bulk_pipeline import run_bulk_paper_check
 
                 run_bulk_paper_check(self, raw_input_specs, debug_mode=debug_mode)
@@ -7657,7 +7663,10 @@ def main():
             "  academic-refchecker --paper https://arxiv.org/abs/2406.01234\n"
             "  academic-refchecker --paper ./paper.pdf --report-format json\n"
             "  academic-refchecker --paper ./refs.bib --output-file errors.txt\n"
-            "  academic-refchecker --paper-list papers.txt\n\n"
+            "  academic-refchecker --paper-list papers.txt\n"
+            "  academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit\n"
+            "  academic-refchecker --research-export out/audit --validation-sample 200 --seed 7\n"
+            "  academic-refchecker --validation-score out/audit.validation_key.json rater1.csv rater2.csv\n\n"
             "AI-text detection is opt-in and ADVISORY ONLY — never proof of "
             "misconduct. See the README for the full options and the desktop app."
         ),
@@ -7668,7 +7677,10 @@ def main():
     parser.add_argument("--paper", type=str,
                         help="Validate a specific paper by ArXiv ID, URL, local PDF file path, local LaTeX file path, local text file containing references, or local BibTeX file")
     parser.add_argument("--paper-list", type=str,
-                        help="Path to a newline-delimited list of paper specs for bulk CLI scans")
+                        help="Path to a list of papers for bulk scans: one identifier per line (arXiv id/URL, DOI, "
+                             "PMID, PMCID, OpenAlex id, file, directory or glob), or a .csv/.tsv with an identifier "
+                             "column (id, doi, pmcid, pmid, arxiv_id, openalex_id, url, path) plus optional "
+                             "venue/year columns")
     parser.add_argument("--openreview", type=str,
                         help=f"Fetch papers for a supported OpenReview venue shorthand such as iclr2024 and run a bulk scan. {supported_openreview_help}")
     parser.add_argument("--openreview-status", choices=["accepted", "submitted"], default="accepted",
@@ -7768,6 +7780,47 @@ def main():
     parser.add_argument("--max-workers", type=int, default=6,
                         help="Maximum number of worker threads for parallel processing (default: 6)")
 
+    research = parser.add_argument_group(
+        "research-scale audits",
+        "Corpus audits for fabricated or erroneous references. Flags are candidates for manual "
+        "review, never findings. See docs/RESEARCH.md.",
+    )
+    research.add_argument("--research-export", type=str, metavar="PREFIX",
+                          help="Write a per-reference export (one row per reference, verified ones included) to "
+                               "PREFIX.references.{jsonl,csv}, with PREFIX.papers.csv, PREFIX.summary.{json,csv} and "
+                               "PREFIX.manifest.json. Flushed after every paper; re-running the same command resumes")
+    research.add_argument("--no-llm", action="store_true",
+                          help="Deterministic mode: guarantee that no LLM or LLM-backed web search is called "
+                               "(recorded in the manifest). Incompatible with --llm-provider")
+    research.add_argument("--structured-sources", type=str, default=None, metavar="LIST",
+                          help="Structured reference-list sources for DOI/PMID/PMCID/OpenAlex inputs, in the order "
+                               "jats,crossref,openalex (default: jats,crossref; 'all'; 'none'). OpenAlex lists only "
+                               "references it could resolve, so it cannot reveal fabricated references")
+    research.add_argument("--not-found-min-sources", type=int, default=0, metavar="K",
+                          help="By default an unmatched reference is 'indeterminate' if any source lookup failed. "
+                               "With K>0 it is 'not_found' once K sources answered negatively")
+    research.add_argument("--retry-failed", action="store_true",
+                          help="On resume, re-run papers that failed (e.g. a source was unreachable)")
+    research.add_argument("--sample", type=int, metavar="N",
+                          help="Check a reproducible random sample of N papers from --paper-list")
+    research.add_argument("--sample-stratify-by", type=str, metavar="COLUMN",
+                          help="Stratify --sample proportionally by a column of a CSV paper list (e.g. venue, year)")
+    research.add_argument("--seed", type=int, default=0,
+                          help="Random seed for --sample and --validation-sample (default: 0)")
+    research.add_argument("--validation-sample", type=int, metavar="N",
+                          help="Write a blinded rater sheet of N references (flagged and unflagged) plus a key file "
+                               "next to the research export. Works on a finished export without re-running")
+    research.add_argument("--validation-flagged-fraction", type=float, default=0.5, metavar="F",
+                          help="Share of the validation sample drawn from flagged references (default: 0.5)")
+    research.add_argument("--validation-score", nargs='+', metavar="FILE",
+                          help="Score completed rater sheets: KEY.json SHEET.csv [SHEET.csv ...]. Reports flag "
+                               "precision with Wilson 95%% CI, false-omission rate, Cohen's/Fleiss' kappa")
+    research.add_argument("--contact-email", type=str,
+                          help="Contact email for the OpenAlex/Crossref polite pools and NCBI "
+                               "(or set REFCHECKER_CONTACT_EMAIL)")
+    research.add_argument("--ncbi-api-key", type=str,
+                          help="NCBI E-utilities API key for PMC/PubMed inputs (or set NCBI_API_KEY)")
+
     args = parser.parse_args()
 
     report_format = args.report_format
@@ -7782,6 +7835,25 @@ def main():
             as_json=args.report_format in ('json', 'jsonl')
             and any(arg.startswith('--report-format') for arg in sys.argv[1:]),
         )
+
+    if args.contact_email:
+        os.environ['REFCHECKER_CONTACT_EMAIL'] = args.contact_email
+    if args.ncbi_api_key:
+        os.environ['NCBI_API_KEY'] = args.ncbi_api_key
+
+    from refchecker.core.research_cli import (
+        build_research_run,
+        prepare_research_inputs,
+        run_validation_only,
+        validate_research_args,
+    )
+    argument_error = validate_research_args(args)
+    if argument_error:
+        print(f"Error: {argument_error}")
+        return 1
+    standalone_code = run_validation_only(args)
+    if standalone_code is not None:
+        return standalone_code
 
     resolved_db_paths = resolve_database_paths(
         explicit_paths={
@@ -7826,9 +7898,10 @@ def main():
     local_pdf_path = None
     input_specs = None
 
+    research_strata = {}
     if args.paper_list:
         try:
-            input_specs = load_paper_specs_from_file(args.paper_list)
+            input_specs, research_strata = prepare_research_inputs(args)
         except Exception as e:
             print(f"Error: {e}")
             return 1
@@ -7851,14 +7924,28 @@ def main():
             return 1
     
     if args.paper:
-        try:
-            paper_id, local_pdf_path = resolve_input_spec(args.paper)
-        except ValueError as e:
-            print(f"Error: {e}")
-            return 1
+        from refchecker.core.corpus import expand_input_specs, detect_spec_type, STRUCTURED_SPEC_TYPES, SPEC_DIRECTORY, SPEC_GLOB
+        paper_spec_type = detect_spec_type(args.paper)[0]
+        if paper_spec_type in STRUCTURED_SPEC_TYPES or paper_spec_type in (SPEC_DIRECTORY, SPEC_GLOB) \
+                or args.paper.lower().endswith('.bbl'):
+            # DOI/PMID/PMCID/OpenAlex ids, directories and globs go through the bulk pipeline.
+            input_specs = expand_input_specs([args.paper])
+            if not input_specs:
+                print(f"Error: no supported files found for {args.paper}")
+                return 1
+        elif args.research_export:
+            input_specs = [args.paper.strip()]
+        else:
+            try:
+                paper_id, local_pdf_path = resolve_input_spec(args.paper)
+            except ValueError as e:
+                print(f"Error: {e}")
+                return 1
     
     # Process LLM configuration overrides
     llm_config = None
+    if args.no_llm:
+        llm_config = {'disabled': True}
     if args.llm_provider:
         # Get API key interactively if needed for LLM provider
         api_key = get_llm_api_key_interactive(args.llm_provider)
@@ -7922,6 +8009,10 @@ def main():
         if args.benchmark:
             return _run_benchmark_cli(checker, args)
         
+        research_run = build_research_run(args, input_specs, research_strata, llm_config)
+        if research_run is not None:
+            checker.research_run = research_run
+
         # Run the checker
         checker.run(
             debug_mode=args.debug,
@@ -7929,6 +8020,12 @@ def main():
             local_pdf_path=local_pdf_path,
             input_specs=input_specs,
         )
+
+        if research_run is not None:
+            from refchecker.core.research_cli import finish_research_run
+            research_exit_code = finish_research_run(args, research_run)
+            if research_exit_code is not None:
+                return research_exit_code
         
         # Zero extracted references must not look like success: a single-paper run
         # (or a bulk run in which every paper failed) exits non-zero.
@@ -7947,7 +8044,10 @@ def main():
 
     except KeyboardInterrupt:
         print("\n✗ Process interrupted by user.")
-        return 1
+        research_run = locals().get('research_run')
+        if research_run is not None and research_run.export is not None:
+            research_run.write_manifest('interrupted', exit_code=130)
+        return 130
     except Exception as e:
         print(f"\n✗ Error during processing: {str(e)}")
         logger.error(f"Unexpected error: {str(e)}")
