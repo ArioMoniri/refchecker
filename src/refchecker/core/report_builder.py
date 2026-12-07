@@ -14,6 +14,11 @@ import re
 from typing import Any, Dict, IO, List, Optional
 
 from refchecker.core.hallucination_policy import check_author_hallucination, _detect_garbled_metadata
+from refchecker.utils.extraction_status import (
+    EXTRACTION_FAILED_STATUS,
+    EXTRACTION_OK_STATUS,
+    is_extraction_failure_record,
+)
 from refchecker.utils.text_utils import display_reference_value
 
 logger = logging.getLogger(__name__)
@@ -129,6 +134,10 @@ class ReportBuilder:
         records = []
         for error_entry in errors:
             record = dict(error_entry)
+            if is_extraction_failure_record(record):
+                # Paper-level status record (no reference to assess).
+                records.append(record)
+                continue
             assessment = record.get('hallucination_assessment')
 
             # Only run the fast deterministic check for entries that were
@@ -165,12 +174,15 @@ class ReportBuilder:
                 'source_url': record.get('source_url', ''),
                 'total_records': 0,
                 'flagged_records': 0,
+                'extraction_status': EXTRACTION_OK_STATUS,
                 'max_flag_level': 'none',
                 'error_type_counts': {},
                 'reason_counts': {},
             })
 
             rollup['total_records'] += 1
+            if is_extraction_failure_record(record):
+                rollup['extraction_status'] = EXTRACTION_FAILED_STATUS
 
             error_type = record.get('error_type') or 'unknown'
             rollup['error_type_counts'][error_type] = rollup['error_type_counts'].get(error_type, 0) + 1
@@ -228,6 +240,9 @@ class ReportBuilder:
             'total_unverified_refs': stats.get('total_unverified_refs', 0),
             'records_written': len(records),
             'papers_with_records': len(paper_rollups),
+            'papers_extraction_failed': sum(
+                1 for record in records if is_extraction_failure_record(record)
+            ),
         }
 
         flagged_records = [
@@ -400,6 +415,9 @@ class ReportBuilder:
             f.write(f'Unverified:           {unverified}\n')
         if flagged:
             f.write(f'Hallucination flags:  {flagged}\n')
+        extraction_failed = summary.get('papers_extraction_failed', 0)
+        if extraction_failed:
+            f.write(f'Extraction failed:    {extraction_failed} paper(s)\n')
         f.write('=' * 70 + '\n\n')
 
         if not records:
@@ -411,6 +429,15 @@ class ReportBuilder:
             verdict = assessment.get('verdict', '')
             error_type = record.get('error_type', 'unknown')
             error_details = record.get('error_details', '')
+
+            if is_extraction_failure_record(record):
+                source = record.get('source_title') or record.get('source_paper_id') or record.get('source_url') or '?'
+                f.write(f'[{i}] REFERENCE EXTRACTION FAILED: {source}\n')
+                f.write(f'    Type:    {error_type}\n')
+                if error_details:
+                    f.write(f'    Details: {error_details}\n')
+                f.write('\n')
+                continue
 
             if verdict == 'LIKELY':
                 f.write(f'[{i}] 🚩 LIKELY HALLUCINATED: {record.get("ref_title", "?")}\n')
