@@ -3573,6 +3573,20 @@ class ArxivReferenceChecker:
         )
 
     def verify_reference_standard(self, source_paper, reference):
+        """Verify a reference and apply the shared severity policy.
+
+        GitHub and web-page results bypass the hybrid checker, so the policy
+        is applied here as well (it is idempotent).
+        """
+        from refchecker.utils.error_utils import apply_severity_policy
+        result = self._verify_reference_standard_impl(source_paper, reference)
+        if isinstance(result, tuple):
+            for item in result:
+                if isinstance(item, list):
+                    apply_severity_policy(item, reference)
+        return result
+
+    def _verify_reference_standard_impl(self, source_paper, reference):
         """Verify a reference via the hybrid checker.
 
         Thin pass-through — all verification logic (including ArXiv ID

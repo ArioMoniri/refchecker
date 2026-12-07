@@ -1769,6 +1769,12 @@ class EnhancedHybridReferenceChecker:
         })
 
     def verify_reference(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
+        """Verify a reference and apply the shared severity policy."""
+        from refchecker.utils.error_utils import apply_severity_policy
+        verified_data, errors, url = self._verify_reference_impl(reference)
+        return verified_data, apply_severity_policy(errors, reference), url
+
+    def _verify_reference_impl(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         """Verify a reference and apply post-processing checks.
 
         This is the single entry point used by CLI, WebUI, and bulk paths.

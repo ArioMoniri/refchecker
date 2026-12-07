@@ -1628,6 +1628,8 @@ def _reverify_with_llm_metadata(
         if 'info_type' in e and 'error_type' not in e and 'warning_type' not in e:
             new_errors.append(e)
 
+    from refchecker.utils.error_utils import apply_severity_policy
+    apply_severity_policy(new_errors, reference)
     return new_errors
 
 

@@ -6464,14 +6464,31 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
     # Same name up to case, diacritics, punctuation and hyphenation
     # ('Endocrinologia, diabetes y nutricion' / 'Endocrinología, Diabetes y
     # Nutrición'; 'Laryngorhinootologie' / 'Laryngo-Rhino-Otologie').
-    def _venue_letters(venue_text: str) -> str:
-        folded = unicodedata.normalize('NFKD', str(venue_text))
+    # HTML entities ('Ciência &amp; Educação') and LaTeX escapes ('\\&') are
+    # encoding, not a different venue.
+    import html as _html
+
+    def _venue_letters(venue_text: str, keep_unknown: bool = False) -> str:
+        text = _html.unescape(str(venue_text))
+        folded = unicodedata.normalize('NFKD', text)
         folded = ''.join(ch for ch in folded if not unicodedata.combining(ch))
-        return re.sub(r'[^a-z0-9]', '', folded.lower())
+        allowed = r'[^a-z0-9\ufffd]' if keep_unknown else r'[^a-z0-9]'
+        return re.sub(allowed, '', folded.lower())
 
     _letters1, _letters2 = _venue_letters(venue1), _venue_letters(venue2)
     if _letters1 and _letters1 == _letters2:
         return False
+
+    # A mis-decoded character ('Zeitschrift f\ufffdr Rheumatologie') stands
+    # for one or two letters of the other spelling.
+    for _damaged, _other in ((venue1, venue2), (venue2, venue1)):
+        if '\ufffd' in str(_damaged):
+            _pattern = ''.join(
+                '[a-z0-9]{0,2}' if ch == '\ufffd' else re.escape(ch)
+                for ch in _venue_letters(_damaged, keep_unknown=True)
+            )
+            if _pattern and re.fullmatch(_pattern, _venue_letters(_other)):
+                return False
 
     # A trailing country designator is part of some journals' formal names
     # and absent from others' ('Proc Natl Acad Sci U S A' / 'Proceedings of

@@ -303,6 +303,14 @@ def validate_year(cited_year: Optional[int], paper_year: Optional[int],
                 return None
 
     if cited_year and paper_year:
+        try:
+            _year_gap = abs(int(cited_year) - int(paper_year))
+        except (TypeError, ValueError):
+            _year_gap = None
+        if _year_gap is not None and _year_gap <= year_tolerance:
+            # Same +/-1 rule for every source: a one-year gap is usually
+            # preprint vs publication or online-first vs print.
+            return None
         if use_flexible_validation:
             # Use the more sophisticated validation from text_utils
             from refchecker.utils.text_utils import is_year_substantially_different
@@ -635,3 +643,93 @@ def validate_error_dict(error_dict: Dict[str, Any], required_fields: List[str]) 
         True if all required fields are present, False otherwise
     """
     return all(field in error_dict for field in required_fields)
+
+# ---------------------------------------------------------------------------
+# Severity policy shared by every path (CLI, WebUI, bulk)
+#
+# * A cited year later than the current year is an error, not a warning.
+# * A venue mismatch is an error when both venues are the same kind
+#   (journal vs journal, conference vs conference). It stays a warning when
+#   one side is a preprint server or a book series / publisher container, or
+#   when a conference paper is matched to its journal version.
+# ---------------------------------------------------------------------------
+
+_PREPRINT_VENUE_RE = re.compile(
+    r'\b(arxiv|biorxiv|medrxiv|chemrxiv|psyarxiv|techrxiv|ssrn|research\s*square|'
+    r'preprints?(\.org)?|corr|osf)\b', re.I)
+_CONTAINER_VENUE_RE = re.compile(
+    r'\b(e-?books?|lecture\s+notes|book\s+series|series\s+in|studies\s+in|'
+    r'informatik\s+aktuell|communications\s+in\s+computer|advances\s+in\s+intelligent|'
+    r'handbook|encyclopedia|press|publishing|publishers?|springer|elsevier|wiley|'
+    r'routledge|world\s+scientific|chapman|crc)\b', re.I)
+_JOURNAL_PROCEEDINGS_RE = re.compile(
+    r'proceedings\s+of\s+the\s+(national\s+academy|ieee\b|royal\s+society|vldb\s+endowment|'
+    r'american\s+mathematical|london\s+mathematical|aristotelian)|\bpnas\b|\bpvldb\b', re.I)
+_CONFERENCE_VENUE_RE = re.compile(
+    r'\b(conference|conf\.|proceedings|proc\.|symposium|symp\.|workshop|congress|'
+    r'colloquium|summit|neural\s+information\s+processing\s+systems|learning\s+representations|'
+    r'neurips|nips|iclr|icml|cvpr|iccv|eccv|acl|emnlp|naacl(-hlt)?|coling|eacl|aaai|ijcai|kdd|'
+    r'sigir|sigmod|sigcomm|siggraph|chi|uist|icra|iros|interspeech|icassp|miccai|osdi|sosp|'
+    r'nsdi|usenix|ndss|isca|pldi|popl|focs|stoc|soda|colt|aistats|uai|wacv|bmvc|www|wsdm|'
+    r'recsys|cikm|icde|icse|fse|ase)\b', re.I)
+
+
+def classify_venue_kind(venue: Optional[str]) -> Optional[str]:
+    """Return 'preprint', 'container', 'conference', 'journal' or None."""
+    if not venue or not str(venue).strip():
+        return None
+    import html as _html
+    text = _html.unescape(str(venue))
+    if _PREPRINT_VENUE_RE.search(text):
+        return 'preprint'
+    if _JOURNAL_PROCEEDINGS_RE.search(text):
+        return 'journal'
+    if _CONFERENCE_VENUE_RE.search(text):
+        return 'conference'
+    if _CONTAINER_VENUE_RE.search(text):
+        return 'container'
+    return 'journal'
+
+
+def _cited_year(reference: Dict[str, Any]) -> Optional[int]:
+    try:
+        return int(str(reference.get('year') or '').strip()[:4])
+    except (TypeError, ValueError):
+        return None
+
+
+def apply_severity_policy(errors: Optional[List[Dict[str, Any]]],
+                          reference: Optional[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """Promote year and venue warnings that are clear factual errors.
+
+    Idempotent; returns the same list object (modified in place) or None.
+    """
+    if not errors or not reference:
+        return errors
+    import datetime as _dt
+    this_year = _dt.date.today().year
+    cited_year = _cited_year(reference)
+    cited_venue = reference.get('journal') or reference.get('venue') or ''
+    for i, item in enumerate(errors):
+        if not isinstance(item, dict):
+            continue
+        kind = item.get('warning_type')
+        if kind == 'year' and cited_year and cited_year > this_year:
+            promoted = {k: v for k, v in item.items() if k not in ('warning_type', 'warning_details')}
+            promoted['error_type'] = 'year'
+            promoted['error_details'] = (
+                f"{item.get('warning_details') or 'Year mismatch'} "
+                f"(cited year {cited_year} is in the future)"
+            )
+            errors[i] = promoted
+        elif kind == 'venue':
+            correct_venue = item.get('ref_venue_correct') or ''
+            if not clean_venue_for_comparison(cited_venue) or not correct_venue:
+                continue  # missing venue stays a warning
+            k1, k2 = classify_venue_kind(cited_venue), classify_venue_kind(correct_venue)
+            if k1 == k2 and k1 in ('journal', 'conference'):
+                promoted = {k: v for k, v in item.items() if k not in ('warning_type', 'warning_details')}
+                promoted['error_type'] = 'venue'
+                promoted['error_details'] = item.get('warning_details') or 'Venue mismatch'
+                errors[i] = promoted
+    return errors

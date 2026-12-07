@@ -203,9 +203,16 @@ class TestKnownVersionYears:
         assert warning.get('warning_type') == 'year'
         assert '2019' in warning['warning_details'] and '2015' in warning['warning_details']
 
-    def test_without_record_behaviour_is_unchanged(self):
-        warning = validate_year(2016, 2015, use_flexible_validation=True, context={})
+    def test_without_record_a_two_year_gap_still_warns(self):
+        warning = validate_year(2017, 2015, use_flexible_validation=True, context={})
         assert warning is not None and warning.get('warning_type') == 'year'
+
+    def test_one_year_gap_is_accepted_for_every_source(self):
+        # Semantic Scholar uses flexible validation; CrossRef/OpenAlex the
+        # plain tolerance. Both now accept +/-1 year.
+        assert validate_year(2016, 2015, use_flexible_validation=True, context={}) is None
+        assert validate_year(2014, 2015, use_flexible_validation=True, context={}) is None
+        assert validate_year(2016, 2015) is None
 
 
 # --------------------------------------------------------------------------
