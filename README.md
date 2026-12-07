@@ -443,7 +443,7 @@ Verification:
 Output:
   --output-file [PATH]       Human-readable output (default: reference_errors.txt)
   --report-file PATH         Structured report (includes hallucination assessments)
-  --report-format FORMAT     json (default), jsonl, csv, or text
+  --report-format FORMAT     json (default), jsonl, csv, text, or ris (Zotero/EndNote import)
   --debug                    Verbose logging
 ```
 
@@ -688,7 +688,13 @@ Write machine-readable reports with `--report-file` and `--report-format`:
 
 ```bash
 academic-refchecker --paper 1706.03762 --report-file report.json --report-format json
+
+# Verifier-corrected entries as RIS, for Zotero / EndNote / Mendeley import
+academic-refchecker --paper 1706.03762 --report-file corrected.ris --report-format ris
 ```
+
+In the Web UI the same corrected entries can be added to a running Zotero with
+**Export → Send to Zotero (one-click)**; see [docs/FEATURES.md](docs/FEATURES.md#share--export).
 
 <details>
 <summary>Example JSON report structure</summary>

@@ -7809,9 +7809,10 @@ def main():
     parser.add_argument("--output-file", nargs='?', const='reference_errors.txt', type=str,
                         help="Path to output file for reference discrepancies (default: reference_errors.txt if flag provided, no file if not provided)")
     parser.add_argument("--report-file", type=str,
-                        help="Write structured results to a file (JSON, CSV, or text)")
-    parser.add_argument("--report-format", choices=["text", "json", "jsonl", "csv"], default='json',
-                        help="Report format (default: json)")
+                        help="Write structured results to a file (JSON, JSONL, CSV, text, or RIS)")
+    parser.add_argument("--report-format", choices=["text", "json", "jsonl", "csv", "ris"], default='json',
+                        help="Report format (default: json). 'ris' writes the verifier-corrected "
+                             "entries for import into Zotero / EndNote / Mendeley")
     
     # LLM configuration arguments
     parser.add_argument("--llm-provider", type=str, choices=["openai", "chatgpt", "anthropic", "google", "azure", "vllm", "litellm"],
