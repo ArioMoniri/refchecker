@@ -56,6 +56,10 @@ vi.mock('../../utils/api', () => ({
   setPaperclipKey: mocks.setPaperclipKey,
   deletePaperclipKey: mocks.deletePaperclipKey,
   getDatabaseStatus: mocks.getDatabaseStatus,
+  getCrashReports: async () => ({ data: { reports: [], enabled: true, issue_repo: 'markrussinovich/refchecker' } }),
+  getCrashReport: async () => ({ data: {} }),
+  deleteCrashReport: async () => ({ data: {} }),
+  deleteAllCrashReports: async () => ({ data: {} }),
 }))
 
 vi.mock('../../utils/logger', () => ({

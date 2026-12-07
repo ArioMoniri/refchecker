@@ -1475,6 +1475,13 @@ async def _run_startup_tasks() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Local crash reports (shared refchecker.utils.crash_report): sys/threading
+    # hooks plus this event loop's exception handler. Never sent anywhere.
+    try:
+        from refchecker.utils.crash_report import install_crash_handlers
+        install_crash_handlers("backend")
+    except Exception:  # noqa: BLE001
+        pass
     await _run_startup_tasks()
 
     # Hydrate stored API keys into the process env so optional checkers
@@ -1521,6 +1528,40 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="RefChecker Web UI API", version="1.0.0", lifespan=lifespan)
+
+
+def _route_label(scope) -> str:
+    """``METHOD /route/{template}`` for a request scope -- never the concrete
+    path or query values, which can carry ids, file names or tokens."""
+    method = str(scope.get("method") or "?")
+    route = scope.get("route")
+    template = getattr(route, "path", None) or getattr(route, "path_format", None)
+    return f"{method} {template or '<unmatched route>'}"
+
+
+class CrashReportMiddleware:
+    """Record a crash report for any exception escaping a route, then re-raise
+    so Starlette's ServerErrorMiddleware still sends the usual 500 response."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        except Exception as exc:
+            try:
+                from refchecker.utils.crash_report import record_crash
+                record_crash(exc, source="backend", context={"route": _route_label(scope)})
+            except Exception:  # noqa: BLE001 - reporting must never mask the error
+                pass
+            raise
+
+
+app.add_middleware(CrashReportMiddleware)
 
 # Static files directory for bundled frontend
 STATIC_DIR = Path(__file__).parent / "static"
@@ -1782,6 +1823,155 @@ async def get_update_info(current_user: UserInfo = Depends(require_user)):
     except Exception as e:  # noqa: BLE001 - includes asyncio.TimeoutError
         result = _update_result_stub(f"update check timed out or failed: {type(e).__name__}")
     return {**result, **extra}
+
+
+# ---------------------------------------------------------------------------
+# Crash reports (shared refchecker.utils.crash_report; local only)
+# ---------------------------------------------------------------------------
+
+CRASH_REPORT_MAX_BYTES = 64 * 1024
+CRASH_REPORT_RATE_LIMIT = 10          # reports per client ...
+CRASH_REPORT_RATE_WINDOW_SECONDS = 60  # ... per this window
+_crash_report_hits: Dict[str, List[float]] = {}
+_FRONTEND_CRASH_SOURCES = ("web-ui", "desktop")
+
+
+def _crash_rate_limited(client_key: str) -> bool:
+    now = time.monotonic()
+    hits = [t for t in _crash_report_hits.get(client_key, []) if now - t < CRASH_REPORT_RATE_WINDOW_SECONDS]
+    limited = len(hits) >= CRASH_REPORT_RATE_LIMIT
+    if not limited:
+        hits.append(now)
+    _crash_report_hits[client_key] = hits
+    if len(_crash_report_hits) > 1000:  # bound memory: drop idle clients
+        for key in [k for k, v in _crash_report_hits.items()
+                    if not v or now - v[-1] >= CRASH_REPORT_RATE_WINDOW_SECONDS]:
+            _crash_report_hits.pop(key, None)
+    return limited
+
+
+def _short_str(value: Any, limit: int) -> str:
+    return value[:limit] if isinstance(value, str) else ""
+
+
+@app.post("/api/crash-reports")
+async def create_crash_report(request: Request, current_user: UserInfo = Depends(require_user)):
+    """Save a frontend crash (React render error, window.onerror, unhandled
+    rejection) as a local, redacted crash report. Any signed-in user may post;
+    payloads are size-capped and rate-limited per client. Nothing is sent on."""
+    from refchecker.utils.crash_report import read_report, record_crash
+
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > CRASH_REPORT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Crash report too large")
+    raw = await request.body()
+    if len(raw) > CRASH_REPORT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Crash report too large")
+    if current_user.id:
+        client_key = f"u{current_user.id}"
+    else:
+        client_key = f"ip{request.client.host if request.client else '?'}"
+    if _crash_rate_limited(client_key):
+        raise HTTPException(status_code=429, detail="Too many crash reports; try again later")
+    try:
+        payload = json.loads(raw.decode("utf-8") or "{}")
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="Crash report must be a JSON object")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Crash report must be a JSON object")
+
+    source = payload.get("source") or "web-ui"
+    if source not in _FRONTEND_CRASH_SOURCES:
+        raise HTTPException(status_code=400, detail="source must be 'web-ui' or 'desktop'")
+    message = _short_str(payload.get("message"), 4000)
+    error_type = _short_str(payload.get("type") or payload.get("name"), 200) or "Error"
+    stack = _short_str(payload.get("stack"), 20000)
+    if not message and not stack:
+        raise HTTPException(status_code=400, detail="message or stack is required")
+
+    context: Dict[str, Any] = {}
+    kind = _short_str(payload.get("kind"), 40)
+    if kind:
+        context["kind"] = kind
+    component_stack = _short_str(payload.get("component_stack"), 8000)
+    if component_stack:
+        context["component_stack"] = component_stack
+    # Only the page path (no query string or hash) and the app version.
+    page = _short_str(payload.get("page"), 300).split("?", 1)[0].split("#", 1)[0]
+    if page:
+        context["page"] = page
+    app_version = _short_str(payload.get("app_version"), 100)
+    if app_version:
+        context["app_version"] = app_version
+    browser = _short_str(payload.get("browser"), 300)
+    if browser:
+        context["browser"] = browser
+    # The frontend's own console tail. The server's log ring is not attached to
+    # frontend reports: in multi-user mode it holds other users' activity.
+    log_tail = payload.get("log_tail")
+    if not isinstance(log_tail, list):
+        log_tail = []
+    log_tail = [str(line)[:500] for line in log_tail[-200:] if isinstance(line, (str, int, float))]
+
+    path = record_crash(
+        {"type": error_type, "message": message, "stack": stack},
+        source=source, context=context or None, log_tail=log_tail,
+    )
+    if path is None:
+        return {"saved": False, "id": None, "report": None}
+    report_id = path.stem[len("crash-"):]
+    return {"saved": True, "id": report_id, "report": read_report(report_id)}
+
+
+@app.get("/api/crash-reports")
+async def list_crash_reports(current_user: UserInfo = Depends(require_user)):
+    """List saved crash reports (admin-only in multi-user mode)."""
+    _require_admin(current_user)
+    from refchecker.utils.crash_report import crash_reports_disabled, get_crash_dir, list_reports, redact
+    from refchecker.utils.update_check import get_update_repo
+
+    reports = list_reports()
+    for r in reports:
+        r["path"] = redact(r.get("path") or "")
+    return {
+        "reports": reports,
+        "directory": redact(str(get_crash_dir())),
+        "enabled": not crash_reports_disabled(),
+        # Where "Report on GitHub" files issues: the repo the update check uses.
+        "issue_repo": get_update_repo(),
+    }
+
+
+@app.get("/api/crash-reports/{report_id}")
+async def get_crash_report(report_id: str, current_user: UserInfo = Depends(require_user)):
+    _require_admin(current_user)
+    from refchecker.utils.crash_report import read_report
+
+    report = read_report(report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Crash report not found")
+    return report
+
+
+@app.delete("/api/crash-reports/{report_id}")
+async def delete_crash_report(report_id: str, current_user: UserInfo = Depends(require_user)):
+    _require_admin(current_user)
+    from refchecker.utils.crash_report import delete_report
+
+    if not delete_report(report_id):
+        raise HTTPException(status_code=404, detail="Crash report not found")
+    return {"deleted": 1}
+
+
+@app.delete("/api/crash-reports")
+async def delete_all_crash_reports(current_user: UserInfo = Depends(require_user)):
+    _require_admin(current_user)
+    from refchecker.utils.crash_report import delete_all_reports
+
+    return {"deleted": delete_all_reports()}
 
 
 # ---------------------------------------------------------------------------

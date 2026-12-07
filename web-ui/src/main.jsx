@@ -6,6 +6,7 @@ import ErrorBoundary from './components/common/ErrorBoundary.jsx'
 import { logger } from './utils/logger'
 import { installLinkHandler, isTauri } from './utils/tauriBridge'
 import { installDiagnosticsRecorder } from './utils/diagnostics'
+import { installCrashReporter } from './utils/crashReporter'
 
 logger.info('App', `RefChecker Web UI starting (tauri=${isTauri()})...`)
 
@@ -16,6 +17,11 @@ installLinkHandler()
 // Wrap console.warn/error and capture unhandled rejections so Settings →
 // Diagnostics can attach the last ~200 log lines to a bug report.
 installDiagnosticsRecorder()
+
+// Save uncaught errors / unhandled rejections as local crash reports (the
+// backend redacts and stores them; nothing is uploaded). React render crashes
+// are reported by the ErrorBoundary below with their component stack.
+installCrashReporter()
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

@@ -1,6 +1,9 @@
 // Prevents additional console window on Windows in release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod crash_report;
+
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -128,6 +131,53 @@ fn emit_open_files(app: &AppHandle, paths: Vec<String>) {
 /// Holds the running sidecar child so we can kill it on shutdown.
 static SIDECAR: OnceCell<Mutex<Option<CommandChild>>> = OnceCell::new();
 
+/// Set right before we kill the sidecar ourselves, so its exit is not
+/// recorded as a crash.
+static SIDECAR_STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// Desktop app version (tauri.conf.json), for crash reports.
+static APP_VERSION: OnceCell<String> = OnceCell::new();
+
+/// Lines of sidecar stderr kept for crash reports (the boot-error message
+/// shows only the last 12 of them).
+const SIDECAR_STDERR_LINES: usize = 100;
+
+/// Record Rust panics as local crash reports (same JSON format and directory
+/// as the Python reporter; see crash_report.rs), then run the default hook.
+/// Release builds use panic = "abort": the hook still runs before the abort.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "panic with a non-string payload".to_string()
+        };
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_default();
+        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        let traceback = format!("panicked at {location} (thread '{thread}')\n{backtrace}");
+        let report = crash_report::CrashInfo {
+            source: "desktop",
+            exception_type: "RustPanic",
+            message: &message,
+            traceback: &traceback,
+            context: vec![("location".to_string(), location.clone()), ("thread".to_string(), thread)],
+            log_tail: Vec::new(),
+            desktop_version: APP_VERSION.get().cloned(),
+        };
+        if let Some(path) = crash_report::record(&report) {
+            eprintln!("RefChecker crashed; a report was saved to {}", path.display());
+        }
+        previous(info);
+    }));
+}
+
 fn sidecar_slot() -> &'static Mutex<Option<CommandChild>> {
     SIDECAR.get_or_init(|| Mutex::new(None))
 }
@@ -139,7 +189,7 @@ fn spawn_sidecar(app: &AppHandle) -> Result<u16, String> {
 
     log::info!("Starting refchecker-server sidecar on port {port}");
 
-    let sidecar = app
+    let mut sidecar = app
         .shell()
         .sidecar("refchecker-server")
         .map_err(|e| format!("sidecar() lookup failed: {e}"))?
@@ -149,6 +199,12 @@ fn spawn_sidecar(app: &AppHandle) -> Result<u16, String> {
             "--port",
             &port.to_string(),
         ]);
+    // Make the Python backend write its crash reports where this shell writes
+    // its own (panics, sidecar exits), so Settings lists them all together.
+    if let Some(dir) = crash_report::crash_dir() {
+        sidecar = sidecar.env("REFCHECKER_CRASH_DIR", dir);
+    }
+    SIDECAR_STOPPING.store(false, AtomicOrdering::SeqCst);
 
     let (mut rx, child) = sidecar
         .spawn()
@@ -177,8 +233,8 @@ fn spawn_sidecar(app: &AppHandle) -> Result<u16, String> {
                     if let Ok(mut buf) = stderr_for_task.lock() {
                         buf.push(text);
                         let len = buf.len();
-                        if len > 40 {
-                            buf.drain(0..len - 40);
+                        if len > SIDECAR_STDERR_LINES {
+                            buf.drain(0..len - SIDECAR_STDERR_LINES);
                         }
                     }
                 }
@@ -198,6 +254,34 @@ fn spawn_sidecar(app: &AppHandle) -> Result<u16, String> {
                             "process exited before becoming healthy (code={:?} signal={:?})",
                             payload.code, payload.signal
                         ));
+                    }
+                    // An exit we did not ask for (crash, OOM kill, failed boot)
+                    // leaves a local crash report with the stderr tail.
+                    if !SIDECAR_STOPPING.load(AtomicOrdering::SeqCst) {
+                        let tail: Vec<String> = stderr_for_task
+                            .lock()
+                            .map(|buf| buf.to_vec())
+                            .unwrap_or_default();
+                        let code = payload.code.map(|c| c.to_string()).unwrap_or_else(|| "none".to_string());
+                        let signal = payload.signal.map(|s| s.to_string()).unwrap_or_else(|| "none".to_string());
+                        let message = format!(
+                            "The backend sidecar exited unexpectedly (exit code {code}, signal {signal})"
+                        );
+                        let report = crash_report::CrashInfo {
+                            source: "sidecar",
+                            exception_type: "SidecarExited",
+                            message: &message,
+                            traceback: "",
+                            context: vec![
+                                ("exit_code".to_string(), code),
+                                ("signal".to_string(), signal),
+                            ],
+                            log_tail: tail,
+                            desktop_version: APP_VERSION.get().cloned(),
+                        };
+                        if let Some(path) = crash_report::record(&report) {
+                            log::error!("[sidecar] crash report saved to {}", path.display());
+                        }
                     }
                     break;
                 }
@@ -268,6 +352,7 @@ fn spawn_sidecar(app: &AppHandle) -> Result<u16, String> {
 }
 
 fn kill_sidecar() {
+    SIDECAR_STOPPING.store(true, AtomicOrdering::SeqCst);
     if let Some(slot) = SIDECAR.get() {
         if let Some(child) = slot.lock().unwrap().take() {
             log::info!("Killing refchecker-server sidecar");
@@ -312,6 +397,7 @@ fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .format_timestamp_secs()
         .init();
+    install_panic_hook();
 
     tauri::Builder::default()
         // Single-instance: when the user double-clicks a PDF (or right-clicks
@@ -337,6 +423,7 @@ fn run() {
         .invoke_handler(tauri::generate_handler![open_external, read_dropped_file, open_devtools])
         .setup(|app| {
             let handle = app.handle().clone();
+            let _ = APP_VERSION.set(app.package_info().version.to_string());
 
             // ── Rust-side drag-drop handler (v0.7.34 diagnostics) ────
             // Even after v0.7.32/33's Rust handler users still reported

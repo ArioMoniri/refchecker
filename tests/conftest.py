@@ -12,6 +12,12 @@ from unittest.mock import Mock, MagicMock
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+# Tests that call the CLI entry points / start the backend would otherwise
+# install the crash hooks process-wide and write crash reports into the real
+# ~/.cache/refchecker. Crash-report tests opt back in with monkeypatch.delenv
+# and a temporary REFCHECKER_CRASH_DIR.
+os.environ.setdefault("REFCHECKER_NO_CRASH_REPORTS", "1")
+
 
 def pytest_addoption(parser):
     """Register opt-in flags for live network and LLM test paths."""
