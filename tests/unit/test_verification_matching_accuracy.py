@@ -627,3 +627,37 @@ def test_individual_author_still_compared_against_member_list():
 
 def test_different_group_names_still_mismatch():
     assert not compare_authors(['CMS Collaboration'], [{'name': 'ATLAS Collaboration'}])[0]
+
+
+# --------------------------------------------------------------------------
+# Spelling-only differences (capitals, diacritics, hyphens, country suffix)
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize('cited, actual', [
+    ('Proc Natl Acad Sci U S A', 'Proceedings of the National Academy of Sciences'),
+    ('Proc Natl Acad Sci USA', 'Proceedings of the National Academy of Sciences'),
+    ('Endocrinologia, diabetes y nutricion', 'Endocrinología, Diabetes y Nutrición'),
+    ('Laryngorhinootologie', 'Laryngo-Rhino-Otologie'),
+    ('Zeitschrift fur Physik', 'Zeitschrift für Physik'),
+])
+def test_venue_spelling_variants_are_not_a_mismatch(cited, actual):
+    assert not are_venues_substantially_different(cited, actual)
+
+
+def test_country_suffix_does_not_hide_a_different_venue():
+    assert are_venues_substantially_different('Annalen der Physik', 'Annalen der Chemie')
+    assert are_venues_substantially_different(
+        'Proc Natl Acad Sci U S A', 'Journal of the American Chemical Society')
+
+
+def test_record_names_in_capitals_match_the_cited_names():
+    cited = ['Louis K.C. Chan', 'Narasimhan Jegadeesh', 'Josef Lakonishok']
+    record = [{'name': 'LOUIS K. C. CHAN'}, {'name': 'NARASIMHAN JEGADEESH'}, {'name': 'JOSEF LAKONISHOK'}]
+    match, message = compare_authors(cited, record)
+    assert match, message
+
+
+def test_record_names_in_capitals_still_detect_a_wrong_author():
+    cited = ['Robert Shiller', 'Narasimhan Jegadeesh', 'Josef Lakonishok']
+    record = [{'name': 'LOUIS K. C. CHAN'}, {'name': 'NARASIMHAN JEGADEESH'}, {'name': 'JOSEF LAKONISHOK'}]
+    assert not compare_authors(cited, record)[0]

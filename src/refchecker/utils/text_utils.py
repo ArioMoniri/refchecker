@@ -3658,6 +3658,31 @@ def _deglue_concatenated_author_names(names: list) -> list:
     return fixed
 
 
+def _decapitalise_author_name(name: str) -> str:
+    """'LOUIS K. C. CHAN' -> 'Louis K. C. Chan'; anything else unchanged.
+
+    Only a name written wholly in capitals that contains a real word (four or
+    more letters) is touched, and within it only tokens that can be words
+    (two or more letters with a vowel) -- 'LK', 'JR' and single initials stay.
+    """
+    if not isinstance(name, str):
+        return name
+    letters = [ch for ch in name if ch.isalpha()]
+    if len(letters) < 4 or not all(ch.isupper() for ch in letters):
+        return name
+    tokens = name.split()
+    if not any(sum(ch.isalpha() for ch in token) >= 4 for token in tokens):
+        return name
+    out = []
+    for token in tokens:
+        core = [ch for ch in token if ch.isalpha()]
+        if len(core) >= 2 and any(ch in 'AEIOUYÀÁÂÄÃÅÈÉÊËÌÍÎÏÒÓÔÖÕØÙÚÛÜ' for ch in core):
+            out.append(token.title())
+        else:
+            out.append(token)
+    return ' '.join(out)
+
+
 def _authors_are_permutation(cited_names: list, correct_names: list) -> bool:
     """
     True if two equal-length author lists name the same people in any order.
@@ -3724,6 +3749,9 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
         cleaned_correct_names = non_garbage
 
     correct_names = _deglue_concatenated_author_names(cleaned_correct_names)
+    # Some publishers deposit names in capitals ('LOUIS K. C. CHAN'); the
+    # name matcher reads all-capital tokens as runs of initials.
+    correct_names = [_decapitalise_author_name(name) for name in correct_names]
 
     # Helper function to detect "et al" variations
     def is_et_al_variant(text):
@@ -6347,6 +6375,30 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
 
     if not venue1 or not venue2:
         return bool(venue1 != venue2)
+
+    # Same name up to case, diacritics, punctuation and hyphenation
+    # ('Endocrinologia, diabetes y nutricion' / 'Endocrinología, Diabetes y
+    # Nutrición'; 'Laryngorhinootologie' / 'Laryngo-Rhino-Otologie').
+    def _venue_letters(venue_text: str) -> str:
+        folded = unicodedata.normalize('NFKD', str(venue_text))
+        folded = ''.join(ch for ch in folded if not unicodedata.combining(ch))
+        return re.sub(r'[^a-z0-9]', '', folded.lower())
+
+    _letters1, _letters2 = _venue_letters(venue1), _venue_letters(venue2)
+    if _letters1 and _letters1 == _letters2:
+        return False
+
+    # A trailing country designator is part of some journals' formal names
+    # and absent from others' ('Proc Natl Acad Sci U S A' / 'Proceedings of
+    # the National Academy of Sciences').  Compare without it.
+    _COUNTRY_SUFFIX_RE = (
+        r'[\s,]+(?:of\s+the\s+united\s+states\s+of\s+america|u\.?\s?s\.?\s?a\.?)\s*$'
+    )
+    _v1_core = re.sub(_COUNTRY_SUFFIX_RE, '', venue1, flags=re.IGNORECASE)
+    _v2_core = re.sub(_COUNTRY_SUFFIX_RE, '', venue2, flags=re.IGNORECASE)
+    if (_v1_core != venue1 or _v2_core != venue2) and _v1_core.strip() and _v2_core.strip():
+        if not are_venues_substantially_different(_v1_core, _v2_core, citation_style, paper_title):
+            return False
 
     # Multi-journal reporting-guideline co-publication (PRISMA / CONSORT / …):
     # citing one journal's copy is correct even if the matched record is another
