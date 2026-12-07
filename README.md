@@ -404,7 +404,8 @@ academic-refchecker --openreview aistats2025 --openreview-list-only --openreview
 ```
 Input (choose one):
   --paper PAPER              ArXiv ID, URL, PDF, LaTeX, text, or BibTeX file
-  --paper-list PATH          Newline-delimited file of paper specs (URLs, IDs, paths)
+  --paper-list PATH          List of papers: arXiv ids, DOIs, PMIDs, PMCIDs, OpenAlex ids, URLs, files,
+                             directories or globs, one per line, or a CSV with an id column
   --openreview VENUE         Fetch papers from a supported OpenReview venue (iclr, icml, aistats, uai, corl)
   --openreview-status MODE   accepted (default) or submitted
   --openreview-list-only     Fetch the OpenReview paper list and exit without scanning
@@ -647,6 +648,22 @@ academic-refchecker --paper-list papers.txt --report-file bulk_report.json
 ```
 
 The report includes per-paper rollups and a cross-paper summary with flagged reference counts.
+
+### Research-scale audits
+
+To audit a corpus for fabricated references, add `--research-export PREFIX`. The list may then mix
+arXiv ids, DOIs, PMIDs, PMCIDs, OpenAlex ids, files and directories. DOI, PMID and PMCID papers are
+read from structured reference lists (PubMed Central XML, Crossref deposits) instead of PDFs.
+
+```bash
+academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit --validation-sample 200 --seed 1
+```
+
+This writes one row per reference (JSONL and CSV) with a `verified` / `not_found` / `indeterminate`
+outcome and the sources queried, per-paper and per-venue/year summaries, a run manifest, and a
+blinded sheet for manual validation. An interrupted run resumes when the same command is run again.
+`--no-llm` guarantees no LLM calls. See [docs/RESEARCH.md](docs/RESEARCH.md) for the workflow, the
+schema and the caveats.
 
 ---
 

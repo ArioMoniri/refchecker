@@ -49,6 +49,8 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Live token / $ telemetry per LLM flow | ✅ | ✅ | — | ✅ (per-request usage) | UI meter is web/desktop; usage returned by API |
 | Structured machine-readable output | ✅ | ✅ | ✅ `--json` | ✅ (JSON) | CLI: progress→stderr, JSON→stdout |
 | Bulk / batch checking | ✅ | ✅ | ✅ (`academic-refchecker --paper-list` / `--openreview`) | ✅ | See the README Bulk Checking section |
+| Research export: per-reference rows, three-state outcome, run manifest, validation sample | — | — | ✅ `--research-export` (see [RESEARCH.md](RESEARCH.md)) | — | CLI and bulk runner; not yet in the Web UI |
+| DOI / PMID / PMCID / OpenAlex inputs via structured reference lists | — | — | ✅ `--paper` / `--paper-list` | — | Shared core (`refchecker.core.corpus`) |
 | Local databases (offline / faster verification) | ✅ | ✅ | ✅ `--database-dir` / `--s2-db` / … | ✅ | Same resolver across surfaces |
 | Accounts · Teams · realtime shared-batch presence | 🌐 | 🌐 | — | 🌐 | Opt-in multi-user; see [MULTIUSER.md](MULTIUSER.md) |
 | Support menu (email + open a GitHub issue) | ✅ | ✅ | — | — | In-app header menu |
