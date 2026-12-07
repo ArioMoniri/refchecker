@@ -778,6 +778,7 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
     title = check.get("paper_title") or check.get("custom_label") or "RefChecker results"
     refs = _as_list(check.get("results")) or _as_list(check.get("references"))
     ai = _as_dict(check.get("ai_detection"))
+    watermark = _as_dict(check.get("watermark"))
     ts = check.get("timestamp") or ""
     canonical = _coerce_canonical_summary(summary)
 
@@ -866,7 +867,7 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
     headline, severity = _verdict(stats, ai)
     health = compute_health(total_refs, verified_display, health_err, health_warn, health_halluc)
     return {
-        "title": title, "ts": ts, "ai": ai, "rows": rows, "stats": stats,
+        "title": title, "ts": ts, "ai": ai, "watermark": watermark, "rows": rows, "stats": stats,
         "sections": sections, "corrections": corrections,
         "headline": headline, "severity": severity, "health": health,
         "orphans": orphans,
@@ -966,6 +967,28 @@ def _donut_svg(dist: Dict[str, float], score_pct: Optional[int]) -> str:
         '<text x="46" y="58" text-anchor="middle" font-size="9" fill="var(--muted)">score</text>'
         "</svg>"
     )
+
+
+_WATERMARK_HEADING = "Watermark / provenance (advisory)"
+
+
+def _watermark_lines(m: Dict[str, Any]) -> List[str]:
+    """The watermark / provenance result as plain lines — the same wording the
+    CLI prints (shared renderer), empty when the check was not requested."""
+    wm = m.get("watermark")
+    if not wm or "ai" not in m["sections"]:
+        return []
+    from refchecker.watermark import summary_lines
+    return summary_lines(wm)
+
+
+def _watermark_section_html(m: Dict[str, Any]) -> str:
+    lines = _watermark_lines(m)
+    if not lines:
+        return ""
+    items = "".join(f"<li>{_e(line.strip())}</li>" for line in lines)
+    return (f'<section class="card"><h2>{_e(_WATERMARK_HEADING)}</h2>'
+            f'<ul class="small">{items}</ul></section>')
 
 
 def _ai_disclaimer(ai: Dict[str, Any]) -> str:
@@ -1133,6 +1156,7 @@ def serialize_check_to_html(check: Dict[str, Any], *, corrections: bool = False,
                         f'reference{"s" if n_orph != 1 else ""} not cited inline in the body text.</div>')
     if "ai" in sec and m["ai"]:
         body.append(_ai_section_html(m["ai"]))
+    body.append(_watermark_section_html(m))
     if "issues" in sec:
         body.append(_issues_section_html(m))
     if "references" in sec:
@@ -1321,6 +1345,12 @@ def _md_for_model(m: Dict[str, Any], *, level: int = 1) -> str:
             out.append("")
     if "ai" in sec and m["ai"]:
         out.append(_ai_markdown(m["ai"], level + 1))
+    wm_lines = _watermark_lines(m)
+    if wm_lines:
+        out.append(f"{h}# {_WATERMARK_HEADING}")
+        out.append("")
+        out.extend(f"- {line.strip()}" for line in wm_lines)
+        out.append("")
     if "issues" in sec:
         problems = _problem_rows(m)
         out.append(f"{h}# Issues to address ({len(problems)})")
@@ -1478,6 +1508,11 @@ def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
         parts.append(f'<p><b><font color="{bc}">AI-likelihood: {_e(band.capitalize())}</font></b><br/>'
                      f'<font color="#8e8ea0" style="font-size:9pt">{_e(ai.get("summary"))}</font></p>')
         parts.append(f'<p style="color:#8e8ea0;font-size:8pt;margin:4pt 0">! {_e(_ai_disclaimer(ai))}</p>')
+    wm_lines = _watermark_lines(m)
+    if wm_lines:
+        parts.append(f'{_h2}{_e(_WATERMARK_HEADING)}</h2>')
+        for line in wm_lines:
+            parts.append(f'<p style="font-size:9pt;margin:2pt 0">{_e(line.strip())}</p>')
     if "issues" in sec:
         problems = _problem_rows(m)
         parts.append(f'{_h2}Issues to address ({len(problems)})</h2>')
@@ -1594,6 +1629,11 @@ def _docx_blocks_for_model(m: Dict[str, Any]) -> List[str]:
         if ai.get("summary"):
             blocks.append(_docx_para(str(ai["summary"]), size=20, color="8E8EA0"))
         blocks.append(_docx_para(f"Note: {_ai_disclaimer(ai)}", size=18, color="8E8EA0", italic=True))
+    wm_lines = _watermark_lines(m)
+    if wm_lines:
+        blocks.append(_docx_para(_WATERMARK_HEADING, size=28, bold=True, color="10A37F"))
+        for line in wm_lines:
+            blocks.append(_docx_para(line.strip(), size=20))
     if "issues" in sec:
         problems = _problem_rows(m)
         blocks.append(_docx_para(f"Issues to address ({len(problems)})", size=28, bold=True, color="10A37F"))
@@ -1742,6 +1782,7 @@ def serialize_batch_to_html(checks: Sequence[Dict[str, Any]], *, corrections: bo
             body.append(f'<div class="stats">{cards}</div>')
         if "ai" in m["sections"] and m["ai"]:
             body.append(_ai_section_html(m["ai"]))
+        body.append(_watermark_section_html(m))
         if "issues" in m["sections"]:
             body.append(_issues_section_html(m))
         if "references" in m["sections"]:
