@@ -259,7 +259,7 @@ def test_author_year_strings_without_separators_get_the_right_title():
            'Algorithms for Hyper-parameter Optimization. In NIPS. 2546--2554.')
     parsed = _parse_citation_string({'title': '', 'raw_text': raw, 'doi': '', 'url': ''})
     assert parsed['title'] == 'Algorithms for Hyper-parameter Optimization'
-    assert parsed['authors'] == ['James Bergstra Rémi Bardenet Yoshua Bengio', 'Balázs Kégl']
+    assert parsed['authors'] == ['James Bergstra', 'Rémi Bardenet', 'Yoshua Bengio', 'Balázs Kégl']
     assert parsed['year'] == 2011 and parsed['venue'] == 'NIPS' and parsed['extraction_confidence'] == 'low'
     # a string the parser already splits correctly is left alone
     ok = _parse_citation_string({'title': '', 'doi': '', 'url': '', 'raw_text':

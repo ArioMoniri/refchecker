@@ -1008,36 +1008,6 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
     return None
 
 
-# "<authors>. <year>. <title>. <rest>" (ACM reference format, as deposited with
-# Crossref without commas between the author names).
-_AUTHOR_YEAR_TITLE_RE = re.compile(
-    r'^(?P<authors>.+?)\.\s+(?P<year>(?:19|20)\d{2})[a-z]?\.\s+(?P<title>.+?)\.(?:\s+(?P<rest>.*))?$', re.S)
-
-
-def _repair_author_year_title(raw_text: str, parsed: Dict[str, Any]) -> Dict[str, Any]:
-    """Fix a parse that took the author list of an author-year string for the title.
-
-    The plain-text heuristics find no author separators in
-    ``A B C D and E F. 2016. Title. In Venue.`` and return the leading author
-    list as the title. Searching for that would report a real reference as not
-    found, so when the parse has no authors and its "title" lies before the
-    year, the sentence after the year is the title.
-    """
-    if parsed.get('authors'):
-        return parsed
-    match = _AUTHOR_YEAR_TITLE_RE.match((raw_text or '').strip())
-    title = (parsed.get('title') or '').strip()
-    if not match or not title or title not in match.group('authors'):
-        return parsed
-    repaired = dict(parsed)
-    repaired['title'] = match.group('title').strip()
-    repaired['authors'] = [part.strip() for part in re.split(r',\s*|\s+and\s+', match.group('authors')) if part.strip()]
-    repaired['year'] = int(match.group('year'))
-    rest = re.sub(r'^In\s+', '', (match.group('rest') or '').strip())
-    repaired['venue'] = rest.split('. ')[0].strip(' .') if rest and not rest.lower().startswith('http') else ''
-    return repaired
-
-
 def _parse_citation_string(original: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Parse one untagged citation string with the shared deterministic parser.
 
@@ -1046,16 +1016,17 @@ def _parse_citation_string(original: Dict[str, Any]) -> Optional[Dict[str, Any]]
     unparsed rather than guessed at). Identifiers the source supplied win over
     anything found in the string.
     """
-    from refchecker.utils.plaintext_reference_parser import is_plausible_reference, parse_reference_text
+    from refchecker.utils.plaintext_reference_parser import parse_citation_string
 
     try:
-        parsed = parse_reference_text(original.get('raw_text') or '')
+        parsed = parse_citation_string(original.get('raw_text') or '')
     except Exception as exc:  # heuristics must never abort a paper
         logger.debug('Deterministic citation parsing failed: %s', exc)
         return None
-    parsed = _repair_author_year_title(original.get('raw_text') or '', parsed)
+    if not parsed:
+        return None
     title = (parsed.get('title') or '').strip()
-    if len(title) < 8 or not is_plausible_reference(parsed):
+    if len(title) < 8:
         return None
     combined = dict(original)
     combined['title'] = title
