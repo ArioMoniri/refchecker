@@ -81,6 +81,7 @@ export const useHistoryStore = create((set, get) => ({
               progress_percent: 100,
             },
             aiDetection: detail.ai_detection || null,
+            watermark: detail.watermark || null,
             completedCheckId: detail.status === 'completed' ? detail.id : null,
           })
         } catch (hydrateErr) {

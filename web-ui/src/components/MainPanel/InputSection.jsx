@@ -7,6 +7,7 @@ import { useConfigStore } from '../../stores/useConfigStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useKeyStore } from '../../stores/useKeyStore'
 import { useAiDetectionStore } from '../../stores/useAiDetectionStore'
+import { watermarkRequestValues } from '../../stores/useWatermarkStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useFileUpload } from '../../hooks/useFileUpload'
 import * as api from '../../utils/api'
@@ -53,6 +54,8 @@ function aiDetectionValues() {
 }
 
 function appendAiDetection(formData) {
+  // Watermark / provenance checks are independent of AI detection being on.
+  Object.entries(watermarkRequestValues()).forEach(([k, val]) => formData.append(k, String(val)))
   const v = aiDetectionValues()
   if (!v) return
   Object.entries(v).forEach(([k, val]) => {
@@ -353,6 +356,7 @@ export default function InputSection() {
           semantic_scholar_api_key: ssKey,
           paperclip_api_key: paperclipKey,
           ...(aiDetectionValues() || {}),
+          ...watermarkRequestValues(),
         })
       } else {
         // File batch

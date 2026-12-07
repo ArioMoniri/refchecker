@@ -9,6 +9,7 @@ import { logger } from '../../utils/logger'
 import { invokeTauri, isTauri, openExternal, getAppVersion } from '../../utils/tauriBridge'
 import { collectDiagnostics, diagnosticsToText } from '../../utils/diagnostics'
 import EnableAccountsForm from './EnableAccountsForm'
+import WatermarkSettings from './WatermarkSettings'
 
 const REPO_URL = 'https://github.com/ArioMoniri/refchecker'
 // Bug reports / feature requests go upstream to Mark Russinovich's repo;
@@ -1046,6 +1047,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </label>
           </div>
         )}
+
+        {/* Watermark / provenance checks — independent of the toggle above. */}
+        <WatermarkSettings canManage={!multiuser || !!authUser?.is_admin} />
 
         {/* Debugger: runtime install log + recent detection-run events. */}
         <div className="pt-2 mt-1 border-t" style={{ borderColor: 'var(--color-border)' }}>
