@@ -120,3 +120,52 @@ describe('publish paths carry the dialog’s report options', () => {
     expect(publishSummary).toBeTruthy()
   })
 })
+
+// Report-vs-UI drift: the app hides style-conforming / cosmetic false positives
+// (filterIssuesForStyle), but the report was rendered server-side from the raw
+// stored findings, so a suppressed issue re-surfaced only in the file. The
+// dialog now hands over the findings it is actually showing, per reference.
+describe('exports carry the findings the app is showing', () => {
+  const cosmeticYear = {
+    error_type: 'year', error_details: 'Year mismatch', cited_value: '2020', actual_value: '2020',
+  }
+  const realAuthor = {
+    error_type: 'author',
+    error_details: 'Author 1 mismatch:\n cited: Jane Smith\n actual: John Doe',
+  }
+  const venueWarning = { warning_type: 'venue', warning_details: 'Venue could not be confirmed' }
+
+  beforeEach(() => {
+    historyState = {
+      selectedCheck: {
+        status: 'completed',
+        references: [
+          { status: 'verified', errors: [], warnings: [] },
+          { status: 'error', year: '2020', errors: [cosmeticYear, realAuthor], warnings: [venueWarning] },
+        ],
+      },
+    }
+  })
+
+  const expected = [
+    { errors: [], warnings: [] },
+    {
+      errors: [{ error_type: 'author', error_details: realAuthor.error_details }],
+      warnings: [{ error_type: 'venue', error_details: 'Venue could not be confirmed' }],
+    },
+  ]
+
+  it('download sends one keep-list per reference, without the suppressed issue', async () => {
+    open()
+    fireEvent.click(screen.getByText(/^Download/))
+    await waitFor(() => expect(exportCheckFile).toHaveBeenCalled())
+    expect(exportCheckFile.mock.calls[0][1].filteredRefs).toEqual(expected)
+  })
+
+  it('both publish paths send the same keep-list as the download', async () => {
+    open()
+    fireEvent.click(screen.getByText('Quick link'))
+    await waitFor(() => expect(publishCheck).toHaveBeenCalled())
+    expect(publishCheck.mock.calls[0][1].filteredRefs).toEqual(expected)
+  })
+})

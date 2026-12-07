@@ -1829,6 +1829,83 @@ def parse_sections(include: Optional[str]) -> Set[str]:
     return sel or set(ALL_SECTIONS)
 
 
+def _issue_key(issue: Any) -> Optional[Tuple[str, str]]:
+    """Identity of a finding for matching a client-kept issue to a stored one."""
+    if not isinstance(issue, dict):
+        return None
+    kind = str(issue.get("error_type") or issue.get("warning_type") or "").strip().lower()
+    details = str(issue.get("error_details") or issue.get("warning_details") or "").strip()
+    return kind, details
+
+
+def apply_filtered_issues(check: Dict[str, Any],
+                          filtered_refs: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """Return a copy of *check* keeping only the findings the app is showing.
+
+    The in-app view suppresses cosmetic / style-conforming false positives
+    (author-count rules of the active citation style, NLM venue abbreviations,
+    purely cosmetic differences) with ``filterIssuesForStyle`` before rendering.
+    The exported report re-derived its issue lines from the raw stored findings,
+    so those suppressed issues re-surfaced in the file but not in the UI.
+
+    *filtered_refs* is the client's per-reference list of the findings that
+    survived that filter, positionally aligned with the stored results. It is
+    used strictly as a **keep-list over the stored findings**: a stored finding
+    is dropped when the client no longer lists it, and nothing the client sends
+    is ever rendered. The report therefore can only ever show a subset of what
+    the verifier stored — the client cannot add or reword a finding.
+
+    Falls back to the stored findings whenever the two sides do not line up:
+    the whole check when the reference counts differ, a single reference when
+    the client lists a finding the stored reference does not have (the client
+    was looking at a different shape of that reference, so its keep-list cannot
+    be trusted to be complete).
+    """
+    if not isinstance(filtered_refs, list) or not filtered_refs:
+        return check
+    key = "results" if _as_list(check.get("results")) else "references"
+    refs = _as_list(check.get(key))
+    if len(filtered_refs) != len(refs):
+        return check  # shape drift — don't risk mis-aligning issues to refs
+
+    new_refs: List[Dict[str, Any]] = []
+    for ref, kept in zip(refs, filtered_refs):
+        if not isinstance(kept, dict):
+            new_refs.append(ref)
+            continue
+        wanted: Dict[Tuple[str, str], int] = {}
+        for field in ("errors", "warnings"):
+            listed = kept.get(field)
+            for issue in (listed if isinstance(listed, list) else []):
+                issue_key = _issue_key(issue)
+                if issue_key is not None:
+                    wanted[issue_key] = wanted.get(issue_key, 0) + 1
+
+        remaining = dict(wanted)
+        filtered: Dict[str, List[Any]] = {}
+        for field in ("errors", "warnings"):
+            stored = ref.get(field)
+            stored = stored if isinstance(stored, list) else []
+            keep = []
+            for issue in stored:
+                issue_key = _issue_key(issue)
+                if issue_key is not None and remaining.get(issue_key, 0) > 0:
+                    remaining[issue_key] -= 1
+                    keep.append(issue)
+            filtered[field] = keep
+
+        if any(count > 0 for count in remaining.values()):
+            new_refs.append(ref)  # client listed a finding we don't have stored
+            continue
+        new_ref = dict(ref)
+        new_ref.update(filtered)
+        new_refs.append(new_ref)
+
+    new_check = dict(check)
+    new_check[key] = new_refs
+    return new_check
+
+
 def render_export(check: Dict[str, Any], fmt: str, *, corrections: bool = False,
                   include: Optional[str] = None, summary: Any = None) -> Tuple[Any, str, str]:
     """Return (content, media_type, ext) for a single check in the given format.
