@@ -26,6 +26,7 @@ workflow around it.
 - [Caveats](#caveats)
 - [Replicating published designs](#replicating-published-designs)
 - [Path parity](#path-parity)
+- [In the web UI and desktop app](#in-the-web-ui-and-desktop-app)
 
 ## Quick start
 
@@ -476,8 +477,58 @@ those need PDFs instead.
 ## Path parity
 
 Research mode lives in the shared core (`refchecker.core.corpus`,
-`research_export`, `validation`, `research_cli`) and is driven by the bulk
-pipeline that the CLI, the bulk scripts and the Web UI batch runner share.
-Verification, matching and the hallucination policy are unchanged; the export
-reads their results. The options above are exposed in the CLI. The Web UI does
-not yet offer the research export or identifier inputs.
+`research_export`, `validation`, `research_cli`, `benchmark`) and is driven by
+the bulk pipeline that the CLI, the bulk scripts and the Web UI batch runner
+share. Verification, matching and the hallucination policy are unchanged; the
+export reads their results.
+
+The CLI, the web UI and the desktop app run the same sequence
+(`research_cli.build_research_run` → `run_research`, and
+`benchmark.run_benchmark_file` for benchmarks), so the same paper list and
+options give the same rows, summary and manifest on every path. Each web run
+records the equivalent CLI command in its manifest, so it can be reproduced
+from the terminal. `tests/unit/test_research_webui_parity.py` runs the same
+input through both paths and compares the files.
+
+## In the web UI and desktop app
+
+Everything in this guide is also available in the web UI and the desktop app:
+
+- **Run an audit**: open **Bulk**, tick **Research export**, paste identifiers
+  or upload a CSV/TXT/TSV paper list, and set the same options as the CLI
+  (deterministic no-LLM mode, structured sources, not-found minimum sources,
+  sample N with a stratify column and seed, retry failed papers, contact
+  e-mail and NCBI key). Progress streams live; **Stop** keeps every finished
+  paper and **Resume** continues the run, like re-running the CLI command.
+- **Download the export** from **Research & Benchmark** in the sidebar:
+  `references.csv`/`.jsonl`, `papers.csv`, `summary.json`/`.csv` and
+  `manifest.json`.
+- **Validate by hand**: **Make validation sheet** (N, flagged fraction, seed)
+  is `--validation-sample` on the finished export. **Score rater sheets**
+  takes the completed sheets (and, for a key from elsewhere, the key file) and
+  shows flag precision and the false-omission rate with Wilson 95% intervals
+  and Cohen's or Fleiss' kappa — the same as `--validation-score`.
+- **Benchmark**: the **Benchmark** tab uploads a labelled CSV/JSONL/JSON file,
+  shows the detected label, text and group columns with dropdowns to override
+  them and the label values to count as fabricated, and runs it with a sample
+  size, seed and `--benchmark-max-failed-sources`. Results show the confusion
+  matrix and precision, recall and false-positive rate for each rule, the
+  per-group breakdown and the indeterminate / extraction-failed counts;
+  `results.jsonl` and `summary.json` can be downloaded.
+
+Differences from the CLI, all on the server's side:
+
+- Paper lists hold identifiers and URLs only (arXiv IDs, DOIs, PMIDs, PMCIDs,
+  OpenAlex IDs, `http(s)` links). Local file paths, folders and globs are
+  rejected, because the server must not read its own disk on a user's behalf.
+  Use the CLI for local PDFs. A web run is limited to
+  `MAX_RESEARCH_PAPERS` papers (default 5000, set on the server); use **Sample** or the
+  CLI for larger corpora.
+- Runs are stored under the app's data directory
+  (`<data dir>/research_runs/<user>/<run id>/`), with names chosen by the
+  server. On a multi-user server a run, its files and its WebSocket progress
+  are visible only to the user who started it, and the run uses that user's
+  own LLM and Semantic Scholar keys, resolved exactly as for a normal check.
+- The contact e-mail and NCBI key are used for that run only. They are kept in
+  memory for the worker thread, never written to disk, and the manifest
+  records only whether they were set.
