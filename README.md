@@ -199,6 +199,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Live token / $ telemetry per LLM flow (R47) | ✅ | ✅ | — | ✅ (per-request usage) | UI meter is web/desktop; usage is returned by the API |
 | Accounts · Teams · realtime shared-batch presence (R26/R27) | 🌐 | 🌐 | — | 🌐 | Opt-in multi-user mode; see [Multi-User Server](#multi-user-server-oauth) |
 | Support menu (email + open a GitHub issue) | ✅ | ✅ | — | — | In-app header menu |
+| Update notice with release notes | ✅ banner | ✅ banner + **Update and restart** | ✅ stderr line · `--check-update` | ✅ `GET /api/update` | Shared check (GitHub Releases, PyPI fallback), cached 12 h; off in CI / with `REFCHECKER_NO_UPDATE_CHECK=1`; see [Update notifications](#update-notifications) |
 
 > **Single-user vs multi-user.** Web/Desktop/CLI all run **single-user/local by
 > default** — no login, no team, no presence. Accounts, Teams, and shared-batch
@@ -459,9 +460,35 @@ Benchmark:
   --benchmark-output PREFIX  Write PREFIX.results.jsonl (resumable) and PREFIX.summary.json
   --benchmark-sample N       Deterministic sample stratified by label/group (--benchmark-seed)
   --benchmark-group-column   Break results down by a column (e.g. hallucination_type)
+
+Other:
+  --check-update             Print the newest release's notes and exit
 ```
 
 </details>
+
+### Update notifications
+
+RefChecker tells you when a newer release is out — with the release notes:
+
+- **Web UI** — a banner at the top of the app: *"RefChecker vX.Y.Z is available (you have vA.B.C) · released <date>"*,
+  a collapsible **What's new** section (the release notes, rendered as safe markdown),
+  **View release**, and **Dismiss** (remembered per version; a newer release shows again).
+  It also shows the upgrade command for how the server was deployed (`pip install -U academic-refchecker`
+  or `docker pull ghcr.io/markrussinovich/refchecker:latest`; both when unknown).
+  Admins can turn it off in **Settings → Update Notifications**.
+- **Desktop app** — the same banner, fed by the signed Tauri updater manifest, with an
+  **Update and restart** button (download progress, then relaunch). The app no longer
+  installs updates silently at startup.
+- **CLI** — one dim line on stderr after the banner when an update exists (only on an
+  interactive terminal, never on stdout). `academic-refchecker --check-update` (or
+  `refchecker-webui check --check-update`) prints the full notes and exits.
+- **API** — `GET /api/update` returns `{current, latest, update_available, published_at, notes_markdown, url, …}`.
+
+The check reads GitHub Releases (falling back to PyPI), times out after a few seconds,
+is cached for 12 hours under the cache directory, and never blocks or breaks a run when
+offline. Disable it with `REFCHECKER_NO_UPDATE_CHECK=1`; it is off automatically when `CI`
+is set. A fork can point it at its own releases with `REFCHECKER_UPDATE_REPO=owner/name`.
 
 ### `refchecker-webui check` — single-paper checker (web-parity flags)
 

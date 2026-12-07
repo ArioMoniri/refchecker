@@ -350,6 +350,10 @@ jobs:
     steps:
       - name: Checkout (for scripts)
         uses: actions/checkout@v4
+        with:
+          # Full history + tags so the release notes can list the commits
+          # since the previous desktop-v* tag.
+          fetch-depth: 0
 
       - name: Resolve version
         id: version
@@ -358,6 +362,23 @@ jobs:
           VERSION="${{ github.ref_name }}"
           VERSION="${VERSION#desktop-v}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Human-readable notes: the docs/RELEASE-NOTES.md entry for this version
+      # plus commit subjects since the previous desktop-v* tag. They go into
+      # the GitHub release AND latest.json's `notes`, which the Tauri updater
+      # hands to the in-app update banner ("What's new").
+      - name: Build release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          python3 scripts/build_release_notes.py \
+            --version "$VERSION" \
+            --tag-prefix desktop-v \
+            --repo "$GH_REPO" \
+            --output release-notes.md
+          cat release-notes.md
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -420,8 +441,9 @@ jobs:
           jq -n \
             --arg version "$VERSION" \
             --arg pub_date "$PUB_DATE" \
+            --rawfile notes release-notes.md \
             --argjson platforms "$PLATFORMS_JSON" \
-            '{version: $version, notes: ("RefChecker Desktop " + $version), pub_date: $pub_date, platforms: $platforms}' \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: $platforms}' \
             > latest.json
 
           echo "--- latest.json ---"
@@ -435,7 +457,8 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: RefChecker Desktop ${{ steps.version.outputs.version }}
-          generate_release_notes: true
+          body_path: release-notes.md
+          generate_release_notes: false
           draft: false
           prerelease: ${{ contains(steps.version.outputs.version, '-') }}
           make_latest: false
@@ -452,7 +475,11 @@ jobs:
         run: |
           set -euo pipefail
           TAG="desktop-v${VERSION}"
-          NOTES="Desktop installers for ${TAG}. Versioned release and source: https://github.com/${GH_REPO}/releases/tag/${TAG}"
+          # Human notes (built earlier in this job) + the installer pointer.
+          {
+            if [ -s release-notes.md ]; then cat release-notes.md; echo; fi
+            echo "Desktop installers for ${TAG}. Versioned release and source: https://github.com/${GH_REPO}/releases/tag/${TAG}"
+          } > channel-notes.md
           if CURRENT="$(gh release view desktop-latest --json name --jq .name)"; then
             CURRENT="${CURRENT#RefChecker Desktop }"
             if [ "$(printf '%s\n' "$CURRENT" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ]; then
@@ -463,8 +490,8 @@ jobs:
               -f sha="$(git rev-parse HEAD)" -F force=true
           else
             gh release create desktop-latest --target "$(git rev-parse HEAD)" \
-              --title "RefChecker Desktop ${VERSION}" --notes "$NOTES" --draft --latest=false
+              --title "RefChecker Desktop ${VERSION}" --notes-file channel-notes.md --draft --latest=false
           fi
           gh release upload desktop-latest release-files/RefChecker-* release-files/latest.json --clobber
           gh release edit desktop-latest --title "RefChecker Desktop ${VERSION}" \
-            --notes "$NOTES" --draft=false --prerelease=false --latest=false
+            --notes-file channel-notes.md --draft=false --prerelease=false --latest=false

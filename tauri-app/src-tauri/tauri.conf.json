@@ -135,7 +135,7 @@
   "plugins": {
     "updater": {
       "active": true,
-      "dialog": true,
+      "dialog": false,
       "endpoints": [
         "https://github.com/markrussinovich/refchecker/releases/download/desktop-latest/latest.json"
       ],

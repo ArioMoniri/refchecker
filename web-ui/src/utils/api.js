@@ -172,6 +172,10 @@ export const saveWatermarkProfile = (profile) => api.post('/watermark/profiles',
 export const deleteWatermarkProfile = (name) =>
   api.delete(`/watermark/profiles/${encodeURIComponent(name)}`)
 
+// Newer RefChecker release available? (shared python update check; the server
+// bounds the network call, so a short client timeout is plenty)
+export const getUpdateInfo = () => api.get('/update', { timeout: 10000 })
+
 // AI-generated-text detection: local model management
 export const getAIDetectionModelStatus = () => api.get('/ai-detection/model/status')
 // Explicit (off the status-poll hot path) check for a newer model revision on HF.
@@ -521,6 +525,7 @@ export const createWebSocket = (sessionId, handlers) => {
 
 export default {
   health,
+  getUpdateInfo,
   getAuthProviders,
   getAuthMe,
   authLogout,

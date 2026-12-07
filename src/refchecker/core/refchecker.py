@@ -7815,6 +7815,8 @@ def main():
                         help="Disable parallel processing and run sequentially")
     parser.add_argument("--max-workers", type=int, default=6,
                         help="Maximum number of worker threads for parallel processing (default: 6)")
+    parser.add_argument("--check-update", action="store_true",
+                        help="Check for a newer RefChecker release, print its release notes, and exit")
 
     research = parser.add_argument_group(
         "research-scale audits",
@@ -7858,6 +7860,14 @@ def main():
                           help="NCBI E-utilities API key for PMC/PubMed inputs (or set NCBI_API_KEY)")
 
     args = parser.parse_args()
+
+    # Update notice (shared logic in refchecker.utils.update_check): one dim
+    # stderr line, only on an interactive terminal, never in CI / with
+    # REFCHECKER_NO_UPDATE_CHECK=1. --check-update prints full notes and exits.
+    from refchecker.utils.update_check import maybe_print_cli_update_notice, run_check_update_command
+    if args.check_update:
+        return run_check_update_command(__version__)
+    maybe_print_cli_update_notice(__version__)
 
     report_format = args.report_format
 

@@ -1480,6 +1480,35 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         </div>
       )}
 
+      {/* Update notifications (admin-only setting; the backend enforces it) */}
+      {settings.update_check && !isTauri() && (!multiuser || authUser?.is_admin) && (
+        <div className="flex items-center justify-between py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
+          <div className="flex-1 mr-3">
+            <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+              {settings.update_check.label || 'Update Notifications'}
+            </div>
+            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+              {settings.update_check.description}
+            </div>
+          </div>
+          <select
+            aria-label="Update notifications"
+            value={settings.update_check.value || 'enabled'}
+            onChange={(e) => handleSettingChange('update_check', e.target.value)}
+            className="px-4 py-2 rounded-lg border text-sm cursor-pointer"
+            style={{
+              backgroundColor: 'var(--color-bg-primary)',
+              borderColor: 'var(--color-border)',
+              color: 'var(--color-text-primary)',
+              colorScheme: 'light dark',
+            }}
+          >
+            <option value="enabled">Enabled</option>
+            <option value="disabled">Disabled</option>
+          </select>
+        </div>
+      )}
+
       {/* Concurrency Setting (single-user only) */}
       {!multiuser && (
       <div className="flex items-center justify-between py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>

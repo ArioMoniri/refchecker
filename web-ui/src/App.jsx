@@ -9,6 +9,7 @@ import UserMenu from './components/Auth/UserMenu'
 import AdminPanel from './components/Admin/AdminPanel'
 import TeamMenu from './components/Auth/TeamMenu'
 import SupportMenu from './components/common/SupportMenu'
+import UpdateBanner from './components/common/UpdateBanner'
 import { logger } from './utils/logger'
 import { useAuthStore } from './stores/useAuthStore'
 import { useSettingsStore } from './stores/useSettingsStore'
@@ -238,7 +239,10 @@ function App() {
             <UserMenu onOpenAdmin={() => setAdminOpen(true)} />
           </div>
         </header>
-        
+
+        {/* New-release banner (desktop: Tauri updater; web: /api/update) */}
+        <UpdateBanner />
+
         {/* Main Panel */}
         <MainPanel />
       </div>

@@ -91,6 +91,7 @@ RUN mkdir -p /app/data && chown refchecker:refchecker /app/data
 ENV PYTHONPATH="/app/src:/app" \
     PYTHONUNBUFFERED=1 \
     REFCHECKER_DATA_DIR="/app/data" \
+    REFCHECKER_DEPLOYMENT="docker" \
     UVICORN_LIMIT_MAX_REQUESTS=5000
 
 # Switch to non-root user
