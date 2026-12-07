@@ -99,21 +99,24 @@ list instead of parsing a PDF. Each paper records which one it used in
 
 | `extraction_method` | Source | Notes |
 |---|---|---|
-| `pmc_jats` | PubMed Central full-text XML | Tagged fields per reference. References the publisher supplied as untagged text stay unparsed without an LLM. |
-| `crossref_deposited` | References the publisher deposited with Crossref | Often only first author and title; some publishers deposit one unparsed string per reference, or nothing. |
+| `pmc_jats` | PubMed Central full-text XML | Tagged fields per reference. References the publisher supplied as untagged text are parsed from the citation string (`extraction_confidence` `low` without an LLM). |
+| `crossref_deposited` | References the publisher deposited with Crossref | Often only first author and title; some publishers deposit one unparsed string per reference (parsed the same way), or nothing. |
 | `openalex_referenced_works` | OpenAlex outgoing citations | **Opt-in.** Lists only references OpenAlex resolved to a real work, so a fabricated reference cannot appear. Not usable for fabrication rates. |
-| `latex_source`, `latex_file`, `bibtex_file`, `text_file` | arXiv source or local files | Author-supplied fields. |
-| `pdf_llm`, `pdf_grobid`, `pdf_text_regex` | PDF text | Subject to extraction errors; see [Caveats](#caveats). |
+| `latex_source_bbl`, `latex_source_bib`, `latex_file`, `bibtex_file`, `text_file` | arXiv source (compiled `.bbl` or `.bib`) or local files | Author-supplied fields. |
+| `pdf_llm`, `pdf_grobid`, `pdf_text_regex`, `pdf_text_heuristic` | PDF text | Subject to extraction errors; see [Caveats](#caveats). `pdf_text_heuristic` is the deterministic parser used when neither an LLM nor GROBID is available, and is the least reliable. |
 
 `--structured-sources` chooses the sources and their order of preference is
 fixed (JATS, then Crossref, then OpenAlex). The default is `jats,crossref`.
 Use `all` to add OpenAlex, or `none` to refuse identifier inputs that have no
 PDF.
 
-A paper with no reference list in any enabled source is recorded as `failed`
-with `failure_reason` starting `no_structured_references:`. A source that
-could not be reached gives `source_unavailable:`. These are different
-situations and are reported separately.
+A paper with no reference list in any enabled source is recorded as
+`extraction_failed` with `failure_reason` starting
+`no_structured_references:`. A source that could not be reached gives status
+`failed` and a reason starting `source_unavailable:`. These are different
+situations and are reported separately. `extraction_failed` is the same
+status the ordinary reports (`--report-file`) use for a paper whose
+bibliography could not be extracted.
 
 ### Deterministic mode
 
@@ -124,11 +127,22 @@ only where the bibliographic APIs answer differently. The manifest records
 
 In this mode:
 
-- PDF and arXiv papers whose bibliography needs LLM extraction fail with a
-  clear reason rather than fall back to guesswork. Prefer structured sources,
-  `.bib`/`.bbl` files, or a GROBID server for those.
-- Untagged citation strings from JATS or Crossref are exported as
+- arXiv papers are read from their LaTeX source (`.bbl` or `.bib`), which
+  needs no LLM.
+- PDFs without a GROBID server are parsed with deterministic heuristics
+  (`pdf_text_heuristic`). A paper where that finds nothing usable is
+  `extraction_failed` rather than reported as having zero references.
+- Untagged citation strings from JATS or Crossref are parsed with the same
+  deterministic parser and then verified like any other reference. They are
+  marked `extraction_confidence` `low`. Identifiers the source supplied (DOI,
+  URL) are kept. A string the parser cannot split into fields is exported as
   `not_checked` with the info code `unparsed_reference`.
+
+Treat `low` rows with care: a mis-split title will not be found in any
+database and looks like a fabricated reference. The summary counts them
+(`references_low_extraction_confidence`, and
+`flagged_with_low_extraction_confidence` among the flags) so that rates can
+be reported with and without them.
 
 Without `--no-llm`, an LLM provider (`--llm-provider`) parses those strings
 and the hallucination review runs as in a normal check. The manifest then
@@ -210,7 +224,7 @@ Check three things before using any rate:
 2. `indeterminate_share`. If it is high, the run was throttled. Add API keys
    or local databases and rerun rather than interpret the result.
 3. `excluded_or_qualified_references`, which counts `not_checked`,
-   `no_title_parsed` and non-academic references.
+   `no_title_parsed`, non-academic and low-extraction-confidence references.
 
 ## 4. Validate by hand
 
@@ -268,7 +282,9 @@ A reproducible report states:
 ### `PREFIX.references.*`
 
 In CSV, list fields are joined with `; ` and `sources_failed` is written as
-`name:reason` pairs. `schema_version` is 1.
+`name:reason` pairs. `schema_version` is 2 (version 2 added
+`extraction_confidence` and `n_low_confidence`, and renamed the paper status
+`no_references_extracted` to `extraction_failed`).
 
 | Column | Description |
 |---|---|
@@ -276,6 +292,7 @@ In CSV, list fields are joined with `; ` and `sources_failed` is written as
 | `paper_id`, `input_spec` | Identifier of the citing paper, and the list line it came from. |
 | `paper_title`, `paper_year`, `paper_venue`, `paper_url` | Citing paper. Venue and year come from the list when it has those columns. |
 | `extraction_method` | How the reference list was obtained (see above). |
+| `extraction_confidence` | `normal`, or `low` when the fields of this reference were split out of a free-text citation string by deterministic heuristics. |
 | `ref_index` | Position in the reference list, from 1. |
 | `raw_text` | Citation string as given by the source, when available. |
 | `ref_title`, `ref_authors`, `ref_year`, `ref_venue`, `ref_doi`, `ref_arxiv_id`, `ref_url` | Parsed fields of the cited reference. |
@@ -306,12 +323,13 @@ In CSV, list fields are joined with `; ` and `sources_failed` is written as
 | Column | Description |
 |---|---|
 | `paper_id`, `input_spec`, `spec_type` | Paper and how its list line was classified. |
-| `status` | `ok`, `no_references_extracted` or `failed`. |
-| `failure_reason` | Why a paper failed. |
+| `status` | `ok`; `extraction_failed` (no reference list could be obtained); or `failed` (any other error, such as a source that could not be reached). |
+| `failure_reason` | Why a paper is not `ok`. |
 | `paper_title`, `paper_year`, `paper_venue`, `paper_url` | Paper metadata. |
 | `extraction_method`, `extraction_notes` | Reference source and anything notable about it. |
 | `n_references`, `n_academic_like` | Denominators. |
 | `n_verified`, `n_not_found`, `n_indeterminate`, `n_not_checked` | Outcome counts. |
+| `n_low_confidence` | References with `extraction_confidence` `low`. |
 | `n_with_errors` | Verified references with a metadata error. |
 | `n_flagged`, `n_flagged_academic_like` | Flag counts. |
 | `n_duplicates_removed` | Duplicate reference entries dropped before checking. |
@@ -332,9 +350,16 @@ source and LLM usage. A session that never wrote a final status is marked
 | Code | Meaning |
 |---|---|
 | 0 | Every paper was processed and yielded references. |
-| 1 | Configuration or start-up error; nothing was processed. |
-| 2 | The run finished, but at least one paper failed or had no references. See `papers.csv`. |
+| 1 | Configuration, start-up or other fatal error. |
+| 2 | The run finished and some papers, but not all, are not `ok`. See `papers.csv`. Only with `--research-export`. |
+| 3 | No paper yielded references: a single paper whose bibliography could not be extracted, or a list in which every paper failed. |
 | 130 | Interrupted. Outputs so far are valid; rerun to resume. |
+
+The codes are the same for every way of running the checker. Without
+`--research-export` there is no per-paper table, so a list in which only some
+papers failed exits 0 and records the failures in the report
+(`extraction_failed` records); code 3 still applies when nothing was
+extracted at all.
 
 ## Caveats
 
@@ -364,10 +389,15 @@ publisher and frequently carry only the first author. PMC covers its
 open-access subset. OpenAlex outgoing citations contain only resolved works
 and cannot show a fabricated reference.
 
-**Unparsed references are excluded, not cleared.** In `--no-llm` mode an
-untagged citation string is `not_checked`. A corpus where many references are
-`not_checked` has a smaller effective denominator than `n_references`
-suggests; `no_title_parsed` in the summary gives the count.
+**Unparsed references are excluded, not cleared.** A citation string that
+could not be split into fields is `not_checked`. A corpus where many
+references are `not_checked` has a smaller effective denominator than
+`n_references` suggests; `no_title_parsed` in the summary gives the count.
+
+**Heuristically parsed references are flagged more often.** References with
+`extraction_confidence` `low` were split out of free text without an LLM.
+Report flag rates with and without them, and oversample them in validation
+if they are a large share of the corpus.
 
 **Throttling changes the result.** Without API keys or local databases a large
 run produces many `indeterminate` references. They are excluded from flags, so
