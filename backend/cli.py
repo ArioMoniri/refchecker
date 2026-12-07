@@ -33,6 +33,23 @@ from pathlib import Path
 
 
 # ----------------------------------------------------------------------------
+# Update notice (shared with the academic-refchecker CLI)
+# ----------------------------------------------------------------------------
+
+def _print_update_notice():
+    """One dim stderr line when a newer release exists.
+
+    Delegates to ``refchecker.utils.update_check`` (TTY-only, cached, never in
+    CI or with REFCHECKER_NO_UPDATE_CHECK=1, never raises)."""
+    try:
+        from refchecker.__version__ import __version__
+        from refchecker.utils.update_check import maybe_print_cli_update_notice
+        maybe_print_cli_update_notice(__version__)
+    except Exception:  # noqa: BLE001 - cosmetic only
+        pass
+
+
+# ----------------------------------------------------------------------------
 # Web UI server (historical behaviour)
 # ----------------------------------------------------------------------------
 
@@ -118,6 +135,7 @@ def run_serve(args):
     else:
         print("Note: Frontend not bundled. Start it separately: cd web-ui && npm run dev")
     print()
+    _print_update_notice()
 
     uvicorn_kwargs = dict(
         host=args.host,
@@ -319,6 +337,8 @@ def build_check_parser(subparsers=None):
                         help="Emit the full result as a single JSON document on stdout")
     parser.add_argument("--debug", action="store_true",
                         help="Verbose progress logging on stderr")
+    parser.add_argument("--check-update", action="store_true",
+                        help="Check for a newer RefChecker release, print its release notes, and exit")
 
     parser.set_defaults(_handler=run_check)
     return parser
@@ -719,6 +739,11 @@ def _print_human_report(output):
 
 def run_check(args):
     """Handler for the ``check`` subcommand."""
+    if getattr(args, "check_update", False):
+        from refchecker.__version__ import __version__
+        from refchecker.utils.update_check import run_check_update_command
+        return run_check_update_command(__version__)
+
     # Registry-only query: no paper, no pipeline. Honors --json.
     if getattr(args, "list_detectors", False):
         return run_list_detectors(args)
@@ -726,6 +751,8 @@ def run_check(args):
     if not getattr(args, "paper", None):
         print("Error: --paper is required (or use --list-detectors).", file=sys.stderr)
         return 1
+
+    _print_update_notice()
 
     try:
         output = asyncio.run(_analyze_paper(args))
