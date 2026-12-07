@@ -278,9 +278,9 @@ class AnthropicSearchProvider(WebSearchProvider):
 
     def search(self, query: str, num_results: int = 10) -> List[Dict[str, str]]:
         _model = DEFAULT_WEB_SEARCH_MODELS['anthropic']
-        resp = self._client.messages.create(
-            model=_model,
-            max_tokens=1024,
+        from refchecker.llm.providers import anthropic_message
+        resp = anthropic_message(
+            self._client, _model, 1024,
             system=_WEB_SEARCH_SYSTEM_PROMPT,
             tools=[{
                 'type': 'web_search_20250305',
@@ -366,14 +366,14 @@ class GeminiSearchProvider(WebSearchProvider):
 
     def search(self, query: str, num_results: int = 10) -> List[Dict[str, str]]:
         _model = DEFAULT_WEB_SEARCH_MODELS['google']
-        response = self._client.models.generate_content(
-            model=_model,
-            contents=query,
-            config={
+        from refchecker.llm.providers import google_generate_content
+        response = google_generate_content(
+            self._client, _model, query,
+            {
                 'system_instruction': _WEB_SEARCH_SYSTEM_PROMPT,
                 'tools': [{'google_search': {}}],
-                'temperature': 0.0,
             },
+            {'temperature': 0.0},
         )
         _record_web_search_usage('google', _model, response)
 

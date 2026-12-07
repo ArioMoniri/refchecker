@@ -286,6 +286,7 @@ Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-pa
 | DELETE | `/api/llm-configs/{config_id}` | Delete a saved LLM configuration |
 | POST | `/api/llm-configs/{config_id}/set-default` | Set the default extraction LLM configuration |
 | POST | `/api/llm-configs/validate` | Validate an LLM provider/model/key combination |
+| POST | `/api/llm-configs/models` | List the models a provider currently serves (`source` is `live` or `fallback`; keys are never returned) |
 
 ### WebSocket
 

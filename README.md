@@ -174,6 +174,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 |---|:---:|:---:|:---:|:---:|---|
 | Reference verification (S2 / OpenAlex / CrossRef / DBLP / ACL) | ✅ | ✅ | ✅ | ✅ | Core engine; identical results across surfaces |
 | LLM extraction (Anthropic / OpenAI / ChatGPT / Google / Azure / vLLM) | ✅ | ✅ | ✅ `--llm-provider` | ✅ | `--no-llm` for regex/structural only |
+| Live model list (query the provider for its current models) | ✅ | ✅ | ✅ `--list-models [PROVIDER]` | ✅ `POST /api/llm-configs/models` | Any model id can still be typed; a built-in list is shown, and labelled, only when the provider cannot be queried |
 | Hallucination detection (deep web search) | ✅ | ✅ | ✅ `--check-hallucinations` | ✅ | Needs a web-search-capable provider; see [Hallucination Detection](#hallucination-detection) |
 | Inline-citation numbering/ordering check | ✅ | ✅ | ✅ `--check-citation-order` | ✅ | Scheme-aware; **abstains** when unclear |
 | Retraction screening (OpenAlex) | ✅ | ✅ | ✅ `--check-retractions` | ✅ | Flags only references OpenAlex reports retracted |
@@ -413,7 +414,9 @@ Input (choose one):
 
 LLM:
   --llm-provider PROVIDER    openai, chatgpt, anthropic, google, azure, or vllm
-  --llm-model MODEL          Override the default model for the provider
+  --llm-model MODEL          Override the default model for the provider (any model id)
+  --list-models [PROVIDER]   List the models the provider currently serves and exit
+                            (default: --llm-provider, else every provider with a key; "all" for every provider)
   --llm-endpoint URL         Custom endpoint (e.g. local vLLM server)
   --llm-parallel-chunks      Enable parallel LLM chunk processing (default)
   --llm-no-parallel-chunks   Disable parallel LLM chunk processing
@@ -421,7 +424,7 @@ LLM:
   --hallucination-provider PROVIDER
                             Separate provider for deep hallucination checks: openai, anthropic, google, or azure
   --hallucination-model MODEL
-                            Override the hallucination-check model for the provider
+                            Override the hallucination-check model (any model id)
   --hallucination-endpoint URL
                             Custom endpoint for the hallucination-check provider
 
@@ -958,10 +961,10 @@ LLM-powered extraction improves accuracy with complex bibliographies. Hallucinat
 | Provider | Env Variable | Example Model |
 |----------|--------------|---------------|
 | Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` |
-| OpenAI | `OPENAI_API_KEY` | `gpt-4.1` |
+| OpenAI | `OPENAI_API_KEY` | `gpt-6-luna` |
 | ChatGPT | Browser sign-in (no API key) | Account model catalog |
-| Google | `GOOGLE_API_KEY` | `gemini-3.1-flash-lite-preview` |
-| Azure | `AZURE_OPENAI_API_KEY` | `gpt-4.1` |
+| Google | `GOOGLE_API_KEY` | `gemini-3.1-flash-lite` |
+| Azure | `AZURE_OPENAI_API_KEY` | your deployment name |
 | vLLM | (local) | `meta-llama/Llama-3.3-70B-Instruct` |
 
 When running the Web UI, provider keys present in the server environment are added automatically as selectable LLM configurations in both single-user and multi-user mode. The key value is not returned to the browser; users can still enter a browser/session key to override the server environment key for their own run.
@@ -970,7 +973,7 @@ When running the Web UI, provider keys present in the server environment are add
 export ANTHROPIC_API_KEY=your_key
 academic-refchecker --paper 1706.03762 --llm-provider anthropic
 
-academic-refchecker --paper paper.pdf --llm-provider openai --llm-model gpt-4.1
+academic-refchecker --paper paper.pdf --llm-provider openai --llm-model gpt-6-luna
 academic-refchecker --paper paper.pdf --llm-provider vllm --llm-model meta-llama/Llama-3.3-70B-Instruct
 
 # Use one model for extraction and another for hallucination checks
@@ -978,6 +981,16 @@ academic-refchecker --paper paper.pdf \
   --llm-provider vllm --llm-model meta-llama/Llama-3.3-70B-Instruct \
   --hallucination-provider anthropic --hallucination-model claude-sonnet-4-6
 ```
+
+**Choosing a model.** Model ids are not restricted to a built-in list: any id the provider serves can be passed to `--llm-model` / `--hallucination-model` or typed in the Web UI, including models released after this version of RefChecker. To see what a key can use right now, ask the provider:
+
+```bash
+academic-refchecker --list-models anthropic      # one provider
+academic-refchecker --list-models                # --llm-provider if given, else every provider with a key
+refchecker-webui check --list-models openai --json
+```
+
+The Web UI model field shows the same list (newest first, searchable, with a **Refresh** button) and labels it **Live list** or **Fallback list**; the fallback is a short built-in list used only when the provider cannot be queried. If a model rejects an optional request parameter such as `temperature` or `max_tokens`, RefChecker retries once without it and remembers that for the rest of the session. Azure uses API version `2024-10-21` unless `AZURE_OPENAI_API_VERSION` is set.
 
 Hallucination-capable providers are OpenAI, ChatGPT, Anthropic, Google, and Azure. ChatGPT login is available for local, single-user installations and uses the signed-in user's eligible ChatGPT plan through OpenAI's Responses API. vLLM can extract references but cannot perform live web search, so pair it with `--hallucination-provider` when you want hallucination checks.
 

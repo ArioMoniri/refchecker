@@ -147,9 +147,9 @@ class LLMJudgeBackend(DetectionBackend):
 
     def _call(self, system_prompt: str, user_prompt: str) -> str:
         if self.provider == "anthropic":
-            resp = self.client.messages.create(
-                model=self.model,
-                max_tokens=1500,
+            from refchecker.llm.providers import anthropic_message
+            resp = anthropic_message(
+                self.client, self.model, 1500,
                 system=[{"type": "text", "text": system_prompt}],
                 messages=[{"role": "user", "content": user_prompt}],
             )
@@ -183,18 +183,15 @@ class LLMJudgeBackend(DetectionBackend):
             self._track(resp)
             return (resp.choices[0].message.content or "").strip()
         # openai / azure / vllm
-        from refchecker.llm.providers import _openai_token_kwargs, _is_openai_reasoning_model
-        kwargs = dict(
-            model=self.model,
-            messages=[
+        from refchecker.llm.providers import openai_chat_completion
+        resp = openai_chat_completion(
+            self.client, self.provider, self.model,
+            [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            **_openai_token_kwargs(self.model, 1500),
+            1500, 0.0,
         )
-        if not _is_openai_reasoning_model(self.model):
-            kwargs["temperature"] = 0.0
-        resp = self.client.chat.completions.create(**kwargs)
         self._track(resp)
         return (resp.choices[0].message.content or "").strip()
 
