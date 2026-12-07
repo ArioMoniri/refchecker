@@ -15,6 +15,13 @@ The newest build is first. For every build (including patch releases), see the
 - Everyone can use both, with their own API keys. On a shared server, runs and their files are visible only to the person who started them, and the optional contact e-mail and NCBI key are used for that run only and never saved.
 - The app, the command line and bulk runs use the same code, so the same papers and settings give the same results.
 
+**Fixes**
+- References that publishers deposit without an article title (only author, year, journal and DOI) are now checked by their DOI. Before, the journal name could be taken as the title and reported as a wrong title, and a DOI that does not exist could be matched to another paper by the same author.
+- Surnames with particles ("von Rossum", "de Souza") no longer produce author errors.
+- Papers given by DOI, PubMed or PMC id link to their own page in reports.
+- Desktop copies older than 0.10.0 see new updates again.
+- Cached results in the app are re-checked once, so these fixes reach references checked before.
+
 ### v3.3.2 · desktop v0.10.1 — local crash reports
 
 - **Local crash reports**: when the app, web UI, CLI or a bulk run crashes, a redacted report (no API keys, emails, home folder or paper contents) is saved on your computer — never sent. See them in **Settings → Crash reports** or with `--crash-reports`, and file one on GitHub with a single click after reviewing it. Opt out with `REFCHECKER_NO_CRASH_REPORTS=1`.
