@@ -90,18 +90,28 @@ jobs:
           architecture: ${{ matrix.platform.python_arch }}
 
       # Builds from a fork look for updates in the fork's own releases and
-      # verify them with the fork's updater key. Set the repository variable
-      # TAURI_UPDATER_PUBKEY (or secret TAURI_SIGNING_PUBLIC_KEY) to the public
-      # key printed by `tauri signer generate` for TAURI_SIGNING_PRIVATE_KEY.
+      # verify them with the fork's updater key. The public key is taken from
+      # the repository variable TAURI_UPDATER_PUBKEY if set, otherwise it is
+      # derived from the TAURI_SIGNING_PRIVATE_KEY secret (only the public
+      # half is ever printed or written).
       - name: Point update checks at this repository
         if: github.repository != 'markrussinovich/refchecker'
         shell: bash
         env:
           UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY || secrets.TAURI_SIGNING_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          if [ -z "$UPDATER_PUBKEY" ] && [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if UPDATER_PUBKEY="$(python scripts/tauri_pubkey_from_private.py)"; then
+              echo "Derived the updater public key from TAURI_SIGNING_PRIVATE_KEY"
+            else
+              UPDATER_PUBKEY=""
+            fi
+          fi
           python scripts/set_update_repo.py --repo "${{ github.repository }}" --pubkey "$UPDATER_PUBKEY"
           if [ -z "$UPDATER_PUBKEY" ]; then
-            echo "::warning::TAURI_UPDATER_PUBKEY is not set: the app will see this repository's updates but cannot verify (install) them unless they are signed with the upstream key."
+            echo "::warning::No updater public key for this repository: the app will see its updates but cannot verify (install) them."
           fi
 
       - name: Set up Rust
