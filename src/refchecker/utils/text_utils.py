@@ -3401,6 +3401,74 @@ def _bare_particle_surname_match(name1: str, name2: str) -> bool:
     return False
 
 
+def _fold_name_tokens(name: str) -> List[str]:
+    """Lowercase, diacritic-folded tokens of a name; hyphens split words."""
+    folded = normalize_diacritics_simple(str(name)).lower()
+    return [tok for tok in re.split(r"[\s,\-‐‑–]+", folded) if tok]
+
+
+def _bare_surname_match(name1: str, name2: str) -> bool:
+    """True when one name is only a surname, as publisher deposits give the
+    first author, and the other full name carries it.
+
+    - A multi-word surname ('Ruiz Santiago', 'Toh Yoon') matches the trailing
+      words of a 'Given Surname' name ('Fernando Ruiz Santiago') or the
+      leading words of 'Surname, Given' / 'Surname GI'.
+    - A one-word surname matches the full name's surname when they differ
+      only in diacritics, case or a hyphen ('Luscher' / 'Thomas F. Lüscher',
+      'Makuuchi' / 'M. Maku-uchi').
+
+    The bare side has no initials: no periods and every word at least two
+    letters, so 'Smith' never matches 'Smyth' and 'Zheng' never matches
+    'Zhengdong Cai'.
+    """
+    for bare, full in ((name1, name2), (name2, name1)):
+        bare, full = str(bare or '').strip(), str(full or '').strip()
+        if not bare or not full or ',' in bare or '.' in bare:
+            continue
+        bare_words = bare.split()
+        if len(bare_words) > 3 or any(len(re.sub(r"[^\w]", '', w)) < 2 for w in bare_words):
+            continue
+        # A capitalised word that is all upper case and short reads as
+        # initials ('Lee JH'), not a surname.
+        if len(bare_words) > 1 and any(w.isupper() and len(w) <= 3 for w in bare_words):
+            continue
+        bare_tokens = _fold_name_tokens(bare)
+        full_tokens = _fold_name_tokens(full)
+        if len(full_tokens) <= len(bare_tokens):
+            continue
+
+        # Surname candidates of the full name, in its possible orders.
+        surnames = []
+        if ',' in full:
+            surnames.append(_fold_name_tokens(full.split(',', 1)[0]))
+        else:
+            raw = full.split()
+            trailing_initials = 0
+            while len(raw) - trailing_initials > 1 and re.fullmatch(
+                    r"[A-Z]{1,3}\.?", raw[len(raw) - trailing_initials - 1]):
+                trailing_initials += 1
+            if trailing_initials:
+                # Vancouver order 'Ruiz Santiago F', 'Luscher TF'.
+                surnames.append(_fold_name_tokens(' '.join(raw[:len(raw) - trailing_initials])))
+            else:
+                # 'Given [Middle] Surname': the surname is the trailing words.
+                surnames.append(full_tokens[-len(bare_tokens):] if len(bare_tokens) > 1
+                                else _fold_name_tokens(raw[-1]))
+
+        compact_bare = ''.join(bare_tokens).replace("'", '')
+        for surname in surnames:
+            if not surname:
+                continue
+            if len(bare_tokens) > 1:
+                if surname[-len(bare_tokens):] == bare_tokens or surname == bare_tokens:
+                    return True
+                continue
+            if ''.join(surname).replace("'", '') == compact_bare:
+                return True
+    return False
+
+
 def enhanced_name_match(name1: str, name2: str) -> bool:
     """
     Enhanced name matching that handles initial-to-full-name and surname variations.
@@ -3449,6 +3517,12 @@ def enhanced_name_match(name1: str, name2: str) -> bool:
     # A bare surname with particles ('von Rossum', 'de Souza'), as publisher
     # deposits give the first author, against a full name that carries it.
     if _bare_particle_surname_match(name1, name2):
+        return True
+
+    # A bare (multi-word, accented or hyphenated) surname against a full
+    # name ('Ruiz Santiago' / 'Fernando Ruiz Santiago', 'Luscher' /
+    # 'Thomas F. Lüscher', 'Makuuchi' / 'M. Maku-uchi').
+    if _bare_surname_match(name1, name2):
         return True
 
     # Handle "X Team" matching: when one name is "X Team" and the other
@@ -7134,11 +7208,27 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
                 return True
         
         # Case 3: Both might be acronyms of same venue
+        # A shared acronym is not enough when either name adds words of its
+        # own: 'JAMA' is not 'JAMA Surgery', 'CVPR' is not 'CVPR Workshops'.
+        _framing_words = {
+            'proc', 'proceedings', 'conference', 'conf', 'international', 'intl',
+            'annual', 'ieee', 'acm', 'cvf', 'the', 'of', 'in', 'on', 'and', 'st',
+            'nd', 'rd', 'th',
+        }
+
+        def _extra_words(text, acronym):
+            words = re.findall(r'[a-z]+', normalize_diacritics(text).lower())
+            return {w for w in words if w != acronym and w not in _framing_words}
+
         if acronyms1 and acronyms2:
             # Check if any acronyms match directly
             for acr1 in acronyms1:
                 for acr2 in acronyms2:
                     if acr1.lower() == acr2.lower() and acr1.lower() not in _NON_IDENTIFYING_ACRONYMS:
+                        extra1 = _extra_words(venue1, acr1.lower())
+                        extra2 = _extra_words(venue2, acr1.lower())
+                        if extra1 ^ extra2:
+                            continue
                         return True
         
         # Case 4: Check if one entire venue name is an acronym of the other
@@ -7342,7 +7432,24 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
     
     # Calculate similarity based on how well shorter list is covered
     coverage = matched_pairs / len(shorter) if shorter else 0
-    
+
+    # Journal names: a word of the longer name that the shorter one lacks
+    # names a different journal ('Ann Surg' / 'Ann Surg Oncol', 'Lancet' /
+    # 'Lancet Oncology').  Event names are left to the coverage rule: they
+    # carry series, location and organiser words.
+    _event_words = {
+        'conference', 'conf', 'proceedings', 'proc', 'workshop', 'workshops',
+        'symposium', 'meeting', 'congress', 'colloquium', 'summit', 'forum',
+    }
+    if coverage >= 0.8 and not ((words1 | words2) & _event_words):
+        unmatched_longer = [
+            w for w in longer
+            if w not in _generic_venue_words and not w.isdigit()
+            and not any(words_are_similar(w, s) for s in shorter)
+        ]
+        if unmatched_longer:
+            return True
+
     # Consider venues the same if they have 80%+ coverage of shorter list
     return coverage < 0.8
 

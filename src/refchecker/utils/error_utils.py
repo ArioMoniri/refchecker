@@ -698,14 +698,54 @@ def _cited_year(reference: Dict[str, Any]) -> Optional[int]:
         return None
 
 
+_SPELLING_VARIANTS = (
+    (r'[µμ]m\b', 'micron'),      # µm / μm
+    (r'\bmicrons?\b', 'micron'),
+    (r'\bmicrometers?\b|\bmicrometres?\b', 'micron'),
+    (r'our\b', 'or'),                      # colour / color, tumour / tumor
+    (r'(?<=[a-z])is(e|es|ed|ing|ation|ations)\b', r'iz\1'),  # randomise / randomize
+    (r'(?<=[a-z])ys(e|es|ed|ing)\b', r'yz\1'),             # analyse / analyze
+    (r'(?<=[a-z])tre(s?)\b', r'ter\1'),    # centre / center
+    (r'ae', 'e'), (r'oe', 'e'),            # haemorrhage / hemorrhage, oesophagus
+    (r'\band\b', '&'),
+)
+
+
+def is_spelling_only_title_difference(cited_title: Optional[str], correct_title: Optional[str]) -> bool:
+    """True when two titles differ only in case, diacritics, punctuation and
+    symbols, or British/American and unit spellings ('Colour' / 'Color',
+    'micron' / 'μm', a record in capitals)."""
+    if not cited_title or not correct_title:
+        return False
+    import html as _html
+    import unicodedata as _ud
+
+    def _norm(text: str) -> str:
+        text = _html.unescape(str(text)).lower()
+        for pattern, repl in _SPELLING_VARIANTS:
+            text = re.sub(pattern, repl, text)
+        text = _ud.normalize('NFKD', text)
+        text = ''.join(ch for ch in text if not _ud.combining(ch))
+        return re.sub(r'[^a-z0-9&]', '', text)
+
+    a, b = _norm(cited_title), _norm(correct_title)
+    return bool(a) and a == b
+
+
 def apply_severity_policy(errors: Optional[List[Dict[str, Any]]],
                           reference: Optional[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
-    """Promote year and venue warnings that are clear factual errors.
+    """Promote year and venue warnings that are clear factual errors, and mark
+    title errors that are only spelling variants as ``minor`` (they stay
+    errors; the flag lets reports separate them).
 
     Idempotent; returns the same list object (modified in place) or None.
     """
     if not errors or not reference:
         return errors
+    for item in errors:
+        if (isinstance(item, dict) and item.get('error_type') == 'title'
+                and is_spelling_only_title_difference(reference.get('title'), item.get('ref_title_correct'))):
+            item['minor'] = True
     import datetime as _dt
     this_year = _dt.date.today().year
     cited_year = _cited_year(reference)

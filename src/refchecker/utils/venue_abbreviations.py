@@ -167,6 +167,18 @@ NLM_ABBREV_TO_FULL: Dict[str, str] = {
 }
 
 
+# Journals whose NLM abbreviation still reflects a former name, so the
+# abbreviation no longer abbreviates the current title word for word.
+# Compared by exact equality (style-independent).
+NLM_RENAMED_JOURNALS: Dict[str, tuple] = {
+    'am j hosp palliat care': (
+        'american journal of hospice and palliative medicine',
+        'american journal of hospice and palliative care',
+    ),
+    'br j surg': ('british journal of surgery', 'journal of british surgery', 'bjs'),
+}
+
+
 def _normalize_venue(venue: Optional[str]) -> str:
     """Lowercase, strip terminal periods/commas, collapse whitespace.
 
@@ -178,6 +190,9 @@ def _normalize_venue(venue: Optional[str]) -> str:
     if not venue:
         return ''
     v = str(venue).strip().lower()
+    # Trademark / registered symbols are branding, not part of the name
+    # ('American Journal of Hospice and Palliative Medicine®').
+    v = re.sub(r'[®™©]', '', v).strip()
     # Strip wrapping quotes / brackets
     v = v.strip('"\'“”‘’<>[](){}')
     # Drop trailing punctuation
@@ -232,8 +247,10 @@ def is_acceptable_abbreviation(
 
     # Direct hit: the cited string is a known abbreviation whose
     # full form matches.
+    # The full form must equal the record's name (or its core before a ':'
+    # subtitle); containment would accept 'Nature' for 'Nature Communications'.
     expected_full = NLM_ABBREV_TO_FULL.get(cited_norm)
-    if expected_full and (expected_full == full_norm or expected_full in full_norm):
+    if expected_full and _normalize_venue(expected_full) in (full_norm, _venue_core(full)):
         return True
 
     # Reverse: cited might already be the full title and we got the
@@ -378,9 +395,163 @@ def venues_core_match(venue1: Optional[str], venue2: Optional[str]) -> bool:
     c1s, c2s = _strip_connectors(c1), _strip_connectors(c2)
     if c1s == c2s:
         return True
+    if _is_renamed_journal_pair(venue1, venue2):
+        return True
     # Token-by-token abbreviation match in EITHER direction (either side may be
     # the abbreviated form). _looks_like_word_abbreviation drops stopwords.
-    return _looks_like_word_abbreviation(c1s, c2s) or _looks_like_word_abbreviation(c2s, c1s)
+    if _looks_like_word_abbreviation(c1s, c2s) or _looks_like_word_abbreviation(c2s, c1s):
+        return True
+    if venue_abbreviation_covers(venue1, venue2) or venue_abbreviation_covers(venue2, venue1):
+        return True
+    return _series_subtitle_match(venue1, venue2) or _series_subtitle_match(venue2, venue1)
+
+
+def _is_renamed_journal_pair(venue1: Optional[str], venue2: Optional[str]) -> bool:
+    for abbrev, full in ((venue1, venue2), (venue2, venue1)):
+        names = NLM_RENAMED_JOURNALS.get(_normalize_venue(_strip_qualifiers(abbrev or '')))
+        if names and _normalize_venue(full) in names:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Order-insensitive abbreviation coverage
+# ---------------------------------------------------------------------------
+
+_COVER_STOPWORDS = _STOPWORDS | {'&', '+', 'at', 'from', 'by'}
+
+
+def _strip_qualifiers(venue: str) -> str:
+    """Drop a parenthetical place/edition qualifier ('Spine (Phila Pa 1976)',
+    'Lancet (London, England)', 'Cancers (Basel)') and trademark symbols.
+    A parenthetical that may name a part or section ('(A)', '(Conference
+    Series)') is kept."""
+    def _qualifier(match):
+        inner = match.group(1).strip()
+        if re.search(r'\d|,', inner):
+            return ' '
+        if re.fullmatch(r'[A-Z][a-z]{2,}\.?', inner) and inner.lower().rstrip('.') not in _VENUE_STRUCTURAL:
+            return ' '
+        return match.group(0)
+    text = re.sub(r'[®™©]', '', str(venue))
+    return re.sub(r'\(([^()]*)\)', _qualifier, text)
+
+
+def _cover_tokens(venue: str):
+    """(lowercase token, original token) pairs of a venue, with diacritics
+    folded, qualifiers removed and stopwords/structural words dropped."""
+    import html
+    import unicodedata
+    text = _strip_qualifiers(html.unescape(venue))
+    text = unicodedata.normalize('NFKD', text)
+    text = ''.join(ch for ch in text if not unicodedata.combining(ch))
+    raw = [tok for tok in re.split(r"[^A-Za-z0-9&+]+", text) if tok]
+    out = []
+    for i, tok in enumerate(raw):
+        low = tok.lower()
+        if low.isdigit():
+            continue
+        is_last = i == len(raw) - 1
+        if not is_last and (low in _COVER_STOPWORDS or low in _VENUE_STRUCTURAL):
+            continue
+        if is_last and low in ('the', '&', '+', 'of', 'and'):
+            continue
+        out.append((low, tok))
+    return out
+
+
+def _abbrev_token_covers(abbrev: str, full: str) -> bool:
+    if abbrev == full:
+        return True
+    # A whole word plus a plural 's' is another word ('Cancer' / 'Cancers').
+    if full == abbrev + 's' and len(abbrev) >= 4:
+        return False
+    return _token_abbrev_match(abbrev, full)
+
+
+def venue_abbreviation_covers(abbreviated: Optional[str], full: Optional[str]) -> bool:
+    """Is ``abbreviated`` an abbreviation of ``full``, word order aside?
+
+    Every abbreviated token must stand for distinct full-name tokens: as a
+    prefix ('Surg' / 'Surgery'), as a run of consecutive words written
+    together ('Neurooncol' / 'Neuro-Oncology', 'ScientificWorldJournal' /
+    'Scientific World Journal'), or as the capital initials of consecutive
+    words ('NY' / 'New York').  Every significant full-name word must be
+    covered, so 'Ann Surg' does not abbreviate 'Annals of Surgical Oncology'
+    and 'Lancet' is not 'Lancet Oncology'.  Stop words, structural words and
+    place qualifiers are ignored on both sides.
+    """
+    if not abbreviated or not full:
+        return False
+    cited = _cover_tokens(abbreviated)
+    target = [low for low, _ in _cover_tokens(full)]
+    if not cited or not target or len(cited) > len(target):
+        return False
+    if len(target) > 12:
+        return False
+
+    def spans(low: str, orig: str):
+        """Candidate (start, end) runs of target tokens one cited token covers."""
+        result = []
+        for start in range(len(target)):
+            if _abbrev_token_covers(low, target[start]):
+                result.append((start, start + 1))
+            # Consecutive words written together, the last one possibly cut.
+            joined = ''
+            for end in range(start, len(target)):
+                if end > start and low.startswith(joined) and target[end].startswith(low[len(joined):]) \
+                        and len(low) > len(joined):
+                    result.append((start, end + 1))
+                joined += target[end]
+                if not low.startswith(joined):
+                    break
+            # Capital initials of consecutive words ('NY' -> New York).
+            if orig.isupper() and orig.isalpha() and 2 <= len(orig) <= 4:
+                end = start + len(low)
+                if end <= len(target) and ''.join(t[0] for t in target[start:end]) == low:
+                    result.append((start, end))
+        return result
+
+    options = [spans(low, orig) for low, orig in cited]
+    if any(not opts for opts in options):
+        return False
+    order = sorted(range(len(cited)), key=lambda i: len(options[i]))
+    used = [False] * len(target)
+
+    def assign(k: int) -> bool:
+        if k == len(order):
+            return all(used)
+        for start, end in options[order[k]]:
+            if any(used[start:end]):
+                continue
+            for j in range(start, end):
+                used[j] = True
+            if assign(k + 1):
+                return True
+            for j in range(start, end):
+                used[j] = False
+        return False
+
+    return assign(0)
+
+
+_SERIES_SUBTITLE_RE = re.compile(r'\bser(?:ies)?\.?\s+[A-Z]\b[\s:.,]*(.+)$', re.IGNORECASE)
+
+
+def _series_subtitle_match(cited: Optional[str], full: Optional[str]) -> bool:
+    """A journal series cited with its subtitle ('J R Stat Soc Ser C Appl
+    Stat') against a record that names only the series subtitle ('Applied
+    Statistics').  The subtitle after the series letter must abbreviate the
+    record's whole name, and both must have at least two words."""
+    if not cited or not full or _SERIES_SUBTITLE_RE.search(str(full)):
+        return False
+    match = _SERIES_SUBTITLE_RE.search(str(cited))
+    if not match:
+        return False
+    subtitle = match.group(1)
+    if len(_cover_tokens(subtitle)) < 2 or len(_cover_tokens(full)) < 2:
+        return False
+    return venue_abbreviation_covers(subtitle, full)
 
 
 def _tokens_prefix_match(cited_tokens, full_tokens) -> bool:
@@ -395,7 +566,14 @@ def _tokens_prefix_match(cited_tokens, full_tokens) -> bool:
         if not _token_abbrev_match(c_tok, full_tokens[f_idx]):
             return False
         f_idx += 1
-    return True
+    # Full-name words left over must not identify a different journal:
+    # 'Ann Surg' does not abbreviate 'Annals of Surgical Oncology'.
+    return all(tok.lower() in _GENERIC_TRAILING_WORDS for tok in full_tokens[f_idx:])
+
+
+# Words a full journal name may carry beyond its abbreviation without naming
+# a different journal.
+_GENERIC_TRAILING_WORDS = {'journal', 'online', 'print'}
 
 
 def _filter_venue_tokens(raw: str, drop_stopwords: bool):
