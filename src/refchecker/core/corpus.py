@@ -107,13 +107,17 @@ def parse_structured_sources(value: Optional[str]) -> Tuple[str, ...]:
     return tuple(sources)
 
 
-def detect_spec_type(spec: str) -> Tuple[str, str]:
+def detect_spec_type(spec: str, allow_local: bool = True) -> Tuple[str, str]:
     """Classify one input line.
 
     Returns ``(spec_type, normalized_identifier)``. Explicit prefixes
     (``doi:``, ``pmid:``, ``pmcid:``, ``openalex:``, ``arxiv:``) always win; a
     bare integer is treated as a PMID only when it is 5-9 digits long and no
     file of that name exists.
+
+    With ``allow_local=False`` the filesystem is never consulted: local files,
+    directories and globs are not recognised (they come back as ``unknown``).
+    Servers use this so a paper list cannot read files on the host.
     """
     raw = (spec or '').strip()
     if not raw:
@@ -160,13 +164,14 @@ def detect_spec_type(spec: str) -> Tuple[str, str]:
             return SPEC_ARXIV, raw
         return SPEC_URL, raw
 
-    expanded = os.path.expanduser(raw)
-    if os.path.isdir(expanded):
-        return SPEC_DIRECTORY, expanded
-    if os.path.isfile(expanded):
-        return SPEC_FILE, expanded
-    if any(ch in raw for ch in '*?[') and _glob.has_magic(expanded):
-        return SPEC_GLOB, expanded
+    if allow_local:
+        expanded = os.path.expanduser(raw)
+        if os.path.isdir(expanded):
+            return SPEC_DIRECTORY, expanded
+        if os.path.isfile(expanded):
+            return SPEC_FILE, expanded
+        if any(ch in raw for ch in '*?[') and _glob.has_magic(expanded):
+            return SPEC_GLOB, expanded
 
     if _PMCID_RE.match(raw):
         return SPEC_PMCID, raw.upper()
@@ -212,7 +217,23 @@ def _list_directory(path: str, recursive: bool = True) -> List[str]:
     return sorted(found)
 
 
-def expand_input_specs(specs: Iterable[str]) -> List[str]:
+REMOTE_SPEC_TYPES = frozenset({SPEC_ARXIV, SPEC_URL}) | STRUCTURED_SPEC_TYPES
+
+
+def unsupported_remote_specs(specs: Iterable[str]) -> List[str]:
+    """Specs that are not a remote identifier (URL, arXiv, DOI, PMID, PMCID, OpenAlex).
+
+    Used by servers, which accept only identifiers and never host paths.
+    """
+    bad: List[str] = []
+    for spec in specs:
+        spec_type, _ident = detect_spec_type(spec, allow_local=False)
+        if spec_type not in REMOTE_SPEC_TYPES:
+            bad.append(spec)
+    return bad
+
+
+def expand_input_specs(specs: Iterable[str], allow_local: bool = True) -> List[str]:
     """Expand directories and globs, canonicalise identifiers, keep order.
 
     Lines that cannot be classified are kept verbatim so the pipeline records
@@ -227,7 +248,7 @@ def expand_input_specs(specs: Iterable[str]) -> List[str]:
             expanded.append(value)
 
     for spec in specs:
-        spec_type, ident = detect_spec_type(spec)
+        spec_type, ident = detect_spec_type(spec, allow_local=allow_local)
         if spec_type == SPEC_DIRECTORY:
             for path in _list_directory(ident):
                 _add(path)
@@ -425,8 +446,38 @@ def corpus_api_call_counts() -> Dict[str, Dict[str, int]]:
         return {host: dict(counts) for host, counts in _CALL_COUNTS.items()}
 
 
+# Per-run contact details. A server runs several users' research runs in one
+# process, so their contact e-mail / NCBI key cannot live in os.environ; the
+# bulk worker thread that fetches a structured paper sets them here instead.
+_CONTACT = threading.local()
+
+
+class contact_credentials:
+    """Context manager: use *email* / *ncbi_api_key* for requests on this thread.
+
+    ``None`` values fall back to ``REFCHECKER_CONTACT_EMAIL`` / ``NCBI_API_KEY``.
+    """
+
+    def __init__(self, email: Optional[str] = None, ncbi_api_key: Optional[str] = None) -> None:
+        self.email = email or None
+        self.ncbi_api_key = ncbi_api_key or None
+        self._previous: Tuple[Optional[str], Optional[str]] = (None, None)
+
+    def __enter__(self) -> 'contact_credentials':
+        self._previous = (getattr(_CONTACT, 'email', None), getattr(_CONTACT, 'ncbi_api_key', None))
+        _CONTACT.email, _CONTACT.ncbi_api_key = self.email, self.ncbi_api_key
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        _CONTACT.email, _CONTACT.ncbi_api_key = self._previous
+
+
 def _contact_email() -> Optional[str]:
-    return os.getenv('REFCHECKER_CONTACT_EMAIL') or None
+    return getattr(_CONTACT, 'email', None) or os.getenv('REFCHECKER_CONTACT_EMAIL') or None
+
+
+def _ncbi_api_key() -> Optional[str]:
+    return getattr(_CONTACT, 'ncbi_api_key', None) or os.getenv('NCBI_API_KEY') or None
 
 
 def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: float = 30.0, retries: int = 3,
@@ -450,14 +501,14 @@ def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: flo
         params.setdefault('tool', 'refchecker')
         if email:
             params.setdefault('email', email)
-        ncbi_key = os.getenv('NCBI_API_KEY')
+        ncbi_key = _ncbi_api_key()
         if ncbi_key and host == 'eutils.ncbi.nlm.nih.gov':
             params.setdefault('api_key', ncbi_key)
     if host == 'api.openalex.org' and os.getenv('OPENALEX_API_KEY'):
         params.setdefault('api_key', os.getenv('OPENALEX_API_KEY'))
 
     interval = _HOST_INTERVALS.get(host, 0.2)
-    if host == 'eutils.ncbi.nlm.nih.gov' and os.getenv('NCBI_API_KEY'):
+    if host == 'eutils.ncbi.nlm.nih.gov' and _ncbi_api_key():
         interval = 0.11
     getter = (session or requests).get
     last_error = ''

@@ -670,16 +670,17 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
     input_specs = unique_specs
 
     config = _BulkCheckerConfig.from_checker(root_checker)
+    research_run = getattr(root_checker, 'research_run', None)
 
     # Suppress INFO and WARNING logging in bulk mode to keep output clean.
-    # Only errors and paper-level progress lines are printed.
-    if not debug_mode:
+    # Only errors and paper-level progress lines are printed. A run embedded
+    # in a server (the web UI) shares the process, so its logging is left alone.
+    if not debug_mode and not getattr(research_run, 'embedded', False):
         logging.getLogger().setLevel(logging.ERROR)
 
     _safe_print(f'\nBulk check: {len(input_specs)} papers queued' + (f' ({dropped} duplicate(s) removed)' if dropped else ''))
 
     # --- Resume support: load checkpoint if available ---
-    research_run = getattr(root_checker, 'research_run', None)
     checkpoint_path = _get_checkpoint_path(getattr(root_checker, 'report_file', None))
     if research_run is not None and research_run.export is not None:
         # The research export owns its resume state so the per-reference
@@ -754,6 +755,11 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
                 try:
                     if job is None:
                         return
+                    if research_run is not None and research_run.stop_requested():
+                        # Stopped by the host: the paper is not started and is
+                        # not checkpointed, so a resumed run picks it up.
+                        result_queue.put((None, None))
+                        continue
                     _safe_print(f'⏳ {dt.datetime.now().strftime("%H:%M:%S")} [{job.index + 1}/{len(input_specs)}] Starting: {job.input_spec}')
                     try:
                         result, pending_halluc = _process_bulk_paper_job(
@@ -783,6 +789,9 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         completed = 0
         while completed < remaining:
             result, pending_halluc = result_queue.get()
+            if result is None:
+                completed += 1
+                continue
             # Finalize hallucination assessments (waits for pending LLM
             # futures) before reporting.  While we wait here, worker
             # threads are already verifying the next paper.
@@ -835,7 +844,11 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
     # preserve it as an incremental corpus artifact.
     if research_run is not None and research_run.export is not None:
         summary = research_run.export.finalize()
-        research_run.write_manifest('completed', summary=summary, exit_code=research_run.exit_code())
+        if research_run.cancelled:
+            from refchecker.utils.extraction_status import EXIT_CODE_INTERRUPTED
+            research_run.write_manifest('cancelled', summary=summary, exit_code=EXIT_CODE_INTERRUPTED)
+        else:
+            research_run.write_manifest('completed', summary=summary, exit_code=research_run.exit_code())
         overall = summary['overall']
         _safe_print(
             f"Research export: {overall['references_all']} references from {overall['papers_ok']} papers "
@@ -1022,7 +1035,9 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
         )
         return None
     try:
-        return corpus.fetch_structured_paper(spec_type, identifier, sources=sources)
+        with corpus.contact_credentials(getattr(research_run, 'contact_email', None),
+                                        getattr(research_run, 'ncbi_api_key', None)):
+            return corpus.fetch_structured_paper(spec_type, identifier, sources=sources)
     except corpus.SourceUnavailable as exc:
         checker.fatal_error = True
         checker.fatal_error_message = f'source_unavailable: {exc}'
