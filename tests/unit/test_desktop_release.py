@@ -103,7 +103,7 @@ def test_channel_publication_creates_updates_and_preserves_newer_releases(
     stage_release(artifacts, manifest, output)
     workflow = (ROOT / ".github" / "workflows" / "desktop-release.yml").read_text(encoding="utf-8")
     step = workflow.split("      - name: Update desktop download channel\n", 1)[1]
-    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n      ", 1)[0] + "\n")
     fake_commands = r"""
         gh() {
           printf '%s\n' "$*" >> gh-commands.log
@@ -154,3 +154,22 @@ def test_channel_publication_creates_updates_and_preserves_newer_releases(
         assert not any("release edit" in command for command in commands)
     else:
         assert "--draft=false --prerelease=false --latest=false" in commands[-1]
+
+
+def test_older_desktop_builds_still_find_the_update_manifest():
+    """Desktop builds before 0.10.0 read releases/latest/download/latest.json.
+
+    "Latest" is normally the newest Python release, so both release
+    workflows must copy the desktop manifest onto it.
+    """
+    workflows = ROOT / ".github" / "workflows"
+    desktop = (workflows / "desktop-release.yml").read_text(encoding="utf-8")
+    python_release = (workflows / "release.yml").read_text(encoding="utf-8")
+
+    step = desktop.split("      - name: Serve the update manifest to older desktop builds\n", 1)[1]
+    assert 'repos/${GH_REPO}/releases/latest' in step
+    assert 'gh release upload "$LATEST_TAG" channel-manifest/latest.json --clobber' in step
+
+    step = python_release.split("    - name: Serve the desktop update manifest to older desktop builds\n", 1)[1]
+    assert "gh release download desktop-latest --pattern latest.json" in step
+    assert 'desktop-manifest/latest.json --clobber' in step

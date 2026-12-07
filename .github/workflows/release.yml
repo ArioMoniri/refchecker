@@ -137,6 +137,20 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: gh release upload "v${{ steps.commit_version.outputs.new_version }}" dist/* --clobber
 
+    # Desktop builds before 0.10.0 read their update manifest from
+    # releases/latest/download/latest.json, and this new release is now
+    # "latest". Copy the current desktop manifest onto it so they keep
+    # seeing desktop updates.
+    - name: Serve the desktop update manifest to older desktop builds
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        if gh release download desktop-latest --pattern latest.json --dir desktop-manifest 2>/dev/null; then
+          gh release upload "v${{ steps.commit_version.outputs.new_version }}" desktop-manifest/latest.json --clobber
+        else
+          echo "No desktop release channel yet; nothing to copy."
+        fi
+
     outputs:
       version: ${{ steps.commit_version.outputs.new_version }}
 
