@@ -123,6 +123,20 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
     { id: 'references', label: 'Full reference list', always: false },
   ]
 
+  // The findings the app is showing per reference after the style / cosmetic
+  // filter above, in stored-result order. The export keeps only these stored
+  // findings, so the report's issue LIST matches the app, not just its counts
+  // — otherwise a suppressed false positive re-surfaces only in the file. Only
+  // the identifying type + text of each finding is sent; the server renders its
+  // own stored copy.
+  const filteredRefs = () => {
+    const slim = (issues) => (Array.isArray(issues) ? issues : []).map((issue) => ({
+      error_type: issue?.error_type || issue?.warning_type || '',
+      error_details: issue?.error_details || issue?.warning_details || '',
+    }))
+    return (summary.refs || []).map((r) => ({ errors: slim(r?.errors), warnings: slim(r?.warnings) }))
+  }
+
   const handleDownload = async () => {
     setBusy('download'); setError('')
     const minShow = new Promise((r) => setTimeout(r, 1800))
@@ -134,7 +148,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
       // server computation.
       const req = isBatch
         ? exportBatchFile(batchId, opts)
-        : exportCheckFile(checkId, { ...opts, summary: summary.canonical })
+        : exportCheckFile(checkId, { ...opts, summary: summary.canonical, filteredRefs: filteredRefs() })
       const [res] = await Promise.all([req, minShow])
       const ext = FORMATS.find((f) => f.id === fmt)?.ext || 'html'
       downloadBlob(res.data, `${safeName(title || (isBatch ? 'batch-report' : 'report'))}.${ext}`)
@@ -152,6 +166,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
     include: includeList.length ? includeList.join(',') : undefined,
     corrections,
     summary: summary.canonical,
+    filteredRefs: filteredRefs(),
   })
 
   const handlePublish = async () => {

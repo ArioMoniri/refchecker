@@ -3051,7 +3051,8 @@ async def get_check_detail(
 async def _render_check_html(check_id: int, current_user: UserInfo, *,
                              include: Optional[str] = None,
                              corrections: bool = False,
-                             summary: Any = None) -> tuple[str, str]:
+                             summary: Any = None,
+                             filtered_refs: Optional[List[Dict[str, Any]]] = None) -> tuple[str, str]:
     """Resolve a check and render it to standalone HTML. Returns (title, html).
 
     Team-aware read (R26): a member of the team a check is shared with can export
@@ -3061,7 +3062,8 @@ async def _render_check_html(check_id: int, current_user: UserInfo, *,
     The report options are honoured here so a published link matches what the
     share dialog was configured to produce, exactly as the download does."""
     check = await _get_accessible_check_or_404(check_id, current_user)
-    from backend.export import serialize_check_to_html, parse_sections
+    from backend.export import serialize_check_to_html, parse_sections, apply_filtered_issues
+    check = apply_filtered_issues(check, filtered_refs)
     html_str = serialize_check_to_html(
         check, corrections=corrections,
         sections=parse_sections(include), summary=summary)
@@ -3098,6 +3100,10 @@ class _PublishRequest(BaseModel):
     include: Optional[str] = None
     corrections: bool = False
     summary: Optional[Dict[str, Any]] = None
+    # The findings the app is currently showing per reference (after the
+    # style/cosmetic filter), so a published report lists the same issues as
+    # the UI. See backend.export.apply_filtered_issues.
+    filtered_refs: Optional[List[Dict[str, Any]]] = None
 
 
 @app.get("/api/check/{check_id}/health")
@@ -3580,6 +3586,32 @@ def _parse_summary_param(summary: Optional[str]) -> Optional[Dict[str, Any]]:
         return None
 
 
+async def _build_check_export_response(check: dict, check_id: int, *, fmt: str,
+                                       corrections: bool, include: Optional[str], download: bool,
+                                       canonical_summary: Any,
+                                       filtered_refs: Optional[List[Dict[str, Any]]]) -> Response:
+    """Shared render path for the GET + POST single-check export.
+
+    When *filtered_refs* is supplied (POST), each reference keeps only the
+    stored findings the app is still showing, so the exported report lists
+    exactly what the UI lists — cosmetic / style-suppressed false positives no
+    longer re-surface only in the download.
+    """
+    from backend import export as _export
+    check = _export.apply_filtered_issues(check, filtered_refs)
+    try:
+        content, media_type, ext = _export.render_export(
+            check, fmt, corrections=corrections, include=include,
+            summary=canonical_summary)
+    except _export.PdfEngineUnavailableError as e:
+        raise HTTPException(status_code=501, detail=str(e))
+    title = check.get("paper_title") or check.get("custom_label") or f"refchecker-{check_id}"
+    headers = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{_export_filename(title, check_id, ext)}"'
+    return Response(content=content, media_type=media_type, headers=headers)
+
+
 @app.get("/api/export/{check_id}/file")
 async def export_check_file(check_id: int, fmt: str = "html", corrections: bool = False,
                             include: Optional[str] = None, download: bool = True,
@@ -3596,25 +3628,20 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
                        buildReferenceSummary so the exported counts + citation
                        health match the in-app Summary badge / report card
                        exactly; falls back to server-side counts when absent.
+
+    The POST variant of this route additionally accepts the per-reference
+    findings the app is showing (too large for a query string on a long
+    bibliography) so the exported issue LIST matches the app as well.
     """
     try:
         # Team-aware read (R26): a team member can export a shared check, matching
         # the batch export path and the shared-check detail view (renders only the
         # already-shared references/verdicts).
         check = await _get_accessible_check_or_404(check_id, current_user)
-        from backend import export as _export
         canonical_summary = _parse_summary_param(summary)
-        try:
-            content, media_type, ext = _export.render_export(
-                check, fmt, corrections=corrections, include=include,
-                summary=canonical_summary)
-        except _export.PdfEngineUnavailableError as e:
-            raise HTTPException(status_code=501, detail=str(e))
-        title = check.get("paper_title") or check.get("custom_label") or f"refchecker-{check_id}"
-        headers = {}
-        if download:
-            headers["Content-Disposition"] = f'attachment; filename="{_export_filename(title, check_id, ext)}"'
-        return Response(content=content, media_type=media_type, headers=headers)
+        return await _build_check_export_response(
+            check, check_id, fmt=fmt, corrections=corrections, include=include,
+            download=download, canonical_summary=canonical_summary, filtered_refs=None)
     except HTTPException:
         raise
     except Exception as e:
@@ -3622,6 +3649,35 @@ async def export_check_file(check_id: int, fmt: str = "html", corrections: bool 
         # and return a stable, generic detail with the format that failed.
         logger.error(f"Error exporting check {check_id} as {fmt}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Could not export this check as {fmt}.")
+
+
+class _ExportFileRequest(BaseModel):
+    fmt: str = "html"
+    corrections: bool = False
+    include: Optional[str] = None
+    download: bool = True
+    summary: Optional[Dict[str, Any]] = None
+    # Per-reference findings the app is showing, aligned positionally with the
+    # stored results. Used only as a keep-list over the stored findings.
+    filtered_refs: Optional[List[Dict[str, Any]]] = None
+
+
+@app.post("/api/export/{check_id}/file")
+async def export_check_file_post(check_id: int, req: _ExportFileRequest,
+                                 current_user: UserInfo = Depends(require_user)):
+    """POST variant of the single-check export. Same output as the GET route,
+    plus it honours ``filtered_refs`` so the downloaded report never lists a
+    cosmetic / style-suppressed finding that the app already hid."""
+    try:
+        check = await _get_accessible_check_or_404(check_id, current_user)
+        return await _build_check_export_response(
+            check, check_id, fmt=req.fmt, corrections=req.corrections, include=req.include,
+            download=req.download, canonical_summary=req.summary, filtered_refs=req.filtered_refs)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error exporting check {check_id} as {req.fmt}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Could not export this check as {req.fmt}.")
 
 
 @app.get("/api/export/batch/{batch_id}/file")
@@ -3680,7 +3736,8 @@ async def publish_check(check_id: int, req: _PublishRequest,
     try:
         title, html_str = await _render_check_html(
             check_id, current_user, include=req.include,
-            corrections=req.corrections, summary=req.summary)
+            corrections=req.corrections, summary=req.summary,
+            filtered_refs=req.filtered_refs)
     except HTTPException:
         raise
     except Exception as e:
@@ -3700,6 +3757,7 @@ async def publish_check(check_id: int, req: _PublishRequest,
             if not check:
                 raise HTTPException(status_code=404, detail="Check not found")
             from backend import export as _export
+            check = _export.apply_filtered_issues(check, req.filtered_refs)
             try:
                 pdf_bytes = await asyncio.to_thread(
                     _export.render_check_to_pdf, check,

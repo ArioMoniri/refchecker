@@ -284,12 +284,39 @@ const _exportParams = ({ fmt = 'html', corrections = false, include, summary } =
   }
   return p.toString()
 }
-export const exportCheckFile = (checkId, opts = {}) =>
-  api.get(`/export/${checkId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 60000 })
+// filteredRefs = per-reference findings the app is showing after the
+// style/cosmetic filter (see ShareModal). When present they are POSTed in the
+// body — they do not fit a query string for a long bibliography — and the
+// backend keeps only those stored findings, so the report's issue list matches
+// the app. If the POST route is missing (an older bundled backend) the plain
+// GET still downloads the report, just without that filtering.
+export const exportCheckFile = (checkId, opts = {}) => {
+  const { filteredRefs, ...rest } = opts
+  const viaGet = () =>
+    api.get(`/export/${checkId}/file?${_exportParams(rest)}`, { responseType: 'blob', timeout: 60000 })
+  if (!Array.isArray(filteredRefs) || filteredRefs.length === 0) return viaGet()
+  const { fmt = 'html', corrections = false, include, summary } = rest
+  const body = {
+    fmt,
+    corrections: !!corrections,
+    include: Array.isArray(include) && include.length ? include.join(',') : undefined,
+    summary: summary && typeof summary === 'object' ? summary : undefined,
+    filtered_refs: filteredRefs,
+  }
+  return api.post(`/export/${checkId}/file`, body, { responseType: 'blob', timeout: 60000 })
+    .catch((e) => {
+      const status = e?.response?.status
+      if (status === 404 || status === 405) return viaGet()
+      throw e
+    })
+}
 export const exportBatchFile = (batchId, opts = {}) =>
   api.get(`/export/batch/${batchId}/file?${_exportParams(opts)}`, { responseType: 'blob', timeout: 120000 })
-export const publishCheck = (checkId, { adapter = 'github_gist', token = '', public: isPublic = false, include, corrections = false, summary } = {}) =>
-  api.post(`/export/${checkId}/publish`, { adapter, token, public: isPublic, include, corrections, summary }, { timeout: 30000 })
+export const publishCheck = (checkId, { adapter = 'github_gist', token = '', public: isPublic = false, include, corrections = false, summary, filteredRefs } = {}) =>
+  api.post(`/export/${checkId}/publish`, {
+    adapter, token, public: isPublic, include, corrections, summary,
+    filtered_refs: Array.isArray(filteredRefs) && filteredRefs.length ? filteredRefs : undefined,
+  }, { timeout: 30000 })
 // Citation health + retraction (real signals).
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
 export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { timeout: 45000 })
