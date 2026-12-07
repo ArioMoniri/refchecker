@@ -7,7 +7,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import main as backend_main
-from backend.auth import UserInfo, require_user
 from refchecker.utils import update_check as uc
 
 
@@ -28,11 +27,15 @@ def client(monkeypatch, tmp_path):
 
     monkeypatch.setattr(backend_main.db, "get_setting", fake_get_setting)
     monkeypatch.setattr(backend_main.db, "set_setting", fake_set_setting)
+    # Other test modules reload backend.auth / backend.main, so take the
+    # dependency and user class from the live module, not an import-time copy.
+    UserInfo = backend_main.UserInfo
     user = {"u": UserInfo(id=1, provider="test", is_admin=False)}
-    backend_main.app.dependency_overrides[require_user] = lambda: user["u"]
+    backend_main.app.dependency_overrides[backend_main.require_user] = lambda: user["u"]
     c = TestClient(backend_main.app)
     c.settings = settings
     c.user = user
+    c.UserInfo = UserInfo
     try:
         yield c
     finally:
@@ -105,7 +108,7 @@ def test_endpoint_bounded_by_timeout(client, monkeypatch):
 def test_only_admins_can_change_update_check_setting(client):
     r = client.put("/api/settings/update_check", json={"value": "disabled"})
     assert r.status_code == 403
-    client.user["u"] = UserInfo(id=1, provider="test", is_admin=True)
+    client.user["u"] = client.UserInfo(id=1, provider="test", is_admin=True)
     r = client.put("/api/settings/update_check", json={"value": "disabled"})
     assert r.status_code == 200
     assert client.settings["update_check"] == "disabled"
