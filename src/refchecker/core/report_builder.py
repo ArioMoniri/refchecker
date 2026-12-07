@@ -343,6 +343,12 @@ class ReportBuilder:
             }
             json.dump(json_payload, f, indent=2, ensure_ascii=False)
             f.write('\n')
+        elif self.report_format == 'ris':
+            # Reference-manager import (Zotero / EndNote / Mendeley): the
+            # verifier-corrected entries only. Shared by CLI and bulk; the
+            # WebUI's RIS export / "Send to Zotero" are the same data.
+            from refchecker.utils.ris_export import records_to_ris
+            f.write(records_to_ris(records))
         else:
             # text format (default for hallucination mode)
             self._write_text(f, records, summary)
