@@ -1648,6 +1648,43 @@ class EnhancedHybridReferenceChecker:
 
         return verified_data, errors or [], url
 
+    @staticmethod
+    def _add_title_wording_warning(
+        verified_data: Optional[Dict[str, Any]],
+        errors: Optional[List[Dict[str, Any]]],
+        reference: Dict[str, Any],
+    ) -> None:
+        """Warn when the matched title replaces a word of the cited title.
+
+        Appends to ``errors`` in place. Silent when a title error or warning
+        is already present, or when nothing was matched.
+        """
+        if not isinstance(verified_data, dict) or errors is None:
+            return
+        cited_title = reference.get('title') or ''
+        matched_title = verified_data.get('title') or ''
+        if isinstance(matched_title, list):
+            matched_title = matched_title[0] if matched_title else ''
+        if not cited_title or not isinstance(matched_title, str) or not matched_title:
+            return
+        for entry in errors:
+            if (entry.get('error_type') in ('title', 'unverified', 'api_failure')
+                    or entry.get('warning_type') == 'title'):
+                return
+        from refchecker.utils.text_utils import find_title_word_substitutions, strip_latex_commands
+        cited_clean = strip_latex_commands(cited_title)
+        substitutions = find_title_word_substitutions(cited_clean, matched_title)
+        if not substitutions:
+            return
+        from refchecker.utils.error_utils import format_title_mismatch
+        changed = '; '.join(f"'{a}' vs '{b}'" for a, b in substitutions)
+        errors.append({
+            'warning_type': 'title',
+            'warning_details': format_title_mismatch(cited_clean, matched_title)
+            + f" (wording differs: {changed})",
+            'ref_title_correct': matched_title,
+        })
+
     def verify_reference(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         """Verify a reference and apply post-processing checks.
 
@@ -1668,6 +1705,10 @@ class EnhancedHybridReferenceChecker:
         verified_data, errors, url = self._postprocess_verification(
             verified_data, errors, url, reference,
         )
+
+        # A fuzzy title match can hide a swapped word ('towards' for 'for',
+        # 'Estimation' for 'Prediction'): say so instead of passing silently.
+        self._add_title_wording_warning(verified_data, errors, reference)
 
         # Cross-attribution: after a primary match lands, ask the
         # secondary signal sources (Paperclip + Wikidata) whether they

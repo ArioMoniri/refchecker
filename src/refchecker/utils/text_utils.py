@@ -7685,3 +7685,71 @@ def normalize_venue_for_display(venue: str) -> str:
         return ""
     
     return venue_text
+
+
+def _title_tokens_for_substitution(title: str) -> List[str]:
+    text = unicodedata.normalize('NFKD', title or '')
+    text = ''.join(ch for ch in text if not unicodedata.combining(ch)).lower()
+    text = re.sub(r'\\[a-z]+', ' ', text)
+    return re.sub(r'[^a-z0-9]+', ' ', text).split()
+
+
+def _title_words_equivalent(word_a: str, word_b: str) -> bool:
+    """Spelling, plural or hyphenation variants of the same word."""
+    if word_a == word_b or word_a.rstrip('s') == word_b.rstrip('s'):
+        return True
+    from difflib import SequenceMatcher
+    return SequenceMatcher(None, word_a, word_b).ratio() >= 0.75
+
+
+def find_title_word_substitutions(cited_title: str, matched_title: str) -> List[tuple]:
+    """Words of the cited title that the matched record replaces with others.
+
+    Fuzzy title matching accepts a title in which one word was swapped for a
+    different one ('... Heuristics towards Oversubscription Planning' against
+    '... Heuristics for Oversubscription Planning', 'Estimation' against
+    'Prediction').  The record is very likely the cited work, but the citation
+    does not quote its title, so callers surface the difference as a warning.
+
+    Only substitutions are reported.  Words that are merely missing on one
+    side (an omitted subtitle, a truncated record title), spelling, plural and
+    hyphenation variants, numbers and markup debris are not, and neither is
+    anything when the two titles share fewer than three words -- that is a
+    different title, which is the title check's business, not this one's.
+
+    Returns a list of ``(cited_words, matched_words)`` pairs.
+    """
+    from difflib import SequenceMatcher
+
+    cited = _title_tokens_for_substitution(cited_title)
+    matched = _title_tokens_for_substitution(matched_title)
+    if not cited or not matched:
+        return []
+
+    substitutions = []
+    shared = 0
+    opcodes = SequenceMatcher(None, cited, matched, autojunk=False).get_opcodes()
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag == 'equal':
+            shared += i2 - i1
+            continue
+        if tag != 'replace':
+            continue
+        cited_words, matched_words = cited[i1:i2], matched[j1:j2]
+        if len(cited_words) > 2 or len(matched_words) > 2:
+            continue
+        # 'data set' vs 'dataset', 'pre training' vs 'pretraining'
+        if _title_words_equivalent(''.join(cited_words), ''.join(matched_words)):
+            continue
+        if len(cited_words) == len(matched_words) and all(
+            _title_words_equivalent(a, b) for a, b in zip(cited_words, matched_words)
+        ):
+            continue
+        # Numbers, single letters and formula debris are not wording.
+        if not all(w.isalpha() and len(w) >= 2 for w in cited_words + matched_words):
+            continue
+        substitutions.append((' '.join(cited_words), ' '.join(matched_words)))
+
+    if shared < 3:
+        return []
+    return substitutions

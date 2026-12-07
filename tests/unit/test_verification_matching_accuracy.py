@@ -835,3 +835,61 @@ def test_hybrid_treats_blocked_openreview_search_as_failed_lookup():
     checker = _hybrid(openreview=_OpenReviewStub(result))
     data, errors, url, success, failure_type, _detail = checker._try_openreview_search(dict(GAN_REFERENCE))
     assert not success and data is None and errors == [] and failure_type == 'other'
+
+
+class TestTitleWordingWarning:
+    """A swapped title word is reported; formatting differences are not."""
+
+    @pytest.mark.parametrize('cited,matched,expected', [
+        ('A* Search and Bound-Sensitive Heuristics towards Oversubscription Planning',
+         'A* Search and Bound-Sensitive Heuristics for Oversubscription Planning',
+         [('towards', 'for')]),
+        ('Multi-Instance Causal Representation Learning for Instance Label Estimation',
+         'Multi-Instance Causal Representation Learning for Instance Label Prediction',
+         [('estimation', 'prediction')]),
+        ('Person Re-Identification With Heterogeneous Local Graph Attention Networks',
+         'Person Re-identification using Heterogeneous Local Graph Attention Networks',
+         [('with', 'using')]),
+    ])
+    def test_substitution_is_found(self, cited, matched, expected):
+        from refchecker.utils.text_utils import find_title_word_substitutions
+        assert find_title_word_substitutions(cited, matched) == expected
+
+    @pytest.mark.parametrize('cited,matched', [
+        ('Attention is all you need', 'Attention Is All You Need.'),
+        ('Deep learning: a review of methods', 'Deep learning'),
+        ('Deep learning', 'Deep learning: a review of methods'),
+        ('Pre-training of data sets for modelling', 'Pretraining of datasets for modeling'),
+        ('Search with s = 8 $$ sqrts=8 $$ TeV pp collisions', 'Search with s = 8 TeV pp collisions'),
+        ('{PyTorch} documentation', 'Redirecting'),
+        ('Graph neural network for molecules', 'Graph neural networks for molecules'),
+    ])
+    def test_formatting_and_omissions_are_not_substitutions(self, cited, matched):
+        from refchecker.utils.text_utils import find_title_word_substitutions
+        assert find_title_word_substitutions(cited, matched) == []
+
+    def _warn(self, cited, matched, errors):
+        from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+        EnhancedHybridReferenceChecker._add_title_wording_warning(
+            {'title': matched}, errors, {'title': cited})
+        return errors
+
+    def test_hybrid_adds_a_warning_not_an_error(self):
+        errors = self._warn(
+            'A* Search and Bound-Sensitive Heuristics towards Oversubscription Planning',
+            'A* Search and Bound-Sensitive Heuristics for Oversubscription Planning', [])
+        assert len(errors) == 1
+        assert errors[0]['warning_type'] == 'title'
+        assert 'error_type' not in errors[0]
+        assert "'towards' vs 'for'" in errors[0]['warning_details']
+
+    def test_hybrid_does_not_duplicate_an_existing_title_finding(self):
+        existing = [{'error_type': 'title', 'error_details': 'Title mismatch'}]
+        errors = self._warn(
+            'A* Search and Bound-Sensitive Heuristics towards Oversubscription Planning',
+            'A* Search and Bound-Sensitive Heuristics for Oversubscription Planning', list(existing))
+        assert errors == existing
+
+    def test_hybrid_is_silent_for_an_identical_title(self):
+        assert self._warn('Attention is all you need', 'Attention Is All You Need', []) == []
+
