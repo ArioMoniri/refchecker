@@ -154,6 +154,12 @@ def setup_logging(debug_mode=False, level=None):
     # Remove any existing handlers from root logger
     for handler in root_logger.handlers[:]:
         root_logger.removeHandler(handler)
+    # Keep feeding the crash reporter's in-memory log tail (refchecker.utils.crash_report).
+    try:
+        from refchecker.utils.crash_report import install_log_buffer
+        install_log_buffer(root_logger)
+    except Exception:  # noqa: BLE001
+        pass
 
     # Create formatters
     console_formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
@@ -7674,6 +7680,13 @@ def _update_local_databases(
 
 def main():
     """Main function to parse arguments and run the reference checker"""
+    # Local crash reports (refchecker.utils.crash_report): an unhandled exception
+    # is recorded, redacted, under the crash-reports dir. Never sent anywhere.
+    try:
+        from refchecker.utils.crash_report import install_crash_handlers
+        install_crash_handlers("cli")
+    except Exception:  # noqa: BLE001
+        pass
     # Hermes-Agent-style startup banner (ASCII logo + environment + capabilities).
     # Printed to stderr so it never pollutes machine-readable stdout (e.g.
     # --report-format json). Falls back to a one-liner if anything goes wrong.
@@ -7817,6 +7830,9 @@ def main():
                         help="Maximum number of worker threads for parallel processing (default: 6)")
     parser.add_argument("--check-update", action="store_true",
                         help="Check for a newer RefChecker release, print its release notes, and exit")
+    parser.add_argument("--crash-reports", action="store_true",
+                        help="List the locally saved crash reports and exit (nothing is ever sent; "
+                             "set REFCHECKER_NO_CRASH_REPORTS=1 to stop recording them)")
 
     research = parser.add_argument_group(
         "research-scale audits",
@@ -7867,6 +7883,9 @@ def main():
     from refchecker.utils.update_check import maybe_print_cli_update_notice, run_check_update_command
     if args.check_update:
         return run_check_update_command(__version__)
+    if args.crash_reports:
+        from refchecker.utils.crash_report import run_list_command
+        return run_list_command()
     maybe_print_cli_update_notice(__version__)
 
     report_format = args.report_format
@@ -8097,7 +8116,10 @@ def main():
     except Exception as e:
         print(f"\n✗ Error during processing: {str(e)}")
         logger.error(f"Unexpected error: {str(e)}")
-        return 1
+        from refchecker.utils.crash_report import print_crash_notice, record_crash
+        from refchecker.utils.extraction_status import EXIT_CODE_ERROR
+        print_crash_notice(record_crash(e, source="cli"))
+        return EXIT_CODE_ERROR
 
 
 if __name__ == "__main__":

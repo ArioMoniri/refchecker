@@ -413,6 +413,9 @@ def build_check_parser(subparsers=None):
                         help="Verbose progress logging on stderr")
     parser.add_argument("--check-update", action="store_true",
                         help="Check for a newer RefChecker release, print its release notes, and exit")
+    parser.add_argument("--crash-reports", action="store_true",
+                        help="List the locally saved crash reports and exit (nothing is ever sent; "
+                             "set REFCHECKER_NO_CRASH_REPORTS=1 to stop recording them)")
 
     parser.set_defaults(_handler=run_check)
     return parser
@@ -1105,6 +1108,10 @@ def run_check(args):
         from refchecker.utils.update_check import run_check_update_command
         return run_check_update_command(__version__)
 
+    if getattr(args, "crash_reports", False):
+        from refchecker.utils.crash_report import run_list_command
+        return run_list_command()
+
     # Registry-only query: no paper, no pipeline. Honors --json.
     if getattr(args, "list_detectors", False):
         return run_list_detectors(args)
@@ -1149,7 +1156,11 @@ def run_check(args):
         return 130
     except Exception as e:  # noqa: BLE001
         print(f"Error during check: {e}", file=sys.stderr)
-        return 1
+        # Same shared crash report + one-line notice as academic-refchecker.
+        from refchecker.utils.crash_report import print_crash_notice, record_crash
+        from refchecker.utils.extraction_status import EXIT_CODE_ERROR
+        print_crash_notice(record_crash(e, source="cli"))
+        return EXIT_CODE_ERROR
 
     if args.json:
         json.dump(output, sys.stdout, indent=2, default=str, ensure_ascii=False)
@@ -1214,6 +1225,12 @@ def main():
         pass
 
     args = parse_args()
+    # Local crash reports (refchecker.utils.crash_report); never sent anywhere.
+    try:
+        from refchecker.utils.crash_report import install_crash_handlers
+        install_crash_handlers("cli" if getattr(args, "command", None) == "check" else "backend")
+    except Exception:  # noqa: BLE001
+        pass
     handler = getattr(args, "_handler", run_serve)
     rc = handler(args)
     if rc:
