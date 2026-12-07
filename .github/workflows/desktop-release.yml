@@ -15,6 +15,13 @@ on:
   push:
     tags:
       - "desktop-v*"
+    # A new desktop version in tauri-app/package.json on main is released
+    # automatically (tag + installers + notes), like Python releases are.
+    branches:
+      - main
+    paths:
+      - "tauri-app/package.json"
+      - ".github/workflows/desktop-release.yml"
   workflow_dispatch:
     inputs:
       version:
@@ -30,8 +37,54 @@ permissions:
   contents: write
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Decide what to build and publish
+        id: plan
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./tauri-app/package.json').version")"
+          BUILD=true
+          PUBLISH=false
+          if [[ "${{ github.ref_type }}" == "tag" && "${{ github.ref_name }}" == desktop-v* ]]; then
+            VERSION="${{ github.ref_name }}"; VERSION="${VERSION#desktop-v}"; PUBLISH=true
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${INPUT_VERSION:-$PKG_VERSION}"
+          elif [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+            VERSION="$PKG_VERSION"
+            if git ls-remote --exit-code --tags origin "refs/tags/desktop-v${VERSION}" >/dev/null; then
+              echo "desktop-v${VERSION} already exists; nothing to release."
+              BUILD=false
+            else
+              PUBLISH=true
+            fi
+          else
+            VERSION="$PKG_VERSION"
+          fi
+          {
+            echo "version=$VERSION"
+            echo "tag=desktop-v$VERSION"
+            echo "build=$BUILD"
+            echo "publish=$PUBLISH"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION build=$BUILD publish=$PUBLISH"
+
   build:
     name: Build (${{ matrix.platform.name }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
@@ -54,14 +107,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          if [[ "${{ github.ref_type }}" == "tag" && "${{ github.ref_name }}" == desktop-v* ]]; then
-            VERSION="${{ github.ref_name }}"
-            VERSION="${VERSION#desktop-v}"
-          elif [[ -n "${{ github.event.inputs.version }}" ]]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="$(node -p "require('./tauri-app/package.json').version")"
-          fi
+          VERSION="${{ needs.plan.outputs.version }}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Resolved version: $VERSION"
 
@@ -90,18 +136,28 @@ jobs:
           architecture: ${{ matrix.platform.python_arch }}
 
       # Builds from a fork look for updates in the fork's own releases and
-      # verify them with the fork's updater key. Set the repository variable
-      # TAURI_UPDATER_PUBKEY (or secret TAURI_SIGNING_PUBLIC_KEY) to the public
-      # key printed by `tauri signer generate` for TAURI_SIGNING_PRIVATE_KEY.
+      # verify them with the fork's updater key. The public key is taken from
+      # the repository variable TAURI_UPDATER_PUBKEY if set, otherwise it is
+      # derived from the TAURI_SIGNING_PRIVATE_KEY secret (only the public
+      # half is ever printed or written).
       - name: Point update checks at this repository
         if: github.repository != 'markrussinovich/refchecker'
         shell: bash
         env:
           UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY || secrets.TAURI_SIGNING_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          if [ -z "$UPDATER_PUBKEY" ] && [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if UPDATER_PUBKEY="$(python scripts/tauri_pubkey_from_private.py)"; then
+              echo "Derived the updater public key from TAURI_SIGNING_PRIVATE_KEY"
+            else
+              UPDATER_PUBKEY=""
+            fi
+          fi
           python scripts/set_update_repo.py --repo "${{ github.repository }}" --pubkey "$UPDATER_PUBKEY"
           if [ -z "$UPDATER_PUBKEY" ]; then
-            echo "::warning::TAURI_UPDATER_PUBKEY is not set: the app will see this repository's updates but cannot verify (install) them unless they are signed with the upstream key."
+            echo "::warning::No updater public key for this repository: the app will see its updates but cannot verify (install) them."
           fi
 
       - name: Set up Rust
@@ -357,8 +413,8 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     concurrency:
       group: desktop-downloads
@@ -375,9 +431,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          VERSION="${{ github.ref_name }}"
-          VERSION="${VERSION#desktop-v}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version=${{ needs.plan.outputs.version }}" >> "$GITHUB_OUTPUT"
 
       # Human-readable notes: the docs/RELEASE-NOTES.md entry for this version
       # plus commit subjects since the previous desktop-v* tag. They go into
@@ -405,7 +459,7 @@ jobs:
         id: manifest
         env:
           REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.plan.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
         shell: bash
         run: |
@@ -471,7 +525,9 @@ jobs:
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ needs.plan.outputs.tag }}
+          # Creates the tag on this commit when the release came from main.
+          target_commitish: ${{ github.sha }}
           name: RefChecker Desktop ${{ steps.version.outputs.version }}
           body_path: release-notes.md
           generate_release_notes: false
