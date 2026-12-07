@@ -86,11 +86,17 @@ def get_update_repo(repo: Optional[str] = None) -> str:
     return candidate
 
 
-def _cache_dir() -> Path:
+def get_cache_dir() -> Path:
+    """The RefChecker cache directory: ``$REFCHECKER_CACHE_DIR`` or
+    ``~/.cache/refchecker``. Shared with the crash reporter
+    (``refchecker.utils.crash_report``) and mirrored by the desktop shell."""
     env = os.environ.get("REFCHECKER_CACHE_DIR")
     if env:
         return Path(env).expanduser()
     return Path.home() / ".cache" / "refchecker"
+
+
+_cache_dir = get_cache_dir
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +300,7 @@ def check_for_update(
 
         repo = get_update_repo(repo)
         key = _cache_key(channel, repo)
-        path = cache_path or (_cache_dir() / CACHE_FILENAME)
+        path = cache_path or (get_cache_dir() / CACHE_FILENAME)
         now = time.time()
 
         if use_cache and not force:
