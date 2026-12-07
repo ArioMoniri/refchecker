@@ -475,9 +475,11 @@ jobs:
         run: |
           set -euo pipefail
           TAG="desktop-v${VERSION}"
-          NOTES="$(cat release-notes.md)
-
-          Desktop installers for ${TAG}. Versioned release and source: https://github.com/${GH_REPO}/releases/tag/${TAG}"
+          # Human notes (built earlier in this job) + the installer pointer.
+          {
+            if [ -s release-notes.md ]; then cat release-notes.md; echo; fi
+            echo "Desktop installers for ${TAG}. Versioned release and source: https://github.com/${GH_REPO}/releases/tag/${TAG}"
+          } > channel-notes.md
           if CURRENT="$(gh release view desktop-latest --json name --jq .name)"; then
             CURRENT="${CURRENT#RefChecker Desktop }"
             if [ "$(printf '%s\n' "$CURRENT" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ]; then
@@ -488,8 +490,8 @@ jobs:
               -f sha="$(git rev-parse HEAD)" -F force=true
           else
             gh release create desktop-latest --target "$(git rev-parse HEAD)" \
-              --title "RefChecker Desktop ${VERSION}" --notes "$NOTES" --draft --latest=false
+              --title "RefChecker Desktop ${VERSION}" --notes-file channel-notes.md --draft --latest=false
           fi
           gh release upload desktop-latest release-files/RefChecker-* release-files/latest.json --clobber
           gh release edit desktop-latest --title "RefChecker Desktop ${VERSION}" \
-            --notes "$NOTES" --draft=false --prerelease=false --latest=false
+            --notes-file channel-notes.md --draft=false --prerelease=false --latest=false

@@ -114,3 +114,20 @@ def test_cli_writes_output_file(repo, monkeypatch):
     out = repo / "notes.md"
     assert brn.main(["--version", "3.1.11", "--output", str(out)]) == 0
     assert "Add update banner" in out.read_text()
+
+
+def test_workflows_publish_the_generated_notes():
+    root = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+    py = (root / "release.yml").read_text(encoding="utf-8")
+    assert "scripts/build_release_notes.py" in py
+    assert "--notes-file release-notes.md" in py
+    assert "Automated release v" not in py
+
+    desk = (root / "desktop-release.yml").read_text(encoding="utf-8")
+    assert "scripts/build_release_notes.py" in desk
+    assert "--tag-prefix desktop-v" in desk
+    # latest.json notes (shown by the Tauri updater / in-app banner) carry the human notes.
+    assert "--rawfile notes release-notes.md" in desk
+    assert "notes: $notes" in desk
+    assert "body_path: release-notes.md" in desk
+    assert "cat release-notes.md" in desk  # desktop-latest channel notes
