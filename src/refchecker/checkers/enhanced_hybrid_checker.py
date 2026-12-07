@@ -864,6 +864,21 @@ class EnhancedHybridReferenceChecker:
                 )
                 return True
 
+        # Title, first author and venue all disagree: the candidate shares
+        # nothing that identifies the cited work.  A title below the
+        # similarity threshold at which the checkers themselves report a
+        # title error is not evidence of identity; with the cited first
+        # author absent from the record and a different venue the record is
+        # another work (a cited first author 'Zheng' against a paper by
+        # 'Zhengdong Cai' in another journal).  Near-exact titles are kept:
+        # a wrong author list on the right title is a real citation error.
+        if self._title_author_and_venue_disagree(reference, verified_data):
+            logger.debug(
+                f"Enhanced Hybrid: wrong-paper on {api_name} — weak title match, "
+                f"first author and venue both differ"
+            )
+            return True
+
         # Same-authors-but-generic-title branch (Ensrud "Osteoporosis"):
         # short cited title + wide title-length mismatch + venue mismatch
         # → wrong paper regardless of author overlap.
@@ -876,6 +891,46 @@ class EnhancedHybridReferenceChecker:
             return True
 
         return False
+
+    def _title_author_and_venue_disagree(self, reference, verified_data) -> bool:
+        """True when a candidate record matches the cited work on none of
+        title, first author and venue (see ``_is_wrong_paper_match``)."""
+        from refchecker.config.settings import get_config
+        from refchecker.utils.text_utils import (
+            are_venues_substantially_different, compare_titles_with_latex_cleaning,
+            enhanced_name_match, _is_et_al_author_token,
+        )
+
+        cited_title = str(reference.get('title') or '').strip()
+        actual_title = str(verified_data.get('title') or '').strip()
+        if not cited_title or not actual_title:
+            return False
+        threshold = get_config()['text_processing']['similarity_threshold']
+        if compare_titles_with_latex_cleaning(cited_title, actual_title) >= threshold:
+            return False
+
+        cited_venue = _venue_text(reference.get('venue') or reference.get('journal'))
+        actual_venue = _venue_text(verified_data.get('venue') or verified_data.get('journal'))
+        if not cited_venue or not actual_venue:
+            return False
+        if self._venues_compatible(cited_venue, actual_venue) or not are_venues_substantially_different(
+            cited_venue, actual_venue, paper_title=cited_title,
+        ):
+            return False
+
+        cited_authors = [
+            a for a in (reference.get('authors') or [])
+            if isinstance(a, str) and a.strip() and not _is_et_al_author_token(a)
+        ]
+        actual_authors = []
+        for author in verified_data.get('authors') or []:
+            name = author.get('name') if isinstance(author, dict) else author
+            if isinstance(name, str) and name.strip():
+                actual_authors.append(name)
+        if not cited_authors or not actual_authors:
+            return False
+        first = cited_authors[0]
+        return not any(enhanced_name_match(first, name) for name in actual_authors)
 
     def _venues_compatible(self, cited_venue, actual_venue):
         """Cheap venue-equivalence check used by `_is_wrong_paper_match`.
