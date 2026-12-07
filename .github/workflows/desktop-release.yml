@@ -567,3 +567,23 @@ jobs:
           gh release upload desktop-latest release-files/RefChecker-* release-files/latest.json --clobber
           gh release edit desktop-latest --title "RefChecker Desktop ${VERSION}" \
             --notes-file channel-notes.md --draft=false --prerelease=false --latest=false
+
+      # Desktop builds before 0.10.0 look for their update manifest at
+      # releases/latest/download/latest.json. "Latest" is usually the newest
+      # Python release, so put a copy of the manifest there as well.
+      - name: Serve the update manifest to older desktop builds
+        if: ${{ !contains(steps.version.outputs.version, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          LATEST_TAG="$(gh api "repos/${GH_REPO}/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" = "desktop-latest" ]; then
+            echo "No separate latest release to copy the manifest to."
+            exit 0
+          fi
+          gh release download desktop-latest --pattern latest.json --dir channel-manifest --clobber
+          gh release upload "$LATEST_TAG" channel-manifest/latest.json --clobber
+          echo "Copied the desktop update manifest to ${LATEST_TAG}."
