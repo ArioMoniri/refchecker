@@ -1704,6 +1704,64 @@ async def version():
     return {"version": __version__}
 
 
+# Hard ceiling for the update check so the endpoint never hangs a request on
+# the network (the shared check also caches its result on disk for 12h).
+UPDATE_CHECK_TIMEOUT_SECONDS = 3.0
+_UPDATE_CHECK_EXECUTOR = None
+
+
+def _update_result_stub(error: str) -> Dict[str, Any]:
+    return {
+        "current": __version__, "latest": None, "update_available": False,
+        "published_at": None, "notes_markdown": "", "url": None,
+        "channel": "python", "checked_at": None, "error": error,
+    }
+
+
+@app.get("/api/update")
+async def get_update_info(current_user: UserInfo = Depends(require_user)):
+    """Is a newer RefChecker (python channel) release available?
+
+    Returns the shared ``refchecker.utils.update_check.check_for_update``
+    result plus ``install_method`` / ``upgrade_commands`` so the Web UI banner
+    can show the right upgrade instruction. Available to any signed-in user;
+    an admin can disable it with the ``update_check`` setting. Never errors:
+    failures come back as ``update_available: false`` with ``error`` set.
+    """
+    from refchecker.utils.update_check import (
+        check_for_update,
+        detect_install_method,
+        upgrade_commands,
+    )
+
+    method = detect_install_method()
+    extra = {"install_method": method, "upgrade_commands": upgrade_commands(method), "enabled": True}
+    try:
+        setting = (await db.get_setting("update_check") or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        setting = ""
+    if setting == "disabled":
+        return {**_update_result_stub("update check disabled by an administrator"), **extra, "enabled": False}
+    try:
+        # Dedicated small pool: a stuck check can't tie up the default
+        # executor, and the request itself is bounded by wait_for.
+        global _UPDATE_CHECK_EXECUTOR
+        if _UPDATE_CHECK_EXECUTOR is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _UPDATE_CHECK_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="update-check")
+        loop = asyncio.get_running_loop()
+        result = await asyncio.wait_for(
+            loop.run_in_executor(
+                _UPDATE_CHECK_EXECUTOR,
+                check_for_update, __version__, "python", None, UPDATE_CHECK_TIMEOUT_SECONDS,
+            ),
+            timeout=UPDATE_CHECK_TIMEOUT_SECONDS + 1.0,
+        )
+    except Exception as e:  # noqa: BLE001 - includes asyncio.TimeoutError
+        result = _update_result_stub(f"update check timed out or failed: {type(e).__name__}")
+    return {**result, **extra}
+
+
 # ---------------------------------------------------------------------------
 # Auth endpoints
 # ---------------------------------------------------------------------------
@@ -6474,6 +6532,14 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "max": 20,
                 "section": "Performance"
             },
+            "update_check": {
+                "default": "enabled",
+                "type": "select",
+                "label": "Update Notifications",
+                "description": "Show a banner when a newer RefChecker release is available (checks GitHub Releases at most every 12 hours). Only admins can change this.",
+                "options": ["enabled", "disabled"],
+                "section": "General"
+            },
             "extraction_mode": {
                 "default": "cascade",
                 "type": "select",
@@ -6546,7 +6612,7 @@ async def update_setting(
     try:
         _require_admin(current_user)
         # Validate the setting key
-        valid_keys = {"max_concurrent_checks", "db_path", "cache_dir", "extraction_mode"}
+        valid_keys = {"max_concurrent_checks", "db_path", "cache_dir", "extraction_mode", "update_check"}
         if setting_key not in valid_keys:
             raise HTTPException(status_code=400, detail=f"Unknown setting: {setting_key}")
         
@@ -6569,6 +6635,14 @@ async def update_setting(
                 return {"key": setting_key, "value": str(value), "message": "Setting updated"}
             except ValueError:
                 raise HTTPException(status_code=400, detail="max_concurrent_checks must be a number")
+
+        if setting_key == "update_check":
+            mode = (update.value or "").strip().lower()
+            if mode not in ("enabled", "disabled"):
+                raise HTTPException(status_code=400, detail="update_check must be 'enabled' or 'disabled'")
+            await db.set_setting(setting_key, mode)
+            logger.info(f"Updated update_check -> {mode}")
+            return {"key": setting_key, "value": mode, "message": "Setting updated"}
 
         if setting_key == "extraction_mode":
             mode = (update.value or "").strip().lower()
