@@ -13,9 +13,21 @@ from typing import Any, Dict, Optional
 EXTRACTION_FAILED_STATUS = 'extraction_failed'
 EXTRACTION_OK_STATUS = 'ok'
 
-# Process exit code for "ran to completion, but reference extraction failed".
-# Distinct from 1 (fatal/usage errors) so batch drivers can tell them apart.
+# Process exit codes, shared by every entry point:
+#
+#   0    every paper was processed and yielded references
+#   1    usage, configuration or fatal start-up error
+#   2    the run finished, some (not all) papers failed or yielded no references.
+#        Only returned by runs with a research export (--research-export); other
+#        bulk runs record partial failures per paper in the report and exit 0.
+#   3    the run finished, but no paper yielded references (a single paper whose
+#        references could not be extracted, or every paper of a bulk run failed)
+#   130  interrupted; outputs written so far are valid
+EXIT_CODE_OK = 0
+EXIT_CODE_ERROR = 1
+EXIT_CODE_PARTIAL_FAILURE = 2
 EXIT_CODE_EXTRACTION_FAILED = 3
+EXIT_CODE_INTERRUPTED = 130
 
 PAPER_STATUS_RECORD_TYPE = 'paper_status'
 
@@ -105,8 +117,18 @@ def extraction_failure_exit_code(failed_papers: int, total_papers: int) -> int:
     a multi-paper run failed.  A bulk run with partial failures exits 0: the
     failures are recorded per paper in the report and the run continues.
     """
+    return run_exit_code(failed_papers, total_papers, partial_failure_code=EXIT_CODE_OK)
+
+
+def run_exit_code(failed_papers: int, total_papers: int, partial_failure_code: int = EXIT_CODE_OK) -> int:
+    """The single exit-code rule for a finished run (see the table above).
+
+    *partial_failure_code* is what "some but not all papers failed" maps to:
+    ``EXIT_CODE_PARTIAL_FAILURE`` for research-export runs, ``EXIT_CODE_OK``
+    otherwise.
+    """
     if failed_papers <= 0:
-        return 0
+        return EXIT_CODE_OK
     if failed_papers >= max(total_papers, 1):
         return EXIT_CODE_EXTRACTION_FAILED
-    return 0
+    return partial_failure_code

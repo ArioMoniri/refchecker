@@ -1788,7 +1788,13 @@ class EnhancedHybridReferenceChecker:
         # apply them earlier are unaffected.
         fixup_reference_fields(reference)
 
-        verified_data, errors, url = self._verify_reference_core(reference)
+        self._open_source_trace(None, None)
+        try:
+            verified_data, errors, url = self._verify_reference_core(reference)
+        finally:
+            # Record which sources were asked and which could not answer, so
+            # reports can tell "not found" from "could not check".
+            self._stamp_source_trace(reference)
 
         # Post-process: ArXiv re-verify, independent ArXiv ID check
         verified_data, errors, url = self._postprocess_verification(
@@ -1817,6 +1823,50 @@ class EnhancedHybridReferenceChecker:
                 logger.debug("Cross-attribution skipped: %s", e)
 
         return verified_data, errors, url
+
+    def _open_source_trace(self, attempted_apis, failed_apis) -> None:
+        """Remember the live attempt/failure lists of the verification running on this thread."""
+        local = self.__dict__.get('_source_trace_local')
+        if local is None:
+            import threading
+            local = self.__dict__.setdefault('_source_trace_local', threading.local())
+        local.attempted = attempted_apis
+        local.failed = failed_apis
+
+    def _stamp_source_trace(self, reference: Dict[str, Any]) -> None:
+        """Write a JSON-safe ``_source_trace`` onto the reference.
+
+        ``queried`` lists every source that was asked; ``failed`` lists the
+        ones that could not answer (rate limit, timeout, outage) with the
+        failure type. A source in ``queried`` but not in ``failed`` answered.
+        """
+        local = self.__dict__.get('_source_trace_local')
+        attempted = getattr(local, 'attempted', None) if local is not None else None
+        failed = getattr(local, 'failed', None) if local is not None else None
+        if attempted is None and failed is None:
+            return
+        try:
+            failed_entries = []
+            seen = set()
+            for api in failed or []:
+                if not api.get('active', True):
+                    continue
+                name = api.get('name', '')
+                if name in seen:
+                    continue
+                seen.add(name)
+                failed_entries.append({
+                    'name': name,
+                    'failure_type': str(api.get('failure_type') or ''),
+                    'failure_detail': str(api.get('failure_detail') or '')[:200],
+                })
+            queried = list(dict.fromkeys(list(attempted or []) + [entry['name'] for entry in failed_entries]))
+            reference['_source_trace'] = {'queried': queried, 'failed': failed_entries}
+        except Exception as exc:  # tracing must never affect verification
+            logger.debug("Source trace skipped: %s", exc)
+        finally:
+            local.attempted = None
+            local.failed = None
 
     def _cross_verify_secondary(self, verified_data: Dict[str, Any], reference: Dict[str, Any]) -> None:
         """Ask Paperclip + Wikidata whether they also confirm the matched paper.
@@ -1917,6 +1967,7 @@ class EnhancedHybridReferenceChecker:
         
         failed_apis = []
         attempted_apis = []
+        self._open_source_trace(attempted_apis, failed_apis)
         db_not_found = False
         incomplete_data = None
         is_arxiv = self.arxiv_citation and self.arxiv_citation.is_arxiv_reference(reference)
