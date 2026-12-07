@@ -2110,7 +2110,7 @@ class EnhancedHybridReferenceChecker:
             # finding about the reference: returning it as a result would
             # replace the summary of what every other source said.
             if verified_data is None and errors and all(
-                (error.get('error_type') or '') == 'unverified' for error in errors
+                (error.get('error_type') or '') in ('unverified', 'api_failure') for error in errors
             ):
                 self._update_api_stats('openreview', False, duration)
                 logger.debug(

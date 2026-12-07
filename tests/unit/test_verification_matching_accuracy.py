@@ -759,3 +759,79 @@ def test_actual_resources_are_still_recognised(title, venue, url):
     from refchecker.core.hallucination_policy import _detect_non_paper_source
     result = _detect_non_paper_source(_entry(title, venue, url))
     assert result is not None and result['verdict'] == 'UNLIKELY'
+
+
+# --------------------------------------------------------------------------
+# OpenReview: blocked lookup vs. missing forum
+# --------------------------------------------------------------------------
+
+class _Resp:
+    def __init__(self, status_code, payload=None, text=''):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+        self.headers = {}
+
+    def json(self):
+        return self._payload
+
+
+OPENREVIEW_REFERENCE = {
+    'title': 'An Adaptive Half-Space Projection Method',
+    'authors': ['Yutong Dai'],
+    'year': 2023,
+    'url': 'https://openreview.net/forum?id=KBhSyBBeeO',
+}
+
+
+def _openreview_checker(monkeypatch, responder):
+    from refchecker.checkers.openreview_checker import OpenReviewReferenceChecker
+    checker = OpenReviewReferenceChecker()
+    monkeypatch.setattr(checker, '_respectful_request', lambda url, **_k: responder(url))
+    return checker
+
+
+def test_blocked_openreview_lookup_is_an_api_failure_not_a_missing_paper(monkeypatch):
+    checker = _openreview_checker(monkeypatch, lambda url: _Resp(403))
+    data, errors, url = checker.verify_reference(dict(OPENREVIEW_REFERENCE))
+    assert data is None and url is None
+    assert [e['error_type'] for e in errors] == ['api_failure']
+
+
+def test_browser_verification_page_is_an_api_failure(monkeypatch):
+    challenge = '<html><head><title>Verifying your browser</title></head><body></body></html>'
+
+    def responder(url):
+        if 'api' in url:
+            return _Resp(403)
+        return _Resp(200, text=challenge)
+
+    checker = _openreview_checker(monkeypatch, responder)
+    _data, errors, _url = checker.verify_reference(dict(OPENREVIEW_REFERENCE))
+    assert [e['error_type'] for e in errors] == ['api_failure']
+
+
+def test_unreachable_openreview_is_an_api_failure(monkeypatch):
+    checker = _openreview_checker(monkeypatch, lambda url: None)
+    _data, errors, _url = checker.verify_reference(dict(OPENREVIEW_REFERENCE))
+    assert [e['error_type'] for e in errors] == ['api_failure']
+
+
+def test_forum_id_that_does_not_exist_is_still_reported(monkeypatch):
+    def responder(url):
+        if 'api' in url:
+            return _Resp(200, payload={'notes': []})
+        return _Resp(404)
+
+    checker = _openreview_checker(monkeypatch, responder)
+    data, errors, url = checker.verify_reference(dict(OPENREVIEW_REFERENCE))
+    assert data is None
+    assert errors == [{'error_type': 'unverified', 'error_details': 'Paper not found on OpenReview'}]
+    assert url == OPENREVIEW_REFERENCE['url']
+
+
+def test_hybrid_treats_blocked_openreview_search_as_failed_lookup():
+    result = (None, [{'error_type': 'api_failure', 'error_details': 'OpenReview lookup was blocked'}], None)
+    checker = _hybrid(openreview=_OpenReviewStub(result))
+    data, errors, url, success, failure_type, _detail = checker._try_openreview_search(dict(GAN_REFERENCE))
+    assert not success and data is None and errors == [] and failure_type == 'other'
