@@ -43,6 +43,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Seen-library graphs (radial + Obsidian-style 3D) | ✅ | ✅ | — | — | Interactive UI surface |
 | Native PDF viewers (find · in-PDF citation links · color coding · pinch-zoom) | ✅ | ✅ | — | — | Interactive UI surface |
 | AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,api}` + `--ai-detection-consent` | ✅ | Consent required; never proof of misconduct |
+| Watermark & provenance checks (opt-in, advisory) | ✅ | ✅ | ✅ `--watermark-profile` · `--provenance-metadata` | ✅ | Own-key SynthID-Text only; vendor detectors not publicly available; "not detected" ≠ human |
 | Multi-detector compare (RAID-informed roster, checkbox export) | ✅ | ✅ | ✅ `--detectors key1,key2` · `--list-detectors` | ✅ | Per-detector scores shown honestly; no synthetic ensemble; uninstalled ⇒ abstains |
 | Per-reference chat (full-text grounded, TL;DR fallback) + Summarize | ✅ | ✅ | — | — | Separate model selection per feature |
 | Share / export (HTML · Markdown · PDF · DOCX · RIS · video) | ✅ | ✅ | — (CLI uses report files) | — | Interactive share surface; CLI emits report files |
@@ -241,6 +242,34 @@ refchecker-webui check --paper ./paper.pdf \
 # Naming an unknown or not-installed detector exits with a clear
 # "installed vs. available" error — never a fabricated number.
 ```
+
+### Watermark & provenance checks (opt-in, advisory)
+
+Two independent, local checks, off by default:
+
+- **SynthID-Text with your own keys** — tests the body text for a SynthID-Text
+  watermark using a key profile you supply (tokenizer, keys, n-gram length) and
+  reports `detected` (with a p-value), `not_detected` or `not_checkable`. It
+  applies only to models run with those keys. It **cannot** check text from
+  Gemini, Claude, ChatGPT or other hosted models, and `not_detected` is **not**
+  evidence of human authorship.
+- **PDF provenance metadata** — producer / creator tool, declared digital-source
+  type, and whether a C2PA manifest marker is present (signature not validated).
+  The metadata is easily removed or forged; treat it as context only.
+
+The vendor detectors (Google SynthID Detector, Anthropic, OpenAI) are listed as
+disabled: "requires vendor-approved access — not publicly available".
+
+```bash
+refchecker-webui check --list-watermark-providers
+refchecker-webui check --save-watermark-profile ./profile.json
+refchecker-webui check --paper ./paper.pdf --watermark-profile NAME --provenance-metadata
+```
+
+Web: Settings → AI Detection → Watermark & provenance. The result is stored with
+the check and included in exports. See the README section
+[Watermark & Provenance Checks](../README.md#watermark--provenance-checks) for
+the profile format and how to read a result.
 
 ### Per-reference chat (full-text grounded) & Summarize
 

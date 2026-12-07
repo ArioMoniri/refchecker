@@ -264,7 +264,8 @@ refchecker-webui check --paper ./paper.pdf --ai-detection api \
 - `--suggest-missing` — gap-finder co-citation suggestions (OpenAlex-resolved real works only).
 - Cross-source enrichment backfill is **on by default**; pass `--no-enrich` to opt out.
 - `--ai-detection {local,api}` — opt-in, advisory-only AI-text detection; **requires** `--ai-detection-consent`.
-- `--json` — print one JSON document to **stdout** (progress goes to **stderr**) with `paper_title`, `paper_source`, `source_type`, `summary`, `references`, plus `citation_order` / `retractions` / `suggestions` / `ai_detection` when their flags are set.
+- `--watermark-profile NAME_OR_PATH` — test the text for a SynthID-Text watermark made with **your own keys** (cannot check Gemini / Claude / ChatGPT text; "not detected" is not evidence of human authorship). `--provenance-metadata` reports the PDF's producer / XMP / C2PA metadata (easily removed or forged). `--list-watermark-providers`, `--save-watermark-profile PATH` and `--remove-watermark-profile NAME` need no `--paper`.
+- `--json` — print one JSON document to **stdout** (progress goes to **stderr**) with `paper_title`, `paper_source`, `source_type`, `summary`, `references`, plus `citation_order` / `retractions` / `suggestions` / `ai_detection` / `watermark` when their flags are set.
 
 Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-papers graphs, the shareable per-check video, author hover cards) are **web/desktop-only** and are not exposed on the command line. Run `refchecker-webui check --help` for the authoritative flag list. The top-level [README.md](../README.md#feature-matrix-web--desktop--cli--api) carries the full Web / Desktop / CLI / API feature matrix.
 
@@ -286,6 +287,9 @@ Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-pa
 | DELETE | `/api/llm-configs/{config_id}` | Delete a saved LLM configuration |
 | POST | `/api/llm-configs/{config_id}/set-default` | Set the default extraction LLM configuration |
 | POST | `/api/llm-configs/validate` | Validate an LLM provider/model/key combination |
+| GET | `/api/watermark/providers` | Watermark providers (vendor detectors listed as disabled) and stored key-profile summaries (never the keys) |
+| POST | `/api/watermark/profiles` | Store a SynthID-Text key profile (admin-only in multi-user mode) |
+| DELETE | `/api/watermark/profiles/{name}` | Delete a stored key profile (admin-only in multi-user mode) |
 
 ### WebSocket
 
