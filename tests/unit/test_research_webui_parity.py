@@ -187,11 +187,11 @@ def test_research_run_matches_the_cli(stubbed, webui, tmp_path):
     for name in ('references.csv', 'papers.csv', 'summary.csv'):
         web_csv = sorted(map(tuple, csv.reader(web_files[name].decode().splitlines())))
         cli_csv = sorted(map(tuple, csv.reader(cli_files[name].decode().splitlines())))
-        if name == 'papers.csv':
-            header = next(csv.reader(cli_files[name].decode().splitlines()))
-            volatile = {i for i, col in enumerate(header) if col.endswith('_at') or col == 'elapsed_seconds'}
-            web_csv = sorted(tuple(v for i, v in enumerate(row) if i not in volatile) for row in web_csv)
-            cli_csv = sorted(tuple(v for i, v in enumerate(row) if i not in volatile) for row in cli_csv)
+        # Timestamps and timings differ between two runs; every other column must match.
+        header = next(csv.reader(cli_files[name].decode().splitlines()))
+        volatile = {i for i, col in enumerate(header) if col.endswith('_at') or col == 'elapsed_seconds'}
+        web_csv = sorted(tuple(v for i, v in enumerate(row) if i not in volatile) for row in web_csv)
+        cli_csv = sorted(tuple(v for i, v in enumerate(row) if i not in volatile) for row in cli_csv)
         assert web_csv == cli_csv, name
     assert _strip_volatile(json.loads(web_files['summary.json'])) == _strip_volatile(json.loads(cli_files['summary.json']))
     assert final['summary']['overall'] == json.loads(cli_files['summary.json'])['overall']
