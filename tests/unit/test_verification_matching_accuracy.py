@@ -590,6 +590,14 @@ EMNLP_FULL = 'Conference on Empirical Methods in Natural Language Processing'
     ('Neurocomputing', 'Neurocomputing Journal'),
     ('Proceedings of the National Academy of Sciences',
      'Proceedings of the National Academy of Sciences of the United States of America'),
+    # Journal abbreviations (order, initials, run-together words, qualifiers).
+    ('Br J Surg', 'Journal of British Surgery'),
+    ('Ann NY Acad Sci', 'Annals of the New York Academy of Sciences'),
+    ('J Neurooncol', 'Journal of Neuro-Oncology'),
+    ('Spine (Phila Pa 1976)', 'Spine'),
+    ('ScientificWorldJournal', 'Scientific World Journal'),
+    ('Am J Hosp Palliat Care', 'American Journal of Hospice and Palliative Medicine®'),
+    ('J R Stat Soc Ser C Appl Stat', 'Applied Statistics'),
 ])
 def test_same_venue_named_differently_is_not_a_mismatch(cited, actual):
     assert not are_venues_substantially_different(cited, actual)
@@ -608,6 +616,12 @@ def test_same_venue_named_differently_is_not_a_mismatch(cited, actual):
     ('IEEE Transactions on Robotics', 'IEEE Transactions on Automatic Control'),
     ('ACM Computing Surveys', 'ACM Transactions on Graphics'),
     ('Mind', 'The Philosophy of Artificial Intelligence'),
+    # ... and an abbreviation that leaves a word of the other name uncovered.
+    ('J Am Coll Radiol', 'Radiology'),
+    ('Ann Surg', 'Ann Surg Oncol'),
+    ('Lancet', 'Lancet Oncol'),
+    ('JAMA', 'JAMA Surg'),
+    ('Cardiovasc Intervent Radiol', 'J Am Coll Radiol'),
 ])
 def test_different_venues_are_reported(cited, actual):
     assert are_venues_substantially_different(cited, actual)

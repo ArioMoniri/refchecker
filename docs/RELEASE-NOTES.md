@@ -17,7 +17,10 @@ The newest build is first. For every build (including patch releases), see the
 
 **Fixes**
 - References that publishers deposit without an article title (only author, year, journal and DOI) are now checked by their DOI. Before, the journal name could be taken as the title and reported as a wrong title, and a DOI that does not exist could be matched to another paper by the same author.
-- Surnames with particles ("von Rossum", "de Souza") no longer produce author errors.
+- Surnames with particles or several words ("von Rossum", "Ruiz Santiago"), accents ("Luscher" for "Lüscher") or hyphens no longer produce author errors.
+- Abbreviated journal names ("Br J Surg", "Ann NY Acad Sci", "Spine (Phila Pa 1976)") are recognised as the same journal, and journals that only share a prefix ("Ann Surg" and "Ann Surg Oncol", "JAMA" and "JAMA Surg") are no longer treated as the same.
+- A match that disagrees with the citation on title, first author and journal at once is no longer accepted as the cited work.
+- Title differences that are only spelling (colour/color), case or symbols are marked as minor; research exports list them in a `minor_error_codes` column.
 - Papers given by DOI, PubMed or PMC id link to their own page in reports.
 - Desktop copies older than 0.10.0 see new updates again.
 - Cached results in the app are re-checked once, so these fixes reach references checked before.

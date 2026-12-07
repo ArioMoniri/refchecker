@@ -46,6 +46,15 @@ History:
         year difference is accepted from every source; untitled structured
         references are verified by their DOI alone (no title error, no
         metadata search); surnames with particles ('von Rossum') match.
+        Also: journal abbreviations match their full names regardless of
+        word order, place qualifiers, trademark symbols and run-together
+        words, while a name that adds a word ('Ann Surg Oncol', 'JAMA
+        Surg') is a different venue; a bare multi-word, accented or
+        hyphenated surname ('Ruiz Santiago', 'Luscher', 'Makuuchi')
+        matches the full name; a candidate whose title is below the
+        similarity threshold and whose first author and venue both differ
+        is rejected as another work; spelling-only title errors are marked
+        minor.
 """
 
 VERIFICATION_LOGIC_VERSION = 10

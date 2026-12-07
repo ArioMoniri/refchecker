@@ -302,6 +302,7 @@ In CSV, list fields are joined with `; ` and `sources_failed` is written as
 | `outcome` | `verified`, `not_found`, `indeterminate` or `not_checked`. |
 | `verdict` | `verified`, `verified_with_warnings`, `verified_with_errors`, or the outcome. |
 | `error_codes`, `warning_codes`, `info_codes`, `error_details` | Findings of the shared checker (title, author, year, venue, doi, url, unverified, …). |
+| `minor_error_codes` | The subset of `error_codes` whose difference is only a spelling variant (case, diacritics, symbols, British/American or unit spelling such as Colour/Color, micron/μm). They still count as errors. |
 | `matched_source`, `matched_id`, `matched_url` | Database and record that matched. |
 | `matched_title`, `matched_authors`, `matched_year`, `matched_venue` | Metadata of the matched record. |
 | `verified_by` | All sources that confirmed the match, when more than one did. |

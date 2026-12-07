@@ -73,7 +73,7 @@ REFERENCE_COLUMNS = [
     'schema_version', 'paper_id', 'input_spec', 'paper_title', 'paper_year', 'paper_venue', 'paper_url',
     'extraction_method', 'extraction_confidence', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
     'ref_doi', 'ref_arxiv_id', 'ref_url', 'reference_type', 'academic_like',
-    'outcome', 'verdict', 'error_codes', 'warning_codes', 'info_codes', 'error_details',
+    'outcome', 'verdict', 'error_codes', 'minor_error_codes', 'warning_codes', 'info_codes', 'error_details',
     'matched_source', 'matched_id', 'matched_url', 'matched_title', 'matched_authors', 'matched_year',
     'matched_venue', 'verified_by',
     'title_similarity', 'author_match', 'first_author_match', 'year_delta',
@@ -443,6 +443,11 @@ def build_reference_row(
         'outcome': outcome,
         'verdict': verdict,
         'error_codes': error_codes,
+        # Errors that are only spelling variants (still counted as errors).
+        'minor_error_codes': list(dict.fromkeys(
+            str(error['error_type']) for error in errors or []
+            if error.get('error_type') and error.get('minor')
+        )),
         'warning_codes': warning_codes,
         'info_codes': info_codes,
         'error_details': details,
