@@ -1649,6 +1649,76 @@ class EnhancedHybridReferenceChecker:
         return verified_data, errors or [], url
 
     @staticmethod
+    def _record_dois(verified_data: Dict[str, Any]) -> List[str]:
+        """Every DOI the matched record is known by, normalised."""
+        values = [verified_data.get('DOI'), verified_data.get('doi')]
+        external_ids = verified_data.get('externalIds')
+        if isinstance(external_ids, dict):
+            values.append(external_ids.get('DOI'))
+        dois = []
+        for value in values:
+            if isinstance(value, str) and value.strip():
+                dois.append(normalize_doi(value))
+        return dois
+
+    def _add_cited_doi_identity_error(
+        self,
+        verified_data: Optional[Dict[str, Any]],
+        errors: Optional[List[Dict[str, Any]]],
+        reference: Dict[str, Any],
+    ) -> None:
+        """Report a cited DOI that names another work or does not exist.
+
+        Two cases the per-source DOI comparison cannot see:
+
+        * the record was fetched *by* the cited DOI and its title is not the
+          cited title -- the DOI belongs to a different work, which is an
+          identifier problem and not merely a title/author discrepancy;
+        * the record was found by title in a source that carries no DOI for
+          it (arXiv, DBLP, ...), so a made-up DOI went unchecked. Only a
+          definitive "no such DOI" from doi.org is reported; a failed lookup
+          says nothing.
+
+        Appends to ``errors`` in place. ArXiv DOIs are left to the arXiv-ID
+        checks.
+        """
+        if not isinstance(verified_data, dict) or errors is None:
+            return
+        cited_doi = self._cited_doi(reference)
+        if not cited_doi or cited_doi.startswith('10.48550/arxiv.'):
+            return
+        for entry in errors:
+            if (entry.get('error_type') in ('doi', 'unverified', 'api_failure')
+                    or entry.get('warning_type') == 'doi'):
+                return
+
+        record_dois = self._record_dois(verified_data)
+        if cited_doi in record_dois:
+            has_title_error = any(e.get('error_type') == 'title' for e in errors)
+            matched_title = verified_data.get('title') or ''
+            if isinstance(matched_title, list):
+                matched_title = matched_title[0] if matched_title else ''
+            if has_title_error and matched_title:
+                errors.append({
+                    'error_type': 'doi',
+                    'error_details': (
+                        f"Cited DOI {cited_doi} belongs to a different work: "
+                        f"'{matched_title}'"
+                    ),
+                })
+            return
+
+        from refchecker.utils import doi_utils
+        if doi_utils.doi_is_unregistered(cited_doi):
+            error = {
+                'error_type': 'doi',
+                'error_details': f"Cited DOI {cited_doi} does not exist (not registered at doi.org)",
+            }
+            if record_dois:
+                error['ref_doi_correct'] = record_dois[0]
+            errors.append(error)
+
+    @staticmethod
     def _add_title_wording_warning(
         verified_data: Optional[Dict[str, Any]],
         errors: Optional[List[Dict[str, Any]]],
@@ -1709,6 +1779,10 @@ class EnhancedHybridReferenceChecker:
         # A fuzzy title match can hide a swapped word ('towards' for 'for',
         # 'Estimation' for 'Prediction'): say so instead of passing silently.
         self._add_title_wording_warning(verified_data, errors, reference)
+
+        # The cited DOI is an identity claim of its own: report it when it
+        # names another work or does not exist, even if the title matched.
+        self._add_cited_doi_identity_error(verified_data, errors, reference)
 
         # Cross-attribution: after a primary match lands, ask the
         # secondary signal sources (Paperclip + Wikidata) whether they

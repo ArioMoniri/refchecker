@@ -192,3 +192,36 @@ def validate_doi_resolves(doi: str, timeout: float = 5.0) -> bool:
         # On any error (timeout, connection error, etc.), assume DOI might be valid
         # to avoid false negatives due to network issues
         return True
+
+
+_UNREGISTERED_DOI_CACHE: dict = {}
+
+
+def doi_is_unregistered(doi: str, timeout: float = 5.0) -> bool:
+    """True only when doi.org positively answers that the DOI does not exist.
+
+    The counterpart of :func:`validate_doi_resolves` for callers that must not
+    accuse on a network problem: a timeout, a rate limit, a proxy error or any
+    status other than 404 returns False ("could not tell"), so only a
+    definitive "no such DOI" from the registry counts.
+    """
+    normalized = normalize_doi(doi) if doi else ''
+    if not normalized or not is_valid_doi_format(normalized):
+        return False
+    if normalized in _UNREGISTERED_DOI_CACHE:
+        return _UNREGISTERED_DOI_CACHE[normalized]
+    try:
+        import requests
+        response = requests.head(
+            construct_doi_url(normalized), allow_redirects=False, timeout=timeout,
+        )
+    except Exception:
+        return False
+    status = response.status_code
+    if status == 404:
+        _UNREGISTERED_DOI_CACHE[normalized] = True
+        return True
+    if status in (200, 301, 302, 303, 307, 308):
+        _UNREGISTERED_DOI_CACHE[normalized] = False
+    return False
+

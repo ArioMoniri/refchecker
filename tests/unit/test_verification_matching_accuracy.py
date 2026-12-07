@@ -7,7 +7,7 @@ records are small fixtures shaped like the real API answers.
 """
 
 import threading
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -892,4 +892,80 @@ class TestTitleWordingWarning:
 
     def test_hybrid_is_silent_for_an_identical_title(self):
         assert self._warn('Attention is all you need', 'Attention Is All You Need', []) == []
+
+
+class TestCitedDoiIdentity:
+    """The cited DOI is checked even when the title matched somewhere."""
+
+    def _run(self, verified, errors, reference, unregistered=False):
+        from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+        checker = EnhancedHybridReferenceChecker.__new__(EnhancedHybridReferenceChecker)
+        with patch('refchecker.utils.doi_utils.doi_is_unregistered',
+                   return_value=unregistered) as lookup:
+            checker._add_cited_doi_identity_error(verified, errors, reference)
+        return errors, lookup
+
+    def test_doi_of_another_work_is_an_identifier_error(self):
+        errors, lookup = self._run(
+            {'title': 'DenseCLIP: Language-Guided Dense Prediction', 'DOI': '10.1109/CVPR52688.2022.01755'},
+            [{'error_type': 'title', 'error_details': 'Title mismatch'}],
+            {'title': 'Structure-Aware Transformer for Graph Representation Learning',
+             'doi': '10.1109/cvpr52688.2022.01755'})
+        doi_errors = [e for e in errors if e.get('error_type') == 'doi']
+        assert len(doi_errors) == 1
+        assert 'belongs to a different work' in doi_errors[0]['error_details']
+        assert 'DenseCLIP' in doi_errors[0]['error_details']
+        lookup.assert_not_called()
+
+    def test_confirmed_doi_adds_nothing(self):
+        errors, lookup = self._run(
+            {'title': 'Deep learning', 'externalIds': {'DOI': '10.1038/NATURE14539'}},
+            [], {'title': 'Deep learning', 'doi': '10.1038/nature14539'})
+        assert errors == []
+        lookup.assert_not_called()
+
+    def test_made_up_doi_is_reported_when_the_record_cannot_confirm_it(self):
+        errors, lookup = self._run(
+            {'title': 'Maximum Spatial Perturbation Consistency', 'externalIds': {'ArXiv': '2203.12707'}},
+            [], {'title': 'Maximum Spatial Perturbation Consistency',
+                 'url': 'https://doi.org/10.8888/conf/2839881'}, unregistered=True)
+        assert [e.get('error_type') for e in errors] == ['doi']
+        assert 'does not exist' in errors[0]['error_details']
+        lookup.assert_called_once_with('10.8888/conf/2839881')
+
+    def test_resolvable_or_uncheckable_doi_is_not_reported(self):
+        errors, _ = self._run(
+            {'title': 'Some paper', 'externalIds': {'ArXiv': '2203.12707'}},
+            [], {'title': 'Some paper', 'doi': '10.1109/cvpr.2022.1'}, unregistered=False)
+        assert errors == []
+
+    def test_existing_doi_finding_and_unverified_are_left_alone(self):
+        for existing in ([{'warning_type': 'doi', 'warning_details': 'x'}],
+                         [{'error_type': 'unverified', 'error_details': 'x'}]):
+            errors, lookup = self._run(
+                {'title': 'Some paper'}, list(existing),
+                {'title': 'Some paper', 'doi': '10.8888/conf/2839881'}, unregistered=True)
+            assert errors == existing
+            lookup.assert_not_called()
+
+    def test_arxiv_doi_is_left_to_the_arxiv_checks(self):
+        errors, lookup = self._run(
+            {'title': 'Some paper'}, [],
+            {'title': 'Some paper', 'doi': '10.48550/arXiv.2203.12707'}, unregistered=True)
+        assert errors == []
+        lookup.assert_not_called()
+
+    def test_only_a_definitive_404_counts_as_unregistered(self):
+        from refchecker.utils import doi_utils
+        doi_utils._UNREGISTERED_DOI_CACHE.clear()
+        response = MagicMock()
+        for status, expected in ((404, True), (302, False), (429, False), (503, False)):
+            doi_utils._UNREGISTERED_DOI_CACHE.clear()
+            response.status_code = status
+            with patch('requests.head', return_value=response):
+                assert doi_utils.doi_is_unregistered('10.8888/conf/2839881') is expected
+        doi_utils._UNREGISTERED_DOI_CACHE.clear()
+        with patch('requests.head', side_effect=OSError('network down')):
+            assert doi_utils.doi_is_unregistered('10.8888/conf/2839881') is False
+        doi_utils._UNREGISTERED_DOI_CACHE.clear()
 
