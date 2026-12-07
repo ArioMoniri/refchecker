@@ -1961,7 +1961,7 @@ class EnhancedHybridReferenceChecker:
         
         title = reference.get('title', '').strip()
         cited_url = reference.get('cited_url') or reference.get('url')
-        if not title and cited_url:
+        if not title and cited_url and not self._cited_doi(reference):
             logger.debug(f"Enhanced Hybrid: Skipping verification for URL-only reference: {cited_url}")
             return None, [], cited_url
         
@@ -1999,6 +1999,31 @@ class EnhancedHybridReferenceChecker:
                     'active': True,
                 })
         
+        # A structured reference without a title (publisher deposits often
+        # give only author, year, journal, volume, page and DOI) is identified
+        # by its DOI alone. A title or author search would only find some
+        # other paper by the same author, so stop after the DOI lookups.
+        if not title and doi:
+            if preferred_crossref_result is not None and preferred_crossref_result[0] is not None:
+                return preferred_crossref_result
+            if getattr(self, 'datacite', None):
+                self._append_attempted_api(attempted_apis, 'datacite')
+                try:
+                    dc_data, dc_errors, dc_url = self.datacite.verify_reference(reference)
+                except Exception as exc:
+                    logger.debug(f"Enhanced Hybrid: DataCite check failed: {exc}")
+                    dc_data = None
+                if dc_data:
+                    return dc_data, dc_errors, dc_url
+            active_failures = [api for api in failed_apis if api.get('active', True)]
+            failed_names = {api['name'] for api in active_failures}
+            return None, [{
+                'error_type': 'unverified',
+                'error_details': self._build_unverified_error_details(attempted_apis, active_failures),
+                'sources_checked': len(attempted_apis),
+                'sources_negative': len([name for name in attempted_apis if name not in failed_names]),
+            }], None
+
         # ── PHASE 1: Parallel API calls ──
         
         if is_arxiv:

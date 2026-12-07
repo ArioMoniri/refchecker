@@ -3382,6 +3382,25 @@ def _initials_cover_distinct_tokens(initials, tokens) -> bool:
     return assign(0)
 
 
+def _bare_particle_surname_match(name1: str, name2: str) -> bool:
+    """True when one name is only a particle surname ('von Rossum') that the
+    other name carries as its surname ('Anna von Rossum', 'von Rossum, Anna',
+    'von Rossum A')."""
+    for bare, full in ((name1, name2), (name2, name1)):
+        bare_tokens = [token.lower() for token in bare.replace(',', ' ').split()]
+        if len(bare_tokens) < 2 or not all(token in _NAME_PARTICLES for token in bare_tokens[:-1]):
+            continue
+        if bare_tokens[-1] in _NAME_PARTICLES or len(bare_tokens[-1].strip('.')) < 2:
+            continue
+        full_tokens = [token.lower() for token in full.replace(',', ' ').split()]
+        if len(full_tokens) <= len(bare_tokens):
+            continue
+        size = len(bare_tokens)
+        if full_tokens[-size:] == bare_tokens or full_tokens[:size] == bare_tokens:
+            return True
+    return False
+
+
 def enhanced_name_match(name1: str, name2: str) -> bool:
     """
     Enhanced name matching that handles initial-to-full-name and surname variations.
@@ -3425,6 +3444,11 @@ def enhanced_name_match(name1: str, name2: str) -> bool:
     # Multi-word / hyphenated / particle surname in Vancouver-vs-full form,
     # e.g. 'Feliu-Soler A' ↔ 'Albert Feliu Soler' (additive; conservative).
     if _vancouver_fullname_match(name1, name2):
+        return True
+
+    # A bare surname with particles ('von Rossum', 'de Souza'), as publisher
+    # deposits give the first author, against a full name that carries it.
+    if _bare_particle_surname_match(name1, name2):
         return True
 
     # Handle "X Team" matching: when one name is "X Team" and the other
