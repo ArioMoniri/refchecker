@@ -4,12 +4,9 @@ Kept out of ``refchecker.py`` so the argument handling there stays thin and
 the same functions can be reused by other entry points (bulk scripts, a
 future WebUI export) without importing the CLI.
 
-Exit codes for research runs
-----------------------------
-``0``   every paper was processed and yielded references
-``1``   configuration or fatal start-up error
-``2``   the run finished, but at least one paper failed or had no references
-``130`` interrupted (outputs written so far are valid; re-run to resume)
+Exit codes are defined once, in ``refchecker.utils.extraction_status``:
+0 ok, 1 error, 2 some papers failed (research-export runs), 3 no paper yielded
+references, 130 interrupted.
 """
 
 from __future__ import annotations
@@ -23,10 +20,13 @@ from refchecker.core import corpus
 from refchecker.core.research_export import ResearchExport, ResearchRun
 from refchecker.core import validation
 
-EXIT_OK = 0
-EXIT_ERROR = 1
-EXIT_PARTIAL = 2
-EXIT_INTERRUPTED = 130
+from refchecker.utils.extraction_status import (
+    EXIT_CODE_ERROR as EXIT_ERROR,
+    EXIT_CODE_EXTRACTION_FAILED as EXIT_ALL_FAILED,
+    EXIT_CODE_INTERRUPTED as EXIT_INTERRUPTED,
+    EXIT_CODE_OK as EXIT_OK,
+    EXIT_CODE_PARTIAL_FAILURE as EXIT_PARTIAL,
+)
 
 
 _PRIVATE_OPTION_WORDS = ('key', 'token', 'secret', 'password', 'email')
@@ -217,9 +217,9 @@ def build_research_run(
 def finish_research_run(args: Any, research_run: ResearchRun) -> Optional[int]:
     """Post-run steps and the process exit code for a research run."""
     if research_run.export is None:
-        # Identifier inputs without an export keep the classic exit behaviour,
-        # except that failed papers are no longer reported as success.
-        return EXIT_PARTIAL if research_run.papers_failed else None
+        # Without an export the classic rule applies: non-zero only when no
+        # paper yielded references. None lets the caller finish its own checks.
+        return None
     exit_code = research_run.exit_code()
     if getattr(args, 'validation_sample', None):
         try:
@@ -229,7 +229,8 @@ def finish_research_run(args: Any, research_run: ResearchRun) -> Optional[int]:
             sample_code = EXIT_ERROR
         if sample_code != EXIT_OK and exit_code == EXIT_OK:
             exit_code = sample_code
-    if exit_code == EXIT_PARTIAL:
-        print('Some papers failed or yielded no references; see '
-              f'{research_run.export.papers_csv} (status, failure_reason). Exit code 2.')
+    if exit_code in (EXIT_PARTIAL, EXIT_ALL_FAILED):
+        scope = 'Some papers' if exit_code == EXIT_PARTIAL else 'All papers'
+        print(f'{scope} failed or yielded no references; see '
+              f'{research_run.export.papers_csv} (status, failure_reason). Exit code {exit_code}.')
     return exit_code

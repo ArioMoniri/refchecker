@@ -24,4 +24,5 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 from refchecker.core.refchecker import main
 
 if __name__ == "__main__":
+    # Propagate main()'s return value as the process exit code (non-zero on failure).
     sys.exit(main())

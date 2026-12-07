@@ -35,7 +35,7 @@ PAPERS = {
         _reference('A real paper about cells'), _reference('A fabricated paper nobody wrote'),
         _reference('A paper the throttled source might know'), _reference('A real paper shared by both'),
         {'title': '', 'authors': [], 'year': 2015, 'venue': '', 'journal': '', 'url': '', 'doi': '', 'type': 'other',
-         'raw_text': 'Brown P. An unparsed citation string. 2015.', 'jats_publication_type': ''},
+         'raw_text': 'Personal communication.', 'jats_publication_type': ''},
     ],
     'pmcid:PMC2': [_reference('A real paper shared by both'), _reference('A real paper about genes')],
     'pmcid:PMC3': [_reference('A real paper about proteins')],
@@ -116,17 +116,22 @@ def test_structured_papers_produce_one_row_per_reference(pipeline, tmp_path):
     assert '' not in pipeline.verified
 
     paper = result.papers['pmcid:PMC1']
-    assert paper['status'] == 'ok' and paper['extraction_notes'].startswith('note one; 1 of 5 references from the structured source are untagged')
+    assert paper['status'] == 'ok'
+    assert paper['extraction_notes'] == 'note one; 1 untagged citation strings could not be parsed and are reported as not_checked'
+    assert paper['n_low_confidence'] == 0 and rows[0]['extraction_confidence'] == 'normal'
     assert (paper['n_references'], paper['n_verified'], paper['n_not_found'], paper['n_indeterminate'],
             paper['n_not_checked'], paper['n_flagged']) == (5, 2, 1, 1, 1, 1)
 
     missing, down = result.papers['doi:10.1000/missing'], result.papers['doi:10.1000/down']
-    assert missing['status'] == 'failed' and missing['failure_reason'].startswith('no_structured_references:')
+    # "no reference list" uses the status shared with the classic reports
+    assert missing['status'] == 'extraction_failed' and missing['failure_reason'].startswith('no_structured_references:')
+    assert missing['extraction_method'] == 'structured source'
     assert down['status'] == 'failed' and down['failure_reason'].startswith('source_unavailable:')
     assert result.run.exit_code() == 2
 
     summary = json.load(open(result.export.summary_json))
-    assert summary['overall']['papers_ok'] == 3 and summary['overall']['papers_failed'] == 2
+    assert summary['overall']['papers_ok'] == 3 and summary['overall']['papers_failed'] == 1
+    assert summary['overall']['papers_no_references'] == 1
     assert summary['overall']['references_all'] == 8 and summary['overall']['flagged_all'] == 1
     manifest = json.load(open(result.export.manifest_json))
     assert manifest['status'] == 'completed' and manifest['input_count'] == 5 and manifest['deterministic_no_llm']
@@ -188,7 +193,7 @@ def test_retry_failed_reruns_only_failed_papers(pipeline):
         del PAPERS['doi:10.1000/down']
     assert sorted(pipeline.fetched) == ['doi:10.1000/down', 'doi:10.1000/missing']
     assert result.papers['doi:10.1000/down']['status'] == 'ok'
-    assert result.papers['doi:10.1000/missing']['status'] == 'failed'
+    assert result.papers['doi:10.1000/missing']['status'] == 'extraction_failed'
     assert len(result.papers) == 5 and len(result.rows) == 9
     assert len(rx.read_jsonl(result.export.papers_jsonl)) == 5
 
@@ -230,12 +235,51 @@ def _unstructured():
     ]
 
 
-def test_unstructured_references_stay_unparsed_without_an_llm():
+def test_unstructured_references_are_parsed_deterministically_without_an_llm():
     checker = SimpleNamespace(llm_extractor=None, extraction_method='crossref_deposited', _research_extraction_notes=[])
-    references = _unstructured()
-    assert _parse_unstructured_references(checker, references, _Batcher([])) is references
+    references = _unstructured() + [{'title': '', 'raw_text': 'Personal communication.', 'doi': '', 'url': '', 'type': 'other'}]
+    merged = _parse_unstructured_references(checker, references, _Batcher([]))
+    assert [ref['title'] for ref in merged] == ['Structured one', 'First string', 'Second string', '']
+    assert [ref.get('extraction_confidence') for ref in merged] == [None, 'low', 'low', None]
+    # identifiers the source deposited are kept; fields come from the string
+    assert merged[1]['doi'] == '10.1/b' and merged[1]['url'] == 'https://doi.org/10.1/b'
+    assert merged[1]['year'] == 2015 and merged[1]['authors'] and merged[1]['type'] == 'non-arxiv'
+    assert merged[1]['raw_text'] == 'White P. First string. J A. 2015.'
+    assert references[1]['title'] == ''  # input list is not mutated
     assert checker.extraction_method == 'crossref_deposited'
-    assert '2 of 3 references from the structured source are untagged' in checker._research_extraction_notes[0]
+    assert checker._research_extraction_notes == [
+        '2 of 4 references were untagged citation strings parsed with deterministic heuristics (extraction_confidence=low)',
+        '1 untagged citation strings could not be parsed and are reported as not_checked',
+    ]
+
+
+def test_unparseable_strings_stay_unparsed():
+    checker = SimpleNamespace(llm_extractor=None, extraction_method='pmc_jats', _research_extraction_notes=[])
+    references = [{'title': '', 'raw_text': 'Personal communication.', 'doi': '', 'url': ''},
+                  {'title': '', 'raw_text': 'ibid.', 'doi': '', 'url': ''}]
+    assert _parse_unstructured_references(checker, references, _Batcher([])) is references
+
+
+def test_deterministically_parsed_reference_is_verified_and_exported_as_low_confidence(pipeline):
+    PAPERS['pmcid:PMC9'] = [
+        _reference('A real paper about cells'),
+        {'title': '', 'authors': [], 'year': None, 'venue': '', 'journal': '', 'url': '', 'doi': '', 'type': 'other',
+         'raw_text': 'Hartwell J, Reyes M. A fabricated paper nobody wrote at all. J Scientometr. 2021;14:233-251.',
+         'jats_publication_type': 'journal'},
+    ]
+    try:
+        result = pipeline.run(['pmcid:PMC9'])
+    finally:
+        del PAPERS['pmcid:PMC9']
+    tagged, parsed = sorted(result.rows, key=lambda row: row['ref_index'])
+    assert tagged['extraction_confidence'] == 'normal' and parsed['extraction_confidence'] == 'low'
+    assert parsed['ref_title'].startswith('A fabricated paper nobody wrote') and parsed['ref_year'] == 2021
+    assert parsed['outcome'] == 'not_found' and parsed['flagged']  # it was sent to the sources
+    paper = result.papers['pmcid:PMC9']
+    assert paper['n_low_confidence'] == 1 and paper['extraction_method'] == 'pmc_jats'
+    summary = json.load(open(result.export.summary_json))
+    assert summary['overall']['references_low_extraction_confidence'] == 1
+    assert summary['excluded_or_qualified_references']['flagged_with_low_extraction_confidence'] == 1
 
 
 def test_unstructured_references_are_parsed_by_the_llm_and_keep_deposited_dois():
@@ -252,9 +296,11 @@ def test_unstructured_references_are_parsed_by_the_llm_and_keep_deposited_dois()
 
 def test_misaligned_llm_parse_is_discarded():
     checker = SimpleNamespace(llm_extractor=object(), extraction_method='crossref_deposited', _research_extraction_notes=[])
-    references = _unstructured()
-    assert _parse_unstructured_references(checker, references, _Batcher([{'title': 'only one'}])) is references
-    assert 'left unparsed' in checker._research_extraction_notes[0]
+    merged = _parse_unstructured_references(checker, _unstructured(), _Batcher([{'title': 'only one'}]))
+    assert 'discarded to avoid misaligning identifiers' in checker._research_extraction_notes[0]
+    # the deterministic parser takes over, so nothing from the misaligned LLM answer is used
+    assert [ref['title'] for ref in merged] == ['Structured one', 'First string', 'Second string']
+    assert merged[1]['extraction_confidence'] == 'low'
     assert checker.extraction_method == 'crossref_deposited'
 
 

@@ -39,9 +39,17 @@ import time
 from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from refchecker.utils.extraction_status import (
+    EXIT_CODE_OK,
+    EXIT_CODE_PARTIAL_FAILURE,
+    EXTRACTION_FAILED_STATUS,
+    describe_extraction_failure,
+    run_exit_code,
+)
+
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 OUTCOME_VERIFIED = 'verified'
 OUTCOME_NOT_FOUND = 'not_found'
@@ -57,12 +65,13 @@ REFERENCE_TYPES = ('paper', 'book', 'thesis', 'dataset', 'software', 'web', 'sta
 ACADEMIC_TYPES = frozenset({'paper', 'thesis'})
 
 PAPER_STATUS_OK = 'ok'
-PAPER_STATUS_NO_REFERENCES = 'no_references_extracted'
+# Shared with the CLI/bulk/WebUI reports (refchecker.utils.extraction_status).
+PAPER_STATUS_NO_REFERENCES = EXTRACTION_FAILED_STATUS
 PAPER_STATUS_FAILED = 'failed'
 
 REFERENCE_COLUMNS = [
     'schema_version', 'paper_id', 'input_spec', 'paper_title', 'paper_year', 'paper_venue', 'paper_url',
-    'extraction_method', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
+    'extraction_method', 'extraction_confidence', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
     'ref_doi', 'ref_arxiv_id', 'ref_url', 'reference_type', 'academic_like',
     'outcome', 'verdict', 'error_codes', 'warning_codes', 'info_codes', 'error_details',
     'matched_source', 'matched_id', 'matched_url', 'matched_title', 'matched_authors', 'matched_year',
@@ -76,7 +85,7 @@ REFERENCE_COLUMNS = [
 PAPER_COLUMNS = [
     'paper_id', 'input_spec', 'spec_type', 'status', 'failure_reason', 'paper_title', 'paper_year',
     'paper_venue', 'paper_url', 'extraction_method', 'extraction_notes',
-    'n_references', 'n_academic_like', 'n_verified', 'n_not_found', 'n_indeterminate', 'n_not_checked',
+    'n_references', 'n_academic_like', 'n_low_confidence', 'n_verified', 'n_not_found', 'n_indeterminate', 'n_not_checked',
     'n_with_errors', 'n_flagged', 'n_flagged_academic_like', 'n_duplicates_removed', 'elapsed_seconds',
     'completed_at',
 ]
@@ -418,6 +427,8 @@ def build_reference_row(
         'paper_venue': paper_context.get('paper_venue', ''),
         'paper_url': paper_context.get('paper_url', ''),
         'extraction_method': paper_context.get('extraction_method', ''),
+        # 'low' = fields came from the deterministic plain-text heuristics.
+        'extraction_confidence': str(reference.get('extraction_confidence') or 'normal'),
         'ref_index': ref_index,
         'raw_text': reference.get('raw_text') or '',
         'ref_title': reference.get('title') or '',
@@ -516,6 +527,7 @@ def summarize_paper(paper: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -> Di
     paper.update({
         'n_references': len(rows),
         'n_academic_like': sum(1 for row in rows if row.get('academic_like')),
+        'n_low_confidence': sum(1 for row in rows if row.get('extraction_confidence') == 'low'),
         'n_verified': outcomes.get(OUTCOME_VERIFIED, 0),
         'n_not_found': outcomes.get(OUTCOME_NOT_FOUND, 0),
         'n_indeterminate': outcomes.get(OUTCOME_INDETERMINATE, 0),
@@ -541,6 +553,7 @@ def _aggregate(papers: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         'papers_no_references': sum(1 for paper in papers if paper.get('status') == PAPER_STATUS_NO_REFERENCES),
         'references_all': refs_all,
         'references_academic_like': refs_academic,
+        'references_low_extraction_confidence': sum(int(paper.get('n_low_confidence') or 0) for paper in ok),
         'verified': sum(int(paper.get('n_verified') or 0) for paper in ok),
         'not_found': sum(int(paper.get('n_not_found') or 0) for paper in ok),
         'indeterminate': indeterminate,
@@ -579,6 +592,10 @@ def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any
             excluded['indeterminate'] += 1
         if not row.get('ref_title'):
             excluded['no_title_parsed'] += 1
+        if row.get('extraction_confidence') == 'low':
+            excluded['low_extraction_confidence'] += 1
+            if row.get('flagged'):
+                excluded['flagged_with_low_extraction_confidence'] += 1
 
     strata = []
     for (venue, year), members in sorted(by_stratum.items()):
@@ -894,7 +911,8 @@ class ResearchRun:
             paper, rows = dict(fallback_paper), []
         if paper.get('status') == PAPER_STATUS_OK and not rows:
             paper['status'] = PAPER_STATUS_NO_REFERENCES
-            paper['failure_reason'] = paper.get('failure_reason') or 'No references were extracted from this paper'
+            paper['failure_reason'] = paper.get('failure_reason') or describe_extraction_failure(
+                None, paper.get('extraction_method'), llm_available=not self.no_llm)
         paper = summarize_paper(paper, rows)
         paper['completed_at'] = utc_now()
         if self.export:
@@ -1024,10 +1042,11 @@ class ResearchRun:
             self.export.write_manifest(self.build_manifest(status, summary=summary, exit_code=exit_code))
 
     def exit_code(self) -> int:
-        """0 = all papers processed; 2 = finished but some papers failed or had no references."""
+        """Shared scheme: 0 all ok, 2 some papers failed, 3 no paper yielded references."""
         if self.export:
             papers, _rows = self.export.load()
-            if any(paper.get('status') != PAPER_STATUS_OK for paper in papers):
-                return 2
-            return 0
-        return 2 if (self.papers_failed or self.papers_no_references) else 0
+            not_ok = sum(1 for paper in papers if paper.get('status') != PAPER_STATUS_OK)
+            return run_exit_code(not_ok, len(papers), partial_failure_code=EXIT_CODE_PARTIAL_FAILURE)
+        # No export, no per-paper table: the caller applies the same rule to the
+        # checker's shared extraction-failure records.
+        return EXIT_CODE_OK

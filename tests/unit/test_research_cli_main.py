@@ -89,13 +89,24 @@ def test_main_returns_two_when_a_paper_fails(stubbed, tmp_path, capsys):
     assert stubbed('--paper-list', listing, '--no-llm', '--research-export', prefix) == 2
     assert 'Exit code 2' in capsys.readouterr().out
     papers = {row['input_spec']: row for row in csv.DictReader(open(prefix + '.papers.csv', newline='', encoding='utf-8'))}
-    assert papers['doi:10.1000/missing']['status'] == 'failed'
+    assert papers['doi:10.1000/missing']['status'] == 'extraction_failed'
     assert papers['doi:10.1000/a']['n_references'] == '4'
+
+
+def test_main_returns_three_when_no_paper_yields_references(stubbed, tmp_path, capsys):
+    listing = _write_list(tmp_path, [('10.1000/x-missing', 'V', 2024), ('10.1000/y-missing', 'V', 2024)])
+    assert stubbed('--paper-list', listing, '--no-llm', '--research-export', str(tmp_path / 'audit')) == 3
+    assert 'Exit code 3' in capsys.readouterr().out
+    # the same rule without an export: a single paper with no reference list
+    assert stubbed('--paper', 'doi:10.1000/z-missing', '--no-llm') == 3
+    # ...and a partial failure without an export stays 0 (recorded in the report instead)
+    assert stubbed('--paper-list', _write_list(tmp_path, [('10.1000/a', 'V', 2024), ('10.1000/missing', 'V', 2024)]),
+                   '--no-llm') == 0
 
 
 def test_main_accepts_a_single_doi_without_an_export(stubbed, tmp_path, capsys):
     code = stubbed('--paper', 'doi:10.1000/a', '--no-llm')
-    assert code in (0, None)
+    assert code == 0
     assert 'Total references processed: 4' in capsys.readouterr().out
     assert not list(tmp_path.glob('*.jsonl'))
 

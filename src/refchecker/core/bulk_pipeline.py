@@ -26,10 +26,13 @@ from refchecker.core.hallucination_policy import (
     should_defer_likely_to_llm,
 )
 from refchecker.utils.arxiv_utils import get_bibtex_content
+from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
+from refchecker.utils.extraction_status import is_extraction_failure_record
 from refchecker.utils.text_utils import (
     detect_latex_bibliography_format,
     display_reference_value,
     extract_latex_references,
+    validate_parsed_references,
 )
 
 logger = logging.getLogger(__name__)
@@ -444,6 +447,12 @@ def _print_bulk_reference_block(error_entry: Dict[str, Any], ref_idx: int, total
 
 def _print_bulk_reference_block_unlocked(error_entry: Dict[str, Any], ref_idx: int, total_refs: int) -> None:
     """Print a bulk reference block while the caller holds _PRINT_LOCK."""
+    if is_extraction_failure_record(error_entry):
+        details = error_entry.get('error_details', '') or ''
+        if not details.lower().startswith('reference extraction failed'):
+            details = f'Reference extraction failed: {details}'
+        _safe_print_labeled('❌', details)
+        return
     ref_title = error_entry.get('ref_title', 'Untitled')
     ref_authors = error_entry.get('ref_authors_cited', '')
     ref_year = display_reference_value(error_entry.get('ref_year_cited', ''))
@@ -864,6 +873,7 @@ def _process_bulk_paper_job(
                 checker.fatal_error_message = f'Could not find paper with ID: {resolved_paper_id}'
                 paper_id = resolved_paper_id
                 title = resolved_paper_id
+                _record_bulk_extraction_failure(checker, None, job)
                 return _build_bulk_result(checker, job, paper_id, title, start_time), []
         else:
             paper = checker._create_local_file_paper(local_path)
@@ -887,7 +897,11 @@ def _process_bulk_paper_job(
             bibliography = extract_bibliography_bulk(checker, paper, debug_mode=debug_mode, extraction_batcher=extraction_batcher)
             cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
             phase_times['extract_bib'] = time.perf_counter() - _t
-        if checker.fatal_error:
+        if checker.fatal_error or not bibliography:
+            # No references for this paper: record it explicitly (shared record
+            # layout with the CLI path) and let the run continue with the next paper.
+            _record_bulk_extraction_failure(checker, paper, job)
+            checker.total_papers_processed = 1
             return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url), []
 
         if len(bibliography) > 1:
@@ -989,7 +1003,47 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
     except LookupError as exc:
         checker.fatal_error = True
         checker.fatal_error_message = f'no_structured_references: {exc}'
+        checker.last_bibliography_extraction_method = 'structured source'
+        _record_bulk_extraction_failure(checker, None, job)
     return None
+
+
+def _parse_citation_string(original: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Parse one untagged citation string with the shared deterministic parser.
+
+    Returns the reference with parsed fields and ``extraction_confidence='low'``,
+    or None when the heuristics found no usable title (the reference then stays
+    unparsed rather than guessed at). Identifiers the source supplied win over
+    anything found in the string.
+    """
+    from refchecker.utils.plaintext_reference_parser import is_plausible_reference, parse_reference_text
+
+    try:
+        parsed = parse_reference_text(original.get('raw_text') or '')
+    except Exception as exc:  # heuristics must never abort a paper
+        logger.debug('Deterministic citation parsing failed: %s', exc)
+        return None
+    title = (parsed.get('title') or '').strip()
+    if len(title) < 8 or not is_plausible_reference(parsed):
+        return None
+    combined = dict(original)
+    combined['title'] = title
+    combined['authors'] = original.get('authors') or parsed.get('authors') or []
+    combined['year'] = original.get('year') or parsed.get('year')
+    venue = original.get('venue') or parsed.get('venue') or ''
+    combined['venue'] = combined['journal'] = venue
+    combined['doi'] = original.get('doi') or parsed.get('doi') or ''
+    arxiv_id = parsed.get('arxiv_id') or ''
+    url = original.get('url') or parsed.get('url') or ''
+    if not url and arxiv_id:
+        url = f'https://arxiv.org/abs/{arxiv_id}'
+    elif not url and combined['doi']:
+        url = f"https://doi.org/{combined['doi']}"
+    combined['url'] = url
+    combined['type'] = 'arxiv' if (arxiv_id or 'arxiv.org' in url.lower()) else 'non-arxiv'
+    combined['extraction_confidence'] = 'low'
+    combined['reference_extraction_method'] = parsed.get('extraction_method') or 'plaintext-heuristic'
+    return combined
 
 
 def _parse_unstructured_references(
@@ -997,12 +1051,14 @@ def _parse_unstructured_references(
     references: List[Dict[str, Any]],
     extraction_batcher: BulkLLMExtractionBatcher,
 ) -> List[Dict[str, Any]]:
-    """Parse deposited references that arrived only as a citation string.
+    """Parse references that a structured source supplied only as a citation string.
 
-    Some publishers deposit unstructured strings with Crossref. They are
-    parsed with the configured LLM extractor; identifiers the publisher
-    deposited (DOI) are kept. Without an extractor they stay unparsed and are
-    reported as ``not_checked`` rather than guessed at.
+    Some publishers deposit unstructured strings with Crossref, and JATS allows
+    untagged ``mixed-citation`` text. With an LLM extractor they are parsed by
+    it. Otherwise, or when the LLM result cannot be aligned one-to-one, the
+    shared deterministic plain-text parser is used and the reference is marked
+    ``extraction_confidence='low'``. Strings neither can parse stay unparsed
+    and are reported as ``not_checked``.
     """
     pending = [index for index, ref in enumerate(references) if not ref.get('title') and ref.get('raw_text')]
     if not pending:
@@ -1010,39 +1066,50 @@ def _parse_unstructured_references(
     notes = getattr(checker, '_research_extraction_notes', None)
     if notes is None:
         notes = checker._research_extraction_notes = []
-    if not getattr(checker, 'llm_extractor', None):
-        notes.append(
-            f'{len(pending)} of {len(references)} references from the structured source are untagged citation '
-            'strings; they are not parsed without an LLM extractor and are reported as not_checked'
-        )
-        return references
-    text = '\n'.join(f'[{position}] {references[index]["raw_text"]}' for position, index in enumerate(pending, 1))
-    try:
-        parsed = extraction_batcher.extract_references(checker, text)
-    except Exception as exc:
-        logger.warning('Could not parse unstructured deposited references: %s', exc)
-        parsed = []
-    if len(parsed) != len(pending):
+    merged = list(references)
+
+    if getattr(checker, 'llm_extractor', None):
+        text = '\n'.join(f'[{position}] {references[index]["raw_text"]}' for position, index in enumerate(pending, 1))
+        try:
+            parsed = extraction_batcher.extract_references(checker, text)
+        except Exception as exc:
+            logger.warning('Could not parse unstructured deposited references: %s', exc)
+            parsed = []
+        if len(parsed) == len(pending):
+            for index, parsed_ref in zip(pending, parsed):
+                original = references[index]
+                combined = dict(parsed_ref)
+                combined['raw_text'] = original.get('raw_text') or combined.get('raw_text', '')
+                if original.get('doi'):
+                    combined['doi'] = original['doi']
+                    if not combined.get('url'):
+                        combined['url'] = original.get('url') or ''
+                combined.setdefault('type', 'non-arxiv')
+                merged[index] = combined
+            checker.extraction_method = f'{checker.extraction_method}+llm'
+            notes.append(f'{len(pending)} untagged citation strings parsed with the LLM extractor')
+            return merged
         notes.append(
             f'LLM parsing of {len(pending)} untagged citation strings returned {len(parsed)} entries; '
-            'left unparsed to avoid misaligning identifiers'
+            'discarded to avoid misaligning identifiers'
         )
-        return references
-    merged = list(references)
-    for index, parsed_ref in zip(pending, parsed):
-        original = references[index]
-        combined = dict(parsed_ref)
-        combined['raw_text'] = original.get('raw_text') or combined.get('raw_text', '')
-        if original.get('doi'):
-            combined['doi'] = original['doi']
-            combined.setdefault('url', original.get('url') or '')
-            if not combined.get('url'):
-                combined['url'] = original.get('url') or ''
-        combined.setdefault('type', 'non-arxiv')
-        merged[index] = combined
-    checker.extraction_method = f'{checker.extraction_method}+llm'
-    notes.append(f'{len(pending)} untagged citation strings parsed with the LLM extractor')
-    return merged
+
+    parsed_count = 0
+    for index in pending:
+        combined = _parse_citation_string(references[index])
+        if combined is not None:
+            merged[index] = combined
+            parsed_count += 1
+    if parsed_count:
+        notes.append(
+            f'{parsed_count} of {len(references)} references were untagged citation strings parsed with '
+            'deterministic heuristics (extraction_confidence=low)'
+        )
+    if parsed_count < len(pending):
+        notes.append(
+            f'{len(pending) - parsed_count} untagged citation strings could not be parsed and are reported as not_checked'
+        )
+    return merged if parsed_count else references
 
 
 def _process_structured_paper(
@@ -1173,20 +1240,29 @@ def _stage_research_rows(checker: Any, job: BulkPaperJob, paper: Any, research_r
 def _research_fallback_paper(result: BulkPaperResult, research_run: Any) -> Dict[str, Any]:
     """Paper row for a job that produced no staged rows (failed or empty)."""
     from refchecker.core.corpus import detect_spec_type
-    from refchecker.core.research_export import PAPER_STATUS_FAILED, PAPER_STATUS_OK
+    from refchecker.core.research_export import PAPER_STATUS_FAILED, PAPER_STATUS_NO_REFERENCES, PAPER_STATUS_OK
 
     strata = dict((research_run.strata or {}).get(result.input_spec) or {})
+    # The shared extraction-failure record (same one the classic reports use)
+    # decides between "no references could be extracted" and any other failure.
+    extraction_failure = next((entry for entry in result.errors if is_extraction_failure_record(entry)), None)
     row = {
         'paper_id': result.paper_id or result.input_spec,
         'input_spec': result.input_spec,
         'spec_type': detect_spec_type(result.input_spec)[0],
-        'status': PAPER_STATUS_FAILED if result.fatal_error else PAPER_STATUS_OK,
-        'failure_reason': (result.fatal_error_message or '') if result.fatal_error else '',
+        'status': (
+            PAPER_STATUS_NO_REFERENCES if extraction_failure
+            else (PAPER_STATUS_FAILED if result.fatal_error else PAPER_STATUS_OK)
+        ),
+        'failure_reason': (
+            extraction_failure.get('error_details', '') if extraction_failure
+            else ((result.fatal_error_message or '') if result.fatal_error else '')
+        ),
         'paper_title': result.title if result.title != result.input_spec else '',
         'paper_year': strata.get('year') or None,
         'paper_venue': strata.get('venue') or '',
         'paper_url': result.source_url,
-        'extraction_method': '',
+        'extraction_method': (extraction_failure or {}).get('extraction_method', '') or '',
         'elapsed_seconds': round(result.elapsed_seconds, 2),
     }
     for key, value in strata.items():
@@ -1222,7 +1298,21 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
     )
 
 
+def _record_bulk_extraction_failure(checker: Any, paper: Any, job: BulkPaperJob) -> None:
+    """Add the shared ``extraction_failed`` record for a paper with no references."""
+    try:
+        checker.record_extraction_failure(
+            paper,
+            reason=getattr(checker, 'fatal_error_message', None),
+            input_spec=job.input_spec,
+        )
+    except Exception as exc:  # recording must never abort the bulk run
+        logger.error('Could not record extraction failure for %s: %s', job.input_spec, exc)
+
+
 def _reset_worker_state(checker: Any) -> None:
+    checker.extraction_failures = []
+    checker.last_bibliography_extraction_method = None
     checker.fatal_error = False
     checker.fatal_error_message = None
     checker.last_download_error = None
@@ -1252,8 +1342,24 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
     checker.extraction_method = ''
     bibtex_content = get_bibtex_content(paper)
     if bibtex_content:
-        checker.extraction_method = 'latex_source'
-        return parse_references_bulk(checker, bibtex_content, extraction_batcher)
+        references = parse_references_bulk(checker, bibtex_content, extraction_batcher)
+        if references:
+            checker.last_bibliography_extraction_method = (
+                'bbl' if is_compiled_latex_bibliography(bibtex_content) else 'bib'
+            )
+            checker.extraction_method = f'latex_source_{checker.last_bibliography_extraction_method}'
+            return references
+        if (
+            getattr(paper, 'is_latex', False)
+            or getattr(paper, 'is_bibtex', False)
+            or getattr(paper, 'is_text_refs', False)
+        ):
+            return references
+        # Same fallback order as the CLI path: an unusable source bibliography
+        # falls through to the paper's PDF text.
+        logger.warning('Source bibliography for %s yielded no references; falling back to PDF text', paper_id)
+        checker.fatal_error = False
+        checker.fatal_error_message = None
 
     if hasattr(paper, 'is_text_refs') and paper.is_text_refs:
         checker.extraction_method = 'text_file'
@@ -1352,6 +1458,8 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
     if references or checker.llm_extractor:
         if is_latex_paper:
             checker.extraction_method = 'latex_file'
+        elif getattr(checker, 'used_unreliable_extraction', False):
+            checker.extraction_method = 'pdf_text_heuristic'
         elif checker.llm_extractor and not getattr(checker, 'used_regex_extraction', False):
             checker.extraction_method = 'pdf_llm'
         else:
@@ -1391,22 +1499,70 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
         )
         return []
 
+    # Compiled LaTeX bibliographies (.bbl thebibliography / biblatex datalists)
+    # are parsed deterministically, exactly as the CLI path does.
+    latex_references: List[Dict[str, Any]] = []
+    if is_compiled_latex_bibliography(bibliography_text):
+        try:
+            latex_references = extract_latex_references(bibliography_text, None) or []
+        except Exception as exc:
+            logger.warning('Deterministic LaTeX bibliography parsing failed: %s', exc)
+            latex_references = []
+        if latex_references:
+            validation = validate_parsed_references(latex_references)
+            if validation['is_valid'] or not checker.llm_extractor:
+                return latex_references
+
     if checker.llm_extractor:
         references = extraction_batcher.extract_references(checker, bibliography_text)
+        if latex_references:
+            # Low-quality deterministic parse: keep the LLM result only if better.
+            if references and (
+                validate_parsed_references(references)['quality_score']
+                > validate_parsed_references(latex_references)['quality_score']
+            ):
+                return references
+            return latex_references
         if references:
             return references
+        deterministic = _parse_references_deterministic(checker, bibliography_text)
+        if deterministic:
+            return deterministic
         _set_reference_extraction_fatal(
             checker,
             _zero_reference_message(bibliography_text, 'LLM extraction'),
         )
         return []
 
+    deterministic = _parse_references_deterministic(checker, bibliography_text)
+    if deterministic:
+        return deterministic
+
     _set_reference_extraction_fatal(
         checker,
-        'Reference extraction failed because no LLM extractor is configured '
-        f'(bibliography_text_chars={len(bibliography_text)}). Configure an LLM extractor or use GROBID fallback for PDF inputs.',
+        'Reference extraction failed: deterministic parsing produced zero references and '
+        f'no LLM extractor is configured (bibliography_text_chars={len(bibliography_text)}). '
+        'Configure an LLM extractor or use GROBID fallback for PDF inputs.',
     )
     return []
+
+
+def _parse_references_deterministic(checker: Any, bibliography_text: str) -> List[Dict[str, Any]]:
+    """No-LLM parsing through the shared core parsers (BibTeX, heuristic plain text)."""
+    saved_extractor = checker.llm_extractor
+    fatal_before = checker.fatal_error
+    checker.llm_extractor = None
+    try:
+        references = checker.parse_references(bibliography_text) or []
+    except Exception as exc:
+        logger.warning('Deterministic reference parsing failed: %s', exc)
+        references = []
+    finally:
+        checker.llm_extractor = saved_extractor
+    # parse_references flags a fatal error when nothing was parsed; the bulk
+    # caller decides (it may still have a GROBID fallback to try).
+    checker.fatal_error = fatal_before
+    return references
 
 
 def _zero_reference_message(bibliography_text: str, method: str) -> str:
@@ -1913,6 +2069,9 @@ def _apply_bulk_results(root_checker: Any, results: Sequence[BulkPaperResult]) -
     root_checker.errors = []
     for result in results:
         root_checker.errors.extend(result.errors)
+    root_checker.extraction_failures = [
+        entry for entry in root_checker.errors if is_extraction_failure_record(entry)
+    ]
     root_checker.single_paper_mode = False
     root_checker.current_paper_info = None
     root_checker.fatal_error = False

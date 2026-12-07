@@ -4134,6 +4134,10 @@ def detect_latex_bibliography_format(text):
     # Check for standalone \bibitem entries (common in .bbl files without full environment wrapper)
     # This handles cases where the \begin{thebibliography} wrapper is missing
     bibitem_matches = re.findall(r'\\bibitem(?:\[[^\]]*\])?\{[^}]+\}', text)
+    if not bibitem_matches and '\\bibitem' in text:
+        # labels with nested brackets or "\bibitem [label]{key}" spacing (REVTeX)
+        from refchecker.utils.bbl_parser import split_bibitems
+        bibitem_matches = split_bibitems(text)
     if bibitem_matches:
         details['bibitem_count'] = len(bibitem_matches)
         return {
@@ -4141,7 +4145,7 @@ def detect_latex_bibliography_format(text):
             'format_type': 'thebibliography',
             'details': details
         }
-    
+
     # Check for \bibliography{} command
     bibcommand_pattern = r'\\bibliography\{([^}]+)\}'
     bibcommand_match = re.search(bibcommand_pattern, text, re.IGNORECASE)
@@ -4953,13 +4957,21 @@ def extract_latex_references(text, file_path=None):  # pylint: disable=unused-ar
         List of reference dictionaries with extracted metadata
     """
     references = []
-    
+
+    # biblatex/biber .bbl datalists (\entry{key}{type}{} ... \endentry) carry fully
+    # structured fields and need no heuristics at all.
+    from refchecker.utils.bbl_parser import (
+        is_biblatex_datalist, parse_biblatex_datalist, parse_special_bibitem, split_bibitems,
+    )
+    if is_biblatex_datalist(text):
+        return parse_biblatex_datalist(text)
+
     # Detect the bibliography format
     format_info = detect_latex_bibliography_format(text)
-    
+
     if not format_info['is_latex']:
         return references
-    
+
     if format_info['format_type'] == 'bibtex':
         # Use the dedicated BibTeX parser for consistent results
         from refchecker.utils.bibtex_parser import parse_bibtex_references
@@ -4970,15 +4982,36 @@ def extract_latex_references(text, file_path=None):  # pylint: disable=unused-ar
         # Handle both simple \bibitem{key} and complex \bibitem[label]{key} formats
         # Also handle line continuation with % and various spacing patterns
         # Updated to also match end-of-string ($) for standalone bibitem entries
-        bibitem_pattern = r'\\bibitem(?:\[([^\]]*)\])?\s*%?\s*\n?\s*\{([^}]+)\}\s*(.*?)(?=\\bibitem|\\end\{thebibliography\}|$)'
-        
-        matches = re.finditer(bibitem_pattern, text, re.DOTALL | re.IGNORECASE)
-        
-        for match in matches:
-            label = match.group(1) if match.group(1) else match.group(2)
-            key = match.group(2)
-            content = match.group(3).strip()
-            
+        # split_bibitems copes with nested brackets/braces in natbib labels
+        # (\bibitem[{Author et~al.(2017)}]{key}) and REVTeX's "\bibitem [label]{key}".
+        seen_bibitems = set()
+        for raw_label, key, content in split_bibitems(text):
+            label = raw_label if raw_label else key
+
+            # The same bibliography is sometimes present twice (duplicate .bbl
+            # files in an arXiv source); identical entries are only kept once.
+            bibitem_identity = (key, re.sub(r'\s+', ' ', content))
+            if bibitem_identity in seen_bibitems:
+                continue
+            seen_bibitems.add(bibitem_identity)
+
+            # Styles without ACM / \newblock structure (REVTeX, imsart, IEEEtran,
+            # physics styles, hand-written lists) have dedicated deterministic parsers.
+            special_ref = parse_special_bibitem(raw_label, key, content)
+            if special_ref is not None:
+                references.append(special_ref)
+                continue
+
+            # Letter commands written "\L ukasz" / "\o{}" would lose their letter in
+            # the generic command stripping below; brace them ("{\L}ukasz") first.
+            content = re.sub(
+                r'\\(L|l|O|o|AA|aa|AE|ae|OE|oe|ss|i|j)(?:\{\}|\s+(?=[A-Za-z])|(?![A-Za-z]))',
+                lambda m: {'L': 'L', 'l': 'l', 'O': 'O', 'o': 'o', 'AA': 'A', 'aa': 'a',
+                           'AE': 'AE', 'ae': 'ae', 'OE': 'OE', 'oe': 'oe', 'ss': 'ss',
+                           'i': 'i', 'j': 'j'}[m.group(1)],
+                content,
+            )
+
             ref = {
                 'raw_text': '',
                 'title': '',

@@ -1,0 +1,904 @@
+#!/usr/bin/env python3
+"""
+Deterministic (no-LLM, no-GROBID) parser for plain-text reference lists.
+
+This is the heuristic fallback used when a bibliography is only available as
+rendered text (PDF text extraction, hand-written ``thebibliography`` blocks
+without ``\\newblock`` structure, pasted reference lists) and no LLM or GROBID
+service is configured.  It is intentionally conservative and every reference
+it produces is tagged ``extraction_confidence = 'low'`` so downstream consumers
+(reports, UI) can tell heuristic extraction from structured sources.
+
+Two layers:
+
+* :func:`split_reference_entries` - split a bibliography section into single
+  reference strings.  Handles ``[12]`` numeric labels, ``[Sch+15]`` alpha
+  labels, ``12.`` numbered lists and unnumbered author-year lists.
+* :func:`parse_reference_text` - parse one reference string into
+  authors / title / venue / year / DOI / arXiv id / URL.  Recognised layouts:
+
+    - quoted title          ``A. Author and B. Author, "Title," in Venue, 2015.``
+    - year after authors    ``Ann Author and Bob Author. 2018. Title. Venue.``  (ACL / ACM)
+    - parenthesised year    ``Author, A. (2018). Title. Venue.``               (APA)
+    - sentence layout       ``Ann Author and Bob Author. Title. Venue, 2018.`` (plain / natbib)
+    - comma layout          ``A. Author, Title, Journal 12, 34 (2018).``       (physics)
+"""
+
+import re
+import unicodedata
+from typing import Any, Dict, List, Optional, Tuple
+
+EXTRACTION_METHOD = 'plaintext-heuristic'
+
+# Below this share of references with a usable title and author the heuristic
+# result is considered a failed extraction rather than a reference list.
+MIN_ACCEPTABLE_QUALITY = 0.5
+
+_YEAR = r'(?:1[6-9]\d{2}|20\d{2})'
+_YEAR_SUFFIX = r'(?:1[6-9]\d{2}|20\d{2})[a-z]?'
+
+_NAME_PARTICLES = {
+    'van', 'von', 'de', 'der', 'den', 'del', 'della', 'di', 'da', 'dos', 'das', 'du', 'la', 'le',
+    'bin', 'ibn', 'al', 'el', 'ter', 'ten', 'zu', 'zur', 'af', 'av', 'st', 'st.', "'t", 'y', 'e', 'do',
+    'jr', 'jr.', 'sr', 'sr.', 'ii', 'iii', 'iv',
+}
+
+# Capitalised words that start venue / title fragments, never a personal name.
+_NON_NAME_WORDS = {
+    'in', 'the', 'a', 'an', 'on', 'of', 'for', 'and', 'to', 'with', 'proceedings', 'proc', 'proc.', 'journal',
+    'advances', 'international', 'conference', 'workshop', 'symposium', 'transactions', 'arxiv',
+    'technical', 'tech', 'tech.', 'report', 'university', 'press', 'available', 'online', 'url', 'http', 'https',
+    'doi', 'vol', 'vol.', 'volume', 'pages', 'pp', 'pp.', 'page', 'no', 'no.', 'chapter', 'ieee', 'acm',
+    'springer', 'elsevier', 'corr', 'preprint', 'thesis', 'phd', 'master', 'masters', 'dissertation',
+    'association', 'society', 'annual', 'review', 'reviews', 'letters', 'nature', 'science', 'lecture',
+    'notes', 'eds', 'eds.', 'ed', 'ed.', 'editor', 'editors', 'edition', 'accessed', 'retrieved', 'see',
+    'supplementary', 'appendix', 'figure', 'table', 'section', 'curran', 'associates', 'inc', 'inc.',
+    'this', 'we', 'our', 'it', 'they', 'these', 'those', 'there', 'here', 'when', 'where', 'while', 'if',
+    'as', 'at', 'by', 'from', 'is', 'are', 'was', 'were', 'be', 'not', 'no', 'all', 'each', 'some',
+    'neural', 'machine', 'learning', 'deep', 'computational', 'information', 'processing', 'systems',
+    'artificial', 'intelligence', 'computer', 'vision', 'pattern', 'recognition', 'linguistics',
+    'research', 'mathematical', 'statistics', 'statistical', 'physical', 'physics', 'communications',
+}
+
+_COMBINING_ACCENTS = '´`¨˜ˇ^˘¸˚˙˝¯'
+
+_NAME_WORD_RE = re.compile(
+    r"^[A-ZÀ-ÞĀ-ɏ][\wÀ-ɏ'’" + re.escape(_COMBINING_ACCENTS) + r".\-]*$",
+    re.UNICODE,
+)
+_INITIALS_RE = re.compile(r'^(?:[A-ZÀ-Þ]\.?-?){1,4}$')
+
+_SENTENCE_START = r'(?:[A-Z\u00c0-\u00de0-9"\u201c\u2018\'(\[{$<`]|arXiv\b|https?:|doi:|www\.|abs/|eprint\b)'
+
+
+# ---------------------------------------------------------------------------
+# text normalisation
+# ---------------------------------------------------------------------------
+
+_LIGATURES = {
+    'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl', 'ﬅ': 'ft', 'ﬆ': 'st',
+    '­': '',  # soft hyphen
+    '‐': '-', '‑': '-',
+}
+
+# standalone accent characters emitted by PDF text extraction ("Arandjelovi´c")
+_SPACING_ACCENTS = {
+    '´': '́', '`': '̀', '¨': '̈', '˜': '̃', 'ˇ': '̌',
+    '˘': '̆', '¸': '̧', '˚': '̊', '˙': '̇', '˝': '̋',
+    '¯': '̄',
+}
+
+
+def normalize_pdf_text(text: str) -> str:
+    """Expand ligatures and re-attach spacing accents left behind by PDF extraction."""
+    if not text:
+        return ''
+    for src, dst in _LIGATURES.items():
+        if src in text:
+            text = text.replace(src, dst)
+
+    def _attach(match):
+        accent = _SPACING_ACCENTS.get(match.group(1))
+        letter = match.group(2)
+        if not accent:
+            return match.group(0)
+        # dotless i/j take the accent as a regular i/j
+        letter = {'ı': 'i', 'ȷ': 'j'}.get(letter, letter)
+        return unicodedata.normalize('NFC', letter + accent)
+
+    # "´c" / "¨u" -> accent precedes the letter in pdf text
+    text = re.sub(r'([´¨˜ˇ˘¸˚˙˝¯])\s?([A-Za-zıȷ])', _attach, text)
+    return text
+
+
+_KEEP_HYPHEN_PREFIXES = {
+    'self', 'non', 'multi', 'cross', 'semi', 'pre', 'post', 'co', 'anti', 'pseudo', 'quasi', 'meta',
+    'large', 'small', 'high', 'low', 'long', 'short', 'end', 'real', 'well', 'state', 'open', 'fine',
+    'few', 'zero', 'one', 'two', 'three', 'first', 'second', 'multi', 'data', 'text', 'image', 'word',
+    'character', 'sentence', 'task', 'domain', 'model', 'human', 'machine', 'time', 'large', 'full',
+    'semi', 'sub', 'super', 'all', 'single', 'double', 'bi', 'tri', 'auto', 'encoder', 'sequence',
+    'vision', 'language', 'question', 'context', 'knowledge', 'attention', 'transformer', 'graph',
+    'level', 'based', 'aware', 'free', 'wise', 'scale', 'shot', 'art', 'supervised', 'trained',
+}
+
+
+def dehyphenate_line_breaks(text: str) -> str:
+    """Join words hyphenated across PDF line breaks.
+
+    ``Convolu-\\ntional`` -> ``Convolutional`` but ``self-\\nattention`` keeps its
+    hyphen.  Hyphens followed by an uppercase letter or digit (``Lopez-\\nGazpio``,
+    ``Semeval-\\n2017``) are compound hyphens and are kept.
+    """
+    def _join(match):
+        before, after = match.group(1), match.group(2)
+        if after[0].isupper() or after[0].isdigit() or before[-1].isdigit():
+            return before + '-' + after
+        if before.isupper() and len(before) > 1:
+            return before + '-' + after
+        if before.lower() in _KEEP_HYPHEN_PREFIXES or after.lower() in _KEEP_HYPHEN_PREFIXES:
+            return before + '-' + after
+        return before + after
+
+    return re.sub(r"([A-Za-zÀ-ɏ0-9]+)-[ \t]*\n[ \t]*([A-Za-zÀ-ɏ0-9]+)", _join, text)
+
+
+def _collapse(text: str) -> str:
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+# ---------------------------------------------------------------------------
+# name / author-list recognition
+# ---------------------------------------------------------------------------
+
+def _is_initials(token: str) -> bool:
+    return bool(_INITIALS_RE.match(token)) and len(token.replace('.', '').replace('-', '')) <= 3
+
+
+def _is_name_token(token: str) -> bool:
+    low = token.lower().rstrip(',')
+    if low in _NAME_PARTICLES:
+        return True
+    if _is_initials(token):
+        return True
+    if re.fullmatch(r'[b-z]\.?', token):  # lowercase particle initials: "A. v. d. Oord"
+        return True
+    if not _NAME_WORD_RE.match(token):
+        return False
+    return True
+
+
+def _is_name_piece(piece: str, allow_initials_only: bool = True) -> bool:
+    """True when ``piece`` looks like one person (or one half of ``Surname, Given``)."""
+    piece = piece.strip().strip('.').strip()
+    if not piece:
+        return False
+    if re.fullmatch(r'(?:et\.?\s*al\.?|others|and others)', piece, re.I):
+        return True
+    tokens = piece.split()
+    if not 1 <= len(tokens) <= 6:
+        return False
+    if re.search(r'\d', piece) or any(ch in piece for ch in ':;()[]"“”/=@'):
+        return False
+    words = [t for t in tokens if not _is_initials(t) and t.lower() not in _NAME_PARTICLES]
+    if not words and not allow_initials_only:
+        return False
+    for token in tokens:
+        if not _is_name_token(token):
+            return False
+    if words and words[0].lower().strip('.') in _NON_NAME_WORDS and len(tokens) > 1:
+        return False
+    if len(words) == 1 and len(tokens) == 1 and words[0].lower().strip('.') in _NON_NAME_WORDS:
+        return False
+    non_name_hits = sum(1 for w in words if w.lower().strip('.') in _NON_NAME_WORDS)
+    if len(words) > 1 and non_name_hits == len(words):
+        return False
+    if len(words) > 4:
+        return False
+    return True
+
+
+def _split_author_pieces(text: str) -> List[str]:
+    text = re.sub(r'\s+', ' ', text.strip())
+    text = re.sub(r',?\s+(?:and|&)\s+', ', ', text)
+    text = text.replace(';', ',')
+    return [p.strip() for p in text.split(',') if p.strip()]
+
+
+def looks_like_author_list(text: str) -> bool:
+    """True when ``text`` is plausibly a complete author list (no title words)."""
+    text = text.strip().rstrip('.,;: ')
+    if not text or len(text) > 1500:
+        return False
+    text = re.sub(r',?\s*\(?eds?\.?\)?$', '', text, flags=re.I)
+    # "John Jumper et al" - et al. without a separating comma
+    text = re.sub(r'(?<=[^\s,])\s+(?:et\.?\s*al\.?|and others)$', ', et al', text, flags=re.I)
+    pieces = _split_author_pieces(text)
+    if not pieces:
+        return False
+    has_surname = False
+    for piece in pieces:
+        if not _is_name_piece(piece):
+            return False
+        stripped = piece.strip('.')
+        if not re.fullmatch(r'(?:et\.?\s*al\.?|others)', stripped, re.I):
+            tokens = stripped.split()
+            if any(not _is_initials(t) and t.lower() not in _NAME_PARTICLES for t in tokens):
+                has_surname = True
+    return has_surname
+
+
+def split_author_names(text: str) -> List[str]:
+    """Split an author-list string into individual names.
+
+    Handles ``A. Author, B. Author, and C. Author``, ``Author, A., Author, B.``,
+    ``Author, Ann, Author, Bob`` (surname-first with full given names) and
+    ``Author A, Author B``.  A trailing ``et al.`` is kept as the token ``et al``.
+    """
+    text = _collapse(text).rstrip('.,;: ')
+    text = re.sub(r',?\s*\(?eds?\.?\)?$', '', text, flags=re.I)
+    if not text:
+        return []
+    et_al = False
+    et_al_match = re.search(r',?\s*\b(?:et\.?\s*al\.?|and others)\s*$', text, re.I)
+    if et_al_match:
+        et_al = True
+        text = text[:et_al_match.start()].rstrip(' ,')
+
+    semicolon_separated = ';' in text
+    if semicolon_separated:
+        chunks = [c.strip() for c in re.split(r';|\s+(?:and|&)\s+', text) if c.strip()]
+        names = []
+        for chunk in chunks:
+            chunk = re.sub(r'^(?:and|&)\s+', '', chunk)
+            if ',' in chunk:
+                last, given = [p.strip() for p in chunk.split(',', 1)]
+                names.append(f'{given} {last}'.strip())
+            else:
+                names.append(chunk)
+    else:
+        pieces = _split_author_pieces(text)
+        names = _merge_surname_first_pieces(pieces, text)
+
+    cleaned = []
+    for name in names:
+        name = re.sub(r'^(?:and|&)\s+', '', name.strip()).strip(' ,;')
+        name = re.sub(r'\s+', ' ', name)
+        if name and name.lower() not in ('and', 'et al', 'et al.'):
+            cleaned.append(name)
+    if et_al:
+        cleaned.append('et al')
+    return cleaned
+
+
+def _merge_surname_first_pieces(pieces: List[str], original: str) -> List[str]:
+    """Merge ``Surname, Given`` comma pairs when the list is written surname-first."""
+    if len(pieces) < 2:
+        return pieces
+
+    def initials_only(piece):
+        tokens = piece.replace('.', '. ').split()
+        return bool(tokens) and all(_is_initials(t) for t in tokens)
+
+    def single_word(piece):
+        tokens = [t for t in piece.split() if t.lower() not in _NAME_PARTICLES]
+        return len(tokens) == 1 and not _is_initials(tokens[0])
+
+    dotted = bool(re.search(r'\b[A-Z]\.', original))
+
+    def given(piece):
+        # the list's final period is stripped before splitting: "Parmar, N" -> "N."
+        if dotted and re.fullmatch(r'(?:[A-Z\u00c0-\u00de]\.[\s-]*)*[A-Z\u00c0-\u00de]', piece):
+            return piece + '.'
+        return piece
+
+    # "Author, A., Author, B." - every second piece is initials
+    odd_initials = sum(1 for p in pieces[1::2] if initials_only(p))
+    even_words = sum(1 for p in pieces[0::2] if not initials_only(p))
+    if len(pieces) % 2 == 0 and odd_initials == len(pieces) // 2 and even_words == len(pieces) // 2:
+        return [f'{given(pieces[i + 1])} {pieces[i]}' for i in range(0, len(pieces), 2)]
+    if odd_initials >= max(1, (len(pieces) // 2) - 1) and odd_initials >= 1 and initials_only(pieces[1]):
+        # tolerate a dangling piece (e.g. truncated list)
+        merged, i = [], 0
+        while i < len(pieces):
+            if i + 1 < len(pieces) and initials_only(pieces[i + 1]) and not initials_only(pieces[i]):
+                merged.append(f'{given(pieces[i + 1])} {pieces[i]}')
+                i += 2
+            else:
+                merged.append(pieces[i])
+                i += 1
+        return merged
+
+    # "Deng, Li, Li, Jinyu, Huang, Jui-Ting" - surname-first with full given names:
+    # an even number of pieces, each a single word (optionally + initial), and the
+    # original text uses a comma before "and" *inside* the final pair.
+    if len(pieces) % 2 == 0 and len(pieces) >= 2:
+        def given_like(piece):
+            tokens = piece.split()
+            return 1 <= len(tokens) <= 3 and not initials_only(piece)
+        all_single_surnames = all(single_word(p) for p in pieces[0::2])
+        all_given = all(given_like(p) for p in pieces[1::2])
+        multiword_pieces = sum(1 for p in pieces if len(p.split()) > 1)
+        if all_single_surnames and all_given and multiword_pieces <= len(pieces) // 2:
+            # Distinguish from a list of mononyms / "First Last" names: require that no
+            # piece at an even index has more than one word and that the list was not
+            # written "First Last, First Last".
+            if not any(len(p.split()) > 1 for p in pieces[0::2]):
+                first_two = pieces[:2]
+                if len(first_two[0].split()) == 1 and (len(pieces) > 2 or re.search(r'^\S+,\s+\S+$', original.strip())):
+                    return [f'{pieces[i + 1]} {pieces[i]}' for i in range(0, len(pieces), 2)]
+    return pieces
+
+
+# ---------------------------------------------------------------------------
+# identifiers
+# ---------------------------------------------------------------------------
+
+_DOI_RE = re.compile(r'\b(10\.\d{4,9}/[^\s"<>]+)', re.I)
+_ARXIV_NEW_RE = re.compile(r'(?:arxiv[:\s]\s*|arxiv\.org/(?:abs|pdf)/|abs/)(\d{4}\.\d{4,5})(?:v\d+)?', re.I)
+_ARXIV_OLD_RE = re.compile(r'(?:arxiv[:\s]\s*|arxiv\.org/(?:abs|pdf)/)([a-z\-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?', re.I)
+_URL_RE = re.compile(r'(https?://[^\s<>"]+|www\.[^\s<>"]+)', re.I)
+
+
+def extract_identifiers(text: str) -> Dict[str, str]:
+    """Extract DOI, arXiv id and URL from a reference string."""
+    result = {'doi': '', 'arxiv_id': '', 'url': ''}
+    # PDF extraction frequently breaks URLs/DOIs across lines ("https://doi. org/10...")
+    joined = re.sub(r'(https?://\S*[./\-_])\s+(?=[a-z0-9]\S*[./])', r'\1', text)
+    doi_match = _DOI_RE.search(joined)
+    if doi_match:
+        doi = doi_match.group(1).rstrip('.,;)]}')
+        # balanced parentheses inside DOIs such as 10.1016/S0004-3702(99)00052-1
+        if doi.count('(') > doi.count(')'):
+            doi = doi + ')'
+        result['doi'] = doi
+    arxiv_match = _ARXIV_NEW_RE.search(joined) or _ARXIV_OLD_RE.search(joined)
+    if arxiv_match:
+        result['arxiv_id'] = arxiv_match.group(1)
+    url_match = _URL_RE.search(joined)
+    if url_match:
+        url = url_match.group(1).rstrip('.,;)]}')
+        if url.lower().startswith('www.'):
+            url = 'http://' + url
+        result['url'] = url
+    if not result['url']:
+        if result['arxiv_id']:
+            result['url'] = f"https://arxiv.org/abs/{result['arxiv_id']}"
+        elif result['doi']:
+            result['url'] = f"https://doi.org/{result['doi']}"
+    return result
+
+
+def extract_year(text: str) -> Optional[int]:
+    """Pick the publication year from a reference string.
+
+    Preference: parenthesised year, year at the very end, last plausible year.
+    Digits belonging to arXiv ids, DOIs, URLs and page ranges are ignored.
+    """
+    scrubbed = _URL_RE.sub(' ', text)
+    scrubbed = _DOI_RE.sub(' ', scrubbed)
+    scrubbed = re.sub(r'(?:arxiv[:\s]\s*|abs/)\d{4}\.\d{4,5}(?:v\d+)?', ' ', scrubbed, flags=re.I)
+    scrubbed = re.sub(r'\b\d{4}\.\d{4,5}\b', ' ', scrubbed)
+    scrubbed = re.sub(r'\b\d+\s*[–—-]{1,2}\s*\d+\b', ' ', scrubbed)  # page ranges
+
+    paren = re.findall(r'\((?:[A-Za-z.]+\s+)?(' + _YEAR + r')[a-z]?\)', scrubbed)
+    if paren:
+        return int(paren[-1])
+    end = re.search(r'\b(' + _YEAR + r')[a-z]?\s*[.)\]]*\s*$', scrubbed)
+    if end:
+        return int(end.group(1))
+    candidates = [int(y) for y in re.findall(r'(?<![\d/:.\-])(' + _YEAR + r')[a-z]?(?![\d/:\-])', scrubbed)]
+    candidates = [y for y in candidates if 1600 <= y <= 2035]
+    if candidates:
+        return candidates[-1]
+    return None
+
+
+# ---------------------------------------------------------------------------
+# single reference parsing
+# ---------------------------------------------------------------------------
+
+def _clean_title(title: str) -> str:
+    title = _collapse(title)
+    title = title.strip(' \t"“”‘’\'`')
+    title = re.sub(r'[,.;:]+$', '', title).strip()
+    title = title.strip('"“”')
+    # ", 2019" tail left by @misc entries rendered as "Title, 2019."
+    title = re.sub(r',\s*' + _YEAR_SUFFIX + r'$', '', title).strip()
+    return title
+
+
+def clean_venue(venue: str, year: Optional[int] = None) -> str:
+    """Reduce a venue fragment to the venue name (drop year, pages, volume tails)."""
+    venue = _collapse(venue)
+    venue = _URL_RE.sub('', venue)
+    venue = re.sub(r'\b(?:doi|DOI)\s*:?\s*10\.\S+', '', venue)
+    venue = re.sub(r'^(?:In|in)\s*:?\s+', '', venue)
+    venue = re.sub(r'^(?:Proc\.|Proceedings)\s+of\s+the\s+', 'Proceedings of the ', venue)
+    # year tails: ", 2017." / "(2017)" / " 2017"
+    venue = re.sub(r'[,.]?\s*\(?\b' + _YEAR_SUFFIX + r'\)?\s*[.,;]*\s*$', '', venue)
+    # pages / volume tails
+    venue = re.sub(r',?\s*(?:pages?|pp\.?)\s*[\d\w]+(?:\s*[–—-]+\s*[\d\w]+)?.*$', '', venue, flags=re.I)
+    venue = re.sub(r',?\s*(?:vol(?:ume)?\.?\s*)?\d+\s*(?:\([^)]*\))?\s*[:,]\s*[\w\d]+(?:\s*[–—-]+\s*[\w\d]+)?\s*[.,]*\s*$', '', venue, flags=re.I)
+    venue = re.sub(r',?\s*(?:vol(?:ume)?\.?|no\.?)\s*\d+.*$', '', venue, flags=re.I)
+    venue = re.sub(r',\s*\d+\s*(?:\([^)]*\))?\s*$', '', venue)
+    venue = re.sub(r'[,.]?\s*\(?\b' + _YEAR_SUFFIX + r'\)?\s*[.,;]*\s*$', '', venue)
+    venue = venue.strip(' ,.;:-(')
+    if venue.count('(') > venue.count(')'):
+        venue = venue[:venue.rfind('(')].strip(' ,.;:-')
+    if year and venue == str(year):
+        return ''
+    return venue
+
+
+def _sentence_boundaries(text: str) -> List[int]:
+    """Indices just after a sentence-ending period/question/exclamation mark."""
+    return [m.end(1) for m in re.finditer(r'([.?!])["”]?\s+(?=' + _SENTENCE_START + r')', text)]
+
+
+def _find_author_boundary(text: str) -> Tuple[int, bool]:
+    """Locate the end of the author list in ``Authors. Title. Venue`` layouts.
+
+    Returns ``(index, found)`` where ``index`` is the offset just after the period
+    that ends the author list.
+    """
+    best_weak = -1
+    for end in _sentence_boundaries(text):
+        prefix = text[:end - 1] if text[end - 1] == '.' else text[:end]
+        if text[end - 1] != '.':
+            break
+        if len(prefix) > 1200:
+            break
+        if not looks_like_author_list(prefix):
+            # a period inside the author list ("Geoffrey E. Hinton") keeps the prefix
+            # author-like, so the first non-author-like prefix means we passed the list
+            if best_weak >= 0 or not _prefix_may_grow_into_author_list(prefix):
+                break
+            continue
+        tokens = prefix.split()
+        last = tokens[-1] if tokens else ''
+        if _is_initials(last) and (len(last.replace('.', '')) <= 2 or '.' in last):
+            previous = tokens[-2] if len(tokens) >= 2 else ''
+            comma_form = previous.endswith(',')
+            best_weak = end
+            if comma_form:
+                rest = text[end:].lstrip()
+                # "Smith, J. Deep learning" - strong when a non-name follows
+                # (a bare initial such as "D" in "C. D. Manning" may still be a name)
+                first_sentence = re.split(r'[.?!]\s', rest, 1)[0]
+                if not looks_like_author_list(first_sentence) and \
+                        not _prefix_may_grow_into_author_list(first_sentence):
+                    return end, True
+            continue
+        if re.search(r'\bet\.?\s*al$', prefix, re.I) or last.lower() in ('others',):
+            return end, True
+        return end, True
+    if best_weak >= 0 and not _is_given_first_list(text[:best_weak]):
+        return best_weak, True
+    return -1, False
+
+
+_GIVEN_FIRST_PIECE_RE = re.compile(
+    r"^(?:[A-Z\u00c0-\u00de]\.[\s-]*)+(?:(?:van|von|de|del|der|den|la|le|di|da)\s+)*"
+    r"[A-Z\u00c0-\u00de][\w'\u2019-]+$"
+)
+
+
+def _is_given_first_list(prefix: str) -> bool:
+    """True for ``D. Wecker, M. B. Hastings`` lists (initials precede the surname).
+
+    In that style a prefix ending in an initial ("..., and M.") is never the end
+    of the author list, so such a boundary must not be used as a fallback.
+    """
+    return any(_GIVEN_FIRST_PIECE_RE.match(piece) for piece in _split_author_pieces(prefix))
+
+
+def _prefix_may_grow_into_author_list(prefix: str) -> bool:
+    """``Y`` / ``Samuel R`` are not yet author lists but may be the start of one."""
+    tokens = prefix.replace(',', ' ').split()
+    if not tokens or len(tokens) > 12:
+        return False
+    return all(_is_name_token(t.strip('.')) or t.lower() in ('and', '&') for t in tokens)
+
+
+def _split_title_venue(rest: str) -> Tuple[str, str]:
+    """Split ``Title. Venue, year.`` into title and venue."""
+    rest = rest.strip()
+    if not rest:
+        return '', ''
+    quoted = re.match(r'^["“‘`]{1,2}(.+?)[,.]?["”’\']{1,2}[,.]?\s*(.*)$', rest)
+    if quoted and len(quoted.group(1)) > 5:
+        return quoted.group(1), quoted.group(2)
+    boundaries = _sentence_boundaries(rest)
+    for end in boundaries:
+        title = rest[:end]
+        after = rest[end:].lstrip()
+        core = title.rstrip('.?! ')
+        if len(core) < 4:
+            continue
+        # do not cut inside abbreviations such as "vs." / "et al." / single initials
+        last_word = core.split()[-1] if core.split() else ''
+        if last_word.lower() in ('vs', 'cf', 'e.g', 'i.e', 'etc', 'st', 'dr', 'mr', 'fig', 'no', 'al', 'approx'):
+            continue
+        if len(last_word) == 1 and last_word.isupper() and not re.match(r'(?:In|arXiv|Proc|CoRR)\b', after):
+            # "... of Vitamin D. In Proc" is a title end; "J. Mach." is not a title
+            if not re.match(r'[A-Z][a-z]', after):
+                continue
+        return title, after
+    # "Title, In: Proceedings of X" / "Title, in Proc. X" without a sentence break
+    in_venue = re.search(r'[,.]\s+In:?\s+(?=[A-Z])', rest)
+    if in_venue and in_venue.start() >= 8:
+        return rest[:in_venue.start()], rest[in_venue.end():]
+    return rest, ''
+
+
+def _strip_label(text: str) -> Tuple[str, str]:
+    match = re.match(r'^\s*\[([^\]]{1,40})\]\s*', text)
+    if match:
+        return match.group(1), text[match.end():]
+    match = re.match(r'^\s*\(?(\d{1,4})[.)]\s+(?=\S)', text)
+    if match:
+        return match.group(1), text[match.end():]
+    return '', text
+
+
+def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
+    """Parse one plain-text reference into structured fields.
+
+    Returns a dict with ``title``, ``authors``, ``year``, ``venue``/``journal``,
+    ``doi``, ``arxiv_id``, ``url``, ``raw_text`` and extraction metadata.  Fields
+    that cannot be determined are left empty rather than guessed.
+    """
+    raw = _collapse(normalize_pdf_text(dehyphenate_line_breaks(text or '')))
+    label = ''
+    body = raw
+    if strip_label:
+        label, body = _strip_label(raw)
+    body = body.strip()
+
+    identifiers = extract_identifiers(body)
+    year = extract_year(body)
+
+    authors_text, title, venue = '', '', ''
+    layout = ''
+
+    # 1. quoted title
+    quoted = re.search(r'["“]\s*(.{4,}?)\s*[,.]?["”]', body) or \
+        re.search(r'``\s*(.{4,}?)\s*[,.]?\'\'', body) or \
+        re.search(r'(?<![A-Za-z])‘\s*(.{8,}?)\s*[,.]?’(?![A-Za-z])', body)
+    if quoted:
+        candidate_authors = body[:quoted.start()].strip().rstrip(',.: ')
+        year_tail = re.search(r'[\s,.(]*\(?' + _YEAR_SUFFIX + r'\)?[.,:]?$', candidate_authors)
+        if year_tail and not looks_like_author_list(candidate_authors):
+            candidate_authors = candidate_authors[:year_tail.start()].rstrip(',.: ')
+        if not candidate_authors or looks_like_author_list(candidate_authors) or len(candidate_authors) < 200:
+            authors_text = candidate_authors
+            title = quoted.group(1)
+            venue = body[quoted.end():].strip(' ,.')
+            layout = 'quoted-title'
+
+    # 2. "Authors. 2018. Title. Venue" (ACL / ACM) and "Authors (2018). Title." (APA)
+    if not layout:
+        acl = re.match(r'^(.{2,}?)[.,]\s+\(?(' + _YEAR + r')[a-z]?\)?[.,:]\s+(.+)$', body)
+        apa = re.match(r'^(.{2,}?)[.,]?\s*\((' + _YEAR + r')[a-z]?(?:,\s*[A-Za-z]+\.?(?:\s+\d+)?)?\)[.,:]?\s+(.+)$', body)
+        for match in (acl, apa):
+            if match and looks_like_author_list(match.group(1)):
+                authors_text = match.group(1)
+                year = int(match.group(2))
+                title, venue = _split_title_venue(match.group(3))
+                layout = 'year-after-authors'
+                break
+
+    # 3. "Authors. Title. Venue, year."
+    if not layout:
+        end, found = _find_author_boundary(body)
+        if found:
+            authors_text = body[:end].rstrip('. ')
+            title, venue = _split_title_venue(body[end:])
+            layout = 'sentence'
+
+    # 4. comma layout (physics): "A. Author, B. Author, Title, Journal 12, 34 (2018)."
+    if not layout:
+        pieces = [p.strip() for p in re.split(r',\s+', body)]
+        n_authors = 0
+        for index, piece in enumerate(pieces):
+            candidate = re.sub(r'^(?:and|&)\s+', '', piece)
+            sub_pieces = re.split(r'\s+(?:and|&)\s+', candidate)
+            if all(_is_name_piece(s) for s in sub_pieces) and \
+                    any(not _is_initials(t) for s in sub_pieces for t in s.split()):
+                n_authors = index + 1
+            else:
+                break
+        if n_authors and n_authors < len(pieces):
+            authors_text = ', '.join(pieces[:n_authors])
+            remainder = pieces[n_authors:]
+            venue_start = len(remainder)
+            for index, piece in enumerate(remainder):
+                if re.search(r'\d', piece) or re.match(r'(?:in\s|arXiv|https?:|Proc|Ph\.?D|private comm)', piece, re.I):
+                    venue_start = index
+                    break
+            title = ', '.join(remainder[:venue_start])
+            venue = ', '.join(remainder[venue_start:])
+            if venue_start == len(remainder) and len(remainder) > 1:
+                # no numeric venue found: last piece is the venue/publisher
+                title = ', '.join(remainder[:-1])
+                venue = remainder[-1]
+            layout = 'comma'
+
+    # 5. no recognisable author list: first sentence is the title
+    if not layout:
+        title, venue = _split_title_venue(body)
+        layout = 'title-only'
+
+    title = _clean_title(title)
+    authors = split_author_names(authors_text) if authors_text else []
+    venue_clean = clean_venue(venue, year)
+    if re.fullmatch(r'(?:arXiv|CoRR|abs/[\d.]+|arXiv preprint|preprint)?[\s:,]*', venue_clean or '', re.I) and identifiers['arxiv_id']:
+        venue_clean = 'arXiv'
+
+    return {
+        'title': title,
+        'authors': authors,
+        'year': year,
+        'journal': venue_clean,
+        'venue': venue_clean,
+        'doi': identifiers['doi'],
+        'arxiv_id': identifiers['arxiv_id'],
+        'url': identifiers['url'],
+        'raw_text': raw,
+        'label': label,
+        'layout': layout,
+        'extraction_method': EXTRACTION_METHOD,
+        'extraction_confidence': 'low',
+    }
+
+
+# ---------------------------------------------------------------------------
+# splitting a bibliography into entries
+# ---------------------------------------------------------------------------
+
+_BRACKET_NUM_RE = re.compile(r'(?m)^[ \t]*\[(\d{1,4})\][ \t]*')
+_BRACKET_ALPHA_RE = re.compile(r'(?m)^[ \t]*\[([A-Za-z][A-Za-zÀ-ɏ+\-]{0,12}\d{2,4}[a-z]?)\][ \t]*')
+_DOT_NUM_RE = re.compile(r'(?m)^[ \t]*(\d{1,4})\.[ \t]+(?=\S)')
+
+_HEADING_RE = re.compile(r'^\s*(?:references|bibliography|references and notes|literature cited|works cited)\s*:?\s*$', re.I)
+
+
+def _is_running_noise(line: str) -> bool:
+    """Page numbers and similar one-token lines that interrupt a reference list."""
+    stripped = line.strip()
+    if not stripped:
+        return True
+    if re.fullmatch(r'\d{1,4}', stripped):
+        return True
+    if re.fullmatch(r'(?:page\s+)?\d{1,4}\s*(?:of\s+\d{1,4})?', stripped, re.I):
+        return True
+    return False
+
+
+def _split_by_matches(text: str, matches) -> List[str]:
+    entries = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        entry = text[match.start():end].strip()
+        if entry:
+            entries.append(entry)
+    return entries
+
+
+def _sequential_subset(matches) -> list:
+    """Keep label matches that continue an increasing 1,2,3... sequence."""
+    kept, expected = [], None
+    for match in matches:
+        number = int(match.group(1))
+        if expected is None:
+            if number in (0, 1):
+                kept.append(match)
+                expected = number + 1
+            continue
+        if number == expected:
+            kept.append(match)
+            expected += 1
+        elif expected < number <= expected + 2:
+            # tolerate an occasional missed label
+            kept.append(match)
+            expected = number + 1
+    return kept
+
+
+def _looks_like_author_start(line: str) -> bool:
+    """Does this line begin a new author-year reference?"""
+    line = normalize_pdf_text(line.strip())
+    if len(line) < 4 or not re.match(r'[A-ZÀ-Þ]', line):
+        return False
+    first_token = re.split(r'[\s,]', line, 1)[0]
+    if first_token.lower().strip('.:') in _NON_NAME_WORDS:
+        return False
+    # text up to the first sentence boundary (not after a bare initial), year or end of line
+    head = line
+    for match in re.finditer(r'\.\s+(?=' + _SENTENCE_START + r')|\s\(?' + _YEAR + r'[a-z]?\)?[.,]', line + ' '):
+        before = line[:match.start()].split()
+        if match.group(0).startswith('.') and before and _is_initials(before[-1]) and len(before[-1]) == 1:
+            continue
+        head = line[:match.start()]
+        break
+    head = head.strip().rstrip('-').rstrip('.,;:& ')
+    head = re.sub(r',?\s+(?:and|&)$', '', head)
+    if not head:
+        return False
+    # the head may be cut by the line break mid-name; drop a trailing partial piece
+    pieces = _split_author_pieces(head)
+    if not pieces:
+        return False
+    checked = pieces if len(pieces) == 1 else pieces[:-1]
+    # the first two pieces must be names; later ones may contain oddities such as
+    # lowercase particles ("d'Autume", "N. d.") that the name test does not know
+    if not all(_is_name_piece(p) for p in checked[:2]):
+        return False
+    name_like = sum(1 for p in checked if _is_name_piece(p))
+    if name_like < 0.6 * len(checked):
+        return False
+    name_tokens = [t for p in pieces for t in p.split()]
+    if len(name_tokens) < 2 and ',' not in line[:len(head) + 2]:
+        # a single-word (organisation) author: "Google. Google cloud api ..."
+        return bool(re.match(r'[A-Z][A-Za-z]{2,}\.\s+[A-Z]', line)) and len(line) > 30
+    return True
+
+
+def _entry_is_complete(entry_lines: List[str]) -> bool:
+    if not entry_lines:
+        return True
+    text = ' '.join(l.strip() for l in entry_lines)
+    last = entry_lines[-1].rstrip()
+    if not re.search(r'[.?!)\]]$|\d$|/$', last) and not _URL_RE.search(last):
+        return False
+    if last.endswith('-'):
+        return False
+    if not re.search(_YEAR, text) and len(text) < 80:
+        return False
+    # an author list that has not reached its title yet ("Abadi, M., Barham, P.")
+    if looks_like_author_list(text.rstrip('.')):
+        return False
+    return True
+
+
+def _split_author_year(text: str) -> List[str]:
+    lines = [l for l in text.split('\n')]
+    entries: List[List[str]] = []
+    current: List[str] = []
+    for line in lines:
+        if _is_running_noise(line):
+            continue
+        if current and _entry_is_complete(current) and _looks_like_author_start(line):
+            entries.append(current)
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        entries.append(current)
+
+    merged: List[str] = []
+    for entry_lines in entries:
+        entry = '\n'.join(entry_lines).strip()
+        if not entry:
+            continue
+        flat = _collapse(entry)
+        if merged and len(flat) < 45 and not re.search(_YEAR, flat):
+            merged[-1] = merged[-1] + '\n' + entry
+        else:
+            merged.append(entry)
+    return merged
+
+
+def split_reference_entries(bibliography_text: str) -> Tuple[List[str], str]:
+    """Split a plain-text bibliography into single-reference strings.
+
+    Returns ``(entries, style)`` where ``style`` is one of ``'numeric-bracket'``,
+    ``'alpha-bracket'``, ``'numeric-dot'``, ``'author-year'`` or ``''``.
+    """
+    if not bibliography_text or not bibliography_text.strip():
+        return [], ''
+    text = bibliography_text.replace('\r\n', '\n').replace('\r', '\n')
+    lines = text.split('\n')
+    while lines and (not lines[0].strip() or _HEADING_RE.match(lines[0])):
+        lines.pop(0)
+    text = '\n'.join(lines)
+
+    numeric = _sequential_subset(list(_BRACKET_NUM_RE.finditer(text)))
+    if len(numeric) >= 2:
+        return _split_by_matches(text, numeric), 'numeric-bracket'
+
+    # "[1] ... [2] ..." on a single line (text copied without line breaks)
+    inline = list(re.finditer(r'\[(\d{1,4})\]\s+', text))
+    inline_seq = _sequential_subset(inline)
+    if len(inline_seq) >= 3 and len(inline_seq) >= 0.8 * len(inline):
+        return _split_by_matches(text, inline_seq), 'numeric-bracket'
+
+    alpha = list(_BRACKET_ALPHA_RE.finditer(text))
+    if len(alpha) >= 2:
+        return _split_by_matches(text, alpha), 'alpha-bracket'
+
+    dotted = _sequential_subset(list(_DOT_NUM_RE.finditer(text)))
+    if len(dotted) >= 3:
+        return _split_by_matches(text, dotted), 'numeric-dot'
+
+    entries = _split_author_year(text)
+    if len(entries) >= 2:
+        return entries, 'author-year'
+    if len(numeric) == 1:
+        return _split_by_matches(text, numeric), 'numeric-bracket'
+    return entries, 'author-year' if entries else ''
+
+
+def _truncate_trailing_matter(entry: str, typical_length: int = 0) -> str:
+    """Cut appendix / page-footer text glued to the last reference of a list."""
+    if typical_length and len(entry) > max(2.5 * typical_length, 400):
+        # the bibliography end was not detected: keep text up to the first line that
+        # closes the reference with its year ("... In CVPR, 2020.")
+        consumed = 0
+        for line in entry.split('\n'):
+            consumed += len(line) + 1
+            if re.search(r'\b' + _YEAR_SUFFIX + r'\)?\.\s*$', line) and consumed >= 40:
+                return entry[:consumed].strip()
+    cut = re.search(r'\n\s*(?:[A-Z]\s+[A-Z][A-Za-z ]{3,60}|Appendix\b.*|Supplementary\b.*|[A-Z]\.\s+[A-Z][A-Za-z -]{3,60})\s*\n', entry)
+    if cut and re.search(_YEAR, entry[:cut.start()]):
+        return entry[:cut.start()]
+    return entry
+
+
+def is_plausible_reference(ref: Dict[str, Any]) -> bool:
+    """Reject fragments that are clearly not bibliographic references."""
+    raw = ref.get('raw_text') or ''
+    if len(raw) < 15:
+        return False
+    title = ref.get('title') or ''
+    has_identifier = bool(ref.get('doi') or ref.get('arxiv_id') or ref.get('url'))
+    if not title and not ref.get('authors'):
+        return False
+    if not ref.get('year') and not has_identifier and not ref.get('authors'):
+        return False
+    if len(title) > 400:
+        return False
+    return True
+
+
+def parse_plaintext_references(bibliography_text: str) -> List[Dict[str, Any]]:
+    """Split and parse a plain-text bibliography deterministically.
+
+    Every returned reference carries ``extraction_method='plaintext-heuristic'``
+    and ``extraction_confidence='low'``.
+    """
+    entries, style = split_reference_entries(bibliography_text)
+    references: List[Dict[str, Any]] = []
+    lengths = sorted(len(e) for e in entries)
+    typical_length = lengths[len(lengths) // 2] if lengths else 0
+    for index, entry in enumerate(entries):
+        if index == len(entries) - 1:
+            entry = _truncate_trailing_matter(entry, typical_length if len(entries) >= 4 else 0)
+        ref = parse_reference_text(entry)
+        if not is_plausible_reference(ref):
+            continue
+        ref['list_style'] = style
+        if ref.get('arxiv_id') or 'arxiv.org' in (ref.get('url') or '').lower():
+            ref['type'] = 'arxiv'
+        elif ref.get('url') or ref.get('doi'):
+            ref['type'] = 'non-arxiv'
+        else:
+            ref['type'] = 'other'
+        if ref.get('label'):
+            ref['bibitem_label'] = ref['label']
+        ref.pop('label', None)
+        references.append(ref)
+    return references
+
+
+def plaintext_quality(references: List[Dict[str, Any]]) -> float:
+    """Share of references with a usable title and at least one author."""
+    if not references:
+        return 0.0
+    good = 0
+    for ref in references:
+        title = ref.get('title') or ''
+        authors = [a for a in (ref.get('authors') or []) if a and a != 'Unknown Author']
+        if title and title != 'Unknown Title' and len(title) >= 8 and authors:
+            good += 1
+    return good / len(references)

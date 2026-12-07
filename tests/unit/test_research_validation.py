@@ -271,8 +271,12 @@ def test_validation_only_modes(tmp_path, capsys):
 def test_finish_research_run_exit_codes(tmp_path):
     run = research_cli.build_research_run(_args(research_export=str(tmp_path / 'a')), ['x'], None, None)
     run.complete_paper(0, {'input_spec': 'x', 'status': 'failed', 'failure_reason': 'bad id'})
-    assert research_cli.finish_research_run(_args(research_export=str(tmp_path / 'a')), run) == 2
+    assert research_cli.finish_research_run(_args(research_export=str(tmp_path / 'a')), run) == 3  # no paper ok
+    run.complete_paper(1, {'input_spec': 'y', 'status': 'ok'})  # ok without rows -> extraction_failed
+    run.export.write_paper({'input_spec': 'z', 'status': 'ok'}, [{'input_spec': 'z', 'ref_index': 1}])
+    assert research_cli.finish_research_run(_args(research_export=str(tmp_path / 'a')), run) == 2  # some ok
     quiet = research_cli.build_research_run(_args(), ['x'], None, None)
     assert research_cli.finish_research_run(_args(), quiet) is None
     quiet.papers_failed = 1
-    assert research_cli.finish_research_run(_args(), quiet) == 2
+    # without an export the caller applies the shared rule to the checker's records
+    assert research_cli.finish_research_run(_args(), quiet) is None

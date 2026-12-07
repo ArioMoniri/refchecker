@@ -328,7 +328,7 @@ def test_run_completes_papers_and_sets_exit_code(tmp_path):
 
     failed = run.complete_paper(1, {'input_spec': 'b', 'paper_id': 'b', 'status': 'failed', 'failure_reason': 'boom'})
     empty = run.complete_paper(2, {'input_spec': 'c', 'paper_id': 'c', 'status': 'ok'})
-    assert failed['status'] == 'failed' and empty['status'] == 'no_references_extracted'
+    assert failed['status'] == 'failed' and empty['status'] == 'extraction_failed'
     assert (run.papers_done, run.papers_failed, run.papers_no_references, run.references_done) == (3, 1, 1, 1)
     assert run.exit_code() == 2
 
@@ -371,7 +371,7 @@ def test_run_without_export_writes_nothing(tmp_path, monkeypatch):
     run = ResearchRun(export_prefix=None)
     run.complete_paper(0, {'input_spec': 'a', 'status': 'failed'})
     run.write_manifest('completed')
-    assert run.checkpoint_path is None and run.exit_code() == 2
+    assert run.checkpoint_path is None and run.exit_code() == 0  # no export: the caller decides
     assert list(tmp_path.iterdir()) == []
 
 
