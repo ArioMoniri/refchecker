@@ -908,13 +908,35 @@ class TestCitedDoiIdentity:
     def test_doi_of_another_work_is_an_identifier_error(self):
         errors, lookup = self._run(
             {'title': 'DenseCLIP: Language-Guided Dense Prediction', 'DOI': '10.1109/CVPR52688.2022.01755'},
-            [{'error_type': 'title', 'error_details': 'Title mismatch'}],
+            [{'error_type': 'title', 'error_details': 'Title mismatch'},
+             {'error_type': 'author', 'error_details': 'no matching authors'}],
             {'title': 'Structure-Aware Transformer for Graph Representation Learning',
              'doi': '10.1109/cvpr52688.2022.01755'})
         doi_errors = [e for e in errors if e.get('error_type') == 'doi']
         assert len(doi_errors) == 1
         assert 'belongs to a different work' in doi_errors[0]['error_details']
         assert 'DenseCLIP' in doi_errors[0]['error_details']
+        lookup.assert_not_called()
+
+    @pytest.mark.parametrize('cited_title,matched_title,errors', [
+        # a typo in the title: same work
+        ('Observation of Grvaitational Waves from a Binary Black Hole Merger',
+         'Observation of Gravitational Waves from a Binary Black Hole Merger',
+         [{'error_type': 'title', 'error_details': 'Title mismatch'}]),
+        # a translated title with the right authors: same work
+        ('Critical Discourse Analysis and Social Thought',
+         'El analisis critico del discurso y el pensamiento social',
+         [{'error_type': 'title', 'error_details': 'Title mismatch'}]),
+        # right title, wrong authors: an author problem, not a DOI problem
+        ('Robust Dynamic Radiance Fields', 'Robust Dynamic Radiance Fields',
+         [{'error_type': 'author', 'error_details': 'no matching authors'}]),
+    ])
+    def test_same_work_under_the_cited_doi_is_not_a_doi_error(self, cited_title, matched_title, errors):
+        before = list(errors)
+        result, lookup = self._run(
+            {'title': matched_title, 'DOI': '10.1103/physrevlett.116.061102'},
+            errors, {'title': cited_title, 'doi': '10.1103/PhysRevLett.116.061102'})
+        assert result == before
         lookup.assert_not_called()
 
     def test_confirmed_doi_adds_nothing(self):

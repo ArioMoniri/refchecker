@@ -1671,9 +1671,10 @@ class EnhancedHybridReferenceChecker:
 
         Two cases the per-source DOI comparison cannot see:
 
-        * the record was fetched *by* the cited DOI and its title is not the
-          cited title -- the DOI belongs to a different work, which is an
-          identifier problem and not merely a title/author discrepancy;
+        * the record was fetched *by* the cited DOI and neither its title
+          nor its authors are the cited ones -- the DOI belongs to a different
+          work, which is an identifier problem and not merely a title/author
+          discrepancy;
         * the record was found by title in a source that carries no DOI for
           it (arXiv, DBLP, ...), so a made-up DOI went unchecked. Only a
           definitive "no such DOI" from doi.org is reported; a failed lookup
@@ -1698,7 +1699,19 @@ class EnhancedHybridReferenceChecker:
             matched_title = verified_data.get('title') or ''
             if isinstance(matched_title, list):
                 matched_title = matched_title[0] if matched_title else ''
-            if has_title_error and matched_title:
+            # A different work has a different title *and* different authors.
+            # A typo in the title, a translated title or a retitled version
+            # keeps the authors, and is the title check's business.
+            has_author_error = any(
+                (e.get('error_type') or '').startswith('author') for e in errors
+            )
+            title_sim = 1.0
+            if has_title_error and has_author_error and matched_title:
+                from refchecker.utils.text_utils import compare_titles_with_latex_cleaning
+                title_sim = compare_titles_with_latex_cleaning(
+                    reference.get('title') or '', matched_title,
+                )
+            if title_sim < 0.25:
                 errors.append({
                     'error_type': 'doi',
                     'error_details': (
