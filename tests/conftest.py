@@ -290,6 +290,12 @@ def _no_real_semantic_scholar_waits(monkeypatch):
     monkeypatch.setattr(semantic_scholar_http, '_sleep', virtual_sleep)
     # The per-host spacing shared by DBLP, PubMed and the corpus fetchers.
     monkeypatch.setattr(http_throttle.HOST_THROTTLE, 'sleep', lambda _s: None)
+    # Structured-source (Crossref / OpenAlex / PMC) retry back-off.
+    try:
+        from refchecker.core import corpus as _corpus
+        monkeypatch.setattr(_corpus, '_sleep', lambda _s: None)
+    except Exception:  # pragma: no cover - partial installs
+        pass
     semantic_scholar_http.configure(None, None)
     try:
         from refchecker.checkers.dblp import DBLPReferenceChecker
