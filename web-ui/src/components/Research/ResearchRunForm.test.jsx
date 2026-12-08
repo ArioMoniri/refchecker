@@ -34,6 +34,9 @@ describe('ResearchRunForm', () => {
     fireEvent.change(screen.getByLabelText('Stratify by column'), { target: { value: 'venue' } })
     fireEvent.change(screen.getByLabelText('Contact e-mail (optional)'), { target: { value: 'me@example.org' } })
     fireEvent.change(screen.getByLabelText('NCBI API key (optional)'), { target: { value: 'ncbi' } })
+    fireEvent.change(screen.getByLabelText('Not-found minimum sources'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('Sources that count toward K (optional)'),
+      { target: { value: 'crossref,pubmed' } })
     fireEvent.click(screen.getByRole('button', { name: /Start research export \(2 papers\)/ }))
 
     await waitFor(() => expect(onStarted).toHaveBeenCalledWith({ run_id: 'a'.repeat(32), status: 'queued' }))
@@ -44,6 +47,8 @@ describe('ResearchRunForm', () => {
     expect(body.get('sample_stratify_by')).toBe('venue')
     expect(body.get('contact_email')).toBe('me@example.org')
     expect(body.get('ncbi_api_key')).toBe('ncbi')
+    expect(body.get('not_found_min_sources')).toBe('2')
+    expect(body.get('not_found_sources')).toBe('crossref,pubmed')
     // Deterministic mode: the user's LLM key is not sent.
     expect(body.has('api_key')).toBe(false)
     // Credentials are cleared after the run starts.

@@ -93,6 +93,12 @@ jobs:
       if: github.repository != 'markrussinovich/refchecker'
       run: python scripts/set_update_repo.py --repo "${{ github.repository }}" --python
 
+    # The wheel has no .git: embed the commit being released (the version
+    # bump above, when there was one) as src/refchecker/_build_info.py before
+    # `python -m build`, so research manifests report it as git_sha.
+    - name: Embed build commit
+      run: python scripts/write_build_info.py --sha "$(git rev-parse HEAD)"
+
     - name: Run build script
       run: |
         chmod +x build.sh
@@ -171,6 +177,10 @@ jobs:
     - name: Point update checks at this repository
       if: github.repository != 'markrussinovich/refchecker'
       run: python3 scripts/set_update_repo.py --repo "${{ github.repository }}" --python
+
+    # The image copies src/ without .git: embed the commit for research manifests.
+    - name: Embed build commit
+      run: python3 scripts/write_build_info.py --sha "$(git rev-parse HEAD)"
 
     - name: Set up QEMU
       uses: docker/setup-qemu-action@v4

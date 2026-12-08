@@ -16,6 +16,7 @@ import os
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from refchecker.utils.source_trace import parse_source_list
 from refchecker.core import corpus
 from refchecker.core.research_export import ResearchExport, ResearchRun
 from refchecker.core import validation
@@ -82,6 +83,14 @@ def validate_research_args(args: Any) -> Optional[str]:
         return '--retry-failed requires --research-export PREFIX'
     if (getattr(args, 'not_found_min_sources', 0) or 0) < 0:
         return '--not-found-min-sources must be >= 0'
+    if getattr(args, 'not_found_sources', None):
+        try:
+            names = parse_source_list(args.not_found_sources)
+        except ValueError as exc:
+            return str(exc)
+        if names and not (getattr(args, 'not_found_min_sources', 0) or 0):
+            return ('--not-found-sources only changes the relaxed rule: '
+                    'use it with --not-found-min-sources K (K > 0)')
     score = getattr(args, 'validation_score', None)
     if score is not None and len(score) < 2:
         return '--validation-score needs the key file followed by at least one completed rater sheet'
@@ -263,6 +272,8 @@ def research_command_line(args: Any) -> List[str]:
         argv += ['--structured-sources', str(args.structured_sources)]
     if getattr(args, 'not_found_min_sources', 0):
         argv += ['--not-found-min-sources', str(args.not_found_min_sources)]
+    if getattr(args, 'not_found_sources', None):
+        argv += ['--not-found-sources', ','.join(parse_source_list(args.not_found_sources))]
     if getattr(args, 'retry_failed', False):
         argv.append('--retry-failed')
     if getattr(args, 'sample', None):
@@ -336,6 +347,7 @@ def build_research_run(
         export_prefix=export_prefix,
         structured_sources=corpus.parse_structured_sources(getattr(args, 'structured_sources', None)),
         min_negative_sources=getattr(args, 'not_found_min_sources', 0) or 0,
+        not_found_sources=parse_source_list(getattr(args, 'not_found_sources', None)),
         no_llm=bool(getattr(args, 'no_llm', False)),
         retry_failed=bool(getattr(args, 'retry_failed', False)),
         seed=getattr(args, 'seed', None),

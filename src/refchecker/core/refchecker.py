@@ -7856,7 +7856,12 @@ def main():
                                "references it could resolve, so it cannot reveal fabricated references")
     research.add_argument("--not-found-min-sources", type=int, default=0, metavar="K",
                           help="By default an unmatched reference is 'indeterminate' if any source lookup failed. "
-                               "With K>0 it is 'not_found' once K sources answered negatively")
+                               "With K>0 it is 'not_found' once K sources answered negatively (sources that were "
+                               "not applicable or skipped never count)")
+    research.add_argument("--not-found-sources", type=str, default=None, metavar="LIST",
+                          help="With --not-found-min-sources: count only negatives from these sources toward K, "
+                               "e.g. crossref,openalex,semantic_scholar,pubmed. Other sources are still queried "
+                               "and recorded in source_answers")
     research.add_argument("--retry-failed", action="store_true",
                           help="On resume, re-run papers that failed (e.g. a source was unreachable)")
     research.add_argument("--sample", type=int, metavar="N",

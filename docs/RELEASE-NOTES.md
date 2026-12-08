@@ -6,6 +6,17 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.1 · desktop v0.11.1 — PubMed, source answers, reference types
+
+- **PubMed as a source**: references are also checked against PubMed (NCBI E-utilities), so MEDLINE articles without a DOI or missing from the other indexes can be verified. Set `NCBI_API_KEY` for a higher rate limit.
+- **Which sources said what**: research exports have a `source_answers` column with each source's answer for every reference (matched, negative, failed with the reason, not applicable or skipped), and `n_sources_negative` now counts only sources that were asked and answered. `--not-found-sources` (also in the research form) chooses which sources count toward `--not-found-min-sources`; DBLP, ACL Anthology and proceedings indexes say little about biomedical work. Export schema version 3.
+- **Reference types**: meeting abstracts, guidelines and consensus statements, instructions for use, regulatory documents, trial registrations, books and web pages get their own `reference_type`. The type never changes a verdict.
+- Installed builds record the commit they were built from, so the research manifest's `git_sha` is filled in outside a git checkout.
+
+**Fixes**
+- Lookups that fail (rate limits, timeouts, server errors) in DataCite, DBLP, ACL Anthology and the proceedings and report indexes are reported as failures, not as "not found". ACL Anthology, whose search page is now built in the browser, is reported as skipped instead of answering "not found" for every reference.
+- Cached results in the app are re-checked once, so PubMed and the corrected source counts reach references checked before.
+
 ### v3.4.0 · desktop v0.11.0 — research mode and benchmark in the web UI and desktop app
 
 - **Research export in the app**: in **Bulk**, tick **Research export** to audit a list of papers (paste identifiers or upload a CSV/TXT list). It has the same options as the command line — deterministic no-LLM mode, structured sources, sampling with a stratify column and seed, retrying failed papers — and shows live progress. Stop a run at any time and resume it later; finished papers are kept.
