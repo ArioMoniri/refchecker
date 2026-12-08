@@ -265,7 +265,8 @@ def research_args(directory: Path, options: Dict[str, Any], *, contact_email: Op
                   ncbi_api_key: Optional[str] = None, semantic_scholar_api_key: Optional[str] = None,
                   llm_provider: Optional[str] = None, llm_model: Optional[str] = None,
                   hallucination_provider: Optional[str] = None, hallucination_model: Optional[str] = None,
-                  retry_failed: Optional[bool] = None) -> SimpleNamespace:
+                  retry_failed: Optional[bool] = None,
+                  retry_indeterminate: Optional[bool] = None) -> SimpleNamespace:
     """A namespace with the CLI's attribute names, so the shared helpers take it as-is."""
     return SimpleNamespace(
         paper_list=str(directory / options['paper_list_name']),
@@ -277,6 +278,10 @@ def research_args(directory: Path, options: Dict[str, Any], *, contact_email: Op
         not_found_min_sources=int(options.get('not_found_min_sources') or 0),
         not_found_sources=options.get('not_found_sources') or None,
         retry_failed=bool(options.get('retry_failed') if retry_failed is None else retry_failed),
+        retry_indeterminate=bool(options.get('retry_indeterminate') if retry_indeterminate is None
+                                 else retry_indeterminate),
+        s2_rps=options.get('s2_rps'),
+        s2_max_attempts=options.get('s2_max_attempts'),
         sample=options.get('sample'),
         sample_stratify_by=options.get('sample_stratify_by') or None,
         seed=int(options.get('seed') or 0),

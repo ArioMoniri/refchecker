@@ -125,7 +125,7 @@ def _reported_case():
         crossref=crossref,
         openalex=openalex,
         pubmed=pubmed,
-        # DBLP keeps answering 429 (its own retry, then the hybrid's retry).
+        # DBLP holds computer science only: a clinical reference is not sent to it.
         dblp=_real_dblp(*[_response(429)] * 4),
         acl_anthology=_real_acl(_response(200, CLIENT_SIDE_SEARCH_PAGE)),
         official_proceedings=OfficialProceedingsChecker(),
@@ -144,10 +144,8 @@ def test_unmatched_reference_counts_only_real_negative_answers():
 
     row = rx.build_reference_row(CONTEXT, 1, reference, errors, None, None, reference['_source_trace'])
     assert row['n_sources_negative'] == 3  # crossref, openalex, pubmed
-    assert sorted(row['sources_queried']) == ['crossref', 'dblp', 'openalex', 'pubmed', 'semantic_scholar']
-    assert {item['name']: item['reason'] for item in row['sources_failed']} == {
-        'semantic_scholar': 'rate_limited', 'dblp': 'rate_limited',
-    }
+    assert sorted(row['sources_queried']) == ['crossref', 'openalex', 'pubmed', 'semantic_scholar']
+    assert {item['name']: item['reason'] for item in row['sources_failed']} == {'semantic_scholar': 'rate_limited'}
     assert row['n_sources_negative'] <= len(row['sources_queried']) - len(row['sources_failed'])
     # Sources that were not called are recorded, but count as neither.
     answers = row['source_answers']
@@ -155,9 +153,10 @@ def test_unmatched_reference_counts_only_real_negative_answers():
     assert 'institutional_reports:not_applicable(no_known_report_index)' in answers
     assert 'datacite:not_applicable(no_doi)' in answers
     assert 'acl_anthology:skipped(search_results_rendered_client_side)' in answers
-    assert 'semantic_scholar:failed(rate_limited)' in answers and 'dblp:failed(rate_limited)' in answers
+    assert 'semantic_scholar:failed(rate_limited)' in answers and 'dblp:not_applicable(non_cs_venue)' in answers
+    assert checker.dblp.session.get.call_count == 0
     # The shared unverified error carries the same counts (CLI/WebUI reports, benchmark).
-    assert errors[0]['sources_checked'] == 5 and errors[0]['sources_negative'] == 3
+    assert errors[0]['sources_checked'] == 4 and errors[0]['sources_negative'] == 3
     # Strict rule: failures make it indeterminate; K=3 is met, K=4 is not.
     assert row['outcome'] == 'indeterminate'
     assert rx.build_reference_row(CONTEXT, 1, reference, errors, None, None, reference['_source_trace'],
@@ -171,7 +170,7 @@ def test_api_stats_separate_no_match_from_errors_and_skips():
     _verify(checker, MEDICAL_REFERENCE)
     stats = checker.api_stats
     assert stats['crossref']['no_match'] == 1 and stats['crossref']['error'] == 0
-    assert stats['dblp']['error'] >= 1 and stats['dblp']['no_match'] == 0
+    assert stats['dblp']['not_applicable'] == 1 and stats['dblp']['error'] == 0 and stats['dblp']['no_match'] == 0
     assert stats['acl_anthology']['skipped'] == 1
     assert stats['datacite']['not_applicable'] == 1
     assert stats['official_proceedings']['not_applicable'] == 1

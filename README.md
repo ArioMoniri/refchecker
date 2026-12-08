@@ -451,6 +451,8 @@ Verification:
   --openalex-min-year YEAR   Only ingest OpenAlex works published in YEAR or later during updates
   --db-path PATH             (Deprecated) alias for --s2-db
   --semantic-scholar-api-key KEY   Override SEMANTIC_SCHOLAR_API_KEY env var
+  --s2-rps N                 Semantic Scholar requests per second, shared by all threads (default 1.0 with a key, 0.5 without)
+  --s2-max-attempts N        Attempts per Semantic Scholar request on 429/5xx/timeout (default 6)
   --disable-parallel         Run verification sequentially
   --max-workers N            Max parallel verification threads (default: 6)
 
@@ -816,7 +818,8 @@ academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit
 
 This writes one row per reference (JSONL and CSV) with a `verified` / `not_found` / `indeterminate`
 outcome and the sources queried, per-paper and per-venue/year summaries, a run manifest, and a
-blinded sheet for manual validation. An interrupted run resumes when the same command is run again.
+blinded sheet for manual validation. An interrupted run resumes when the same command is run again;
+add `--retry-indeterminate` to re-check only the references a source could not answer for.
 `--no-llm` guarantees no LLM calls. See [docs/RESEARCH.md](docs/RESEARCH.md) for the workflow, the
 schema and the caveats.
 

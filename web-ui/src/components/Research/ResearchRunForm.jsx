@@ -50,6 +50,14 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
       setError('Sample size must be a positive number')
       return
     }
+    if (options.s2Rps !== '' && !(Number(options.s2Rps) > 0)) {
+      setError('Semantic Scholar requests per second must be greater than 0')
+      return
+    }
+    if (options.s2MaxAttempts !== '' && !(Number.isInteger(Number(options.s2MaxAttempts)) && Number(options.s2MaxAttempts) >= 1)) {
+      setError('Semantic Scholar attempts must be a whole number of at least 1')
+      return
+    }
     setSubmitting(true)
     setError(null)
     try {
@@ -126,6 +134,22 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
           hint="Never calls an LLM or LLM web search; recorded in the manifest." />
         <Checkbox id="research-retry-failed" label="Retry failed papers" checked={options.retryFailed}
           onChange={set('retryFailed')} hint="On resume, re-run papers whose sources were unreachable." />
+        <Checkbox id="research-retry-indeterminate" label="Retry indeterminate references"
+          checked={options.retryIndeterminate} onChange={set('retryIndeterminate')}
+          hint="On resume, re-check only the references a source could not answer for (failed in source_answers); other rows are kept." />
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Semantic Scholar requests per second (optional)" htmlFor="research-s2-rps"
+          hint="Shared by all workers. Empty: 1 with an API key, 0.5 without.">
+          <input id="research-s2-rps" type="number" min={0.01} step="any" className={inputClass} style={inputStyle}
+            value={options.s2Rps} onChange={(e) => set('s2Rps')(e.target.value)} placeholder="1.0" />
+        </Field>
+        <Field label="Semantic Scholar attempts per request (optional)" htmlFor="research-s2-attempts"
+          hint="Retries on rate limits, server errors and timeouts, honouring Retry-After. Empty: 6.">
+          <input id="research-s2-attempts" type="number" min={1} className={inputClass} style={inputStyle}
+            value={options.s2MaxAttempts} onChange={(e) => set('s2MaxAttempts')(e.target.value)} placeholder="6" />
+        </Field>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
