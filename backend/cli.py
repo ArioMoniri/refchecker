@@ -342,8 +342,8 @@ def build_check_parser(subparsers=None):
                              "whether a C2PA manifest is embedded. Context only: this metadata "
                              "is trivially removed or forged.")
     parser.add_argument("--list-watermark-providers", action="store_true",
-                        help="List watermark providers (including the vendor detectors that "
-                             "are not publicly available) and stored key profiles, then exit. "
+                        help="List the watermark providers that can run and the stored key "
+                             "profiles, then exit. "
                              "Honors --json. Needs no --paper.")
     parser.add_argument("--save-watermark-profile", default=None, metavar="PATH",
                         help="Validate a profile JSON and store it under its name, then exit.")
@@ -1077,11 +1077,8 @@ def run_watermark_admin(args):
         return 0
     print("Watermark providers")
     for p in payload["providers"]:
-        state = "available" if p["available"] else "NOT AVAILABLE"
-        print(f"  {p['key']:<16} {state:<14} {p['label']}")
+        print(f"  {p['key']:<16} {p['label']}")
         print(f"      {p['description']}")
-        if p.get("reason"):
-            print(f"      {p['reason']}")
     print()
     if payload["profiles"]:
         print("Stored key profiles (use with --watermark-profile NAME)")

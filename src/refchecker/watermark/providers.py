@@ -1,8 +1,8 @@
-"""The watermark provider roster.
+"""The watermark provider roster: only detectors that can actually run.
 
-Vendor providers are listed so their absence is explicit. They have no
-adapter and no endpoint here: detection access is granted by each vendor and
-nothing about it is public, so there is nothing honest to call.
+Vendor detectors (Google SynthID Detector, Anthropic, OpenAI) are not listed.
+Their detection access is granted by each vendor and is not public, so there
+is nothing to call; the shared disclaimer says so in words instead.
 """
 
 from typing import Dict, List
@@ -10,9 +10,6 @@ from typing import Dict, List
 STATUS_DETECTED = "detected"
 STATUS_NOT_DETECTED = "not_detected"
 STATUS_NOT_CHECKABLE = "not_checkable"
-STATUS_DISABLED = "disabled"
-
-VENDOR_ACCESS_MESSAGE = "requires vendor-approved access — not publicly available"
 
 PROVIDERS: Dict[str, Dict[str, object]] = {
     "synthid-keyed": {
@@ -25,37 +22,11 @@ PROVIDERS: Dict[str, Dict[str, object]] = {
             "host yourself. It does not detect the watermark in text from "
             "Gemini or any other hosted product."),
     },
-    "google-synthid": {
-        "label": "Google SynthID Detector (Gemini text)",
-        "available": False,
-        "description": (
-            "Google's detector for text watermarked by its own products. "
-            "The keys are private and the hosted detector is access-limited."),
-    },
-    "anthropic": {
-        "label": "Anthropic (Claude text)",
-        "available": False,
-        "description": "No publicly available watermark or provenance detection API.",
-    },
-    "openai": {
-        "label": "OpenAI (ChatGPT text)",
-        "available": False,
-        "description": "No publicly available text-watermark detection API.",
-    },
 }
 
 
 def list_providers() -> List[Dict[str, object]]:
-    """Provider roster for the CLI / API / UI.
-
-    Unavailable providers carry ``status: disabled`` and the exact reason.
-    """
-    rows = []
-    for key, p in PROVIDERS.items():
-        row = {"key": key, "label": p["label"], "available": bool(p["available"]),
-               "description": p["description"]}
-        if not p["available"]:
-            row["status"] = STATUS_DISABLED
-            row["reason"] = VENDOR_ACCESS_MESSAGE
-        rows.append(row)
-    return rows
+    """Provider roster for the CLI / API / UI."""
+    return [{"key": key, "label": p["label"], "available": bool(p["available"]),
+             "description": p["description"]}
+            for key, p in PROVIDERS.items()]
