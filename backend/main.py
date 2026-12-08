@@ -11145,6 +11145,18 @@ def _form_int(value: Any, name: str, *, minimum: Optional[int] = None) -> Option
     return number
 
 
+def _form_positive_float(value: Any, name: str) -> Optional[float]:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        number = float(str(value).strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{name} must be a number")
+    if not number > 0 or number != number or number == float("inf"):
+        raise HTTPException(status_code=400, detail=f"{name} must be greater than 0")
+    return number
+
+
 def _upload_suffix(upload: UploadFile, allowed: tuple, what: str) -> str:
     name = (upload.filename or "").lower()
     suffix = os.path.splitext(name)[1]
@@ -11341,6 +11353,9 @@ async def start_research_run(
     not_found_min_sources: Optional[str] = Form(None),
     not_found_sources: Optional[str] = Form(None),
     retry_failed: Optional[str] = Form(None),
+    retry_indeterminate: Optional[str] = Form(None),
+    s2_rps: Optional[str] = Form(None),
+    s2_max_attempts: Optional[str] = Form(None),
     sample: Optional[str] = Form(None),
     sample_stratify_by: Optional[str] = Form(None),
     seed: Optional[str] = Form(None),
@@ -11377,6 +11392,9 @@ async def start_research_run(
         "not_found_min_sources": _form_int(not_found_min_sources, "not_found_min_sources", minimum=0) or 0,
         "not_found_sources": (not_found_sources or "").strip() or None,
         "retry_failed": _form_bool(retry_failed),
+        "retry_indeterminate": _form_bool(retry_indeterminate),
+        "s2_rps": _form_positive_float(s2_rps, "s2_rps"),
+        "s2_max_attempts": _form_int(s2_max_attempts, "s2_max_attempts", minimum=1),
         "sample": _form_int(sample, "sample", minimum=1),
         "sample_stratify_by": (sample_stratify_by or "").strip() or None,
         "seed": _form_int(seed, "seed") or 0,
@@ -11448,6 +11466,9 @@ async def start_research_run(
 async def resume_research_run(
     run_id: str,
     retry_failed: Optional[str] = Form(None),
+    retry_indeterminate: Optional[str] = Form(None),
+    s2_rps: Optional[str] = Form(None),
+    s2_max_attempts: Optional[str] = Form(None),
     contact_email: Optional[str] = Form(None),
     ncbi_api_key: Optional[str] = Form(None),
     use_llm: Optional[str] = Form(None),
@@ -11480,6 +11501,12 @@ async def resume_research_run(
     )
     options["llm"] = llm_display
     options["retry_failed"] = _form_bool(retry_failed)
+    options["retry_indeterminate"] = _form_bool(retry_indeterminate)
+    # The Semantic Scholar pace is kept from the original run unless changed.
+    if (s2_rps or "").strip():
+        options["s2_rps"] = _form_positive_float(s2_rps, "s2_rps")
+    if (s2_max_attempts or "").strip():
+        options["s2_max_attempts"] = _form_int(s2_max_attempts, "s2_max_attempts", minimum=1)
     args = rr.research_args(
         directory, options, contact_email=contact_email, ncbi_api_key=ncbi_api_key,
         semantic_scholar_api_key=semantic_scholar_api_key,

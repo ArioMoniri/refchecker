@@ -666,6 +666,9 @@ def build_reference_row(
         'flag_basis': '',
         'from_cache': bool(from_cache),
         'checked_at': utc_now(),
+        # JSONL only (not a CSV column): the reference as it was verified, so
+        # --retry-indeterminate can re-verify it exactly.
+        'reference_input': reference_input(reference),
     }
     row.update(matched)
     row.update(_similarities(reference, matched))
@@ -673,6 +676,110 @@ def build_reference_row(
         row[f'stratum_{key}'] = value
     apply_flag(row)
     return row
+
+
+# Reference fields kept in ``reference_input`` (what the checkers read).
+_REFERENCE_INPUT_KEYS = (
+    'title', 'authors', 'year', 'venue', 'journal', 'booktitle', 'publisher', 'volume', 'issue', 'pages',
+    'doi', 'url', 'cited_url', 'arxiv_id', 'pmid', 'pmcid', 'openalex_id', 'isbn', 'type', 'raw_text',
+    'raw_text_synthesized', 'first_author_only', 'crossref_doi_asserted_by', 'extraction_confidence',
+)
+
+
+def _json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    return str(value)
+
+
+def reference_input(reference: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields of *reference* that verification reads, JSON-safe."""
+    return {
+        key: _json_safe(reference.get(key))
+        for key in _REFERENCE_INPUT_KEYS
+        if reference.get(key) not in (None, '', [], {})
+    }
+
+
+def reference_from_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Rebuild the reference a row was made from, for re-verification.
+
+    Rows written since 3.4.2 carry ``reference_input``; older rows are
+    rebuilt from their ``ref_*`` and ``raw_text`` columns.
+    """
+    stored = row.get('reference_input')
+    if isinstance(stored, dict) and stored:
+        reference = json.loads(json.dumps(stored))
+        # Empty fields were not stored; the checkers expect the keys.
+        for key, empty in (('title', ''), ('authors', []), ('year', None), ('venue', ''), ('journal', ''),
+                           ('url', ''), ('doi', ''), ('raw_text', '')):
+            reference.setdefault(key, empty)
+        reference.setdefault('type', 'non-arxiv' if (reference['title'] or reference['doi']) else 'other')
+        return reference
+    authors = row.get('ref_authors') or []
+    if isinstance(authors, str):
+        authors = [name.strip() for name in authors.split(';') if name.strip()]
+    reference: Dict[str, Any] = {
+        'title': row.get('ref_title') or '',
+        'authors': list(authors),
+        'year': row.get('ref_year'),
+        'venue': row.get('ref_venue') or '',
+        'journal': row.get('ref_venue') or '',
+        'raw_text': row.get('raw_text') or '',
+        'extraction_confidence': row.get('extraction_confidence') or 'normal',
+    }
+    reference['doi'] = row.get('ref_doi') or ''
+    reference['url'] = row.get('ref_url') or ''
+    if row.get('ref_url'):
+        match = re.search(r'pubmed\.ncbi\.nlm\.nih\.gov/(\d{5,9})', str(row['ref_url']))
+        if match:
+            reference['pmid'] = match.group(1)
+    arxiv_id = row.get('ref_arxiv_id') or ''
+    if arxiv_id and 'arxiv.org' in str(row.get('ref_url') or '').lower():
+        reference['type'] = 'arxiv'
+    else:
+        reference['type'] = 'non-arxiv' if (reference['title'] or reference.get('doi')) else 'other'
+    return reference
+
+
+#: Row columns that a re-verification replaces. Everything before ``outcome``
+#: (paper context, parsed reference fields, reference type) is kept as it was.
+VERIFICATION_COLUMNS = tuple(REFERENCE_COLUMNS[REFERENCE_COLUMNS.index('outcome'):])
+
+
+def row_has_failed_answer(row: Dict[str, Any]) -> bool:
+    """True when a source could not answer for this row (``failed(...)`` in source_answers)."""
+    from refchecker.utils.source_trace import parse_source_answers
+    answers = parse_source_answers(row.get('source_answers') or '')
+    return any(entry.get('state') == STATE_FAILED for entry in answers.values())
+
+
+def merge_retried_row(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
+    """*old* with its verification columns replaced by those of *new*."""
+    merged = dict(old)
+    for key in VERIFICATION_COLUMNS:
+        merged[key] = new.get(key)
+    if 'reference_input' in new and 'reference_input' not in old:
+        merged['reference_input'] = new['reference_input']
+    return merged
+
+
+def paper_context_from_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The ``paper_context`` argument of :func:`build_reference_row`, from an existing row."""
+    return {
+        'paper_id': row.get('paper_id', ''),
+        'input_spec': row.get('input_spec', ''),
+        'paper_title': row.get('paper_title', ''),
+        'paper_year': row.get('paper_year'),
+        'paper_venue': row.get('paper_venue', ''),
+        'paper_url': row.get('paper_url', ''),
+        'extraction_method': row.get('extraction_method', ''),
+        'strata': {key[len('stratum_'):]: value for key, value in row.items() if key.startswith('stratum_')},
+    }
 
 
 def apply_flag(row: Dict[str, Any]) -> None:
@@ -1001,6 +1108,12 @@ class ResearchExport:
             handle.flush()
             os.fsync(handle.fileno())
 
+    def replace_all(self, papers: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]]) -> None:
+        """Rewrite both JSONL files (after --retry-indeterminate replaced rows)."""
+        with self._lock:
+            self._rewrite(self.references_jsonl, rows)
+            self._rewrite(self.papers_jsonl, papers)
+
     def write_paper(self, paper: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -> None:
         """Append one finished paper. References first, then the paper row."""
         with self._lock:
@@ -1078,6 +1191,7 @@ class ResearchRun:
         no_llm: bool = False,
         retry_failed: bool = False,
         seed: Optional[int] = None,
+        retry_indeterminate: bool = False,
         config: Optional[Dict[str, Any]] = None,
         strata: Optional[Dict[str, Dict[str, str]]] = None,
         progress_stream: Any = None,
@@ -1095,6 +1209,10 @@ class ResearchRun:
         self.not_found_sources = tuple(not_found_sources or ())
         self.no_llm = bool(no_llm)
         self.retry_failed = bool(retry_failed)
+        # --retry-indeterminate: on resume, re-verify the references whose
+        # source_answers hold a failed(...) answer (see bulk_pipeline).
+        self.retry_indeterminate = bool(retry_indeterminate)
+        self.retry_indeterminate_stats: Dict[str, Any] = {}
         self.seed = seed
         self.config = dict(config or {})
         self.strata = dict(strata or {})
@@ -1267,6 +1385,9 @@ class ResearchRun:
         sessions = list(previous.get('sessions') or [])
         session = {
             'session_id': self.session_id,
+            # Per session, so a resume after an upgrade is visible.
+            'tool_version': __version__,
+            'git_sha': git_revision(),
             'started_at': self.started_at,
             'ended_at': utc_now() if status != 'running' else None,
             'status': status,
@@ -1276,6 +1397,8 @@ class ResearchRun:
             'api_calls': self.api_call_counts(),
             'llm_usage': {} if self.no_llm else self.llm_usage(),
         }
+        if self.retry_indeterminate:
+            session['retry_indeterminate'] = dict(self.retry_indeterminate_stats)
         if sessions and sessions[-1].get('session_id') == self.session_id:
             sessions[-1] = session
         else:

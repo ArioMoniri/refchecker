@@ -26,7 +26,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -75,31 +74,10 @@ def looks_biomedical(reference: Dict[str, Any]) -> bool:
     return bool(_BIOMEDICAL_RE.search(text))
 
 
-class _FallbackThrottle:
-    """Per-host spacing used when the shared corpus throttle is unavailable."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._next = 0.0
-
-    def wait(self, _host: str, interval: float) -> None:
-        with self._lock:
-            now = time.monotonic()
-            slot = max(now, self._next)
-            self._next = slot + interval
-        if slot > now:
-            time.sleep(slot - now)
-
-
-_FALLBACK_THROTTLE = _FallbackThrottle()
-
-
 def _shared_throttle() -> Any:
-    try:
-        from refchecker.core.corpus import _THROTTLE
-        return _THROTTLE
-    except Exception:  # pragma: no cover - import cycle during partial installs
-        return _FALLBACK_THROTTLE
+    """The process-wide per-host throttle (shared with the corpus fetchers)."""
+    from refchecker.utils.http_throttle import HOST_THROTTLE
+    return HOST_THROTTLE
 
 
 def _record_call(ok: bool) -> None:

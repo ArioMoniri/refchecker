@@ -688,12 +688,21 @@ class EnhancedHybridReferenceChecker:
                 self._bump_stat(api_name, 'error')
                 api_failure_detail = api_failure_errors[0].get('error_details', 'temporary API failure')
                 logger.debug(f"Enhanced Hybrid: {api_name} API failed in {duration:.2f}s: {api_failure_detail}")
-                self._note_source_answer(api_name, STATE_FAILED, normalize_failure_reason('throttled'))
-                return None, [], None, False, 'throttled', self._format_failure_detail(
+                # The checker names what went wrong after its own retries
+                # (rate_limited / server_error / timeout / error); older
+                # checkers that do not are taken as rate limited.
+                reason = normalize_failure_reason(str(api_failure_errors[0].get('failure_type') or 'throttled'))
+                failure_type = {
+                    'rate_limited': 'throttled', 'server_error': 'server_error', 'timeout': 'timeout',
+                }.get(reason, 'other')
+                if failure_type == 'throttled':
+                    self.api_stats[api_name]['throttled'] += 1
+                self._note_source_answer(api_name, STATE_FAILED, reason)
+                return None, [], None, False, failure_type, self._format_failure_detail(
                     api_name,
-                    'throttled',
+                    failure_type,
                     api_failure_detail,
-                )  # Treat API failures as throttling for retry logic
+                )
             
             # Consider it successful if we found data or verification errors (i.e., we could verify something)
             success = verified_data is not None or len(errors) > 0
@@ -761,7 +770,11 @@ class EnhancedHybridReferenceChecker:
             response = getattr(e, 'response', None)
             status_code = getattr(response, 'status_code', None) if response is not None else None
             
-            if (status_code == 429) or "429" in str(e) or "rate limit" in error_str:
+            explicit = getattr(e, 'failure_type', None)
+            if explicit:
+                failure_type = str(explicit)
+                logger.debug(f"Enhanced Hybrid: {api_name} failed ({failure_type}) in {duration:.2f}s: {e}")
+            elif (status_code == 429) or "429" in str(e) or "rate limit" in error_str:
                 failure_type = 'throttled'
                 self.api_stats[api_name]['throttled'] += 1
                 logger.debug(f"Enhanced Hybrid: {api_name} rate limited in {duration:.2f}s: {e}")
@@ -2430,7 +2443,7 @@ class EnhancedHybridReferenceChecker:
             semantic_scholar_retries = [api for api in retryable_failures if api['name'] == 'semantic_scholar']
             other_retries = [api for api in retryable_failures if api['name'] != 'semantic_scholar']
             
-            # Try other APIs first, then Semantic Scholar with more aggressive retries
+            # Try other APIs first, then Semantic Scholar
             retry_order = other_retries + semantic_scholar_retries
             
             for failed_api in retry_order:
@@ -2461,29 +2474,11 @@ class EnhancedHybridReferenceChecker:
                 failed_api['failure_detail'] = retry_failure_detail
                 failed_api['active'] = retry_failure_type not in ('none', 'not_found')
                 
-                # For Semantic Scholar, try additional retries with increasing delays
-                if api_name == 'semantic_scholar' and not success:
-                    for retry_attempt in range(2):  # Additional 2 retries for Semantic Scholar
-                        retry_delay = delay * (self.retry_backoff_factor ** (retry_attempt + 1))
-                        retry_delay = min(retry_delay, self.max_retry_delay)
-                        retry_jitter = retry_delay * 0.25 * (2 * random.random() - 1)
-                        final_retry_delay = max(1.0, retry_delay + retry_jitter)
-                        
-                        logger.debug(f"Enhanced Hybrid: Additional Semantic Scholar retry {retry_attempt + 2} after {final_retry_delay:.1f}s")
-                        time.sleep(final_retry_delay)
-                        with self._api_time_lock:
-                            self._api_retry_sleep_time += final_retry_delay
-                        
-                        self._append_attempted_api(attempted_apis, api_name)
-                        verified_data, errors, url, success, retry_failure_type, retry_failure_detail = self._try_api(api_name, api_instance, reference, is_retry=True)
-                        if success:
-                            logger.debug(f"Enhanced Hybrid: {api_name} succeeded on retry {retry_attempt + 2} (delay: {final_retry_delay:.1f}s)")
-                            return verified_data, errors, url
+                # Semantic Scholar needs no extra rounds here: every request
+                # already goes through the shared limiter, which retries 429 /
+                # 5xx / timeouts with Retry-After or exponential back-off
+                # (refchecker.utils.semantic_scholar_http).
 
-                        failed_api['failure_type'] = retry_failure_type
-                        failed_api['failure_detail'] = retry_failure_detail
-                        failed_api['active'] = retry_failure_type not in ('none', 'not_found')
-        
         # PubMed as a last resort for references it was not asked about yet
         # (those that did not look biomedical): medical works without DOIs or
         # outside the other indexes are only found there.

@@ -168,8 +168,8 @@ with one of these states:
 | `matched` | Returned the record that was accepted. | — |
 | `found` | Returned a record, but another source's record was used. | — |
 | `negative` | Was called and gave a valid answer without a match. | evidence of absence |
-| `failed(reason)` | Was called and could not answer. `reason` is, for example, `rate_limited`, `timeout`, `server_error` or `error`. | could not check |
-| `not_applicable(reason)` | Cannot hold this reference, so was not called: DataCite without a DOI (`no_doi`), a proceedings index for another venue (`no_known_program`), a source that needs a title (`no_title`). | neither |
+| `failed(reason)` | Was called and could not answer. `reason` is, for example, `rate_limited`, `timeout`, `server_error`, `error`, or `non_json_response` (DBLP sent a web page, such as a bot-check page, instead of JSON). | could not check |
+| `not_applicable(reason)` | Cannot hold this reference, so was not called: DataCite without a DOI (`no_doi`), a proceedings index for another venue (`no_known_program`), a source that needs a title (`no_title`), DBLP for a reference that is clearly outside computing (`non_cs_venue`: a biomedical or clinical work, not an arXiv preprint, with no computing word in its title or venue). | neither |
 | `skipped(reason)` | Not called for another reason: the local database already answered for it (`local_s2_answered`), or its search cannot be used (`search_results_rendered_client_side` for ACL Anthology, whose search page is built in the browser). | neither |
 
 From these:
@@ -239,11 +239,27 @@ references are never flagged. `flag_basis` says which rule applied.
 | `--contact-email` / `REFCHECKER_CONTACT_EMAIL` | Sent to Crossref, OpenAlex and NCBI for their polite pools. |
 | `--ncbi-api-key` / `NCBI_API_KEY` | Raises the NCBI E-utilities limit from 3 to 10 requests per second. |
 | `--semantic-scholar-api-key` / `SEMANTIC_SCHOLAR_API_KEY` | Strongly recommended. Without it Semantic Scholar throttles quickly and many references end up `indeterminate`. |
+| `--s2-rps N` / `REFCHECKER_S2_RPS` | Semantic Scholar requests per second for the whole process (all threads and the batch prefetch share it). Default 1.0 with an API key, 0.5 without. |
+| `--s2-max-attempts N` / `REFCHECKER_S2_MAX_ATTEMPTS` | Attempts per Semantic Scholar request (default 6). |
 | `OPENALEX_API_KEY` | Sent to OpenAlex when set. |
 | `--database-dir`, `--s2-db`, `--openalex-db`, `--crossref-db`, `--dblp-db` | Local database snapshots. The most reliable way to avoid `indeterminate` at scale. |
 
 Requests to each structured source are spaced per host, and per-API limits in
-the verification core apply as in any other run. Request counts per source are
+the verification core apply as in any other run.
+
+Semantic Scholar requests are paced by one limiter shared by every worker
+thread. A 429, a 5xx answer or a timeout is retried: the wait is the
+server's `Retry-After` when it sends one (capped at 60 s), otherwise an
+exponential back-off with jitter (about 1, 2, 4 ... s). A 429 pauses every
+thread, not only the one that got it. Only a request that still fails after
+`--s2-max-attempts` is recorded as `semantic_scholar:failed(rate_limited)`
+(or `server_error`, `timeout`). The rate in force is in the manifest
+(`config.semantic_scholar_rate`).
+
+DBLP sometimes answers automated clients with a bot-check web page instead
+of JSON. That answer is `dblp:failed(non_json_response)`; after three in a
+row DBLP is not called for ten minutes, and those references are recorded
+the same way. Request counts per source are
 recorded in the manifest.
 
 ### Resuming
@@ -255,6 +271,20 @@ from a half-written paper are removed first, so no reference is counted twice.
 
 Failed papers are not retried on a plain resume. Add `--retry-failed` to run
 them again, for example after an outage.
+
+Add `--retry-indeterminate` to check again only the references for which a
+source answered `failed(...)`, for example after a run that was throttled.
+It works on a finished run too. Only those references are queried; their
+rows are replaced, every other row is kept as it was, and the CSV, JSONL,
+paper rows and summary are rewritten together. References are rebuilt from
+the `reference_input` stored in the JSONL (rows written before v3.4.2 are
+rebuilt from their columns). The manifest session records how many were
+retried, recovered, still failed and changed outcome
+(`sessions[].retry_indeterminate`).
+
+```bash
+academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit --retry-indeterminate
+```
 
 Progress goes to stderr, one line per finished paper with an ETA:
 
@@ -409,7 +439,9 @@ git in a source checkout), `status`, `deterministic_no_llm`, `model_ids`,
 `thresholds`, `config` (credentials replaced by `<set>`), `counts`,
 `excluded_or_qualified_references`, and `sessions`. Each session has start and
 end time, status, exit code, papers resumed and processed, API call counts per
-source (including `pubmed`) and LLM usage. A session that never wrote a final
+source (including `pubmed`) and LLM usage, and the `tool_version` and
+`git_sha` that ran it, so a run resumed with a newer version shows which
+rows each version wrote. A session that never wrote a final
 status is marked `aborted` by the next one. The summary adds
 `source_answer_counts` (states per source over all references) and
 `source_answer_counts_unmatched` (over unmatched references only), which

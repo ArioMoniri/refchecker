@@ -28,6 +28,9 @@ describe('buildResearchFormData', () => {
         notFoundMinSources: '2',
         notFoundSources: ' crossref,openalex,pubmed ',
         retryFailed: true,
+        retryIndeterminate: true,
+        s2Rps: '0.5',
+        s2MaxAttempts: '8',
         sample: '10',
         stratifyBy: 'venue',
         seed: '7',
@@ -44,6 +47,9 @@ describe('buildResearchFormData', () => {
       not_found_min_sources: '2',
       not_found_sources: 'crossref,openalex,pubmed',
       retry_failed: 'true',
+      retry_indeterminate: 'true',
+      s2_rps: '0.5',
+      s2_max_attempts: '8',
       sample: '10',
       sample_stratify_by: 'venue',
       seed: '7',
@@ -68,6 +74,10 @@ describe('buildResearchFormData', () => {
     expect(body).not.toHaveProperty('hallucination_api_key')
     expect(body).not.toHaveProperty('sample')
     expect(body).not.toHaveProperty('contact_email')
+    // Empty Semantic Scholar settings are left to the server defaults.
+    expect(body).not.toHaveProperty('s2_rps')
+    expect(body).not.toHaveProperty('s2_max_attempts')
+    expect(body.retry_indeterminate).toBe('false')
   })
 
   it('uploads a file instead of pasted identifiers', () => {
