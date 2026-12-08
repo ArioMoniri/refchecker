@@ -57,8 +57,19 @@ jobs:
           latest_tag=$(git tag --list 'v[0-9]*' --sort=-v:refname | sed -n '1p')
           latest_version=${latest_tag#v}
           base_version=$(printf '%s\n' "${latest_version:-$current_version}" "$current_version" | sort -V | tail -1)
-          IFS='.' read -r major minor patch <<< "$base_version"
-          new_version="${major}.${minor}.$((patch + 1))"
+          current_minor=$(echo "$current_version" | cut -d. -f1,2)
+          tag_minor=$(echo "${latest_version:-0.0.0}" | cut -d. -f1,2)
+          if [ "${current_version##*.}" = "0" ] && [ "$current_minor" != "$tag_minor" ] \
+             && [ "$(printf '%s\n' "$tag_minor" "$current_minor" | sort -V | tail -1)" = "$current_minor" ] \
+             && ! git rev-parse -q --verify "refs/tags/v$current_version" >/dev/null; then
+            # A hand-made minor/major bump (e.g. 3.3.0 after v3.2.x) that has
+            # no tag yet: release exactly that version.
+            new_version="$current_version"
+            base_version="${latest_version:-$current_version}"
+          else
+            IFS='.' read -r major minor patch <<< "$base_version"
+            new_version="${major}.${minor}.$((patch + 1))"
+          fi
           sed -i "s/__version__ = \".*\"/__version__ = \"$new_version\"/" src/refchecker/__version__.py
 
           git add src/refchecker/__version__.py
@@ -77,6 +88,11 @@ jobs:
         echo "::error::Could not push the version bump after 5 attempts"
         exit 1
     
+    # Builds from a fork check the fork's own releases for updates.
+    - name: Point update checks at this repository
+      if: github.repository != 'markrussinovich/refchecker'
+      run: python scripts/set_update_repo.py --repo "${{ github.repository }}" --python
+
     # The wheel has no .git: embed the commit being released (the version
     # bump above, when there was one) as src/refchecker/_build_info.py before
     # `python -m build`, so research manifests report it as git_sha.
@@ -87,14 +103,7 @@ jobs:
       run: |
         chmod +x build.sh
         ./build.sh
-    
-    - name: Publish to PyPI
-      env:
-        TWINE_USERNAME: __token__
-        TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-      run: |
-        twine upload dist/* --verbose
-    
+
     # Human-readable notes (shown by the in-app update banner and
     # `academic-refchecker --check-update`): the docs/RELEASE-NOTES.md section
     # for this version, if any, plus the commit subjects since the previous
@@ -119,6 +128,35 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+    # PyPI only from the upstream repository (it owns the package name), or
+    # from a fork that sets the repository variable PUBLISH_TO_PYPI=true.
+    - name: Publish to PyPI
+      if: github.repository == 'markrussinovich/refchecker' || vars.PUBLISH_TO_PYPI == 'true'
+      env:
+        TWINE_USERNAME: __token__
+        TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+      run: |
+        twine upload dist/* --verbose
+
+    - name: Attach wheel and sdist to the GitHub release
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: gh release upload "v${{ steps.commit_version.outputs.new_version }}" dist/* --clobber
+
+    # Desktop builds before 0.10.0 read their update manifest from
+    # releases/latest/download/latest.json, and this new release is now
+    # "latest". Copy the current desktop manifest onto it so they keep
+    # seeing desktop updates.
+    - name: Serve the desktop update manifest to older desktop builds
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        if gh release download desktop-latest --pattern latest.json --dir desktop-manifest 2>/dev/null; then
+          gh release upload "v${{ steps.commit_version.outputs.new_version }}" desktop-manifest/latest.json --clobber
+        else
+          echo "No desktop release channel yet; nothing to copy."
+        fi
+
     outputs:
       version: ${{ steps.commit_version.outputs.new_version }}
 
@@ -136,6 +174,10 @@ jobs:
       with:
         ref: main  # Get the latest code after version bump
     
+    - name: Point update checks at this repository
+      if: github.repository != 'markrussinovich/refchecker'
+      run: python3 scripts/set_update_repo.py --repo "${{ github.repository }}" --python
+
     # The image copies src/ without .git: embed the commit for research manifests.
     - name: Embed build commit
       run: python3 scripts/write_build_info.py --sha "$(git rev-parse HEAD)"

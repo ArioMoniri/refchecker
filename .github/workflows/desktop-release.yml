@@ -15,6 +15,13 @@ on:
   push:
     tags:
       - "desktop-v*"
+    # A new desktop version in tauri-app/package.json on main is released
+    # automatically (tag + installers + notes), like Python releases are.
+    branches:
+      - main
+    paths:
+      - "tauri-app/package.json"
+      - ".github/workflows/desktop-release.yml"
   workflow_dispatch:
     inputs:
       version:
@@ -30,15 +37,62 @@ permissions:
   contents: write
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Decide what to build and publish
+        id: plan
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./tauri-app/package.json').version")"
+          BUILD=true
+          PUBLISH=false
+          if [[ "${{ github.ref_type }}" == "tag" && "${{ github.ref_name }}" == desktop-v* ]]; then
+            VERSION="${{ github.ref_name }}"; VERSION="${VERSION#desktop-v}"; PUBLISH=true
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${INPUT_VERSION:-$PKG_VERSION}"
+          elif [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+            VERSION="$PKG_VERSION"
+            if git ls-remote --exit-code --tags origin "refs/tags/desktop-v${VERSION}" >/dev/null; then
+              echo "desktop-v${VERSION} already exists; nothing to release."
+              BUILD=false
+            else
+              PUBLISH=true
+            fi
+          else
+            VERSION="$PKG_VERSION"
+          fi
+          {
+            echo "version=$VERSION"
+            echo "tag=desktop-v$VERSION"
+            echo "build=$BUILD"
+            echo "publish=$PUBLISH"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION build=$BUILD publish=$PUBLISH"
+
   build:
     name: Build (${{ matrix.platform.name }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
       matrix:
         platform:
           # Apple Silicon — covers M1/M2/M3+ Macs natively, and Intel Macs via Rosetta 2.
-          - { name: "macos-arm64",  os: "macos-14", rust_target: "aarch64-apple-darwin",     python_arch: "arm64", updater_target: "darwin-aarch64" }
+          # (macos-14 is no longer offered: jobs on it are cancelled before they start.)
+          - { name: "macos-arm64",  os: "macos-15", rust_target: "aarch64-apple-darwin",     python_arch: "arm64", updater_target: "darwin-aarch64" }
           # Re-enable when you want a native Intel build. GH's free macos-13 runner pool
           # queues for 30-90 min — pinning it back here will slow every release by ~1h.
           # - { name: "macos-x86_64", os: "macos-13", rust_target: "x86_64-apple-darwin",      python_arch: "x86_64", updater_target: "darwin-x86_64" }
@@ -53,14 +107,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          if [[ "${{ github.ref_type }}" == "tag" && "${{ github.ref_name }}" == desktop-v* ]]; then
-            VERSION="${{ github.ref_name }}"
-            VERSION="${VERSION#desktop-v}"
-          elif [[ -n "${{ github.event.inputs.version }}" ]]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="$(node -p "require('./tauri-app/package.json').version")"
-          fi
+          VERSION="${{ needs.plan.outputs.version }}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Resolved version: $VERSION"
 
@@ -87,6 +134,31 @@ jobs:
         with:
           python-version: "3.11"
           architecture: ${{ matrix.platform.python_arch }}
+
+      # Builds from a fork look for updates in the fork's own releases and
+      # verify them with the fork's updater key. The public key is taken from
+      # the repository variable TAURI_UPDATER_PUBKEY if set, otherwise it is
+      # derived from the TAURI_SIGNING_PRIVATE_KEY secret (only the public
+      # half is ever printed or written).
+      - name: Point update checks at this repository
+        if: github.repository != 'markrussinovich/refchecker'
+        shell: bash
+        env:
+          UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY || secrets.TAURI_SIGNING_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$UPDATER_PUBKEY" ] && [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if UPDATER_PUBKEY="$(python scripts/tauri_pubkey_from_private.py)"; then
+              echo "Derived the updater public key from TAURI_SIGNING_PRIVATE_KEY"
+            else
+              UPDATER_PUBKEY=""
+            fi
+          fi
+          python scripts/set_update_repo.py --repo "${{ github.repository }}" --pubkey "$UPDATER_PUBKEY"
+          if [ -z "$UPDATER_PUBKEY" ]; then
+            echo "::warning::No updater public key for this repository: the app will see its updates but cannot verify (install) them."
+          fi
 
       - name: Set up Rust
         # Was `dtolnay/rust-toolchain@stable` — codeload.github.com has
@@ -341,8 +413,8 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     concurrency:
       group: desktop-downloads
@@ -359,9 +431,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          VERSION="${{ github.ref_name }}"
-          VERSION="${VERSION#desktop-v}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version=${{ needs.plan.outputs.version }}" >> "$GITHUB_OUTPUT"
 
       # Human-readable notes: the docs/RELEASE-NOTES.md entry for this version
       # plus commit subjects since the previous desktop-v* tag. They go into
@@ -389,7 +459,7 @@ jobs:
         id: manifest
         env:
           REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.plan.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
         shell: bash
         run: |
@@ -455,7 +525,9 @@ jobs:
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ needs.plan.outputs.tag }}
+          # Creates the tag on this commit when the release came from main.
+          target_commitish: ${{ github.sha }}
           name: RefChecker Desktop ${{ steps.version.outputs.version }}
           body_path: release-notes.md
           generate_release_notes: false
@@ -495,3 +567,23 @@ jobs:
           gh release upload desktop-latest release-files/RefChecker-* release-files/latest.json --clobber
           gh release edit desktop-latest --title "RefChecker Desktop ${VERSION}" \
             --notes-file channel-notes.md --draft=false --prerelease=false --latest=false
+
+      # Desktop builds before 0.10.0 look for their update manifest at
+      # releases/latest/download/latest.json. "Latest" is usually the newest
+      # Python release, so put a copy of the manifest there as well.
+      - name: Serve the update manifest to older desktop builds
+        if: ${{ !contains(steps.version.outputs.version, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          LATEST_TAG="$(gh api "repos/${GH_REPO}/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" = "desktop-latest" ]; then
+            echo "No separate latest release to copy the manifest to."
+            exit 0
+          fi
+          gh release download desktop-latest --pattern latest.json --dir channel-manifest --clobber
+          gh release upload "$LATEST_TAG" channel-manifest/latest.json --clobber
+          echo "Copied the desktop update manifest to ${LATEST_TAG}."
