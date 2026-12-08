@@ -36,6 +36,7 @@ from refchecker.utils.text_utils import normalize_text, clean_title_basic, find_
 from refchecker.utils.error_utils import format_title_mismatch
 from refchecker.utils.arxiv_rate_limiter import ArXivRateLimiter, arxiv_cached_get
 from refchecker.config.settings import get_config
+from refchecker.utils.semantic_scholar_http import S2RequestFailed, s2_request
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -147,6 +148,43 @@ class NonArxivReferenceChecker:
         self._api_key_rejected = True
         return True
     
+    def _has_api_key(self) -> bool:
+        return bool(self._session.headers.get("x-api-key"))
+
+    def _s2_get(self, endpoint: str, params: Dict[str, Any], timeout: float,
+                attempts: Optional[int] = None, record_failure: bool = True):
+        """GET through the shared Semantic Scholar limiter (pacing + retry).
+
+        Returns the response for any final status (the caller interprets
+        200 / 404 / 400), or None when every attempt failed (429, 5xx,
+        timeout). A final failure is recorded for this thread's reference so
+        it surfaces as ``failed(<reason>)``, never as "not found".
+        """
+        response = None
+        for _ in range(2):
+            try:
+                response = s2_request(
+                    self._session, 'GET', endpoint, has_key=self._has_api_key(),
+                    attempts=attempts, params=params, timeout=timeout,
+                )
+            except S2RequestFailed as exc:
+                logger.debug("Semantic Scholar request failed: %s", exc)
+                if record_failure:
+                    self._api_failed = True
+                    self._failure_reason = exc.reason
+                return None
+            # A rejected key 403s forever; retry anonymously rather than
+            # reporting the paper as missing.
+            if self._drop_rejected_api_key(response):
+                continue
+            return response
+        return response
+
+    def _record_unreadable(self, what: str, response: Any) -> None:
+        logger.debug("Semantic Scholar %s returned HTTP %s", what, getattr(response, 'status_code', None))
+        self._api_failed = True
+        self._failure_reason = 'error'
+
     @property
     def _api_failed(self) -> bool:
         return getattr(self._thread_state, 'api_failed', False)
@@ -201,59 +239,34 @@ class NonArxivReferenceChecker:
         if hit is not None:
             return hit
         result = self._search_paper_uncached(query, year)
+        if result is None:
+            # The API could not answer: never cache that as "no results".
+            return []
         cache_api_response(getattr(self, 'cache_dir', None), 'semantic_scholar', method, cache_q, result)
         return result
 
-    def _search_paper_uncached(self, query: str, year: Optional[int] = None) -> List[Dict[str, Any]]:
-        """
-        """
+    def _search_paper_uncached(self, query: str, year: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
+        """Relevance search. Returns None when the API could not answer."""
         endpoint = f"{self.base_url}/paper/search"
-        
-        # Build query parameters
         params = {
             "query": query,
             "limit": 10,
             "fields": S2_PAPER_FIELDS,
             "sort": "relevance"  # Ensure consistent ordering
         }
-        
-        # Reduce retries for ArXiv ID searches to avoid unnecessary API calls when mismatch is likely
-        max_retries_for_this_query = 2 if "arXiv:" in query else self.max_retries
-        
-        # Make the request with retries and backoff
-        for attempt in range(max_retries_for_this_query):
-            try:
-                response = self._session.get(endpoint, params=params, timeout=30)
-                
-                # Check for rate limiting
-                # A rejected key 403s forever; retry anonymously rather than
-                # reporting the paper as missing.
-                if self._drop_rejected_api_key(response):
-                    continue
-                if response.status_code == 429:
-                    wait_time = self.request_delay * (self.backoff_factor ** attempt)
-                    logger.debug(f"Rate limit exceeded. Increasing delay and retrying...")
-                    time.sleep(wait_time)
-                    continue
-                
-                # Check for other errors
-                response.raise_for_status()
-                
-                # Parse the response
-                data = response.json()
-                return data.get('data', [])
-                
-            except requests.exceptions.RequestException as e:
-                wait_time = self.request_delay * (self.backoff_factor ** attempt)
-                logger.warning(f"Request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
-                time.sleep(wait_time)
-        
-        # If we get here, all retries failed
-        logger.debug(f"Failed to search for paper after {self.max_retries} attempts")
-        self._api_failed = True
-        self._failure_reason = "rate_limited_or_timeout"
-        return []
-    
+        response = self._s2_get(endpoint, params, 30)
+        if response is None:
+            return None
+        if response.status_code != 200:
+            self._record_unreadable('search', response)
+            return None
+        try:
+            data = response.json()
+        except ValueError:
+            self._record_unreadable('search', response)
+            return None
+        return (data or {}).get('data', []) or []
+
     def get_paper_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         method = f"get_by_doi_{S2_FIELDS_CACHE_VERSION}"
@@ -266,48 +279,23 @@ class NonArxivReferenceChecker:
 
     def _get_paper_by_doi_uncached(self, doi: str) -> Optional[Dict[str, Any]]:
         endpoint = f"{self.base_url}/paper/DOI:{doi}"
-
         params = {
             "fields": S2_PAPER_FIELDS
         }
-        
-        # Make the request with retries and backoff
-        for attempt in range(self.max_retries):
-            try:
-                response = self._session.get(endpoint, params=params, timeout=30)
-                
-                # Check for rate limiting
-                # A rejected key 403s forever; retry anonymously rather than
-                # reporting the paper as missing.
-                if self._drop_rejected_api_key(response):
-                    continue
-                if response.status_code == 429:
-                    wait_time = self.request_delay * (self.backoff_factor ** attempt)
-                    logger.debug(f"Rate limit exceeded. Increasing delay and retrying...")
-                    time.sleep(wait_time)
-                    continue
-                
-                # If not found, return None
-                if response.status_code == 404:
-                    logger.debug(f"Paper with DOI {doi} not found")
-                    return None
-                
-                # Check for other errors
-                response.raise_for_status()
-                
-                # Parse the response
-                return response.json()
-                
-            except requests.exceptions.RequestException as e:
-                wait_time = self.request_delay * (self.backoff_factor ** attempt)
-                logger.warning(f"Request failed: {str(e)}. Retrying in {wait_time:.2f} seconds...")
-                time.sleep(wait_time)
-        
-        # If we get here, all retries failed
-        logger.error(f"Failed to get paper by DOI after {self.max_retries} attempts")
-        self._api_failed = True
-        self._failure_reason = "rate_limited_or_timeout"
-        return None
+        response = self._s2_get(endpoint, params, 30)
+        if response is None:
+            return None
+        if response.status_code == 404:
+            logger.debug(f"Paper with DOI {doi} not found")
+            return None
+        if response.status_code != 200:
+            self._record_unreadable('DOI lookup', response)
+            return None
+        try:
+            return response.json()
+        except ValueError:
+            self._record_unreadable('DOI lookup', response)
+            return None
 
     def get_paper_by_arxiv_id(self, arxiv_id: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
@@ -325,28 +313,17 @@ class NonArxivReferenceChecker:
         params = {
             "fields": S2_PAPER_FIELDS
         }
-
-        for attempt in range(2):  # Only 2 attempts for fast-path
+        response = self._s2_get(endpoint, params, 15)
+        if response is None:
+            return None
+        if response.status_code == 200:
+            logger.debug(f"Direct ArXiv ID lookup succeeded for {clean_id}")
             try:
-                response = self._session.get(endpoint, params=params, timeout=15)
-                if response.status_code == 200:
-                    logger.debug(f"Direct ArXiv ID lookup succeeded for {clean_id}")
-                    return response.json()
-                if response.status_code == 404:
-                    return None
-                # A rejected key 403s forever; retry anonymously rather than
-                # reporting the paper as missing.
-                if self._drop_rejected_api_key(response):
-                    continue
-                if response.status_code == 429:
-                    time.sleep(self.request_delay * (self.backoff_factor ** attempt))
-                    continue
+                return response.json()
+            except ValueError:
+                self._record_unreadable('arXiv lookup', response)
                 return None
-            except requests.exceptions.RequestException:
-                if attempt == 0:
-                    time.sleep(0.5)
-                    continue
-                return None
+        # 404 (unknown id) and 400 (malformed id) are answers.
         return None
 
     def match_paper_by_title(self, title: str) -> Optional[Dict[str, Any]]:
@@ -365,31 +342,20 @@ class NonArxivReferenceChecker:
             "query": title,
             "fields": S2_PAPER_FIELDS
         }
-
-        for attempt in range(2):  # Only 2 attempts for fast-path
+        response = self._s2_get(endpoint, params, 15)
+        if response is None:
+            return None
+        if response.status_code == 200:
             try:
-                response = self._session.get(endpoint, params=params, timeout=15)
-                if response.status_code == 200:
-                    data = response.json().get('data', [])
-                    if data:
-                        logger.debug(f"Title match succeeded for: {title[:60]}")
-                        return data[0]
-                    return None
-                if response.status_code in (404, 400):
-                    return None
-                # A rejected key 403s forever; retry anonymously rather than
-                # reporting the paper as missing.
-                if self._drop_rejected_api_key(response):
-                    continue
-                if response.status_code == 429:
-                    time.sleep(self.request_delay * (self.backoff_factor ** attempt))
-                    continue
+                data = response.json().get('data', [])
+            except ValueError:
+                self._record_unreadable('title match', response)
                 return None
-            except requests.exceptions.RequestException:
-                if attempt == 0:
-                    time.sleep(0.5)
-                    continue
-                return None
+            if data:
+                logger.debug(f"Title match succeeded for: {title[:60]}")
+                return data[0]
+            return None
+        # 404 / 400: the endpoint's "no match" answers.
         return None
 
     def get_paper_by_id(self, paper_id: str) -> Optional[Dict[str, Any]]:
@@ -416,27 +382,15 @@ class NonArxivReferenceChecker:
     def _get_paper_by_id_uncached(self, paper_id: str) -> Optional[Dict[str, Any]]:
         endpoint = f"{self.base_url}/paper/{paper_id}"
         params = {"fields": S2_PAPER_FIELDS}
-        for attempt in range(2):  # fast-path: this is a display nicety, don't stall
-            try:
-                response = self._session.get(endpoint, params=params, timeout=15)
-                if response.status_code == 200:
-                    return response.json()
-                if response.status_code in (404, 400):
-                    return None
-                # A rejected key 403s forever; retry anonymously rather than
-                # reporting the paper as missing.
-                if self._drop_rejected_api_key(response):
-                    continue
-                if response.status_code == 429:
-                    time.sleep(self.request_delay * (self.backoff_factor ** attempt))
-                    continue
-                return None
-            except requests.exceptions.RequestException:
-                if attempt == 0:
-                    time.sleep(0.5)
-                    continue
-                return None
-        return None
+        # A display nicety (top-up of a record already matched): paced like
+        # every other call, but a failure here does not fail the lookup.
+        response = self._s2_get(endpoint, params, 15, attempts=2, record_failure=False)
+        if response is None or response.status_code != 200:
+            return None
+        try:
+            return response.json()
+        except ValueError:
+            return None
 
     def _enrich_matched_paper(self, paper_data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """Top up a matched paper with the rich display fields (abstract, tldr,
@@ -903,38 +857,18 @@ class NonArxivReferenceChecker:
                 endpoint = f"{self.base_url}/paper/CorpusId:{corpus_id}"
                 params = {"fields": S2_PAPER_FIELDS}
                 
-                for attempt in range(self.max_retries):
+                response = self._s2_get(endpoint, params, 30)
+                if response is not None and response.status_code == 200:
                     try:
-                        response = self._session.get(endpoint, params=params, timeout=30)
-                        
-                        # A rejected key 403s forever; retry anonymously rather than
-                        # reporting the paper as missing.
-                        if self._drop_rejected_api_key(response):
-                            continue
-                        if response.status_code == 429:
-                            wait_time = self.request_delay * (self.backoff_factor ** attempt)
-                            logger.debug(f"Rate limit exceeded. Retrying in {wait_time}s...")
-                            time.sleep(wait_time)
-                            continue
-                        
-                        if response.status_code == 200:
-                            paper_data = response.json()
-                            logger.debug(f"Found paper by Semantic Scholar CorpusID: {corpus_id}")
-                            break
-                        elif response.status_code == 404:
-                            logger.debug(f"Paper not found for CorpusID: {corpus_id}")
-                            break
-                        else:
-                            logger.warning(f"Unexpected status code {response.status_code} for CorpusID: {corpus_id}")
-                            break
-                            
-                    except requests.RequestException as e:
-                        logger.warning(f"Request failed for CorpusID {corpus_id}: {e}")
-                        if attempt == self.max_retries - 1:
-                            break
-                        else:
-                            time.sleep(self.request_delay * (self.backoff_factor ** attempt))
-        
+                        paper_data = response.json()
+                        logger.debug(f"Found paper by Semantic Scholar CorpusID: {corpus_id}")
+                    except ValueError:
+                        self._record_unreadable('CorpusID lookup', response)
+                elif response is not None and response.status_code == 404:
+                    logger.debug(f"Paper not found for CorpusID: {corpus_id}")
+                elif response is not None:
+                    logger.warning(f"Unexpected status code {response.status_code} for CorpusID: {corpus_id}")
+
         # Initialize DOI variable for later use
         doi = None
         if 'doi' in reference and reference['doi']:
@@ -947,8 +881,10 @@ class NonArxivReferenceChecker:
             logger.debug(f"Rejecting invalid DOI format: {doi}")
             doi = None
         
-        # If we don't have paper data yet, try DOI
-        if not paper_data and doi:
+        # If we don't have paper data yet, try DOI. Once the API has stopped
+        # answering for this reference (every attempt failed), no further
+        # query is sent: it would only deepen the rate limit.
+        if not paper_data and doi and not self._api_failed:
             # Try to get the paper by DOI
             paper_data = self.get_paper_by_doi(doi)
             
@@ -966,7 +902,7 @@ class NonArxivReferenceChecker:
         arxiv_id = None
         if not paper_data:
             arxiv_id, _ = self._extract_arxiv_id_and_version(reference)
-            if arxiv_id:
+            if arxiv_id and not self._api_failed:
                 logger.debug(f"Trying direct ArXiv ID lookup before title match: {arxiv_id}")
                 direct_result = self.get_paper_by_arxiv_id(arxiv_id)
                 if direct_result:
@@ -990,7 +926,7 @@ class NonArxivReferenceChecker:
                         found_title = result_title
 
         # If we couldn't get the paper by ArXiv ID or DOI, try finding by title
-        if not paper_data and title:
+        if not paper_data and title and not self._api_failed:
             # Clean up the title for search using centralized utility function
             cleaned_title = clean_title_for_search(title)
 
@@ -1045,7 +981,7 @@ class NonArxivReferenceChecker:
                     logger.debug(f"Replaced suspect title match with search result (score {best_alt_score:.2f}): {found_title}")
 
             # Fall back to relevance search ONLY if match endpoint returned nothing
-            if not paper_data and not match_result:
+            if not paper_data and not match_result and not self._api_failed:
                 search_results = self.search_paper(cleaned_title, year)
 
                 if search_results:
@@ -1090,7 +1026,9 @@ class NonArxivReferenceChecker:
         if not paper_data and arxiv_id:
             if arxiv_id:
                 logger.debug(f"Trying ArXiv search fallback for: {arxiv_id}")
-                search_results = self.search_paper(f"arXiv:{arxiv_id}")
+                # Once the API has stopped answering for this reference, a
+                # further query only deepens the rate limit.
+                search_results = [] if self._api_failed else self.search_paper(f"arXiv:{arxiv_id}")
             
                 if search_results:
                     # For ArXiv searches, check if the found paper matches the cited title
@@ -1221,7 +1159,12 @@ class NonArxivReferenceChecker:
             
             # If API failed during search, return error indicating retryable failure
             if self._api_failed:
-                return None, [{"error_type": "api_failure", "error_details": f"Semantic Scholar API failed: {self._failure_reason}"}], None
+                return None, [{
+                    "error_type": "api_failure",
+                    "error_details": f"Semantic Scholar API failed: {self._failure_reason}",
+                    # rate_limited / server_error / timeout / error, for source_answers.
+                    "failure_type": self._failure_reason or 'error',
+                }], None
             else:
                 # Paper genuinely not found in database
                 return None, [], None

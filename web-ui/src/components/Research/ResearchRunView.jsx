@@ -92,6 +92,7 @@ function OverallSummary({ summary }) {
 
 function ResumeControls({ run, onResumed }) {
   const [retryFailed, setRetryFailed] = useState(!!run.options?.retry_failed)
+  const [retryIndeterminate, setRetryIndeterminate] = useState(false)
   const [contactEmail, setContactEmail] = useState('')
   const [ncbiKey, setNcbiKey] = useState('')
   const [busy, setBusy] = useState(false)
@@ -104,6 +105,7 @@ function ResumeControls({ run, onResumed }) {
       const formData = new FormData()
       appendFields(formData, {
         retry_failed: retryFailed,
+        retry_indeterminate: retryIndeterminate,
         contact_email: contactEmail.trim() || null,
         ncbi_api_key: ncbiKey.trim() || null,
       })
@@ -130,6 +132,9 @@ function ResumeControls({ run, onResumed }) {
         Finished papers are kept; only the rest are checked, as when re-running the same CLI command.
       </p>
       <Checkbox id="resume-retry-failed" label="Retry failed papers" checked={retryFailed} onChange={setRetryFailed} />
+      <Checkbox id="resume-retry-indeterminate" label="Retry indeterminate references" checked={retryIndeterminate}
+        onChange={setRetryIndeterminate}
+        hint="Re-check only the references a source could not answer for; every other row is kept." />
       <div className="grid gap-2 sm:grid-cols-2">
         <input aria-label="Contact e-mail for this run" type="email" autoComplete="off" className={inputClass}
           style={inputStyle} placeholder="Contact e-mail (optional)" value={contactEmail}
@@ -165,7 +170,7 @@ export default function ResearchRunView({ runId, onDeleted }) {
   const total = progress.total ?? run.total_papers ?? 0
   const hasReferences = (run.files || []).some((file) => file.name === 'references.jsonl')
   const hasKey = (run.files || []).some((file) => file.name === 'validation_key.json')
-  const stopped = ['cancelled', 'interrupted', 'failed'].includes(run.status)
+  const stopped = ['cancelled', 'interrupted', 'failed', 'completed'].includes(run.status)
 
   const act = async (name, fn) => {
     setBusy(name)

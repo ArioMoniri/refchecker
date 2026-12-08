@@ -20,6 +20,7 @@ from refchecker.utils.source_trace import parse_source_list
 from refchecker.core import corpus
 from refchecker.core.research_export import ResearchExport, ResearchRun
 from refchecker.core import validation
+from refchecker.utils import semantic_scholar_http
 
 from refchecker.utils.extraction_status import (
     EXIT_CODE_ERROR as EXIT_ERROR,
@@ -81,6 +82,14 @@ def validate_research_args(args: Any) -> Optional[str]:
             return '--validation-sample must be a positive integer'
     if getattr(args, 'retry_failed', False) and not getattr(args, 'research_export', None):
         return '--retry-failed requires --research-export PREFIX'
+    if getattr(args, 'retry_indeterminate', False) and not getattr(args, 'research_export', None):
+        return '--retry-indeterminate requires --research-export PREFIX'
+    try:
+        semantic_scholar_http.validate_rps(getattr(args, 's2_rps', None))
+        semantic_scholar_http.validate_max_attempts(getattr(args, 's2_max_attempts', None))
+    except (TypeError, ValueError) as exc:
+        message = str(exc)
+        return message if message.startswith('--') else f'invalid Semantic Scholar rate option: {message}'
     if (getattr(args, 'not_found_min_sources', 0) or 0) < 0:
         return '--not-found-min-sources must be >= 0'
     if getattr(args, 'not_found_sources', None):
@@ -276,6 +285,12 @@ def research_command_line(args: Any) -> List[str]:
         argv += ['--not-found-sources', ','.join(parse_source_list(args.not_found_sources))]
     if getattr(args, 'retry_failed', False):
         argv.append('--retry-failed')
+    if getattr(args, 'retry_indeterminate', False):
+        argv.append('--retry-indeterminate')
+    if getattr(args, 's2_rps', None) is not None:
+        argv += ['--s2-rps', f'{float(args.s2_rps):g}']
+    if getattr(args, 's2_max_attempts', None) is not None:
+        argv += ['--s2-max-attempts', str(int(args.s2_max_attempts))]
     if getattr(args, 'sample', None):
         argv += ['--sample', str(args.sample)]
         if getattr(args, 'sample_stratify_by', None):
@@ -297,6 +312,19 @@ def research_command_line(args: Any) -> List[str]:
     return redact_command_line(argv)
 
 
+def apply_s2_rate_options(args: Any) -> None:
+    """Apply ``--s2-rps`` / ``--s2-max-attempts`` to the process-wide Semantic Scholar limiter.
+
+    Shared by the CLI (every mode: single paper, bulk, research) and the web
+    UI's research runs. Unset values fall back to the defaults (1 request/s
+    with an API key, 0.5 without; 6 attempts) or ``REFCHECKER_S2_RPS`` /
+    ``REFCHECKER_S2_MAX_ATTEMPTS``.
+    """
+    semantic_scholar_http.configure(
+        rps=getattr(args, 's2_rps', None), max_attempts=getattr(args, 's2_max_attempts', None),
+    )
+
+
 def build_research_run(
     args: Any,
     input_specs: Optional[Sequence[str]],
@@ -316,6 +344,7 @@ def build_research_run(
     """
     if input_specs is None:
         return None
+    apply_s2_rate_options(args)
     contact_email = getattr(args, 'contact_email', None) or os.getenv('REFCHECKER_CONTACT_EMAIL') or None
     ncbi_api_key = getattr(args, 'ncbi_api_key', None) or os.getenv('NCBI_API_KEY') or None
     export_prefix = getattr(args, 'research_export', None)
@@ -336,6 +365,9 @@ def build_research_run(
             if getattr(args, attr, None)
         },
         'semantic_scholar_api_key': bool(getattr(args, 'semantic_scholar_api_key', None) or os.getenv('SEMANTIC_SCHOLAR_API_KEY')),
+        # Effective Semantic Scholar pacing and retry budget (--s2-rps, --s2-max-attempts).
+        'semantic_scholar_rate': semantic_scholar_http.describe(
+            bool(getattr(args, 'semantic_scholar_api_key', None) or os.getenv('SEMANTIC_SCHOLAR_API_KEY'))),
         'contact_email_set': bool(contact_email),
         'ncbi_api_key_set': bool(ncbi_api_key),
         'llm': {key: value for key, value in (llm_config or {}).items()},
@@ -350,6 +382,7 @@ def build_research_run(
         not_found_sources=parse_source_list(getattr(args, 'not_found_sources', None)),
         no_llm=bool(getattr(args, 'no_llm', False)),
         retry_failed=bool(getattr(args, 'retry_failed', False)),
+        retry_indeterminate=bool(getattr(args, 'retry_indeterminate', False)),
         seed=getattr(args, 'seed', None),
         config=config,
         strata=strata or {},

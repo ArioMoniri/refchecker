@@ -818,6 +818,14 @@ def _fetch_s2_by_doi(doi: str) -> Dict[str, Any]:
     """Semantic Scholar /paper/DOI:{doi} → citationCount, referenceCount, tldr,
     abstract. tldr comes back nested as {model, text}; build_enrichment already
     accepts that shape."""
+    # Share the process-wide Semantic Scholar pacing with the checkers.
+    import os
+    try:
+        from refchecker.utils import semantic_scholar_http as s2http
+        api_key = os.getenv('SEMANTIC_SCHOLAR_API_KEY')
+        s2http._throttle.wait(s2http.S2_HOST, s2http.min_interval(bool(api_key)))
+    except Exception:  # pragma: no cover - pacing is best effort here
+        pass
     data = _http_get_json(
         f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(doi, safe='')}",
         params={'fields': 'citationCount,referenceCount,tldr,abstract'},

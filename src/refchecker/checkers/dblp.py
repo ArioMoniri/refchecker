@@ -6,15 +6,32 @@ DBLP is a curated computer science bibliography with excellent coverage of
 conference papers (NeurIPS, ICML, ICLR, ACL, CVPR, etc.) — exactly the venues
 most commonly hallucinated by LLMs.
 
-The API is free, requires no key, and has generous rate limits.
-See: https://dblp.org/faq/How+to+use+the+dblp+search+API
+The API is free and requires no key. See:
+https://dblp.org/faq/How+to+use+the+dblp+search+API
+
+The search API can answer with something other than JSON: an HTML page, or
+an HTTP 202 "making sure you're not a bot" proof-of-work challenge that a
+script cannot pass. Such an answer is not a "no match": it is raised as
+:class:`DBLPNonJSONResponse` and recorded as ``failed(non_json_response)``.
+After a few in a row the checker stops calling DBLP for a while and reports
+the same failure without a request, so a run does not spend a request per
+reference on an index that is refusing it.
+
+DBLP covers computer science only. A reference that clearly belongs to
+another field is not sent to it and is recorded as
+``not_applicable(non_cs_venue)`` (see
+:func:`refchecker.utils.source_trace.outside_computer_science`).
 """
 
 import logging
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+
+from refchecker.utils.http_throttle import HOST_THROTTLE
+from refchecker.utils.source_trace import outside_computer_science
 
 from refchecker.utils.text_utils import (
     clean_title_for_search,
@@ -43,13 +60,51 @@ def _title_similarity(a: str, b: str) -> float:
     return len(intersection) / len(union)
 
 
+class DBLPNonJSONResponse(requests.exceptions.RequestException):
+    """DBLP answered, but not with JSON (an HTML page or a bot challenge).
+
+    ``failure_type`` is the ``failed(...)`` reason the hybrid checker records.
+    """
+
+    failure_type = 'non_json_response'
+
+
+def _looks_like_json(response: Any) -> bool:
+    headers = getattr(response, 'headers', None)
+    try:
+        content_type = headers.get('Content-Type', '') if headers is not None else ''
+    except Exception:
+        return True
+    if not isinstance(content_type, str) or not content_type:
+        return True
+    content_type = content_type.lower()
+    return 'json' in content_type or 'javascript' in content_type
+
+
+def _content_type(response: Any) -> str:
+    try:
+        value = response.headers.get('Content-Type', '')
+    except Exception:
+        return ''
+    return value if isinstance(value, str) else ''
+
+
 class DBLPReferenceChecker:
     """Verify references against the DBLP computer science bibliography."""
 
     BASE_URL = 'https://dblp.org/search/publ/api'
+    HOST = 'dblp.org'
     REQUEST_TIMEOUT = 15
     # DBLP asks for ≤1 req/s for unauthenticated clients
     MIN_REQUEST_INTERVAL = 1.1
+    # After this many non-JSON answers in a row, stop asking for a while.
+    NON_JSON_TRIP = 3
+    NON_JSON_COOLDOWN = 600.0
+
+    # Shared by every checker instance (the bulk workers each have one).
+    _state_lock = threading.Lock()
+    _non_json_streak = 0
+    _blocked_until = 0.0
 
     def __init__(self, email: Optional[str] = None):
         self.session = requests.Session()
@@ -60,9 +115,35 @@ class DBLPReferenceChecker:
         self._last_request_time = 0.0
 
     def _throttle(self) -> None:
-        elapsed = time.time() - self._last_request_time
-        if elapsed < self.MIN_REQUEST_INTERVAL:
-            time.sleep(self.MIN_REQUEST_INTERVAL - elapsed)
+        # One budget for dblp.org across all threads (shared per-host throttle).
+        HOST_THROTTLE.wait(self.HOST, self.MIN_REQUEST_INTERVAL)
+
+    @classmethod
+    def _note_non_json(cls) -> None:
+        with cls._state_lock:
+            cls._non_json_streak += 1
+            if cls._non_json_streak >= cls.NON_JSON_TRIP:
+                cls._blocked_until = time.monotonic() + cls.NON_JSON_COOLDOWN
+                logger.warning(
+                    'DBLP keeps answering with non-JSON pages (bot challenge or outage); '
+                    'not calling it for %d minutes. Its lookups are recorded as failed(non_json_response).',
+                    int(cls.NON_JSON_COOLDOWN // 60),
+                )
+
+    @classmethod
+    def _note_json(cls) -> None:
+        with cls._state_lock:
+            cls._non_json_streak = 0
+            cls._blocked_until = 0.0
+
+    @classmethod
+    def _blocked(cls) -> bool:
+        with cls._state_lock:
+            return cls._blocked_until > time.monotonic()
+
+    @classmethod
+    def reset_non_json_state(cls) -> None:
+        cls._note_json()
 
     def _search(self, query: str, max_hits: int = 5) -> List[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
@@ -75,23 +156,43 @@ class DBLPReferenceChecker:
         return result
 
     def _search_uncached(self, query: str, max_hits: int = 5) -> List[Dict[str, Any]]:
-        self._throttle()
+        if self._blocked():
+            raise DBLPNonJSONResponse('DBLP is answering with non-JSON pages; not called (cooling off)')
         params = {
             'q': query,
             'format': 'json',
             'h': max_hits,
         }
-        last_exc = None
+        last_exc: Optional[Exception] = None
         for attempt in range(2):
+            self._throttle()
             try:
                 resp = self.session.get(self.BASE_URL, params=params, timeout=self.REQUEST_TIMEOUT)
                 self._last_request_time = time.time()
                 resp.raise_for_status()
-                data = resp.json()
-                result = data.get('result', {})
-                hits_wrapper = result.get('hits', {})
+                if resp.status_code != 200 or not _looks_like_json(resp):
+                    # e.g. HTTP 202 + an HTML proof-of-work challenge page.
+                    raise DBLPNonJSONResponse(
+                        f'DBLP returned HTTP {resp.status_code} '
+                        f"{_content_type(resp) or 'without a content type'} instead of JSON",
+                        response=resp,
+                    )
+                try:
+                    data = resp.json()
+                except ValueError as exc:
+                    raise DBLPNonJSONResponse(f'DBLP returned a body that is not JSON: {exc}', response=resp) from exc
+                if not isinstance(data, dict):
+                    raise DBLPNonJSONResponse('DBLP returned JSON that is not an object', response=resp)
+                self._note_json()
+                result = data.get('result', {}) or {}
+                hits_wrapper = result.get('hits', {}) or {}
                 hits = hits_wrapper.get('hit', [])
                 return hits if isinstance(hits, list) else []
+            except DBLPNonJSONResponse as exc:
+                # A challenge page does not go away in a second: no retry.
+                self._note_non_json()
+                logger.debug(f'DBLP: {exc}')
+                raise
             except requests.exceptions.RequestException as exc:
                 last_exc = exc
                 if attempt == 0:
@@ -102,9 +203,13 @@ class DBLPReferenceChecker:
 
     @staticmethod
     def not_applicable_reason(reference: Dict[str, Any]) -> Optional[str]:
-        """DBLP is searched by title only."""
+        """DBLP is searched by title only, and holds computer science only."""
         title = reference.get('title') or ''
-        return None if len(title.strip()) >= 5 else 'no_title'
+        if len(title.strip()) < 5:
+            return 'no_title'
+        if outside_computer_science(reference):
+            return 'non_cs_venue'
+        return None
 
     def verify_reference(
         self, reference: Dict[str, Any]

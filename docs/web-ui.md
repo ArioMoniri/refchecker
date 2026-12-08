@@ -178,8 +178,12 @@ through the same shared core (`refchecker.core.research_cli` and
   paper list; options match the CLI (no-LLM, structured sources, not-found
   minimum sources, **Sources that count toward K** (`--not-found-sources`, a
   comma-separated list such as `crossref,openalex,pubmed`; it needs a minimum
-  above 0), sample N + stratify column + seed, retry failed, contact
-  e-mail, NCBI key). The contact e-mail and NCBI key are used for that run
+  above 0), sample N + stratify column + seed, retry failed, **Retry
+  indeterminate references** (`--retry-indeterminate`), **Semantic Scholar
+  requests per second** (`--s2-rps`) and **attempts per request**
+  (`--s2-max-attempts`), contact e-mail, NCBI key). The resume controls
+  also offer **Retry indeterminate references**, including for a finished
+  run. The contact e-mail and NCBI key are used for that run
   only and never stored or returned.
 - **Sidebar → Research & Benchmark** lists your runs with live progress, Stop /
   Resume / Delete, downloads for every export file, **Make validation sheet**
@@ -325,10 +329,10 @@ Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-pa
 | GET | `/api/watermark/providers` | Watermark providers (vendor detectors listed as disabled) and stored key-profile summaries (never the keys) |
 | POST | `/api/watermark/profiles` | Store a SynthID-Text key profile (admin-only in multi-user mode) |
 | DELETE | `/api/watermark/profiles/{name}` | Delete a stored key profile (admin-only in multi-user mode) |
-| POST | `/api/research/runs` | Start a research export (multipart: `paper_list` file or `identifiers`, CLI options such as `not_found_min_sources` and `not_found_sources`, LLM fields) |
+| POST | `/api/research/runs` | Start a research export (multipart: `paper_list` file or `identifiers`, CLI options such as `not_found_min_sources`, `not_found_sources`, `retry_indeterminate`, `s2_rps` and `s2_max_attempts`, LLM fields) |
 | GET | `/api/research/runs?kind=research\|benchmark` | List the current user's research runs and benchmarks |
 | GET | `/api/research/runs/{run_id}` | One run: status, progress, summary, files, validation result |
-| POST | `/api/research/runs/{run_id}/resume` | Resume a stopped research run (finished papers are kept) |
+| POST | `/api/research/runs/{run_id}/resume` | Resume a stopped or finished research run (finished papers are kept; `retry_failed`, `retry_indeterminate`, `s2_rps`, `s2_max_attempts`) |
 | POST | `/api/research/runs/{run_id}/cancel` | Stop a running research run or benchmark |
 | DELETE | `/api/research/runs/{run_id}` | Delete a run and its files |
 | GET | `/api/research/runs/{run_id}/files/{name}` | Download an export file (fixed names only, e.g. `references.csv`, `summary.json`) |
