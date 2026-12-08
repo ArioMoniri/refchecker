@@ -16,8 +16,35 @@ snapshots and restores the relevant env keys so it can't leak into siblings.
 import importlib
 import os
 import sys
+import types
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
+
+
+@pytest.fixture(autouse=True)
+def _keep_the_loaded_auth_module():
+    """Leave ``backend.auth`` exactly as it was before the test.
+
+    Reloading the module mints new function objects (``require_user`` among
+    them) while an already imported ``backend.main`` keeps depending on the
+    old ones. Later tests on the same worker that override
+    ``backend.auth.require_user`` then override a function no route uses, and
+    every request runs as the local admin user (an intermittent 200 instead
+    of 403). Restore the original module and its namespace afterwards.
+    """
+    original = sys.modules.get("backend.auth")
+    saved = dict(original.__dict__) if original is not None else None
+    yield
+    if original is None:
+        return
+    original.__dict__.clear()
+    original.__dict__.update(saved)
+    sys.modules["backend.auth"] = original
+    package = sys.modules.get("backend")
+    if isinstance(package, types.ModuleType):
+        package.auth = original
 
 
 _AUTH_ENV_KEYS = (

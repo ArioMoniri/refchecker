@@ -77,6 +77,9 @@ def test_typing_does_not_change_the_outcome(reference, verified, monkeypatch):
     errors = [] if verified else [{'error_type': 'unverified', 'error_details': 'Reference could not be verified'}]
     data = {'title': reference['title'], 'authors': [{'name': 'A. Author'}], 'year': reference['year'],
             '_matched_database': 'Crossref'} if verified else None
+    # Both rows get the same timestamp: with the wall clock, checked_at
+    # differed whenever the two rows were built on either side of a second.
+    monkeypatch.setattr(rx, 'utc_now', lambda: '2026-01-01T00:00:00Z')
     typed = rx.build_reference_row({}, 1, dict(reference), errors, None, data, trace)
     monkeypatch.setattr(rx, 'classify_reference_type', lambda _reference: 'paper')
     as_paper = rx.build_reference_row({}, 1, dict(reference), errors, None, data, trace)
