@@ -1,6 +1,7 @@
 import { useState, useEffect, useId, useRef } from 'react'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import { lookupOclc } from '../../utils/api'
+import { isEventInside } from '../../utils/clickOutside'
 
 // Module-level cache for DOI → OCLC promises. The backend already
 // caches the answer on disk; this dedupes in-flight requests across
@@ -483,7 +484,7 @@ function AuthorsPopover({ authors }) {
   useEffect(() => {
     if (!open) return undefined
     const onDown = (e) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
+      if (wrapperRef.current && !isEventInside(e, wrapperRef.current)) {
         setOpen(false)
       }
     }

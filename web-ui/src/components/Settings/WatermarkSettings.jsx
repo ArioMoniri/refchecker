@@ -16,8 +16,8 @@ const PROFILE_PLACEHOLDER = `{
  * Settings block for the opt-in watermark / provenance checks.
  *
  * Deliberately blunt about scope: the only watermark test that can run is the
- * one for keys the user supplies. The vendor detectors are listed so that the
- * gap is visible, never selectable.
+ * one for keys the user supplies, and the text above says what cannot be
+ * checked. Nothing unusable is offered as a control.
  */
 export default function WatermarkSettings({ canManage = true }) {
   const wm = useWatermarkStore()
@@ -25,8 +25,6 @@ export default function WatermarkSettings({ canManage = true }) {
   const [draft, setDraft] = useState('')
 
   useEffect(() => { wm.fetchProviders() }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const vendors = wm.providers.filter((p) => !p.available)
 
   const submit = async () => {
     if (await wm.saveProfile(draft)) {
@@ -122,23 +120,6 @@ export default function WatermarkSettings({ canManage = true }) {
           </div>
         )}
       </div>
-
-      {/* Vendor detectors: shown, never selectable */}
-      {vendors.length > 0 && (
-        <div>
-          <div className="text-sm font-medium mb-1" style={primary}>Not available</div>
-          <ul className="space-y-1">
-            {vendors.map((p) => (
-              <li key={p.key} className="text-xs flex items-start gap-2" style={muted}>
-                <input type="checkbox" disabled checked={false} readOnly aria-label={p.label} style={{ marginTop: 2 }} />
-                <span>
-                  <span style={primary}>{p.label}</span> — {p.reason}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
 
       {/* PDF provenance metadata */}
       <label className="flex items-start justify-between gap-3">

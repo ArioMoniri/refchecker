@@ -24,6 +24,7 @@ import {
 } from '../../utils/formatters'
 import { buildReferenceSummary } from '../../utils/referenceStatus'
 import { sendReferencesToZotero } from '../../utils/api'
+import { isEventInside } from '../../utils/clickOutside'
 
 /**
  * Per-stage extraction breakdown chip — Regex / LLM / Hallucination LLM.
@@ -116,7 +117,7 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
   // Close export menu when clicking outside
   useEffect(() => {
     const handleClickOutside = (e) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target)) {
+      if (exportMenuRef.current && !isEventInside(e, exportMenuRef.current)) {
         setShowExportMenu(false)
       }
     }

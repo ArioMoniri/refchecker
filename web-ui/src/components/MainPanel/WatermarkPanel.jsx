@@ -76,7 +76,6 @@ function Metadata({ meta }) {
 export default function WatermarkPanel({ result }) {
   if (!result) return null
   const checks = Array.isArray(result.checks) ? result.checks : []
-  const notChecked = Array.isArray(result.not_checked) ? result.not_checked : []
   return (
     <section
       className="rounded-lg border p-4 mb-4"
@@ -87,11 +86,6 @@ export default function WatermarkPanel({ result }) {
       <h3 className="font-semibold mb-1" style={primary}>Watermark &amp; provenance <span className="text-xs font-normal" style={muted}>advisory</span></h3>
       {checks.map((c) => <CheckRow key={c.provider} check={c} />)}
       {result.pdf_metadata && <div className="py-2"><Metadata meta={result.pdf_metadata} /></div>}
-      {notChecked.length > 0 && (
-        <p className="text-xs mt-1" style={muted}>
-          Not checked: {notChecked.map((n) => n.label).join(', ')} — {notChecked[0].reason}.
-        </p>
-      )}
       {result.disclaimer && <p className="text-xs mt-2" style={muted}>{result.disclaimer}</p>}
     </section>
   )

@@ -293,8 +293,9 @@ Two independent, local checks, off by default:
   type, and whether a C2PA manifest marker is present (signature not validated).
   The metadata is easily removed or forged; treat it as context only.
 
-The vendor detectors (Google SynthID Detector, Anthropic, OpenAI) are listed as
-disabled: "requires vendor-approved access — not publicly available".
+Vendor detectors (Google SynthID Detector, Anthropic, OpenAI) are not offered:
+their detection access is granted by each vendor and is not public, so
+RefChecker lists only the check it can run and says the rest in its disclaimer.
 
 ```bash
 refchecker-webui check --list-watermark-providers

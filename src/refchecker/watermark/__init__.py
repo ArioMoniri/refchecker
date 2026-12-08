@@ -8,9 +8,8 @@ What this package can and cannot tell you
   cannot detect the watermark in text from Gemini, Claude, ChatGPT or any other
   hosted product: those use private keys (and, for Gemini, a different hash
   function than the open-source one).
-* The vendor detectors (Google SynthID Detector, Anthropic, OpenAI) are listed
-  as providers so the limitation is visible, but they are disabled: detection
-  access is granted by each vendor and is not publicly available.
+* The vendor detectors (Google SynthID Detector, Anthropic, OpenAI) are not
+  offered: detection access is granted by each vendor and is not public.
 * PDF provenance metadata (producer / creator tool, XMP, a C2PA manifest) is
   read as-is. It is trivially removed or forged, so it is context, never
   evidence.
@@ -22,8 +21,7 @@ editing, paraphrasing or translation.
 
 from typing import Dict, List, Optional
 
-from .providers import (PROVIDERS, VENDOR_ACCESS_MESSAGE, STATUS_DETECTED,
-                        STATUS_DISABLED, STATUS_NOT_CHECKABLE,
+from .providers import (PROVIDERS, STATUS_DETECTED, STATUS_NOT_CHECKABLE,
                         STATUS_NOT_DETECTED, list_providers)
 
 DISCLAIMER = (
@@ -56,11 +54,6 @@ def run_watermark_checks(text: Optional[str], *, profile: Optional[str] = None,
 
     result: Dict[str, object] = {
         "checks": checks,
-        # Named so every report can say what was NOT checked, and why.
-        "not_checked": [
-            {"provider": key, "label": p["label"], "reason": VENDOR_ACCESS_MESSAGE}
-            for key, p in PROVIDERS.items() if not p["available"]
-        ],
         "disclaimer": DISCLAIMER,
     }
     if provenance_metadata:
@@ -92,10 +85,6 @@ def summary_lines(result: Optional[Dict[str, object]]) -> List[str]:
                          f"{check.get('scored_tokens')} tokens scored). Not evidence of human authorship.")
         else:
             lines.append(f"{head}: not checkable — {check.get('detail') or check.get('reason')}")
-    not_checked = result.get("not_checked") or []
-    if not_checked:
-        names = ", ".join(str(n.get("label")) for n in not_checked)  # type: ignore[union-attr]
-        lines.append(f"Not checked: {names} — {VENDOR_ACCESS_MESSAGE}")
     meta = result.get("pdf_metadata")
     if isinstance(meta, dict):
         if not meta.get("available"):
@@ -118,7 +107,7 @@ def summary_lines(result: Optional[Dict[str, object]]) -> List[str]:
 
 __all__ = [
     "summary_lines",
-    "DISCLAIMER", "PROVIDERS", "VENDOR_ACCESS_MESSAGE",
+    "DISCLAIMER", "PROVIDERS",
     "STATUS_DETECTED", "STATUS_NOT_DETECTED", "STATUS_NOT_CHECKABLE",
-    "STATUS_DISABLED", "list_providers", "run_watermark_checks",
+    "list_providers", "run_watermark_checks",
 ]

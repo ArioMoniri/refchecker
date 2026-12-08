@@ -5,6 +5,7 @@ import { useAuthStore } from '../../stores/useAuthStore'
 import { useKeyStore } from '../../stores/useKeyStore'
 import LLMConfigModal from './LLMConfigModal'
 import { logger } from '../../utils/logger'
+import { isEventInside } from '../../utils/clickOutside'
 
 /**
  * LLM configuration selector with dropdown
@@ -91,7 +92,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
   // Close dropdown when clicking outside
   useEffect(() => {
     const handleClickOutside = (e) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
+      if (dropdownRef.current && !isEventInside(e, dropdownRef.current)) {
         setIsOpen(false)
         setConfirmingDeleteId(null)
       }
