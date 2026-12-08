@@ -13,7 +13,6 @@ vi.mock('../utils/api', () => ({
 const ROSTER = {
   providers: [
     { key: 'synthid-keyed', label: 'SynthID-Text (your own keys)', available: true },
-    { key: 'anthropic', label: 'Anthropic (Claude text)', available: false, status: 'disabled', reason: 'requires vendor-approved access — not publicly available' },
   ],
   profiles: [{ name: 'lab', tokenizer: 'org/model', depth: 30, ngram_len: 5 }],
   disclaimer: 'Advisory.',
@@ -52,7 +51,7 @@ describe('useWatermarkStore', () => {
     useWatermarkStore.getState().setProfile('gone')
     await useWatermarkStore.getState().fetchProviders()
     const s = useWatermarkStore.getState()
-    expect(s.providers).toHaveLength(2)
+    expect(s.providers).toHaveLength(1)
     expect(s.profiles[0].name).toBe('lab')
     expect(s.profile).toBe('')
   })

@@ -42,7 +42,7 @@ tauri-app/
 │   ├── icons/            # App icons (filled in by `tauri icon`)
 │   ├── binaries/         # PyInstaller output lands here (gitignored)
 │   └── src/main.rs       # Sidecar lifecycle + window navigation
-├── frontend/             # Tiny placeholder loaded before sidecar is up
+├── frontend/             # Startup screen shown until the sidecar is up
 ├── python/
 │   ├── server_entry.py   # Sidecar entrypoint (imports backend.main:app)
 │   └── refchecker-server.spec  # PyInstaller spec

@@ -99,6 +99,14 @@ jobs:
     - name: Embed build commit
       run: python scripts/write_build_info.py --sha "$(git rev-parse HEAD)"
 
+    # build.sh builds the web UI into backend/static for the wheel.
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: web-ui/package-lock.json
+
     - name: Run build script
       run: |
         chmod +x build.sh

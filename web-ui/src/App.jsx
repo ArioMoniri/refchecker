@@ -176,7 +176,7 @@ function App() {
               RefChecker
             </h1>
           </div>
-          <div className="flex items-center gap-2 lg:gap-4">
+          <div className="flex items-center gap-1 lg:gap-2">
             <a
               href={UPSTREAM_GITHUB_URL}
               target="_blank"
@@ -187,7 +187,7 @@ function App() {
                 e.preventDefault()
                 openExternal(UPSTREAM_GITHUB_URL)
               }}
-              className="header-github-link text-gray-400 hover:text-gray-200 transition-colors"
+              className="header-github-link header-iconbtn no-hover-fx"
               title="View RefChecker on GitHub"
             >
               <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
@@ -207,7 +207,7 @@ function App() {
               <button
                 type="button"
                 onClick={() => openSettings('Accounts')}
-                className="text-gray-400 hover:text-gray-200 transition-colors flex items-center gap-1.5"
+                className="header-iconbtn no-hover-fx gap-1.5"
                 aria-label={authRequired ? 'Sign in' : 'Accounts and teams'}
                 title={authRequired ? 'Sign in' : 'Accounts & Teams'}
               >
@@ -227,7 +227,7 @@ function App() {
               <button
                 type="button"
                 onClick={() => setAdminOpen(true)}
-                className="text-gray-400 hover:text-gray-200 transition-colors"
+                className="header-iconbtn no-hover-fx"
                 aria-label="Admin dashboard"
                 title="Admin dashboard"
               >
