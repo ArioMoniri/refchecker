@@ -221,12 +221,10 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 
 A completed check — paper preview and authors, citation-health and issue badges, export, and the 2×2 article-tools grid (retractions · gap-finder · citation-numbering · chat & summarize):
 
-<!-- screenshot: webui-main — completed check: paper authors, stats badges, export, 2×2 action grid -->
 ![RefChecker — completed check overview](assets/webui.png)
 
 Per-reference detail — citation usage, **In this paper** context and bibliography navigation, separate **Verification** details, source links, citation counts, and enrichment actions:
 
-<!-- screenshot: webui-references — a reference card with in-paper context, verification, and enrichment -->
 ![RefChecker — reference verification detail](assets/webui-references.png)
 
 ### CLI — Startup banner
@@ -352,10 +350,6 @@ refchecker-webui --port 9000        # custom port
 - **History sidebar** — browse and re-run previous checks; batches are grouped together
 - **Settings** — separate extraction and hallucination LLM provider/model selection, API key management, Semantic Scholar key validation, local database directory, dark/light/system theme
 
-<!-- screenshot: webui-batch-progress — batch progress bar during a multi-paper check -->
-<!-- screenshot: webui-hallucination-card — reference card with a 🚩 hallucination flag and explanation -->
-<!-- screenshot: webui-stats-badges — stats section showing clickable filter badges for errors, warnings, etc. -->
-
 #### Frontend Development
 
 ```bash
@@ -371,6 +365,15 @@ python -m uvicorn backend.main:app --reload --port 8000
 # Terminal 2 — Frontend
 cd web-ui && npm run dev
 ```
+
+The built interface is not committed. To serve it from the backend in a source
+checkout (as the wheel and the desktop app do), build it into `backend/static/`:
+
+```bash
+cd web-ui && npm ci && npm run build && rm -rf ../backend/static && cp -R dist ../backend/static
+```
+
+`./build.sh` does this before packaging the wheel.
 
 See [web-ui/README.md](web-ui/README.md) for more.
 
@@ -733,9 +736,9 @@ On the reliability of detectors for academic/non-native-English text, see Liang 
 | **SynthID-Text, your own keys** (`synthid-keyed`) | Tests the manuscript text for a [SynthID-Text](https://www.nature.com/articles/s41586-024-08025-4) watermark using a key profile **you supply**, and reports a p-value. Applies to open models that you (or a collaborator who shares the keys) run with the open-source SynthID-Text sampler. | It cannot detect a watermark in text from Gemini, Claude, ChatGPT or any other hosted product: those keys are private, and a watermark can only be tested with the keys it was made with. |
 | **PDF provenance metadata** | Reports the PDF's producer / creator tool, any declared IPTC digital-source type, and whether a C2PA manifest marker is embedded. | It does not validate a C2PA signature, and the metadata is trivially removed or forged (re-saving or printing to PDF replaces it). Missing metadata means nothing. |
 
-**What is listed but not available**
+**What is not offered**
 
-Google's SynthID Detector (Gemini text), Anthropic (Claude text) and OpenAI (ChatGPT text) appear in the provider list as **disabled — "requires vendor-approved access — not publicly available"**. RefChecker ships no endpoint for them and never contacts them.
+Google's SynthID Detector (Gemini text), Anthropic (Claude text) and OpenAI (ChatGPT text) are not offered: their detection access is granted by each vendor and is not public. RefChecker lists only the check it can run, ships no endpoint for these and never contacts them.
 
 **Reading a result**
 
@@ -784,8 +787,6 @@ In the web UI: **Settings → AI Detection → Watermark & provenance**. The res
 Upload multiple files or a ZIP archive to check up to 50 papers in a single batch. Alternatively, paste a list of URLs or ArXiv IDs (one per line). Batches track progress per paper and appear as a group in the history sidebar.
 
 Supported file types: **PDF, TXT, TEX, BIB, BBL, ZIP**.
-
-<!-- screenshot: webui-bulk-upload — file drop zone with multiple files selected -->
 
 ### CLI
 
