@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import Button from '../common/Button'
 import { cancelResearchRun, deleteResearchRun, startBenchmark, uploadBenchmark } from '../../utils/api'
 import { collectLlmRequestFields } from '../../utils/llmRequestFields'
@@ -125,10 +125,6 @@ function BenchmarkSettings({ run, disabled, onStarted }) {
   const [settings, setSettings] = useState(() => initialSettings(run))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
-
-  useEffect(() => {
-    setSettings(initialSettings(run))
-  }, [run.run_id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (name) => (value) => setSettings((prev) => ({ ...prev, [name]: value }))
   const usesDetectedLabel = settings.labelColumn === (inspection.label_column || '')
@@ -278,7 +274,8 @@ export default function BenchmarkView({ runId, onDeleted }) {
       )}
       <ErrorText>{run.error || actionError}</ErrorText>
 
-      {!active && <BenchmarkSettings run={run} onStarted={setRun} />}
+      {/* Keyed by run, so a different run starts from its own settings (no reset effect to race user edits). */}
+      {!active && <BenchmarkSettings key={run.run_id} run={run} onStarted={setRun} />}
 
       {(run.files || []).length > 0 && (
         <Card>
