@@ -32,6 +32,7 @@ import AdditionalInfoBar from './AdditionalInfoBar'
 import ArticleAssistant from '../MainPanel/ArticleAssistant'
 import { consolidateCacheWarnings } from '../../utils/referenceWarnings'
 import { googleScholarProfileUrl } from '../../utils/authorLinks'
+import { isEventInside } from '../../utils/clickOutside'
 
 // Click handler that routes link clicks through Tauri's shell plugin when
 // running inside the desktop app. Belt-and-braces alongside the global
@@ -399,7 +400,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   // Close export menu on outside click
   useEffect(() => {
     const handleClickOutside = (event) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target)) {
+      if (exportMenuRef.current && !isEventInside(event, exportMenuRef.current)) {
         setShowExportMenu(false)
       }
     }
@@ -1949,8 +1950,8 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
   useEffect(() => {
     if (!open) return undefined
     const onDown = (ev) => {
-      const inAnchor = wrapperRef.current && wrapperRef.current.contains(ev.target)
-      const inPop = popoverRef.current && popoverRef.current.contains(ev.target)
+      const inAnchor = isEventInside(ev, wrapperRef.current)
+      const inPop = isEventInside(ev, popoverRef.current)
       if (!inAnchor && !inPop) closeCard()
     }
     const onKey = (ev) => { if (ev.key === 'Escape') closeCard() }

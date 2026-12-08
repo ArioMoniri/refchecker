@@ -406,6 +406,34 @@ a[href^="mailto:"]:hover {
   color: var(--color-accent);
 }
 
+/* Top-bar icon buttons (GitHub, help, accounts, admin, team and user menus):
+   one rounded 36×36 hit area with a themed hover fill and a keyboard focus
+   ring, instead of the global hover tint hugging the bare icon. */
+.header-iconbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  min-width: 36px;
+  padding: 0 6px;
+  border-radius: var(--control-radius);
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+  outline: none;
+}
+.header-iconbtn:hover {
+  background-color: var(--color-bg-tertiary);
+  color: var(--color-text-primary);
+}
+.header-iconbtn:focus-visible { box-shadow: var(--control-focus-ring); }
+.header-iconbtn-round { border-radius: 9999px; padding: 0 2px; }
+a.header-iconbtn,
+a.header-iconbtn:hover { text-decoration: none; color: var(--color-accent); }
+
 /* Fixed-square icon-button (BUTTON_DESIGN §1.4). 28×28 by default, 22×22 for
    size="sm"; never reflows because its size is fixed regardless of content. */
 .rc-iconbtn {

@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { useAuthStore } from '../../stores/useAuthStore'
+import { isEventInside } from '../../utils/clickOutside'
 
 /**
  * User avatar + dropdown menu shown in the header when authenticated.
@@ -13,7 +14,7 @@ export default function UserMenu({ onOpenAdmin }) {
   // Close on outside click
   useEffect(() => {
     const handleClick = (e) => {
-      if (menuRef.current && !menuRef.current.contains(e.target)) {
+      if (menuRef.current && !isEventInside(e, menuRef.current)) {
         setOpen(false)
       }
     }
@@ -35,7 +36,7 @@ export default function UserMenu({ onOpenAdmin }) {
       {/* Avatar button */}
       <button
         onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-2 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500"
+        className="header-iconbtn header-iconbtn-round no-hover-fx"
         title={user.name || user.email}
         aria-label="User menu"
       >

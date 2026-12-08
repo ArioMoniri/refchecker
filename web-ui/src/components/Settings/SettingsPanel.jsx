@@ -12,6 +12,7 @@ import { collectDiagnostics, diagnosticsToText } from '../../utils/diagnostics'
 import EnableAccountsForm from './EnableAccountsForm'
 import WatermarkSettings from './WatermarkSettings'
 import CrashReportsSection from './CrashReportsSection'
+import { isEventInside } from '../../utils/clickOutside'
 
 const REPO_URL = 'https://github.com/ArioMoniri/refchecker'
 // Bug reports / feature requests go upstream to Mark Russinovich's repo;
@@ -454,7 +455,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   // Close when clicking outside
   useEffect(() => {
     const handleClickOutside = (e) => {
-      if (panelRef.current && !panelRef.current.contains(e.target)) {
+      if (panelRef.current && !isEventInside(e, panelRef.current)) {
         closeSettings()
       }
     }
