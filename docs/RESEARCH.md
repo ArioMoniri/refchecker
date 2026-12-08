@@ -170,7 +170,7 @@ with one of these states:
 | `negative` | Was called and gave a valid answer without a match. | evidence of absence |
 | `failed(reason)` | Was called and could not answer. `reason` is, for example, `rate_limited`, `timeout`, `server_error`, `error`, or `non_json_response` (DBLP sent a web page, such as a bot-check page, instead of JSON). | could not check |
 | `not_applicable(reason)` | Cannot hold this reference, so was not called: DataCite without a DOI (`no_doi`), a proceedings index for another venue (`no_known_program`), a source that needs a title (`no_title`), DBLP for a reference that is clearly outside computing (`non_cs_venue`: a biomedical or clinical work, not an arXiv preprint, with no computing word in its title or venue). | neither |
-| `skipped(reason)` | Not called for another reason: the local database already answered for it (`local_s2_answered`), or its search cannot be used (`search_results_rendered_client_side` for ACL Anthology, whose search page is built in the browser). | neither |
+| `skipped(reason)` | Not called for another reason: the local database already answered for it (`local_s2_answered`), its search cannot be used (`search_results_rendered_client_side` for ACL Anthology, whose search page is built in the browser), or Semantic Scholar was paused after a 429 and another source verified the reference (`rate_limit_pause`, see [Semantic Scholar pacing](#semantic-scholar-pacing)). | neither |
 
 From these:
 
@@ -247,14 +247,45 @@ references are never flagged. `flag_basis` says which rule applied.
 Requests to each structured source are spaced per host, and per-API limits in
 the verification core apply as in any other run.
 
+#### Semantic Scholar pacing
+
 Semantic Scholar requests are paced by one limiter shared by every worker
 thread. A 429, a 5xx answer or a timeout is retried: the wait is the
 server's `Retry-After` when it sends one (capped at 60 s), otherwise an
 exponential back-off with jitter (about 1, 2, 4 ... s). A 429 pauses every
-thread, not only the one that got it. Only a request that still fails after
-`--s2-max-attempts` is recorded as `semantic_scholar:failed(rate_limited)`
-(or `server_error`, `timeout`). The rate in force is in the manifest
+Semantic Scholar request, not only the one that got it, and a request that
+was already waiting for its turn when the pause began waits for the end of
+the pause too. Only a request that still fails after `--s2-max-attempts` is
+recorded as `semantic_scholar:failed(rate_limited)` (or `server_error`,
+`timeout`). The rate in force is in the manifest
 (`config.semantic_scholar_rate`).
+
+The pause holds back Semantic Scholar only. Requests to Crossref, OpenAlex,
+PubMed, arXiv and the other sources never wait for it, and a worker thread
+does not sleep in it while another source could answer for its reference:
+
+- While Semantic Scholar is paused, and right after a lookup gets a 429,
+  the reference is checked against the other sources first. If one of them
+  verifies it, Semantic Scholar is recorded as
+  `semantic_scholar:skipped(rate_limit_pause)`: not called, so not
+  `failed` and not counted in `n_sources_negative`.
+- If no other source verifies it, Semantic Scholar is asked again and the
+  lookup waits out the pause and retries as above, so a reference that only
+  Semantic Scholar can decide is never given up because of a pause.
+- Semantic Scholar lookups that would only add to a reference that is
+  already verified are not sent during a pause: the link to the Semantic
+  Scholar record of an arXiv preprint that arXiv verified, the top-up of a
+  sparse Semantic Scholar record (abstract, TL;DR, citation counts), and the
+  display enrichment of the app and CLI reports. Outside a pause they run as
+  before. No research export column comes from them.
+
+Outside a pause the order of the sources is unchanged. During one, a
+reference that Semantic Scholar and another source both hold can be
+decided by the other source's record (verification logic version 13).
+Lowering `--s2-rps` does not prevent 429s on its own; this is what keeps a
+few 429s from stalling every worker in a large research audit.
+
+#### DBLP
 
 DBLP sometimes answers automated clients with a bot-check web page instead
 of JSON. That answer is `dblp:failed(non_json_response)`; after three in a

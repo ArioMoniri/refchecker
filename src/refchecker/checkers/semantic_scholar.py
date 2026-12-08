@@ -152,20 +152,24 @@ class NonArxivReferenceChecker:
         return bool(self._session.headers.get("x-api-key"))
 
     def _s2_get(self, endpoint: str, params: Dict[str, Any], timeout: float,
-                attempts: Optional[int] = None, record_failure: bool = True):
+                attempts: Optional[int] = None, record_failure: bool = True,
+                yield_on_pause: Optional[bool] = None):
         """GET through the shared Semantic Scholar limiter (pacing + retry).
 
         Returns the response for any final status (the caller interprets
         200 / 404 / 400), or None when every attempt failed (429, 5xx,
         timeout). A final failure is recorded for this thread's reference so
-        it surfaces as ``failed(<reason>)``, never as "not found".
+        it surfaces as ``failed(<reason>)``, never as "not found". A lookup
+        that yielded to a 429 pause (see ``semantic_scholar_http``) is
+        recorded with the reason ``rate_limit_pause``, which the hybrid
+        checker reports as ``skipped`` unless it asks again.
         """
         response = None
         for _ in range(2):
             try:
                 response = s2_request(
                     self._session, 'GET', endpoint, has_key=self._has_api_key(),
-                    attempts=attempts, params=params, timeout=timeout,
+                    attempts=attempts, yield_on_pause=yield_on_pause, params=params, timeout=timeout,
                 )
             except S2RequestFailed as exc:
                 logger.debug("Semantic Scholar request failed: %s", exc)
@@ -383,8 +387,9 @@ class NonArxivReferenceChecker:
         endpoint = f"{self.base_url}/paper/{paper_id}"
         params = {"fields": S2_PAPER_FIELDS}
         # A display nicety (top-up of a record already matched): paced like
-        # every other call, but a failure here does not fail the lookup.
-        response = self._s2_get(endpoint, params, 15, attempts=2, record_failure=False)
+        # every other call, but a failure here does not fail the lookup, and
+        # it never waits out a 429 pause: the reference is already verified.
+        response = self._s2_get(endpoint, params, 15, attempts=2, record_failure=False, yield_on_pause=True)
         if response is None or response.status_code != 200:
             return None
         try:

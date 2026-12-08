@@ -814,22 +814,50 @@ def _fetch_crossref_by_doi(doi: str) -> Dict[str, Any]:
     return out
 
 
-def _fetch_s2_by_doi(doi: str) -> Dict[str, Any]:
+def _fetch_s2_by_doi(doi: str) -> Optional[Dict[str, Any]]:
     """Semantic Scholar /paper/DOI:{doi} → citationCount, referenceCount, tldr,
     abstract. tldr comes back nested as {model, text}; build_enrichment already
-    accepts that shape."""
-    # Share the process-wide Semantic Scholar pacing with the checkers.
+    accepts that shape.
+
+    The reference is already verified, so this lookup never waits out a
+    Semantic Scholar 429 pause: while one is in force it is not sent and
+    None is returned (the fields stay empty and the result is not cached, so
+    a later call can still fill them). Otherwise it is paced and retried by
+    the shared Semantic Scholar limiter like every other S2 request."""
     import os
     try:
+        import requests
         from refchecker.utils import semantic_scholar_http as s2http
-        api_key = os.getenv('SEMANTIC_SCHOLAR_API_KEY')
-        s2http._throttle.wait(s2http.S2_HOST, s2http.min_interval(bool(api_key)))
-    except Exception:  # pragma: no cover - pacing is best effort here
-        pass
-    data = _http_get_json(
-        f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(doi, safe='')}",
-        params={'fields': 'citationCount,referenceCount,tldr,abstract'},
-    )
+    except Exception:  # pragma: no cover - requests is a hard dep in the app
+        return {}
+    if s2http.pause_remaining() > 0:
+        return None
+    api_key = os.getenv('SEMANTIC_SCHOLAR_API_KEY')
+    acquired = _BACKFILL_SEMAPHORE.acquire(timeout=_BACKFILL_TIMEOUT_SECONDS)
+    if not acquired:
+        return {}
+    try:
+        resp = s2http.s2_request(
+            requests, 'GET',
+            f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(doi, safe='')}",
+            has_key=bool(api_key), attempts=2, yield_on_pause=True,
+            params={'fields': 'citationCount,referenceCount,tldr,abstract'},
+            headers={'x-api-key': api_key} if api_key else None,
+            timeout=_BACKFILL_TIMEOUT_SECONDS,
+        )
+    except s2http.S2Paused:
+        return None
+    except Exception as exc:  # exhausted retries, network: soft-fail
+        logger.debug("backfill S2 lookup failed for %s: %s", doi, exc)
+        return {}
+    finally:
+        _BACKFILL_SEMAPHORE.release()
+    if getattr(resp, 'status_code', None) != 200:
+        return {}
+    try:
+        data = resp.json()
+    except ValueError:
+        return {}
     if not isinstance(data, dict):
         return {}
     out: Dict[str, Any] = {}
@@ -854,18 +882,24 @@ def _gather_backfill_fields(doi: str) -> Dict[str, Any]:
             return dict(cached[1])
 
     merged: Dict[str, Any] = {}
+    deferred = False
     for fetcher in (_fetch_openalex_by_doi, _fetch_crossref_by_doi, _fetch_s2_by_doi):
         try:
             got = fetcher(doi)
         except Exception as exc:  # belt-and-braces: a fetcher must never raise
             logger.debug("backfill fetcher %s failed for %s: %s", getattr(fetcher, '__name__', '?'), doi, exc)
             got = {}
+        if got is None:
+            # Not asked now (Semantic Scholar paused after a 429).
+            deferred = True
+            continue
         for k, v in (got or {}).items():
             if k not in merged and not _is_empty_value(v):
                 merged[k] = v
 
-    with _BACKFILL_CACHE_LOCK:
-        _BACKFILL_CACHE[doi] = (now, dict(merged))
+    if not deferred:
+        with _BACKFILL_CACHE_LOCK:
+            _BACKFILL_CACHE[doi] = (now, dict(merged))
     return merged
 
 

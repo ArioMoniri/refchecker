@@ -29,27 +29,46 @@ class HostThrottle:
     until it. ``defer(host, seconds)`` pushes the next free slot back, so a
     rate-limit answer seen by one thread pauses every thread that uses the
     host (the server's ``Retry-After`` applies to the client, not to one
-    request).
+    request). A thread that had already reserved a slot inside the new pause
+    reserves again after the pause, so no request is sent while it lasts.
+
+    The pause is per host: it never delays a request to another host.
+    ``pause_remaining(host)`` tells a caller that would rather do something
+    else first (ask another source) that *host* is paused, without waiting.
     """
 
     def __init__(self, clock: Optional[Callable[[], float]] = None,
                  sleep: Optional[Callable[[float], None]] = None) -> None:
         self._lock = threading.Lock()
         self._next_allowed: Dict[str, float] = {}
+        # End of the latest pause per host, and a counter bumped by every
+        # defer() so a sleeping thread can tell that a pause began meanwhile.
+        self._paused_until: Dict[str, float] = {}
+        self._pause_generation: Dict[str, int] = {}
         self.clock = clock or time.monotonic
         self.sleep = sleep or time.sleep
 
     def wait(self, host: str, min_interval: float) -> float:
         """Block until *host* may be called again. Returns the time slept."""
-        with self._lock:
-            now = self.clock()
-            slot = max(now, self._next_allowed.get(host, 0.0))
-            self._next_allowed[host] = slot + max(0.0, float(min_interval or 0.0))
-        delay = slot - now
-        if delay > 0:
-            self.sleep(delay)
-            return delay
-        return 0.0
+        interval = max(0.0, float(min_interval or 0.0))
+        slept = 0.0
+        while True:
+            with self._lock:
+                now = self.clock()
+                slot = max(now, self._next_allowed.get(host, 0.0))
+                self._next_allowed[host] = slot + interval
+                generation = self._pause_generation.get(host, 0)
+            delay = slot - now
+            if delay > 0:
+                self.sleep(delay)
+                slept += delay
+            with self._lock:
+                if self._pause_generation.get(host, 0) == generation:
+                    return slept
+                # Another thread was told to back off while this one slept:
+                # the slot reserved before the pause may fall inside it.
+                if self._paused_until.get(host, 0.0) <= self.clock():
+                    return slept
 
     def defer(self, host: str, seconds: float) -> None:
         """No request to *host* before ``now + seconds`` (from any thread)."""
@@ -59,13 +78,29 @@ class HostThrottle:
             until = self.clock() + float(seconds)
             if until > self._next_allowed.get(host, 0.0):
                 self._next_allowed[host] = until
+            if until > self._paused_until.get(host, 0.0):
+                self._paused_until[host] = until
+            self._pause_generation[host] = self._pause_generation.get(host, 0) + 1
+
+    def pause_remaining(self, host: str) -> float:
+        """Seconds left in *host*'s current pause (0.0 when not paused).
+
+        Only a pause set by :meth:`defer` counts, not ordinary spacing.
+        """
+        with self._lock:
+            remaining = self._paused_until.get(host, 0.0) - self.clock()
+        return remaining if remaining > 0 else 0.0
 
     def reset(self, host: Optional[str] = None) -> None:
         with self._lock:
             if host is None:
                 self._next_allowed.clear()
+                self._paused_until.clear()
+                self._pause_generation.clear()
             else:
                 self._next_allowed.pop(host, None)
+                self._paused_until.pop(host, None)
+                self._pause_generation.pop(host, None)
 
 
 #: The one throttle every source shares (see module docstring).
