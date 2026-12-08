@@ -1112,7 +1112,21 @@ class ArxivReferenceChecker:
                     'fields': 'title,authors,year,externalIds,abstract,url'
                 }
 
-                response = requests.get(url, params=params, timeout=10)
+                from refchecker.utils.semantic_scholar_http import S2RequestFailed, s2_request
+                headers = {'x-api-key': self.semantic_scholar_api_key} if self.semantic_scholar_api_key else {}
+                try:
+                    # Paced and retried through the shared Semantic Scholar limiter.
+                    response = s2_request(
+                        requests, 'GET', url, has_key=bool(self.semantic_scholar_api_key),
+                        params=params, headers=headers, timeout=10,
+                    )
+                except S2RequestFailed as exc:
+                    if exc.reason == 'rate_limited':
+                        self._api_performance['semantic_scholar']['rate_limited'] += 1
+                    else:
+                        self._api_performance['semantic_scholar']['failed'] += 1
+                    logger.debug(f"Semantic Scholar metadata lookup failed for {arxiv_id}: {exc}")
+                    return None
 
                 if response.status_code == 200:
                     data = response.json()
@@ -7744,6 +7758,12 @@ def main():
                         help="Path for the generated OpenReview paper list created by --openreview")
     parser.add_argument("--semantic-scholar-api-key", type=str,
                         help="API key for Semantic Scholar (optional, increases rate limits). Can also be set via SEMANTIC_SCHOLAR_API_KEY environment variable")
+    parser.add_argument("--s2-rps", type=float, default=None, metavar="RATE",
+                        help="Semantic Scholar requests per second, shared by all worker threads "
+                             "(default: 1.0 with an API key, 0.5 without; or REFCHECKER_S2_RPS)")
+    parser.add_argument("--s2-max-attempts", type=int, default=None, metavar="N",
+                        help="Attempts per Semantic Scholar request on HTTP 429/5xx or a timeout, honouring "
+                             "Retry-After, else exponential back-off (default: 6; or REFCHECKER_S2_MAX_ATTEMPTS)")
     parser.add_argument("--db-path", type=str,
                         help="(Deprecated) Path to local Semantic Scholar database")
     parser.add_argument("--database-dir", type=str,
@@ -7864,6 +7884,10 @@ def main():
                                "and recorded in source_answers")
     research.add_argument("--retry-failed", action="store_true",
                           help="On resume, re-run papers that failed (e.g. a source was unreachable)")
+    research.add_argument("--retry-indeterminate", action="store_true",
+                          help="On resume, re-verify only the references whose source_answers hold a failed(...) "
+                               "answer (rate limit, timeout, outage) and replace their rows; every other row is "
+                               "kept as it is. The tables and summaries are rewritten to match")
     research.add_argument("--sample", type=int, metavar="N",
                           help="Check a reproducible random sample of N papers from --paper-list")
     research.add_argument("--sample-stratify-by", type=str, metavar="COLUMN",
@@ -7928,6 +7952,9 @@ def main():
     standalone_code = run_validation_only(args)
     if standalone_code is not None:
         return standalone_code
+    # Semantic Scholar pacing for every mode (single paper, bulk, research).
+    from refchecker.core.research_cli import apply_s2_rate_options
+    apply_s2_rate_options(args)
 
     resolved_db_paths = resolve_database_paths(
         explicit_paths={

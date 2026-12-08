@@ -412,24 +412,9 @@ class SourceUnavailable(Exception):
     """A structured source could not be reached (rate limit, outage)."""
 
 
-class _HostThrottle:
-    """Minimum spacing between requests to the same host, across threads."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._next_allowed: Dict[str, float] = {}
-
-    def wait(self, host: str, min_interval: float) -> None:
-        with self._lock:
-            now = time.monotonic()
-            slot = max(now, self._next_allowed.get(host, 0.0))
-            self._next_allowed[host] = slot + min_interval
-        delay = slot - now
-        if delay > 0:
-            time.sleep(delay)
-
-
-_THROTTLE = _HostThrottle()
+# The per-host spacing lives in refchecker.utils.http_throttle so the PubMed
+# and Semantic Scholar checkers share the same instance (one budget per host).
+from refchecker.utils.http_throttle import HOST_THROTTLE as _THROTTLE, HostThrottle as _HostThrottle  # noqa: E402
 _HOST_INTERVALS = {
     'eutils.ncbi.nlm.nih.gov': 0.34,   # 3 req/s without an API key
     'pmc.ncbi.nlm.nih.gov': 0.34,

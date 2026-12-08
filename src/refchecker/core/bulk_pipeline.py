@@ -732,6 +732,13 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             job_queue.put(BulkPaperJob(index=index, input_spec=input_spec))
             remaining += 1
 
+    if research_run is not None and research_run.export is not None and research_run.retry_indeterminate:
+        # Before new papers: re-ask the sources that could not answer for
+        # references of papers already in the export.
+        _retry_indeterminate_references(
+            config, research_run, verification_cache, hallucination_pool, debug_mode=debug_mode,
+        )
+
     if remaining == 0:
         _safe_print('All papers already completed in checkpoint. Generating final report.')
 
@@ -872,6 +879,122 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             _safe_print(f'Checkpoint file removed: {os.path.basename(checkpoint_path)}')
         except OSError:
             pass
+
+
+def _retry_indeterminate_references(
+    config: '_BulkCheckerConfig',
+    research_run: Any,
+    verification_cache: Optional[BulkVerificationCache],
+    hallucination_pool: 'AsyncHallucinationPool',
+    debug_mode: bool = False,
+) -> Dict[str, int]:
+    """``--retry-indeterminate``: re-verify only the references a source failed on.
+
+    Reads the export written so far, picks the rows whose ``source_answers``
+    hold a ``failed(...)`` answer, verifies each of those references again
+    with the current settings (the same verification, hallucination and row
+    code as a fresh paper) and replaces only their verification columns.
+    Every other row, and every paper without such a row, is written back
+    unchanged; the per-paper counts of affected papers are recomputed, and
+    ``finalize`` rewrites the CSV tables and summaries from the result.
+    """
+    from refchecker.core.corpus import StructuredPaper
+    from refchecker.core.research_export import (
+        PAPER_STATUS_OK, apply_final_assessment, build_reference_row, merge_retried_row,
+        paper_context_from_row, read_jsonl, reference_from_row, row_has_failed_answer, summarize_paper,
+    )
+
+    export = research_run.export
+    papers = read_jsonl(export.papers_jsonl)
+    rows = read_jsonl(export.references_jsonl)
+    ok_specs = {paper.get('input_spec') for paper in papers if paper.get('status') == PAPER_STATUS_OK}
+    targets: Dict[str, List[int]] = {}
+    for position, row in enumerate(rows):
+        if row.get('input_spec') in ok_specs and row_has_failed_answer(row):
+            targets.setdefault(row.get('input_spec'), []).append(position)
+    stats = {
+        'references_retried': 0, 'papers_affected': len(targets),
+        'recovered': 0, 'still_failed': 0, 'outcome_changed': 0,
+    }
+    research_run.retry_indeterminate_stats = stats
+    total = sum(len(positions) for positions in targets.values())
+    if not total:
+        _safe_print('🔁 --retry-indeterminate: no reference has a failed source answer')
+        return stats
+    _safe_print(f'🔁 --retry-indeterminate: re-verifying {total} reference(s) with a failed source answer '
+                f'in {len(targets)} paper(s)')
+
+    checker = config.create_worker_checker()
+    checker.research_run = research_run
+    research_run.register_worker(checker)
+    hybrid = getattr(checker, 'non_arxiv_checker', None)
+    if hybrid is not None and hasattr(hybrid, 'set_contact_credentials'):
+        hybrid.set_contact_credentials(research_run.contact_email, research_run.ncbi_api_key)
+    paper_by_spec = {paper.get('input_spec'): paper for paper in papers}
+
+    for spec, positions in targets.items():
+        if research_run.stop_requested():
+            break
+        _reset_worker_state(checker)
+        checker._last_reference_results = []
+        paper_row = paper_by_spec.get(spec) or {}
+        year = paper_row.get('paper_year')
+        paper = StructuredPaper(
+            str(paper_row.get('paper_id') or spec), title=paper_row.get('paper_title') or '',
+            year=int(year) if str(year or '').isdigit() else None, venue=paper_row.get('paper_venue') or '',
+            canonical_url=paper_row.get('paper_url') or '',
+        )
+        paper._input_spec = spec
+        references = [reference_from_row(rows[position]) for position in positions]
+        checker.batch_prefetch_arxiv_references(references)
+        _batch_prefetch_ss_metadata(references, checker, verification_cache)
+        _verify_bibliography_silent(checker, paper, references, debug_mode=debug_mode,
+                                    verification_cache=verification_cache)
+        pending = _submit_hallucination_assessments_async(checker, hallucination_pool)
+        result = _build_bulk_result(checker, BulkPaperJob(index=-1, input_spec=spec),
+                                    paper.get_short_id(), paper.title, time.perf_counter())
+        _finalize_hallucination_on_result(result, pending)
+        llm_ids = {id(task[1]) for task in pending}
+        entry_by_reference = {
+            id(entry.get('original_reference')): entry
+            for entry in checker.errors if entry.get('original_reference') is not None
+        }
+        for position, (reference, outcome_tuple, was_cached) in zip(positions, checker._last_reference_results):
+            errors, reference_url, verified_data = outcome_tuple
+            cache_key = _normalize_cache_key(reference)
+            trace = reference.get('_source_trace')
+            if trace:
+                research_run.remember_trace(cache_key, trace)
+            else:
+                trace = research_run.recall_trace(cache_key)
+            old = rows[position]
+            fresh = build_reference_row(
+                paper_context_from_row(old), old.get('ref_index'), reference, errors, reference_url, verified_data,
+                source_trace=trace, min_negative_sources=research_run.min_negative_sources, from_cache=was_cached,
+                count_sources=getattr(research_run, 'not_found_sources', ()),
+            )
+            entry = entry_by_reference.get(id(reference))
+            apply_final_assessment(fresh, entry, llm_stage=id(entry) in llm_ids if entry is not None else False)
+            merged = merge_retried_row(old, fresh)
+            stats['references_retried'] += 1
+            if row_has_failed_answer(merged):
+                stats['still_failed'] += 1
+            else:
+                stats['recovered'] += 1
+            if merged.get('outcome') != old.get('outcome'):
+                stats['outcome_changed'] += 1
+            rows[position] = merged
+        if paper_row:
+            updated = summarize_paper(paper_row, [row for row in rows if row.get('input_spec') == spec])
+            papers[papers.index(paper_row)] = updated
+            paper_by_spec[spec] = updated
+
+    export.replace_all(papers, rows)
+    _safe_print(
+        f"🔁 --retry-indeterminate: {stats['references_retried']} re-verified, {stats['recovered']} now answered by "
+        f"every source, {stats['still_failed']} still with a failed source, {stats['outcome_changed']} changed outcome"
+    )
+    return stats
 
 
 def _process_bulk_paper_job(
@@ -1705,9 +1828,9 @@ def _batch_prefetch_ss_metadata(
     if not id_map:
         return 0
 
-    # Build headers
+    # Build headers (the key the checker was given, else the environment's)
     headers: Dict[str, str] = {}
-    ss_api_key = os.getenv('SEMANTIC_SCHOLAR_API_KEY')
+    ss_api_key = getattr(checker, 'semantic_scholar_api_key', None) or os.getenv('SEMANTIC_SCHOLAR_API_KEY')
     if ss_api_key:
         headers['x-api-key'] = ss_api_key
 
@@ -1721,13 +1844,21 @@ def _batch_prefetch_ss_metadata(
 
         try:
             import requests as _requests
-            resp = _requests.post(
-                _SS_BATCH_URL,
-                params={'fields': _SS_BATCH_FIELDS},
-                json={'ids': batch_ids},
-                headers=headers,
-                timeout=30,
-            )
+            from refchecker.utils.semantic_scholar_http import S2RequestFailed, s2_request
+            try:
+                # Paced and retried like every other Semantic Scholar call.
+                resp = s2_request(
+                    _requests, 'POST', _SS_BATCH_URL, has_key=bool(ss_api_key),
+                    params={'fields': _SS_BATCH_FIELDS},
+                    json={'ids': batch_ids},
+                    headers=headers,
+                    timeout=30,
+                )
+            except S2RequestFailed as exc:
+                # The references fall through to per-reference verification,
+                # which records its own answer for each.
+                logger.debug('SS batch prefetch failed: %s', exc)
+                continue
             if resp.status_code != 200:
                 logger.debug('SS batch prefetch failed: HTTP %d', resp.status_code)
                 continue

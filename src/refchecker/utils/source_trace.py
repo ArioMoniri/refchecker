@@ -208,3 +208,48 @@ def parse_source_answers(text: str) -> Dict[str, Dict[str, str]]:
             state, reason = state[:-1].split('(', 1)
         answers[name.strip()] = {'state': state.strip(), 'reason': reason.strip()}
     return answers
+
+
+# Signs that a reference belongs to computer science (or computational work in
+# another field), so a CS index may well hold it even when it also reads as
+# biomedical: medical imaging at MICCAI, bioinformatics, machine learning.
+_COMPUTING_RE = None
+
+
+def _computing_pattern():
+    global _COMPUTING_RE
+    if _COMPUTING_RE is None:
+        import re
+        _COMPUTING_RE = re.compile(
+            r'\b(comput\w*|algorithm\w*|software|machine\s+learning|deep\s+learning|neural\s+net\w*|'
+            r'artificial\s+intelligence|informatics|bioinformatics|ieee|acm|arxiv|lncs|lecture\s+notes\s+in|'
+            r'miccai|neurips|nips|icml|iclr|cvpr|iccv|eccv|aaai|ijcai|kdd|sigir|emnlp|robot\w*|'
+            r'computer\s+vision|pattern\s+recognition|image\s+(?:processing|analysis)|'
+            r'natural\s+language|language\s+models?|data\s+mining|cryptograph\w*|database\w*)\b',
+            re.IGNORECASE,
+        )
+    return _COMPUTING_RE
+
+
+def outside_computer_science(reference: Mapping[str, Any]) -> bool:
+    """True when *reference* clearly lies outside computer science.
+
+    Used to mark the computer-science indexes (:data:`DOMAIN_LIMITED_SOURCES`)
+    ``not_applicable(non_cs_venue)`` instead of asking them: their "no match"
+    says nothing about, say, a clinical journal article. The test is
+    conservative: the reference must read as biomedical (the same
+    ``looks_biomedical`` heuristic that orders PubMed early) and show no
+    sign of computing in its title, venue or identifiers.
+    """
+    if not isinstance(reference, Mapping):
+        return False
+    try:
+        from refchecker.checkers.pubmed import looks_biomedical
+    except Exception:  # pragma: no cover - partial installs
+        return False
+    if not looks_biomedical(dict(reference)):
+        return False
+    if reference.get('type') == 'arxiv' or reference.get('arxiv_id'):
+        return False
+    text = ' '.join(str(reference.get(key) or '') for key in ('venue', 'journal', 'title', 'url', 'raw_text'))
+    return not _computing_pattern().search(text)

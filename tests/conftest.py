@@ -254,3 +254,31 @@ def clean_environment(monkeypatch):
     
     for var in env_vars_to_clean:
         monkeypatch.delenv(var, raising=False)
+
+@pytest.fixture(autouse=True)
+def _no_real_semantic_scholar_waits(monkeypatch):
+    """Per-host pacing and Semantic Scholar back-off never sleep for real in unit tests.
+
+    Every S2 request goes through the shared limiter (1 req/s with a key), so
+    tests that drive a checker through several mocked requests would otherwise
+    wait. Tests that check the spacing inject their own clock and sleep.
+    """
+    try:
+        from refchecker.utils import http_throttle, semantic_scholar_http
+    except Exception:  # pragma: no cover - partial installs
+        yield
+        return
+    monkeypatch.setattr(semantic_scholar_http, '_throttle', http_throttle.HostThrottle(sleep=lambda _s: None))
+    monkeypatch.setattr(semantic_scholar_http, '_sleep', lambda _s: None)
+    # The per-host spacing shared by DBLP, PubMed and the corpus fetchers.
+    monkeypatch.setattr(http_throttle.HOST_THROTTLE, 'sleep', lambda _s: None)
+    semantic_scholar_http.configure(None, None)
+    try:
+        from refchecker.checkers.dblp import DBLPReferenceChecker
+        DBLPReferenceChecker.reset_non_json_state()
+    except Exception:  # pragma: no cover
+        DBLPReferenceChecker = None
+    yield
+    semantic_scholar_http.configure(None, None)
+    if DBLPReferenceChecker is not None:
+        DBLPReferenceChecker.reset_non_json_state()

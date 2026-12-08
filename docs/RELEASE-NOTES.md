@@ -6,6 +6,17 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.2 · desktop v0.11.2 — Semantic Scholar pacing, retrying indeterminate references
+
+- **Semantic Scholar is paced and retried**: every thread, and the batch lookup, share one Semantic Scholar rate (`--s2-rps`, default 1 request per second with an API key and 0.5 without; also in the research form). A 429, a server error or a timeout is retried, honouring `Retry-After` or backing off exponentially, up to 6 attempts (`--s2-max-attempts`). In large research audits far fewer references end up `indeterminate` because Semantic Scholar was throttled.
+- **Retry indeterminate references**: `--retry-indeterminate` (a checkbox in the research form and in **Resume**) re-checks only the references a source could not answer for, in a stopped or finished run, and rewrites the CSV, JSONL, paper rows and summary consistently. The manifest session records how many recovered.
+- Each manifest session records the `tool_version` and `git_sha` that ran it.
+
+**Fixes**
+- DBLP answering with a bot-check page instead of JSON is reported as `dblp:failed(non_json_response)` and DBLP is paused for a few minutes, instead of erroring on every reference.
+- DBLP is not asked about references clearly outside computing (biomedical and clinical works): `dblp:not_applicable(non_cs_venue)`.
+- Cached results are re-checked once, so these fixes reach references checked before.
+
 ### v3.4.1 · desktop v0.11.1 — PubMed, source answers, reference types
 
 - **PubMed as a source**: references are also checked against PubMed (NCBI E-utilities), so MEDLINE articles without a DOI or missing from the other indexes can be verified. Set `NCBI_API_KEY` for a higher rate limit.

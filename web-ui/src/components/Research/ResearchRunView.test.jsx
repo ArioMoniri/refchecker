@@ -179,6 +179,19 @@ describe('ResearchRunView', () => {
     expect(score).toHaveTextContent('0.657')
   })
 
+  it('resumes with --retry-indeterminate', async () => {
+    mocks.getResearchRun.mockResolvedValue({ data: { ...completedRun, status: 'completed' } })
+    mocks.resumeResearchRun.mockResolvedValue({ data: { ...completedRun, status: 'queued' } })
+    render(<ResearchRunView runId={RUN_ID} />)
+    await screen.findByText('Pilot')
+    fireEvent.click(screen.getByLabelText(/Retry indeterminate references/))
+    fireEvent.click(screen.getByRole('button', { name: 'Resume run' }))
+    await waitFor(() => expect(mocks.resumeResearchRun).toHaveBeenCalled())
+    const body = mocks.resumeResearchRun.mock.calls[0][1]
+    expect(body.get('retry_indeterminate')).toBe('true')
+    expect(body.get('retry_failed')).toBe('false')
+  })
+
   it('offers resume for a stopped run without resending stored credentials', async () => {
     mocks.getResearchRun.mockResolvedValue({ data: { ...completedRun, status: 'cancelled' } })
     mocks.resumeResearchRun.mockResolvedValue({ data: { ...completedRun, status: 'queued' } })
@@ -189,6 +202,7 @@ describe('ResearchRunView', () => {
     await waitFor(() => expect(mocks.resumeResearchRun).toHaveBeenCalled())
     const body = mocks.resumeResearchRun.mock.calls[0][1]
     expect(body.get('retry_failed')).toBe('true')
+    expect(body.get('retry_indeterminate')).toBe('false')
     // A deterministic run sends no LLM key on resume either.
     expect(body.has('api_key')).toBe(false)
     expect(body.has('contact_email')).toBe(false)

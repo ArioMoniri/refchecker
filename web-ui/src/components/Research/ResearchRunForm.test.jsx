@@ -56,6 +56,30 @@ describe('ResearchRunForm', () => {
     expect(screen.getByLabelText('Contact e-mail (optional)')).toHaveValue('')
   })
 
+  it('sends --retry-indeterminate and the Semantic Scholar pace', async () => {
+    mocks.startResearchRun.mockResolvedValue({ data: { run_id: 'b'.repeat(32), status: 'queued' } })
+    render(<ResearchRunForm initialIdentifiers={'doi:10.1000/x\n'} />)
+
+    fireEvent.click(screen.getByLabelText(/Retry indeterminate references/))
+    fireEvent.change(screen.getByLabelText('Semantic Scholar requests per second (optional)'), { target: { value: '0.5' } })
+    fireEvent.change(screen.getByLabelText('Semantic Scholar attempts per request (optional)'), { target: { value: '8' } })
+    fireEvent.click(screen.getByRole('button', { name: /Start research export/ }))
+
+    await waitFor(() => expect(mocks.startResearchRun).toHaveBeenCalled())
+    const body = mocks.startResearchRun.mock.calls[0][0]
+    expect(body.get('retry_indeterminate')).toBe('true')
+    expect(body.get('s2_rps')).toBe('0.5')
+    expect(body.get('s2_max_attempts')).toBe('8')
+  })
+
+  it('rejects a Semantic Scholar rate that is not positive', async () => {
+    render(<ResearchRunForm initialIdentifiers={'doi:10.1000/x\n'} />)
+    fireEvent.change(screen.getByLabelText('Semantic Scholar requests per second (optional)'), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: /Start research export/ }))
+    expect(await screen.findByText(/requests per second must be greater than 0/)).toBeInTheDocument()
+    expect(mocks.startResearchRun).not.toHaveBeenCalled()
+  })
+
   it('rejects a paper list of the wrong type', () => {
     render(<ResearchRunForm />)
     const input = screen.getByTestId('research-paper-list-input')

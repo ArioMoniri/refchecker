@@ -60,8 +60,14 @@ History:
         DOI) can now verify; failed DataCite, DBLP, ACL Anthology, report
         index and proceedings lookups are reported as failures rather than
         as "no match", so they no longer count as negative evidence.
+   12 - Semantic Scholar calls share one process-wide pace and are retried
+        on 429, 5xx and timeouts (Retry-After or exponential back-off), so
+        a lookup that used to fail under rate limiting now gets a real
+        answer; only exhausted retries are failed(...). DBLP answers that
+        are not JSON (e.g. a bot-check page) are failed(non_json_response),
+        and clearly non-computing references are not_applicable for DBLP.
 """
 
-VERIFICATION_LOGIC_VERSION = 11
+VERIFICATION_LOGIC_VERSION = 12
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]
