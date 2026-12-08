@@ -46,6 +46,9 @@ Write-Host "▶ Installing PyInstaller and project deps..."
 & $Python -m pip install pyinstaller
 & $Python -m pip install -e "$RepoRoot[webui,llm]"
 
+# Embed the commit being built (refchecker/_build_info.py) for research manifests.
+& $Python "$RepoRoot\scripts\write_build_info.py"
+
 Write-Host "▶ Running PyInstaller..."
 Push-Location $RepoRoot
 $env:REFCHECKER_REPO_ROOT = $RepoRoot

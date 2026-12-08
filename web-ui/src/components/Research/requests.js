@@ -15,6 +15,7 @@ export const DEFAULT_RESEARCH_OPTIONS = {
   noLlm: false,
   structuredSources: '',
   notFoundMinSources: 0,
+  notFoundSources: '',
   sample: '',
   stratifyBy: '',
   seed: 0,
@@ -25,7 +26,7 @@ export const DEFAULT_RESEARCH_OPTIONS = {
 
 /**
  * Multipart body for POST /api/research/runs (--no-llm, --structured-sources,
- * --not-found-min-sources, --retry-failed, --sample, --sample-stratify-by,
+ * --not-found-min-sources, --not-found-sources, --retry-failed, --sample, --sample-stratify-by,
  * --seed, --contact-email, --ncbi-api-key). The contact e-mail and NCBI key
  * are sent for this run only; the server never stores or returns them.
  */
@@ -38,6 +39,7 @@ export function buildResearchFormData({ identifiers, file, label, options, llmFi
     no_llm: options.noLlm,
     structured_sources: options.structuredSources?.trim() || null,
     not_found_min_sources: Number(options.notFoundMinSources) || 0,
+    not_found_sources: options.notFoundSources?.trim() || null,
     retry_failed: options.retryFailed,
     sample: options.sample === '' || options.sample === null ? null : Number(options.sample),
     sample_stratify_by: options.stratifyBy?.trim() || null,

@@ -55,8 +55,13 @@ History:
         similarity threshold and whose first author and venue both differ
         is rejected as another work; spelling-only title errors are marked
         minor.
+   11 - PubMed (NCBI E-utilities) is a verification source, so references
+        that no other index holds (MEDLINE-only articles, works without a
+        DOI) can now verify; failed DataCite, DBLP, ACL Anthology, report
+        index and proceedings lookups are reported as failures rather than
+        as "no match", so they no longer count as negative evidence.
 """
 
-VERIFICATION_LOGIC_VERSION = 10
+VERIFICATION_LOGIC_VERSION = 11
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

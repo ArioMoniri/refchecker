@@ -77,6 +77,12 @@ jobs:
         echo "::error::Could not push the version bump after 5 attempts"
         exit 1
     
+    # The wheel has no .git: embed the commit being released (the version
+    # bump above, when there was one) as src/refchecker/_build_info.py before
+    # `python -m build`, so research manifests report it as git_sha.
+    - name: Embed build commit
+      run: python scripts/write_build_info.py --sha "$(git rev-parse HEAD)"
+
     - name: Run build script
       run: |
         chmod +x build.sh
@@ -130,6 +136,10 @@ jobs:
       with:
         ref: main  # Get the latest code after version bump
     
+    # The image copies src/ without .git: embed the commit for research manifests.
+    - name: Embed build commit
+      run: python3 scripts/write_build_info.py --sha "$(git rev-parse HEAD)"
+
     - name: Set up QEMU
       uses: docker/setup-qemu-action@v4
       with:

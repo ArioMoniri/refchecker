@@ -176,7 +176,9 @@ through the same shared core (`refchecker.core.research_cli` and
 
 - **Bulk → Research export**: paste identifiers/URLs or upload a CSV/TXT/TSV
   paper list; options match the CLI (no-LLM, structured sources, not-found
-  minimum sources, sample N + stratify column + seed, retry failed, contact
+  minimum sources, **Sources that count toward K** (`--not-found-sources`, a
+  comma-separated list such as `crossref,openalex,pubmed`; it needs a minimum
+  above 0), sample N + stratify column + seed, retry failed, contact
   e-mail, NCBI key). The contact e-mail and NCBI key are used for that run
   only and never stored or returned.
 - **Sidebar → Research & Benchmark** lists your runs with live progress, Stop /
@@ -323,7 +325,7 @@ Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-pa
 | GET | `/api/watermark/providers` | Watermark providers (vendor detectors listed as disabled) and stored key-profile summaries (never the keys) |
 | POST | `/api/watermark/profiles` | Store a SynthID-Text key profile (admin-only in multi-user mode) |
 | DELETE | `/api/watermark/profiles/{name}` | Delete a stored key profile (admin-only in multi-user mode) |
-| POST | `/api/research/runs` | Start a research export (multipart: `paper_list` file or `identifiers`, CLI options, LLM fields) |
+| POST | `/api/research/runs` | Start a research export (multipart: `paper_list` file or `identifiers`, CLI options such as `not_found_min_sources` and `not_found_sources`, LLM fields) |
 | GET | `/api/research/runs?kind=research\|benchmark` | List the current user's research runs and benchmarks |
 | GET | `/api/research/runs/{run_id}` | One run: status, progress, summary, files, validation result |
 | POST | `/api/research/runs/{run_id}/resume` | Resume a stopped research run (finished papers are kept) |

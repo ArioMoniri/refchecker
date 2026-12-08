@@ -160,14 +160,73 @@ Each reference gets one of four outcomes:
 | `indeterminate` | No match, and at least one source could not answer (rate limit, timeout, outage). |
 | `not_checked` | Not sent for verification: an unparsed citation string, or a reference the checker skips. |
 
-A failed lookup is never counted as evidence that a work does not exist.
-`sources_queried` and `sources_failed` list what was asked and what failed for
-every reference.
+For every reference, each source's answer is recorded in `source_answers`
+with one of these states:
 
-By default the rule is strict: one failed source makes an unmatched reference
-`indeterminate`. `--not-found-min-sources K` relaxes it, so a reference is
-`not_found` once at least K sources answered negatively even if others
-failed. The rule in force is written to the manifest.
+| State | Meaning | Counts as |
+|---|---|---|
+| `matched` | Returned the record that was accepted. | — |
+| `found` | Returned a record, but another source's record was used. | — |
+| `negative` | Was called and gave a valid answer without a match. | evidence of absence |
+| `failed(reason)` | Was called and could not answer. `reason` is, for example, `rate_limited`, `timeout`, `server_error` or `error`. | could not check |
+| `not_applicable(reason)` | Cannot hold this reference, so was not called: DataCite without a DOI (`no_doi`), a proceedings index for another venue (`no_known_program`), a source that needs a title (`no_title`). | neither |
+| `skipped(reason)` | Not called for another reason: the local database already answered for it (`local_s2_answered`), or its search cannot be used (`search_results_rendered_client_side` for ACL Anthology, whose search page is built in the browser). | neither |
+
+From these:
+
+- `sources_queried` lists the sources that were called (`matched`, `found`,
+  `negative` or `failed`).
+- `sources_failed` lists the `failed` ones with their reason. Errors,
+  timeouts and throttling are failures for every source, including DBLP, ACL
+  Anthology, DataCite and the proceedings and report indexes.
+- `n_sources_negative` counts the `negative` ones. It is never larger than
+  the number of sources called minus the number that failed.
+- `n_sources_negative_counted` counts the `negative` ones that the
+  `not_found` rule uses (see `--not-found-sources` below).
+
+A failed lookup is never counted as evidence that a work does not exist, and
+a source that was not asked is never counted as having said no.
+
+By default the rule is strict: an unmatched reference is `not_found` only when
+at least one source answered `negative` and none `failed`; one failed source
+makes it `indeterminate`. `--not-found-min-sources K` relaxes it, so a
+reference is `not_found` once at least K sources answered `negative` even if
+others failed.
+
+`--not-found-sources LIST` (comma-separated source names, for example
+`crossref,openalex,pubmed,semantic_scholar`) restricts which negative
+answers count toward K. It needs `--not-found-min-sources K` with K > 0
+because the strict rule does not count sources. Names are those in
+`source_answers`: `semantic_scholar`, `crossref`, `openalex`, `pubmed`,
+`dblp`, `acl_anthology`, `openreview`, `arxiv_citation`,
+`official_proceedings`, `institutional_reports`, `datacite`, `paperclip` and
+the local snapshots `local_s2`, `local_openalex`, `local_crossref`,
+`local_dblp`, `local_acl` (aliases: `s2`, `arxiv`, `acl`, `medline`, `ncbi`).
+
+Use it when the corpus is outside computer science. DBLP, ACL Anthology,
+OpenReview and the proceedings indexes only hold computer-science and
+computational-linguistics venues, so their negative answer is weak evidence
+for a biomedical or clinical work: with `--not-found-min-sources 2`, two
+such negatives would otherwise be enough to call a clinical article
+`not_found`. The rule in force, the source list and the domain-limited
+sources are written to the manifest (`thresholds.not_found_rule`,
+`thresholds.not_found_sources`, `thresholds.domain_limited_sources`).
+
+### Sources
+
+Each reference is checked against the shared verification core's sources:
+Semantic Scholar, Crossref, OpenAlex, DBLP, ACL Anthology, OpenReview, arXiv,
+DataCite, official proceedings and report indexes, and PubMed.
+
+PubMed is queried through NCBI E-utilities (ESearch by title words, first
+author surname and year, then by title alone, followed by ESummary). It is
+asked alongside Crossref and OpenAlex when a reference looks biomedical
+(a medical journal name or clinical words in the title, or a PMID/PMCID), and
+as a last resort for other unmatched references. It finds MEDLINE articles
+that have no DOI or that the other indexes miss, mostly older clinical
+literature. Its requests share the NCBI rate limit with the structured
+sources (3 per second, 10 with `NCBI_API_KEY`), carry the contact e-mail,
+and are retried before being recorded as `failed`.
 
 A reference is `flagged` when the outcome is `not_found`, or when the shared
 hallucination policy returned LIKELY. `indeterminate` and `not_checked`
@@ -283,9 +342,12 @@ A reproducible report states:
 ### `PREFIX.references.*`
 
 In CSV, list fields are joined with `; ` and `sources_failed` is written as
-`name:reason` pairs. `schema_version` is 2 (version 2 added
-`extraction_confidence` and `n_low_confidence`, and renamed the paper status
-`no_references_extracted` to `extraction_failed`).
+`name:reason` pairs. `schema_version` is 3. Version 3 added
+`source_answers` and `n_sources_negative_counted`, limited `sources_queried`
+to sources that were called, and stopped counting sources that were not
+called or that failed as negative. Version 2 added `extraction_confidence`
+and `n_low_confidence`, and renamed the paper status
+`no_references_extracted` to `extraction_failed`.
 
 | Column | Description |
 |---|---|
@@ -297,7 +359,7 @@ In CSV, list fields are joined with `; ` and `sources_failed` is written as
 | `ref_index` | Position in the reference list, from 1. |
 | `raw_text` | Citation string as given by the source, when available. |
 | `ref_title`, `ref_authors`, `ref_year`, `ref_venue`, `ref_doi`, `ref_arxiv_id`, `ref_url` | Parsed fields of the cited reference. |
-| `reference_type` | `paper`, `book`, `thesis`, `dataset`, `software`, `web`, `standard`, `report` or `other`. Heuristic. |
+| `reference_type` | `paper`, `book`, `thesis`, `dataset`, `software`, `web`, `standard`, `report`, `meeting_abstract`, `guideline`, `instructions_for_use`, `regulatory`, `trial_registration` or `other`. Heuristic and descriptive only: it never changes the outcome or verdict. See [Reference types](#reference-types). |
 | `academic_like` | True for `paper` and `thesis`. |
 | `outcome` | `verified`, `not_found`, `indeterminate` or `not_checked`. |
 | `verdict` | `verified`, `verified_with_warnings`, `verified_with_errors`, or the outcome. |
@@ -309,9 +371,11 @@ In CSV, list fields are joined with `; ` and `sources_failed` is written as
 | `title_similarity` | 0–1 similarity between cited and matched title. |
 | `author_match`, `first_author_match` | Whether the author lists agree, and whether the first surnames agree. |
 | `year_delta` | Cited year minus matched year. |
-| `sources_queried` | Sources asked for this reference. |
-| `sources_failed` | Sources that could not answer, with the reason. |
-| `n_sources_negative` | Sources that answered without a match. |
+| `sources_queried` | Sources that were called for this reference. |
+| `sources_failed` | Sources that were called and could not answer, with the reason. |
+| `n_sources_negative` | Sources that were called and gave a valid answer without a match. |
+| `n_sources_negative_counted` | The negative answers that count toward `--not-found-min-sources` (all of them unless `--not-found-sources` is set). |
+| `source_answers` | Every source's answer: `name:state`, with the reason for `failed`, `not_applicable` and `skipped` (for example `crossref:negative; datacite:not_applicable(no_doi); semantic_scholar:failed(rate_limited)`). The same string in CSV and JSONL. See [Not found, or could not check](#not-found-or-could-not-check). |
 | `hallucination_verdict`, `hallucination_explanation` | Result of the shared hallucination policy, when it ran. |
 | `deciding_stage` | `deterministic`, `llm` or `llm_web_search`. |
 | `evidence_url` | Link supporting the outcome. |
@@ -339,13 +403,38 @@ In CSV, list fields are joined with `; ` and `sources_failed` is written as
 
 ### `PREFIX.manifest.json`
 
-`tool_version`, `git_sha`, `status`, `deterministic_no_llm`, `model_ids`,
+`tool_version`, `git_sha` (embedded in installed builds at build time, from
+git in a source checkout), `status`, `deterministic_no_llm`, `model_ids`,
 `seed`, `input_list_sha256`, `input_count`, `structured_sources`,
 `thresholds`, `config` (credentials replaced by `<set>`), `counts`,
 `excluded_or_qualified_references`, and `sessions`. Each session has start and
 end time, status, exit code, papers resumed and processed, API call counts per
-source and LLM usage. A session that never wrote a final status is marked
-`aborted` by the next one.
+source (including `pubmed`) and LLM usage. A session that never wrote a final
+status is marked `aborted` by the next one. The summary adds
+`source_answer_counts` (states per source over all references) and
+`source_answer_counts_unmatched` (over unmatched references only), which
+show how much each source contributed and how often it failed.
+
+### Reference types
+
+`reference_type` separates kinds of reference that bibliographic indexes
+mostly do not hold, so that rates can be reported for journal and conference
+papers alone. Cues, in order:
+
+| Type | Cues |
+|---|---|
+| `trial_registration` | A registry link or identifier (ClinicalTrials.gov NCT number, ISRCTN, EudraCT and similar) without a DOI or journal. |
+| `regulatory` | A regulator's site or name (510(k) clearances, adverse-event databases, safety notices) without a DOI. |
+| `instructions_for_use` | Instructions for use, package inserts, user manuals. |
+| `meeting_abstract` | An `[abstract]` marker or "abstract presented at", or a supplement issue with S-numbered pages. |
+| `guideline` | Practice guidelines, recommendations, standards of care, position and consensus statements from a society, panel or working group. |
+| `book` | A chapter (`In: … (eds)`), an edition, or `City: Publisher`, when nothing names a journal. |
+| `web` | A URL with an access date and no journal or DOI. |
+
+A definite type from the source (BibTeX or JATS book, thesis, report,
+dataset, software, standard) is kept. Typing is descriptive: the same lookup
+gives the same outcome and verdict whatever the type, and only the
+academic-like denominator uses it. Check it in the validation sample.
 
 ## Exit codes
 
@@ -376,9 +465,17 @@ reasons unrelated to fabrication.
 
 **Database coverage is uneven.** Books, theses, reports, standards, datasets,
 software, non-English work and very recent preprints are often absent from
-Crossref, OpenAlex, Semantic Scholar and DBLP. That is why the academic-like
-denominator exists. `reference_type` is a heuristic and is worth checking in
-the validation sample.
+Crossref, OpenAlex, Semantic Scholar and DBLP. So are meeting abstracts,
+guidelines, manufacturer instructions, regulatory documents and trial
+registrations, which are common in clinical reference lists. That is why the
+academic-like denominator exists. `reference_type` is a heuristic and is
+worth checking in the validation sample.
+
+**Some sources only cover one field.** DBLP, ACL Anthology, OpenReview and
+the proceedings indexes hold computer-science venues. Their "no match" for a
+biomedical work says almost nothing. Read `source_answers` before trusting a
+`not_found` outside computer science, and use `--not-found-sources` to count
+only general or biomedical indexes.
 
 **A real title does not make a real reference.** A reference can combine a
 real title with invented authors or venue. Those are `verified` with

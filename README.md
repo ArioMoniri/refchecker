@@ -49,7 +49,7 @@
 
 ## Overview
 
-RefChecker verifies citations against **Semantic Scholar**, **OpenAlex**, **CrossRef**, **DBLP**, and **ACL Anthology**, and uses LLM-powered deep web search to flag likely fabricated references. When the LLM finds a more likely source than the first database match, RefChecker re-verifies the citation against the LLM-found metadata before deciding whether it is an error or a hallucination. It supports single papers, bulk batches, and automated scanning of entire OpenReview venues.
+RefChecker verifies citations against **Semantic Scholar**, **OpenAlex**, **CrossRef**, **DBLP**, **ACL Anthology** and **PubMed**, and uses LLM-powered deep web search to flag likely fabricated references. When the LLM finds a more likely source than the first database match, RefChecker re-verifies the citation against the LLM-found metadata before deciding whether it is an error or a hallucination. It supports single papers, bulk batches, and automated scanning of entire OpenReview venues.
 
 Use it three ways from one shared engine: a **[Web UI](#web-ui)** (also packaged as a native desktop app), a **[CLI](#cli)** for single papers and scripted runs, and an **[HTTP API](docs/web-ui.md)**. Start at **[Quick Start](#quick-start)**.
 
@@ -136,7 +136,7 @@ LLM extraction is generally more accurate, but PDFs can fall back to GROBID when
 | Category | What it does |
 |----------|-------------|
 | **Input formats** | ArXiv IDs/URLs, PDFs, LaTeX (.tex), BibTeX (.bib/.bbl), plain text |
-| **Verification sources** | Semantic Scholar, OpenAlex, CrossRef, DBLP, ACL Anthology, official USENIX Security proceedings |
+| **Verification sources** | Semantic Scholar, OpenAlex, CrossRef, DBLP, ACL Anthology, PubMed (NCBI E-utilities), DataCite, official USENIX Security proceedings |
 | **LLM extraction** | OpenAI, ChatGPT plan usage, Anthropic, Google, Azure, or local vLLM for parsing complex bibliographies |
 | **Metadata checks** | Titles, authors, years, venues, DOIs, ArXiv IDs, URLs |
 | **Smart matching** | Handles formatting variations (BERT vs B-ERT, pre-trained vs pretrained) |
@@ -173,7 +173,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 
 | Capability | Web UI | Desktop (Tauri) | CLI | API | Notes |
 |---|:---:|:---:|:---:|:---:|---|
-| Reference verification (S2 / OpenAlex / CrossRef / DBLP / ACL) | ✅ | ✅ | ✅ | ✅ | Core engine; identical results across surfaces |
+| Reference verification (S2 / OpenAlex / CrossRef / DBLP / ACL / PubMed) | ✅ | ✅ | ✅ | ✅ | Core engine; identical results across surfaces |
 | LLM extraction (Anthropic / OpenAI / ChatGPT / Google / Azure / vLLM) | ✅ | ✅ | ✅ `--llm-provider` | ✅ | `--no-llm` for regex/structural only |
 | Live model list (query the provider for its current models) | ✅ | ✅ | ✅ `--list-models [PROVIDER]` | ✅ `POST /api/llm-configs/models` | Any model id can still be typed; a built-in list is shown, and labelled, only when the provider cannot be queried |
 | Hallucination detection (deep web search) | ✅ | ✅ | ✅ `--check-hallucinations` | ✅ | Needs a web-search-capable provider; see [Hallucination Detection](#hallucination-detection) |
@@ -191,6 +191,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Structured machine-readable output | ✅ | ✅ | ✅ `--json` | ✅ (JSON responses) | Progress to **stderr**, JSON to **stdout** |
 | Bulk / batch checking | ✅ | ✅ | ✅ (`academic-refchecker --paper-list` / `--openreview`) | ✅ | See [Bulk Checking](#bulk-checking) |
 | Research export (per-reference CSV/JSONL · papers · summary · manifest; no-LLM mode, sampling, resume) | ✅ Bulk → **Research export** | ✅ | ✅ `--paper-list … --research-export PREFIX` | ✅ `POST /api/research/runs` | Same `refchecker.core.research_cli` run sequence on every surface; flags are candidates for review, not findings. See [docs/RESEARCH.md](docs/RESEARCH.md) |
+| Per-source answers and not-found rule (`source_answers` · `--not-found-min-sources K` · `--not-found-sources LIST`) | ✅ Bulk → **Research export** | ✅ | ✅ | ✅ `not_found_sources` form field | Failed, skipped and not-applicable sources never count as "not found"; see [docs/RESEARCH.md](docs/RESEARCH.md#not-found-or-could-not-check) |
 | Validation sheets + rater scoring (Wilson 95% CI · false-omission · Cohen's/Fleiss' kappa) | ✅ Research & Benchmark panel | ✅ | ✅ `--validation-sample N` · `--validation-score KEY SHEET…` | ✅ `/api/research/runs/{id}/validation-*` | Same `refchecker.core.validation` code |
 | Benchmark against a labelled set (confusion matrix · precision/recall/FPR per rule · per group) | ✅ Research & Benchmark panel | ✅ | ✅ `--benchmark FILE` | ✅ `POST /api/benchmark/runs` | Same `refchecker.core.benchmark` code; column / label overrides in the UI |
 | Native PDF viewers (find · in-PDF citation links · color coding · pinch-zoom) | ✅ | ✅ | — | — | Interactive UI surface (R02/R28/R42) |
@@ -585,7 +586,7 @@ RefChecker automatically evaluates suspicious references for potential fabricati
 
 References are flagged for deeper inspection when they exhibit:
 
-- **Unverified status** — not found in Semantic Scholar, OpenAlex, CrossRef, DBLP, or ACL Anthology
+- **Unverified status** — not found in Semantic Scholar, OpenAlex, CrossRef, DBLP, ACL Anthology or PubMed
 - **Author overlap below 60%** — fewer than 60% of cited authors match any known paper (applies to references with 3+ authors)
 - **Identifier conflicts** — DOI or ArXiv ID resolves to a different paper
 - **URL verification failure** — cited URL is broken or points to a different paper

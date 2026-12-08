@@ -100,6 +100,12 @@ class DBLPReferenceChecker:
         logger.debug(f'DBLP: search failed after retries: {last_exc}')
         raise last_exc
 
+    @staticmethod
+    def not_applicable_reason(reference: Dict[str, Any]) -> Optional[str]:
+        """DBLP is searched by title only."""
+        title = reference.get('title') or ''
+        return None if len(title.strip()) >= 5 else 'no_title'
+
     def verify_reference(
         self, reference: Dict[str, Any]
     ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
@@ -116,9 +122,11 @@ class DBLPReferenceChecker:
 
         try:
             hits = self._search(search_title)
-        except requests.exceptions.RequestException:
-            return None, [{'error_type': 'api_failure',
-                           'error_details': 'DBLP API request failed'}], None
+        except requests.exceptions.RequestException as exc:
+            # Raised so the hybrid checker records the kind of failure
+            # (rate limited, timeout, server error), never "not found".
+            logger.debug(f'DBLP: request failed: {exc}')
+            raise
 
         if not hits:
             logger.debug(f'DBLP: no results for "{search_title}"')

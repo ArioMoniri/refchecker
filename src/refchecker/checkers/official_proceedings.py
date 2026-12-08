@@ -243,6 +243,14 @@ class OfficialProceedingsChecker:
         }
         return data, errors, paper_url
 
+    def not_applicable_reason(self, reference: Dict[str, Any]) -> Optional[str]:
+        """Only references to an event with a known official program can be asked."""
+        if not str(reference.get("title") or "").strip():
+            return "no_title"
+        if not self._program_url(reference):
+            return "no_known_program"
+        return None
+
     def verify_reference(
         self,
         reference: Dict[str, Any],
@@ -274,7 +282,12 @@ class OfficialProceedingsChecker:
             response = self.session.get(program_url, timeout=self.timeout)
         except requests.RequestException as exc:
             logger.debug("Official program request failed for %s: %s", program_url, exc)
-            return None, [], None
+            # Could not ask: raised so it is recorded as a failure.
+            raise
+        if response.status_code == 429 or response.status_code >= 500:
+            raise requests.exceptions.HTTPError(
+                f"{response.status_code} official program unavailable", response=response,
+            )
         if response.status_code != 200:
             return None, [], None
 
