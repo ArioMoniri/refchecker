@@ -180,3 +180,7 @@ test_failure.txt
 
 # Generated at build time (scripts/write_build_info.py)
 src/refchecker/_build_info.py
+
+# Web UI bundle served by the backend: built by build.sh and the desktop
+# sidecar scripts from web-ui/, never committed (a committed copy goes stale).
+/backend/static/
