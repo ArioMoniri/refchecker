@@ -117,17 +117,15 @@ def test_score_bits_never_reports_a_probability_above_one():
 
 # ── Providers ──────────────────────────────────────────────────────────────
 
-def test_vendor_detectors_are_listed_but_disabled_with_the_reason():
-    rows = {r["key"]: r for r in providers.list_providers()}
-    assert rows["synthid-keyed"]["available"] is True and "status" not in rows["synthid-keyed"]
-    for key in ("google-synthid", "anthropic", "openai"):
-        assert rows[key]["available"] is False
-        assert rows[key]["status"] == "disabled"
-        assert rows[key]["reason"] == "requires vendor-approved access — not publicly available"
+def test_only_runnable_providers_are_listed():
+    """No placeholder rows: every listed provider can actually run."""
+    rows = providers.list_providers()
+    assert [r["key"] for r in rows] == ["synthid-keyed"]
+    assert all(r["available"] is True and "status" not in r and "reason" not in r for r in rows)
 
 
 def test_no_vendor_endpoint_is_configured_anywhere():
-    """The disabled providers must not carry a guessed URL or key name."""
+    """No provider may carry a guessed URL or key name."""
     for key, p in providers.PROVIDERS.items():
         assert not ({"url", "endpoint", "api_url", "api_key_env"} & set(p)), key
     import pathlib
@@ -353,12 +351,11 @@ def test_nothing_runs_unless_requested():
     assert watermark.run_watermark_checks("some text") is None
 
 
-def test_result_names_what_was_not_checked(profile_dir, tmp_path):
+def test_result_reports_only_the_checks_that_ran(profile_dir, tmp_path):
     result = watermark.run_watermark_checks("1 2 3", profile="nope", pdf_path=None,
                                             provenance_metadata=True)
     assert [c["status"] for c in result["checks"]] == ["not_checkable"]
-    assert {n["provider"] for n in result["not_checked"]} == {"google-synthid", "anthropic", "openai"}
-    assert all(n["reason"] == watermark.VENDOR_ACCESS_MESSAGE for n in result["not_checked"])
+    assert "not_checked" not in result
     assert result["pdf_metadata"]["reason"] == "no_pdf"
     assert result["disclaimer"] == watermark.DISCLAIMER
     json.dumps(result)                                  # storable as-is
@@ -375,8 +372,6 @@ def test_summary_lines_cover_every_outcome():
         "checks": [dict(base, status="detected", p_value=2.5e-40, best_window={"excerpt": "the passage"}),
                    dict(base, status="not_detected", p_value=0.42),
                    dict(base, status="not_checkable", reason="too_short", detail="Only 12 tokens.")],
-        "not_checked": [{"provider": "anthropic", "label": "Anthropic (Claude text)",
-                         "reason": watermark.VENDOR_ACCESS_MESSAGE}],
         "pdf_metadata": {"available": True, "creator": "Word", "producer": "Word", "note": "strippable",
                          "ai_tool_mentions": [{"field": "creator", "value": "ChatGPT"}],
                          "c2pa": {"present": True}},
@@ -386,7 +381,7 @@ def test_summary_lines_cover_every_outcome():
     assert "[profile lab]: DETECTED (p = 2.5e-40" in text and 'strongest passage: "the passage"' in text
     assert "not detected (p = 0.42" in text and "Not evidence of human authorship." in text
     assert "not checkable — Only 12 tokens." in text
-    assert "Not checked: Anthropic (Claude text) — requires vendor-approved access" in text
+    assert "Not checked" not in text
     assert "PDF metadata: Word\n" in text and "names an AI tool in creator: ChatGPT" in text
     assert "signature not validated" in text and text.endswith(watermark.DISCLAIMER)
 
@@ -429,14 +424,14 @@ def test_wrapper_runs_the_checks_and_emits_the_result(monkeypatch, tmp_path):
 
     def fake(text, *, profile=None, pdf_path=None, provenance_metadata=False):
         seen.update(text=text, profile=profile, pdf_path=pdf_path, meta=provenance_metadata)
-        return {"checks": [], "not_checked": [], "disclaimer": "d"}
+        return {"checks": [], "disclaimer": "d"}
 
     monkeypatch.setattr(watermark, "run_watermark_checks", fake)
     checker, events = _bare_checker(watermark_profile="lab", provenance_metadata=True)
     result = asyncio.run(checker._run_watermark_checks("body", "/p.pdf"))
-    assert result == {"checks": [], "not_checked": [], "disclaimer": "d"}
+    assert result == {"checks": [], "disclaimer": "d"}
     assert seen == {"text": "body", "profile": "lab", "pdf_path": "/p.pdf", "meta": True}
-    assert events == [("watermark_result", {"checks": [], "not_checked": [], "disclaimer": "d", "check_id": 7})]
+    assert events == [("watermark_result", {"checks": [], "disclaimer": "d", "check_id": 7})]
 
 
 def test_wrapper_never_fails_the_check(monkeypatch):
@@ -461,12 +456,11 @@ def test_cli_lists_providers(profile_dir, capsys):
     rc, out, _ = _cli(["--list-watermark-providers", "--json"], capsys)
     payload = json.loads(out)
     assert rc == 0 and payload["profiles"] == []
-    assert [p["key"] for p in payload["providers"] if not p["available"]] == [
-        "google-synthid", "anthropic", "openai"]
+    assert [p["key"] for p in payload["providers"]] == ["synthid-keyed"]
 
     rc, out, _ = _cli(["--list-watermark-providers"], capsys)
-    assert rc == 0 and out.count("requires vendor-approved access — not publicly available") == 3
-    assert "NOT AVAILABLE" in out and "No stored key profiles" in out and "ChatGPT" in out
+    assert rc == 0 and "synthid-keyed" in out and "NOT AVAILABLE" not in out
+    assert "No stored key profiles" in out and "ChatGPT" in out  # the disclaimer names it
 
 
 def test_cli_saves_lists_and_removes_a_profile(profile_dir, tmp_path, capsys):
@@ -514,7 +508,7 @@ def test_cli_report_prints_the_shared_summary(capsys):
     result = {"checks": [{"provider": "synthid-keyed", "label": "SynthID-Text (your own keys)",
                           "profile": {"name": "lab"}, "status": "not_detected", "p_value": 0.5,
                           "scored_tokens": 900}],
-              "not_checked": [], "disclaimer": watermark.DISCLAIMER}
+              "disclaimer": watermark.DISCLAIMER}
     cli._print_human_report({"summary": {}, "references": [], "paper_source": "p",
                              "source_type": "file", "watermark": result})
     out = capsys.readouterr().out
@@ -542,7 +536,7 @@ def client(profile_dir, monkeypatch):
 def test_api_roster_and_profile_lifecycle(client):
     body = client.get("/api/watermark/providers").json()
     assert body["profiles"] == [] and body["disclaimer"] == watermark.DISCLAIMER
-    assert sum(1 for p in body["providers"] if p.get("status") == "disabled") == 3
+    assert [p["key"] for p in body["providers"]] == ["synthid-keyed"]
 
     r = client.post("/api/watermark/profiles", json=_profile())
     assert r.status_code == 200 and r.json()["profile"]["name"] == "lab"
@@ -595,7 +589,7 @@ def test_result_is_stored_and_returned_with_the_check(tmp_path):
     from backend.database import Database
     db = Database(str(tmp_path / "wm.db"))
     result = {"checks": [{"provider": "synthid-keyed", "status": "not_detected", "p_value": 0.4}],
-              "not_checked": [], "disclaimer": watermark.DISCLAIMER}
+              "disclaimer": watermark.DISCLAIMER}
 
     async def go():
         await db.init_db()
@@ -622,8 +616,6 @@ def _check_with_watermark():
                         "profile": {"name": "lab"}, "status": "detected", "p_value": 1e-30,
                         "mean_g": 0.6, "expected_mean_g": 0.5, "scored_tokens": 700,
                         "best_window": {"excerpt": "<b>marked</b> passage"}}],
-            "not_checked": [{"provider": "openai", "label": "OpenAI (ChatGPT text)",
-                             "reason": watermark.VENDOR_ACCESS_MESSAGE}],
             "disclaimer": watermark.DISCLAIMER,
         },
     }
@@ -634,7 +626,7 @@ def test_exports_carry_the_watermark_section():
     check = _check_with_watermark()
     md = export.serialize_check_to_markdown(check)
     assert "## Watermark / provenance (advisory)" in md
-    assert "DETECTED (p = 1e-30" in md and "Not checked: OpenAI (ChatGPT text)" in md
+    assert "DETECTED (p = 1e-30" in md and "Not checked" not in md
     assert watermark.DISCLAIMER in md
 
     html = export.serialize_check_to_html(check)

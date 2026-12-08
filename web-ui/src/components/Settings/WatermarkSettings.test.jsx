@@ -10,13 +10,9 @@ vi.mock('../../utils/api', () => ({
   deleteWatermarkProfile: vi.fn(() => Promise.resolve({ data: {} })),
 }))
 
-const REASON = 'requires vendor-approved access — not publicly available'
 const ROSTER = {
   providers: [
     { key: 'synthid-keyed', label: 'SynthID-Text (your own keys)', available: true },
-    { key: 'google-synthid', label: 'Google SynthID Detector (Gemini text)', available: false, reason: REASON },
-    { key: 'anthropic', label: 'Anthropic (Claude text)', available: false, reason: REASON },
-    { key: 'openai', label: 'OpenAI (ChatGPT text)', available: false, reason: REASON },
   ],
   profiles: [{ name: 'lab', tokenizer: 'org/model', depth: 30, ngram_len: 5 }],
 }
@@ -41,14 +37,12 @@ describe('WatermarkSettings', () => {
     await waitFor(() => expect(mockGet).toHaveBeenCalled())
   })
 
-  it('lists the three vendor detectors as disabled with the reason', async () => {
+  it('offers no disabled placeholder controls', async () => {
     render(<WatermarkSettings />)
-    for (const label of ['Google SynthID Detector (Gemini text)', 'Anthropic (Claude text)', 'OpenAI (ChatGPT text)']) {
-      const box = await screen.findByLabelText(label)
-      expect(box).toBeDisabled()
-      expect(box).not.toBeChecked()
-    }
-    expect(screen.getAllByText(new RegExp(REASON))).toHaveLength(3)
+    await waitFor(() => expect(mockGet).toHaveBeenCalled())
+    await screen.findByText(/lab — org\/model/)
+    expect(screen.queryByText('Not available')).toBeNull()
+    for (const box of screen.queryAllByRole('checkbox')) expect(box).not.toBeDisabled()
   })
 
   it('is off by default and selects a stored profile', async () => {

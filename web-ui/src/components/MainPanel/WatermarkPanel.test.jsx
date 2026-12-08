@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import WatermarkPanel from './WatermarkPanel'
 
-const NOT_CHECKED = [
-  { provider: 'google-synthid', label: 'Google SynthID Detector (Gemini text)', reason: 'requires vendor-approved access — not publicly available' },
+// Results stored by earlier versions still carry this list.
+const OLD_NOT_CHECKED = [
   { provider: 'anthropic', label: 'Anthropic (Claude text)', reason: 'requires vendor-approved access — not publicly available' },
 ]
 
@@ -27,7 +27,6 @@ describe('WatermarkPanel', () => {
   it('shows a detection with its p-value and the strongest passage', () => {
     render(<WatermarkPanel result={{
       checks: [check({ status: 'detected', p_value: 2.5e-40, best_window: { excerpt: 'the marked passage' } })],
-      not_checked: NOT_CHECKED,
       disclaimer: 'Advisory text.',
     }} />)
     expect(screen.getByText('Watermark detected')).toBeInTheDocument()
@@ -52,10 +51,10 @@ describe('WatermarkPanel', () => {
     expect(screen.queryByText(/p =/)).toBeNull()
   })
 
-  it('names the vendor detectors that were not checked and why', () => {
-    render(<WatermarkPanel result={{ checks: [], not_checked: NOT_CHECKED }} />)
-    expect(screen.getByText(/Google SynthID Detector \(Gemini text\), Anthropic \(Claude text\)/)).toBeInTheDocument()
-    expect(screen.getByText(/requires vendor-approved access — not publicly available/)).toBeInTheDocument()
+  it('shows no placeholder rows for detectors that never ran, even from older stored results', () => {
+    render(<WatermarkPanel result={{ checks: [], not_checked: OLD_NOT_CHECKED }} />)
+    expect(screen.queryByText(/Not checked/)).toBeNull()
+    expect(screen.queryByText(/vendor-approved/)).toBeNull()
   })
 
   it('shows PDF metadata with the note that it is removable', () => {
