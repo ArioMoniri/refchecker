@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { isTauri, openExternal } from '../../utils/tauriBridge'
+import { isEventInside } from '../../utils/clickOutside'
 
 // Issues go to the upstream project (Mark Russinovich's repo), not this fork.
 const ISSUES_URL = 'https://github.com/markrussinovich/refchecker/issues/new'
@@ -20,7 +21,7 @@ export default function SupportMenu() {
   const ref = useRef(null)
 
   useEffect(() => {
-    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
+    const onDown = (e) => { if (ref.current && !isEventInside(e, ref.current)) setOpen(false) }
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [])
@@ -46,7 +47,7 @@ export default function SupportMenu() {
   return (
     <div className="relative" ref={ref}>
       <button type="button" onClick={() => setOpen((o) => !o)}
-        className="text-gray-400 hover:text-gray-200 transition-colors flex items-center"
+        className="header-iconbtn no-hover-fx"
         aria-label="Help & support" title="Help & support">
         <svg className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
           <circle cx="12" cy="12" r="10" />

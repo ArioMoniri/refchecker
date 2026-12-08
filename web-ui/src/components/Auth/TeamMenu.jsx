@@ -3,6 +3,7 @@ import { useAuthStore } from '../../stores/useAuthStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { getTeams, createTeam, getTeamMembers, addTeamMember, removeTeamMember, leaveTeam, getTeamActivity, getTeamChecks } from '../../utils/api'
 import { logger } from '../../utils/logger'
+import { isEventInside } from '../../utils/clickOutside'
 
 /**
  * Team switcher / menu in the header (issue #66). Lists the teams the current
@@ -28,7 +29,7 @@ export default function TeamMenu() {
   const menuRef = useRef(null)
 
   useEffect(() => {
-    const onDown = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setOpen(false) }
+    const onDown = (e) => { if (menuRef.current && !isEventInside(e, menuRef.current)) setOpen(false) }
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [])
@@ -178,7 +179,7 @@ export default function TeamMenu() {
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="text-gray-400 hover:text-gray-200 transition-colors flex items-center"
+        className="header-iconbtn no-hover-fx"
         aria-label="Teams"
         title="Teams"
       >
