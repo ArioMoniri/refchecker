@@ -6,6 +6,14 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.5 · desktop v0.11.5 — choosing a model in Settings works again
+
+**Fixes**
+- **Choosing a model from the list no longer closes Settings**: in **Settings → LLM**, editing a configuration and picking a model (for example `claude-fable-5-2`) from the fetched list closed the whole Settings window, and the model was not changed. Picking an item now keeps Settings open and sets the model. The same fix covers every menu that closes on an outside click (help, accounts, teams, user menu, export menus, reference-card popovers).
+- **Top-bar buttons have a proper hover state**: the GitHub, help, accounts and admin icons (and the team and user menus) show a rounded highlight on hover and a focus ring for keyboard users, in light and dark themes, instead of a tight square box around the bare icon.
+- **The pip package ships the current web interface**: the wheel served a stale copy of the interface that was committed to the repository. `build.sh` (and the release workflow) now build the interface from source for every release, and the built copy is no longer committed. The desktop app and Docker image always built it from source and were not affected.
+- **No placeholder watermark detectors**: the disabled "Not available" checkboxes for Google SynthID Detector, Anthropic and OpenAI are gone from Settings, reports and `--list-watermark-providers`. Only the check that can run (SynthID-Text with your own keys) is listed; the disclaimer still says which text cannot be checked.
+
 ### v3.4.4 · desktop v0.11.4 — structured sources ride out short outages
 
 - **Fewer papers fail on a short outage**: fetching a paper's reference list from Crossref, OpenAlex or PubMed Central now tries up to 6 times, waiting as the server asks (`Retry-After`, up to 60 s) or backing off from 2 s with jitter. Before, three attempts over about seven seconds meant a brief burst of errors failed the whole paper as `source_unavailable`. Set `REFCHECKER_SOURCE_MAX_ATTEMPTS` to change the number of attempts.
