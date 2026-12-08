@@ -6,6 +6,16 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.3 · desktop v0.11.3 — Semantic Scholar pauses no longer stall other sources
+
+- **A Semantic Scholar pause holds back Semantic Scholar only**: after a 429, references keep being checked against Crossref, OpenAlex, PubMed, arXiv and the other sources. While Semantic Scholar is paused, a reference that another source verifies records Semantic Scholar as `skipped(rate_limit_pause)` instead of waiting; one that no other source verifies still waits for Semantic Scholar and retries as before. In large research audits a few 429s no longer stall every worker, and far fewer Semantic Scholar requests are made.
+- **No Semantic Scholar enrichment during a pause**: the extra Semantic Scholar lookups made for a reference that is already verified (the Semantic Scholar link of an arXiv preprint, the top-up of a sparse record, the display enrichment in the app and CLI reports) are not sent while Semantic Scholar is paused. No research export column depends on them.
+- Verification logic version 13: during a pause, a reference that Semantic Scholar and another source both hold can be decided by the other source's record. Cached results in the app are re-checked once.
+
+**Fixes**
+- A Semantic Scholar request already waiting for its turn when a 429 arrived was sent inside the pause, drawing another 429. It now waits for the end of the pause.
+- A rejected `--s2-rps` or `--s2-max-attempts` value no longer leaves the other setting half-changed.
+
 ### v3.4.2 · desktop v0.11.2 — Semantic Scholar pacing, retrying indeterminate references
 
 - **Semantic Scholar is paced and retried**: every thread, and the batch lookup, share one Semantic Scholar rate (`--s2-rps`, default 1 request per second with an API key and 0.5 without; also in the research form). A 429, a server error or a timeout is retried, honouring `Retry-After` or backing off exponentially, up to 6 attempts (`--s2-max-attempts`). In large research audits far fewer references end up `indeterminate` because Semantic Scholar was throttled.

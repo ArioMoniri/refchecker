@@ -280,9 +280,11 @@ def test_exhausted_retries_are_failed_rate_limited(clock):
     assert row['outcome'] == 'indeterminate'
     assert hybrid.api_stats['semantic_scholar']['throttled'] >= 1
     # The checker stops after the first exhausted request: no title, author
-    # or raw-text searches deepen the rate limit (6 attempts, then the
-    # hybrid's one retry round of the same request).
-    assert len(session.calls) == 12
+    # or raw-text searches deepen the rate limit. The first 429 makes the
+    # lookup yield to the pause (1 request) so other sources can answer;
+    # none does, so it is asked again and waits (6 attempts), then the
+    # hybrid's one retry round of the same request (6).
+    assert len(session.calls) == 13
 
 
 def test_exhausted_server_errors_are_failed_server_error(clock):

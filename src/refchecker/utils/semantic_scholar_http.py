@@ -19,11 +19,24 @@ Retries
     A 429, a 5xx, a timeout or a connection error is retried up to
     ``--s2-max-attempts`` times (default 6). The wait is the server's
     ``Retry-After`` when it sends one, otherwise exponential back-off with
-    jitter. A 429 pushes the shared throttle back, so every thread pauses,
-    not only the one that saw it. Only when every attempt failed does the
-    call raise :class:`S2RequestFailed`, whose ``reason`` becomes
-    ``failed(rate_limited | server_error | timeout | error)`` in
+    jitter. A 429 pushes the shared throttle back, so every Semantic Scholar
+    request pauses, not only the one that saw it. Only when every attempt
+    failed does the call raise :class:`S2RequestFailed`, whose ``reason``
+    becomes ``failed(rate_limited | server_error | timeout | error)`` in
     ``source_answers``; a request that recovers is an ordinary answer.
+
+Scope of the pause
+    The 429 pause is kept on the ``api.semanticscholar.org`` host of the shared
+    throttle, so requests to Crossref, OpenAlex, PubMed and the other
+    sources never wait for it. A caller that can ask another source first
+    runs its lookups under :func:`yield_to_pause` (or passes
+    ``yield_on_pause=True``): while a pause is in force, and right after a
+    429, :func:`s2_request` then raises :class:`S2Paused` instead of
+    sleeping, and the caller comes back to Semantic Scholar (waiting this
+    time) only if no other source verified the reference. A call skipped
+    this way is ``skipped(rate_limit_pause)`` in ``source_answers``, never
+    ``failed`` or ``negative``. Lookups that would only enrich a reference
+    that is already verified always yield.
 """
 
 from __future__ import annotations
@@ -33,7 +46,8 @@ import os
 import random
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, Optional
 
 from refchecker.utils.http_throttle import HOST_THROTTLE, HostThrottle, retry_delay
 
@@ -53,6 +67,9 @@ FAILURE_RATE_LIMITED = 'rate_limited'
 FAILURE_SERVER_ERROR = 'server_error'
 FAILURE_TIMEOUT = 'timeout'
 FAILURE_ERROR = 'error'
+#: Not sent because Semantic Scholar was paused after a 429 and the caller
+#: asked not to wait: ``skipped(rate_limit_pause)``, never ``failed``.
+SKIP_RATE_LIMIT_PAUSE = 'rate_limit_pause'
 
 _settings_lock = threading.Lock()
 _settings: Dict[str, Optional[float]] = {'rps': None, 'max_attempts': None}
@@ -71,6 +88,43 @@ class S2RequestFailed(Exception):
         self.attempts = attempts
         self.status_code = status_code
         super().__init__(f'Semantic Scholar {reason} after {attempts} attempt(s)' + (f': {detail}' if detail else ''))
+
+
+class S2Paused(S2RequestFailed):
+    """Semantic Scholar is paused after a 429 and the caller chose not to wait.
+
+    Not a failure of the lookup: the reason is ``rate_limit_pause`` and the
+    answer is ``skipped(rate_limit_pause)`` unless the caller asks again.
+    """
+
+    def __init__(self, remaining: float, attempts: int = 0) -> None:
+        self.remaining = remaining
+        super().__init__(SKIP_RATE_LIMIT_PAUSE, f'paused for {remaining:.1f}s', attempts=attempts, status_code=None)
+
+
+_policy = threading.local()
+
+
+@contextmanager
+def yield_to_pause(enabled: bool = True) -> Iterator[None]:
+    """Within this block, this thread's S2 requests raise :class:`S2Paused`
+    instead of waiting out a 429 pause (see the module docstring)."""
+    previous = getattr(_policy, 'yield_on_pause', False)
+    _policy.yield_on_pause = bool(enabled)
+    try:
+        yield
+    finally:
+        _policy.yield_on_pause = previous
+
+
+def yields_to_pause() -> bool:
+    """True inside :func:`yield_to_pause` on this thread."""
+    return bool(getattr(_policy, 'yield_on_pause', False))
+
+
+def pause_remaining(throttle: Optional[HostThrottle] = None) -> float:
+    """Seconds left in the current Semantic Scholar pause (0.0 when none)."""
+    return (throttle or _throttle).pause_remaining(S2_HOST)
 
 
 def _env_float(name: str) -> Optional[float]:
@@ -110,9 +164,13 @@ def configure(rps: Any = None, max_attempts: Any = None) -> None:
     The setting is process-wide because the limit Semantic Scholar enforces is
     per client: in the web server the last research run started sets it.
     """
+    # Validate both before changing either, so a bad value leaves the
+    # previous settings intact instead of half-applied.
+    parsed_rps = validate_rps(rps)
+    parsed_attempts = validate_max_attempts(max_attempts)
     with _settings_lock:
-        _settings['rps'] = validate_rps(rps)
-        _settings['max_attempts'] = validate_max_attempts(max_attempts)
+        _settings['rps'] = parsed_rps
+        _settings['max_attempts'] = parsed_attempts
 
 
 def configured_rps() -> Optional[float]:
@@ -164,6 +222,7 @@ def s2_request(
     throttle: Optional[HostThrottle] = None,
     sleep: Optional[Callable[[float], None]] = None,
     rng: Optional[random.Random] = None,
+    yield_on_pause: Optional[bool] = None,
     **kwargs: Any,
 ) -> Any:
     """Send one Semantic Scholar request with pacing and bounded retry.
@@ -173,14 +232,25 @@ def s2_request(
     any status that is not retryable (200, 400, 404, 401/403, ...); the caller
     decides what it means. Raises :class:`S2RequestFailed` after the last
     attempt at a 429, a 5xx, a timeout or a connection error.
+
+    With *yield_on_pause* (default: whether the thread is inside
+    :func:`yield_to_pause`), raises :class:`S2Paused` instead of waiting
+    while Semantic Scholar is paused after a 429, including right after a
+    429 this call received (the pause still applies to every other thread).
     """
     throttle = throttle or _throttle
     sleep = sleep or _sleep
+    if yield_on_pause is None:
+        yield_on_pause = yields_to_pause()
     budget = max(1, int(attempts or max_attempts()))
     interval = min_interval(has_key)
     sender = getattr(session, method.lower())
     reason, detail, status = FAILURE_ERROR, '', None
     for attempt in range(budget):
+        if yield_on_pause:
+            remaining = throttle.pause_remaining(S2_HOST)
+            if remaining > 0:
+                raise S2Paused(remaining, attempts=attempt)
         throttle.wait(S2_HOST, interval)
         try:
             response = sender(url, **kwargs)

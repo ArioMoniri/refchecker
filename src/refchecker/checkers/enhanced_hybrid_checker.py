@@ -38,6 +38,7 @@ from typing import Dict, List, Tuple, Optional, Any
 from refchecker.utils.database_config import DATABASE_LABELS, DATABASE_LOOKUP_ORDER
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.doi_utils import construct_doi_url, is_valid_doi_format, normalize_doi
+from refchecker.utils.semantic_scholar_http import SKIP_RATE_LIMIT_PAUSE, yield_to_pause
 from refchecker.utils.source_trace import (
     STATE_FAILED,
     STATE_FOUND,
@@ -50,6 +51,10 @@ from refchecker.utils.source_trace import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: ``_try_api`` failure type of a Semantic Scholar lookup that yielded to a
+#: 429 pause instead of waiting (recorded as ``skipped(rate_limit_pause)``).
+FAILURE_PAUSED = 'paused'
 
 
 def _venue_text(venue: Any) -> str:
@@ -639,6 +644,21 @@ class EnhancedHybridReferenceChecker:
             return f"All available checkers failed: {'; '.join(failure_details)}"
         return 'Paper not found by any checker'
     
+    def _try_s2_yielding(self, reference: Dict[str, Any]):
+        """Ask Semantic Scholar without waiting out a 429 pause.
+
+        Returns ``_try_api``'s tuple; ``failure_type`` is ``FAILURE_PAUSED``
+        when Semantic Scholar is paused (or answered this lookup with a
+        429), in which case the source is recorded as
+        ``skipped(rate_limit_pause)`` and nothing is added to the failures.
+        The caller asks the other sources and calls :meth:`_try_api` again
+        (which waits and retries as usual) only if none verified the
+        reference, so a lookup that would decide an unverified reference is
+        never dropped.
+        """
+        with yield_to_pause():
+            return self._try_api('semantic_scholar', self.semantic_scholar, reference)
+
     def _try_api(self, api_name: str, api_instance: Any, reference: Dict[str, Any], is_retry: bool = False) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str], bool, str, str]:
         """
         Try to verify reference with a specific API and track performance.
@@ -682,6 +702,13 @@ class EnhancedHybridReferenceChecker:
             
             # Check if we got API failure errors indicating retryable failure
             api_failure_errors = [err for err in errors if err.get('error_type') == 'api_failure']
+            if api_failure_errors and str(api_failure_errors[0].get('failure_type') or '') == SKIP_RATE_LIMIT_PAUSE:
+                # Semantic Scholar is paused after a 429 and this lookup was
+                # asked not to wait (see _try_s2_yielding): not called, so
+                # not a failure and not a negative answer.
+                self._bump_stat(api_name, 'skipped')
+                self._note_source_answer(api_name, STATE_SKIPPED, SKIP_RATE_LIMIT_PAUSE)
+                return None, [], None, False, FAILURE_PAUSED, ''
             if api_failure_errors:
                 # This is a retryable API failure, not a verification result
                 self._update_api_stats(api_name, False, duration)
@@ -1318,14 +1345,20 @@ class EnhancedHybridReferenceChecker:
                     self._bind_trace(self._try_api), 'arxiv_citation', self.arxiv_citation, reference)
             if self.semantic_scholar:
                 self._append_attempted_api(attempted_apis, 'semantic_scholar')
+                # Semantic Scholar only adds an index link to an arXiv match,
+                # so it does not wait out a 429 pause here (see below).
                 futures['semantic_scholar'] = pool.submit(
-                    self._bind_trace(self._try_api), 'semantic_scholar', self.semantic_scholar, reference)
+                    self._bind_trace(self._try_s2_yielding), reference)
         
         arxiv_result = None
         ss_result = None
+        ss_paused = False
         
         for name, future in futures.items():
             verified_data, errors, url, success, failure_type, failure_detail = future.result()
+            if name == 'semantic_scholar' and failure_type == FAILURE_PAUSED:
+                ss_paused = True
+                continue
             if name == 'arxiv_citation':
                 if success:
                     arxiv_result = (verified_data, errors, url)
@@ -1349,6 +1382,22 @@ class EnhancedHybridReferenceChecker:
                         'active': True,
                     })
         
+        if ss_paused and not arxiv_result:
+            # ArXiv did not verify it: Semantic Scholar may decide, so ask it
+            # now and wait for the pause like any unverified lookup.
+            verified_data, errors, url, success, failure_type, failure_detail = self._try_api(
+                'semantic_scholar', self.semantic_scholar, reference)
+            if success:
+                ss_result = (verified_data, errors, url)
+            elif failure_type not in ('none', 'not_found'):
+                failed_apis.append({
+                    'name': 'semantic_scholar',
+                    'instance': self.semantic_scholar,
+                    'failure_type': failure_type,
+                    'failure_detail': failure_detail,
+                    'active': True,
+                })
+
         # Merge results
         if arxiv_result and ss_result:
             ss_data, ss_errors, ss_url = ss_result
@@ -1436,18 +1485,24 @@ class EnhancedHybridReferenceChecker:
         # Skip SS when the local DB (233M papers) already returned not_found:
         # if it's not in the DB, it's almost certainly not on the SS API either,
         # and the API call just wastes time and rate-limit budget.
-        if self.semantic_scholar and not skip_ss:
-            self._append_attempted_api(attempted_apis, 'semantic_scholar')
-            verified_data, errors, url, success, failure_type, failure_detail = self._try_api('semantic_scholar', self.semantic_scholar, reference)
+        #
+        # While Semantic Scholar is paused after a 429 the lookup does not
+        # wait: the other sources are asked first, and Semantic Scholar is
+        # asked again (waiting this time) only if none of them verified the
+        # reference. A worker never sleeps in a Semantic Scholar pause while
+        # Crossref, OpenAlex or PubMed could answer for its reference.
+        ss_deferred = False
+
+        def take_ss_answer(verified_data, errors, url, success, failure_type, failure_detail):
             if success:
                 if self._is_data_complete(verified_data, reference):
                     if not self._wants_second_opinion(reference, verified_data, errors):
-                        return (verified_data, errors, url), {}
+                        return 'match', (verified_data, errors, url)
                     logger.debug(
                         "Enhanced Hybrid: semantic_scholar match disputes the cited authors/title "
                         "without an identifier anchor; asking the other sources before reporting it"
                     )
-                    disputed_result = (verified_data, errors, url)
+                    return 'disputed', (verified_data, errors, url)
             elif failure_type not in ('none', 'not_found'):
                 failed_apis.append({
                     'name': 'semantic_scholar',
@@ -1456,6 +1511,20 @@ class EnhancedHybridReferenceChecker:
                     'failure_detail': failure_detail,
                     'active': True,
                 })
+            return None
+
+        if self.semantic_scholar and not skip_ss:
+            self._append_attempted_api(attempted_apis, 'semantic_scholar')
+            ss_answer = self._try_s2_yielding(reference)
+            if ss_answer[4] == FAILURE_PAUSED:
+                ss_deferred = True
+                logger.debug("Enhanced Hybrid: Semantic Scholar is paused after a 429; asking the other sources first")
+            else:
+                taken = take_ss_answer(*ss_answer)
+                if taken is not None and taken[0] == 'disputed':
+                    disputed_result = taken[1]
+                elif taken is not None:
+                    return taken[1], {}
         elif self.semantic_scholar and skip_ss:
             # The complete local Semantic Scholar snapshot already answered.
             self._note_source_answer('semantic_scholar', STATE_SKIPPED, 'local_s2_answered')
@@ -1521,6 +1590,17 @@ class EnhancedHybridReferenceChecker:
                         last_crossref_result = (verified_data, errors, url)
                     elif api_name == 'openalex':
                         last_openalex_result = (verified_data, errors, url)
+
+        if ss_deferred:
+            # No other source verified the reference: Semantic Scholar may
+            # decide it, so ask it now and wait out the pause. Its answer
+            # takes the place it has when it is asked first.
+            taken = take_ss_answer(*self._try_api('semantic_scholar', self.semantic_scholar, reference))
+            if taken is not None and taken[0] == 'disputed':
+                # Asked first, its disputed record would have been the first.
+                disputed_result = taken[1]
+            elif taken is not None:
+                return taken[1], {}
 
         if disputed_result is not None:
             # Every source that has the work disputes the citation (or no other

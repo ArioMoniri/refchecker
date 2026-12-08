@@ -6,6 +6,7 @@ import pytest
 import tempfile
 import os
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import Mock, MagicMock
 
@@ -262,14 +263,31 @@ def _no_real_semantic_scholar_waits(monkeypatch):
     Every S2 request goes through the shared limiter (1 req/s with a key), so
     tests that drive a checker through several mocked requests would otherwise
     wait. Tests that check the spacing inject their own clock and sleep.
+
+    The S2 limiter runs on virtual time that only sleeping advances. With the
+    wall clock, whether a 429 pause from one mocked request was still in
+    force at the next lookup depended on how fast the machine ran the test,
+    and a lookup made during a pause asks the other sources first.
     """
     try:
         from refchecker.utils import http_throttle, semantic_scholar_http
     except Exception:  # pragma: no cover - partial installs
         yield
         return
-    monkeypatch.setattr(semantic_scholar_http, '_throttle', http_throttle.HostThrottle(sleep=lambda _s: None))
-    monkeypatch.setattr(semantic_scholar_http, '_sleep', lambda _s: None)
+    virtual = {'now': 1000.0}
+    virtual_lock = threading.Lock()
+
+    def virtual_time():
+        with virtual_lock:
+            return virtual['now']
+
+    def virtual_sleep(seconds):
+        with virtual_lock:
+            virtual['now'] += max(0.0, float(seconds or 0.0))
+
+    monkeypatch.setattr(semantic_scholar_http, '_throttle',
+                        http_throttle.HostThrottle(clock=virtual_time, sleep=virtual_sleep))
+    monkeypatch.setattr(semantic_scholar_http, '_sleep', virtual_sleep)
     # The per-host spacing shared by DBLP, PubMed and the corpus fetchers.
     monkeypatch.setattr(http_throttle.HOST_THROTTLE, 'sleep', lambda _s: None)
     semantic_scholar_http.configure(None, None)

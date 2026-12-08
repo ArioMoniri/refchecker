@@ -66,8 +66,17 @@ History:
         answer; only exhausted retries are failed(...). DBLP answers that
         are not JSON (e.g. a bot-check page) are failed(non_json_response),
         and clearly non-computing references are not_applicable for DBLP.
+   13 - A Semantic Scholar 429 pause holds back Semantic Scholar only. While
+        it lasts (and right after a 429), a lookup asks Crossref, OpenAlex,
+        arXiv and the other sources first and records Semantic Scholar as
+        skipped(rate_limit_pause) when one of them verifies the reference;
+        otherwise Semantic Scholar is asked again and waited for as before.
+        So during a pause a reference that Semantic Scholar and another
+        source both hold can be decided by the other source's record, whose
+        metadata (venue, year, authors) may give different warnings or
+        errors than Semantic Scholar's would have.
 """
 
-VERIFICATION_LOGIC_VERSION = 12
+VERIFICATION_LOGIC_VERSION = 13
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]
