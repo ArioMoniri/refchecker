@@ -6,6 +6,11 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.4 · desktop v0.11.4 — structured sources ride out short outages
+
+- **Fewer papers fail on a short outage**: fetching a paper's reference list from Crossref, OpenAlex or PubMed Central now tries up to 6 times, waiting as the server asks (`Retry-After`, up to 60 s) or backing off from 2 s with jitter. Before, three attempts over about seven seconds meant a brief burst of errors failed the whole paper as `source_unavailable`. Set `REFCHECKER_SOURCE_MAX_ATTEMPTS` to change the number of attempts.
+- **Clearer failure reasons**: a paper that still fails says which host failed and how (`HTTP 503`, `timeout`, `network error`) and after how many attempts.
+
 ### v3.4.3 · desktop v0.11.3 — Semantic Scholar pauses no longer stall other sources
 
 - **A Semantic Scholar pause holds back Semantic Scholar only**: after a 429, references keep being checked against Crossref, OpenAlex, PubMed, arXiv and the other sources. While Semantic Scholar is paused, a reference that another source verifies records Semantic Scholar as `skipped(rate_limit_pause)` instead of waiting; one that no other source verifies still waits for Semantic Scholar and retries as before. In large research audits a few 429s no longer stall every worker, and far fewer Semantic Scholar requests are made.
