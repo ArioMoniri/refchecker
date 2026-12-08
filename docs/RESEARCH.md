@@ -114,8 +114,13 @@ PDF.
 A paper with no reference list in any enabled source is recorded as
 `extraction_failed` with `failure_reason` starting
 `no_structured_references:`. A source that could not be reached gives status
-`failed` and a reason starting `source_unavailable:`. These are different
-situations and are reported separately. `extraction_failed` is the same
+`failed` and a reason starting `source_unavailable:` that names the host and
+what failed (for example `api.crossref.org: HTTP 503 after 6 attempt(s)` or
+`timeout (ReadTimeout)`). Before giving up, each structured-source request is
+tried up to 6 times (`REFCHECKER_SOURCE_MAX_ATTEMPTS`), waiting as the
+server's `Retry-After` asks (up to 60 s) or with jittered exponential back-off
+from 2 s, so a short outage does not fail a paper; `--retry-failed` picks up
+the rest. These are different situations and are reported separately. `extraction_failed` is the same
 status the ordinary reports (`--report-file`) use for a paper whose
 bibliography could not be extracted.
 

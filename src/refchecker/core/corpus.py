@@ -415,6 +415,25 @@ class SourceUnavailable(Exception):
 # The per-host spacing lives in refchecker.utils.http_throttle so the PubMed
 # and Semantic Scholar checkers share the same instance (one budget per host).
 from refchecker.utils.http_throttle import HOST_THROTTLE as _THROTTLE, HostThrottle as _HostThrottle  # noqa: E402
+from refchecker.utils.http_throttle import retry_delay as _retry_delay  # noqa: E402
+
+#: Attempts per structured-source request (REFCHECKER_SOURCE_MAX_ATTEMPTS).
+#: With jittered exponential back-off from 2 s, capped at 60 s per wait, six
+#: attempts ride out roughly a minute of 429s, 5xx or timeouts before a paper
+#: is reported as source_unavailable.
+DEFAULT_SOURCE_MAX_ATTEMPTS = 6
+SOURCE_RETRY_BASE = 2.0
+SOURCE_RETRY_CAP = 60.0
+# Overridable in tests (no real sleeps).
+_sleep = time.sleep
+
+
+def _source_max_attempts() -> int:
+    try:
+        value = int(os.getenv('REFCHECKER_SOURCE_MAX_ATTEMPTS') or DEFAULT_SOURCE_MAX_ATTEMPTS)
+    except ValueError:
+        value = DEFAULT_SOURCE_MAX_ATTEMPTS
+    return max(1, value)
 _HOST_INTERVALS = {
     'eutils.ncbi.nlm.nih.gov': 0.34,   # 3 req/s without an API key
     'pmc.ncbi.nlm.nih.gov': 0.34,
@@ -465,13 +484,15 @@ def _ncbi_api_key() -> Optional[str]:
     return getattr(_CONTACT, 'ncbi_api_key', None) or os.getenv('NCBI_API_KEY') or None
 
 
-def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: float = 30.0, retries: int = 3,
+def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: float = 30.0, retries: Optional[int] = None,
               session: Any = None) -> Any:
-    """GET with per-host throttling and bounded retry on 429/5xx.
+    """GET with per-host throttling and bounded retry on 429, 5xx and network errors.
 
-    Raises :class:`SourceUnavailable` when the host keeps failing, so callers
-    can distinguish "no such record" (a 404 response is returned) from "could
-    not ask".
+    Waits honour ``Retry-After`` (up to 60 s); otherwise they back off
+    exponentially with jitter from 2 s. After the last attempt it raises
+    :class:`SourceUnavailable` naming the host and what failed (``HTTP 503``,
+    ``timeout``, ...), so callers can distinguish "no such record" (a 404
+    response is returned) from "could not ask".
     """
     import requests
     from urllib.parse import urlparse
@@ -496,32 +517,31 @@ def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: flo
     if host == 'eutils.ncbi.nlm.nih.gov' and _ncbi_api_key():
         interval = 0.11
     getter = (session or requests).get
+    attempts = max(1, int(retries)) if retries else _source_max_attempts()
     last_error = ''
-    for attempt in range(retries):
+    for attempt in range(attempts):
         _THROTTLE.wait(host, interval)
+        retry_after = None
         try:
             response = getter(url, params=params, headers=headers, timeout=timeout)
-        except Exception as exc:  # network error
-            last_error = str(exc)
+        except Exception as exc:  # network error or timeout
+            kind = 'timeout' if 'timeout' in type(exc).__name__.lower() else 'network error'
+            last_error = f'{kind} ({type(exc).__name__})'
             with _CALL_LOCK:
                 _CALL_COUNTS[host]['failed'] += 1
-            time.sleep(min(2 ** attempt, 8))
-            continue
-        if response.status_code == 429 or response.status_code >= 500:
-            last_error = f'HTTP {response.status_code}'
-            with _CALL_LOCK:
-                _CALL_COUNTS[host]['failed'] += 1
-            retry_after = response.headers.get('Retry-After') if hasattr(response, 'headers') else None
-            try:
-                delay = float(retry_after) if retry_after else 2 ** attempt
-            except (TypeError, ValueError):
-                delay = 2 ** attempt
-            time.sleep(min(delay, 10))
-            continue
-        with _CALL_LOCK:
-            _CALL_COUNTS[host]['ok'] += 1
-        return response
-    raise SourceUnavailable(f'{host}: {last_error or "request failed"}')
+        else:
+            if response.status_code == 429 or response.status_code >= 500:
+                last_error = f'HTTP {response.status_code}'
+                with _CALL_LOCK:
+                    _CALL_COUNTS[host]['failed'] += 1
+                retry_after = response.headers.get('Retry-After') if hasattr(response, 'headers') else None
+            else:
+                with _CALL_LOCK:
+                    _CALL_COUNTS[host]['ok'] += 1
+                return response
+        if attempt + 1 < attempts:
+            _sleep(_retry_delay(attempt, retry_after, base=SOURCE_RETRY_BASE, cap=SOURCE_RETRY_CAP))
+    raise SourceUnavailable(f'{host}: {last_error or "request failed"} after {attempts} attempt(s)')
 
 
 # ---------------------------------------------------------------------------
