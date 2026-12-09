@@ -45,7 +45,10 @@ def describe_extraction_failure(
             details = 'No references could be extracted from the document text.'
         else:
             details = f"No references could be extracted from the {extraction_method} bibliography."
-    if not llm_available and 'llm' not in details.lower():
+    # The LLM / GROBID hint is about parsing document text; it cannot help a
+    # structured identifier whose sources simply hold no reference list.
+    structured = (extraction_method or '').lower() == 'structured source'
+    if not llm_available and not structured and 'llm' not in details.lower():
         details = details.rstrip('.') + (
             '. Deterministic parsing found nothing usable; configure an LLM provider '
             '(--llm-provider) or GROBID for harder layouts.'

@@ -2,6 +2,7 @@
 sampling and structured reference sources. No network access."""
 
 import os
+import re
 
 import pytest
 
@@ -424,3 +425,47 @@ def test_http_get_sends_contact_details_and_counts_calls(monkeypatch):
     assert seen['params'].get('email') == 'lab@example.org' and seen['params'].get('api_key') == 'k123'
     assert 'lab@example.org' in seen['headers'].get('User-Agent', '')
     assert corpus.corpus_api_call_counts()['eutils.ncbi.nlm.nih.gov']['ok'] >= 1
+
+
+def test_rate_limited_fetch_is_marked_as_throttling(monkeypatch):
+    monkeypatch.setattr(corpus, '_http_get', _router({
+        'idconv': _Response(200, {'records': []}),
+        'api.crossref.org': SourceUnavailable('api.crossref.org: HTTP 429 after 6 attempt(s)', rate_limited=True),
+    }, []))
+    with pytest.raises(SourceUnavailable) as caught:
+        fetch_structured_paper('doi', '10.1000/x')
+    assert caught.value.rate_limited is True
+
+
+@pytest.mark.parametrize('extra, expected', [
+    ({'type': 'erratum'}, 'registered as type "erratum"'),
+    ({'page': 'S12'}, 'a single page (S12)'),
+    ({'page': '112-112'}, 'a single page (112-112)'),
+])
+def test_items_that_normally_have_no_references_say_so(monkeypatch, extra, expected):
+    message = dict(CROSSREF_MESSAGE, reference=[], **extra)
+    monkeypatch.setattr(corpus, '_http_get', _router({
+        'idconv': _Response(200, {'records': []}),
+        'api.crossref.org': _Response(200, {'message': message}),
+    }, []))
+    with pytest.raises(corpus.NoReferencesExpected, match=re.escape(expected)):
+        fetch_structured_paper('doi', '10.1000/x')
+
+
+@pytest.mark.parametrize('page', ['e45', '1123-45', '12-19', ''])
+def test_ordinary_articles_without_references_stay_unexplained(monkeypatch, page):
+    message = dict(CROSSREF_MESSAGE, reference=[], type='journal-article', page=page)
+    monkeypatch.setattr(corpus, '_http_get', _router({
+        'idconv': _Response(200, {'records': []}),
+        'api.crossref.org': _Response(200, {'message': message}),
+    }, []))
+    with pytest.raises(LookupError) as caught:
+        fetch_structured_paper('doi', '10.1000/x')
+    assert not isinstance(caught.value, corpus.NoReferencesExpected)
+
+
+def test_structured_failure_has_no_llm_hint():
+    from refchecker.utils.extraction_status import describe_extraction_failure
+    reason = 'no_structured_references: No structured reference list available for doi:10.1000/x'
+    assert 'llm' not in describe_extraction_failure(reason, 'structured source').lower()
+    assert '--llm-provider' in describe_extraction_failure('', 'pdf')

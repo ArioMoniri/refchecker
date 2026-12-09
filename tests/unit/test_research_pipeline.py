@@ -53,6 +53,10 @@ def pipeline(monkeypatch, tmp_path):
         state.fetched.append(spec)
         if spec in state.down:
             raise SourceUnavailable('api.crossref.org: HTTP 503')
+        if spec == 'doi:10.1000/throttled':
+            raise SourceUnavailable('api.crossref.org: HTTP 429 after 6 attempt(s)', rate_limited=True)
+        if spec == 'doi:10.1000/erratum':
+            raise corpus.NoReferencesExpected(f'{spec} is registered as type "erratum": no references')
         if spec not in PAPERS:
             raise LookupError(f'No structured reference list available for {spec}: not in PubMed Central')
         paper = StructuredPaper(spec, title=f'Paper {identifier}', authors=['Citing Author'], year=2024,
@@ -398,3 +402,17 @@ def test_identifier_papers_keep_their_own_address_not_an_arxiv_link(pipeline):
 ])
 def test_paper_report_url(paper, source_url, expected):
     assert ArxivReferenceChecker._paper_report_url(None, paper, source_url) == expected
+
+
+def test_failure_reasons_tell_throttling_and_reference_free_items_apart(pipeline):
+    specs = ['doi:10.1000/throttled', 'doi:10.1000/erratum', 'doi:10.1000/missing']
+    result = pipeline.run(specs)
+    throttled = result.papers['doi:10.1000/throttled']
+    assert throttled['status'] == 'failed' and throttled['failure_reason'].startswith('rate_limited:')
+    erratum = result.papers['doi:10.1000/erratum']
+    assert erratum['status'] == 'extraction_failed'
+    assert erratum['failure_reason'].startswith('no_references_expected:')
+    missing = result.papers['doi:10.1000/missing']
+    assert missing['failure_reason'].startswith('no_structured_references:')
+    # A structured identifier has no document to parse, so no LLM/GROBID hint.
+    assert '--llm-provider' not in erratum['failure_reason'] + missing['failure_reason']

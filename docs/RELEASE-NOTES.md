@@ -6,6 +6,13 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.7 · desktop v0.11.7 — clearer reasons when a paper's reference list is missing
+
+**Fixes**
+- **Throttling is reported as throttling**: when fetching a paper's reference list fails because every attempt got HTTP 429, `failure_reason` now starts `rate_limited:` instead of `source_unavailable:`. Both are failed papers that `--retry-failed` picks up.
+- **Items that normally have no references say so**: an erratum, retraction, or one-page supplement abstract (`S12`) with no reference list now gets `no_references_expected:` instead of `no_structured_references:`.
+- **No misleading LLM/GROBID hint for identifiers**: a DOI, PMID or PMCID whose sources hold no reference list no longer suggests configuring an LLM provider or GROBID, which only help parse documents.
+
 ### v3.4.6 · desktop v0.11.6 — correct progress after resuming a research run
 
 **Fixes**
