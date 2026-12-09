@@ -96,3 +96,14 @@ def test_a_404_is_an_answer_not_a_retry(waits):
     session = _Session([_Response(404)])
     assert corpus._http_get(URL, session=session).status_code == 404
     assert session.calls == 1 and waits == []
+
+
+def test_only_429s_are_reported_as_rate_limited(waits, monkeypatch):
+    monkeypatch.setenv('REFCHECKER_SOURCE_MAX_ATTEMPTS', '3')
+    with pytest.raises(SourceUnavailable) as throttled:
+        corpus._http_get(URL, session=_Session([_Response(429)] * 3))
+    assert throttled.value.rate_limited is True
+
+    with pytest.raises(SourceUnavailable) as mixed:
+        corpus._http_get(URL, session=_Session([_Response(429), _Response(503), _Response(429)]))
+    assert mixed.value.rate_limited is False

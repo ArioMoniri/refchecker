@@ -113,10 +113,17 @@ PDF.
 
 A paper with no reference list in any enabled source is recorded as
 `extraction_failed` with `failure_reason` starting
-`no_structured_references:`. A source that could not be reached gives status
+`no_structured_references:`. When the item's metadata says it is a kind that
+normally has no reference list (Crossref or OpenAlex type `erratum`,
+`paratext`, `retraction`, `supplementary-materials`, `peer-review` or
+`component`, or a single page such as `S12` or `112-112`, as for meeting
+abstracts), the reason starts `no_references_expected:` instead. A source that
+could not be reached gives status
 `failed` and a reason starting `source_unavailable:` that names the host and
 what failed (for example `api.crossref.org: HTTP 503 after 6 attempt(s)` or
-`timeout (ReadTimeout)`). Before giving up, each structured-source request is
+`timeout (ReadTimeout)`). If every failed attempt was an HTTP 429, the reason
+starts `rate_limited:` instead, so throttling can be told apart from an
+outage. Before giving up, each structured-source request is
 tried up to 6 times (`REFCHECKER_SOURCE_MAX_ATTEMPTS`), waiting as the
 server's `Retry-After` asks (up to 60 s) or with jittered exponential back-off
 from 2 s, so a short outage does not fail a paper; `--retry-failed` picks up
@@ -477,8 +484,12 @@ git in a source checkout), `status`, `deterministic_no_llm`, `model_ids`,
 end time, status, exit code, papers resumed and processed, API call counts per
 source (including `pubmed`) and LLM usage, and the `tool_version` and
 `git_sha` that ran it, so a run resumed with a newer version shows which
-rows each version wrote. A session that never wrote a final
-status is marked `aborted` by the next one. The summary adds
+rows each version wrote. While a run is going, the manifest is rewritten
+about once a minute (`updated_at`), so a session that is killed still shows
+its counts and API calls up to then. A session that never wrote a final
+status is marked `aborted` by the next one, which also sets its
+`papers_processed_this_session` from the checkpoint when that is higher
+(flagged `papers_processed_from_checkpoint`). The summary adds
 `source_answer_counts` (states per source over all references) and
 `source_answer_counts_unmatched` (over unmatched references only), which
 show how much each source contributed and how often it failed.

@@ -444,3 +444,38 @@ def test_manifest_marks_sessions_that_never_finished_as_aborted(tmp_path):
     sessions = json.load(open(resumed.export.manifest_json))['sessions']
     assert [session['status'] for session in sessions] == ['aborted', 'completed']
     assert sessions[0]['session_id'] != sessions[1]['session_id']
+
+
+def _ok_paper(spec):
+    return {'paper_id': spec, 'input_spec': spec, 'status': 'ok', 'failure_reason': ''}
+
+
+def test_running_manifest_is_refreshed_so_a_killed_session_keeps_its_counts(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(rx.time, 'perf_counter', lambda: clock[0])
+    run = ResearchRun(export_prefix=str(tmp_path / 'audit'))
+    run.write_manifest('running')
+    run.complete_paper(0, _ok_paper('doi:10.1/a'))
+    # Within the refresh interval the manifest is left alone.
+    session = json.load(open(run.export.manifest_json))['sessions'][0]
+    assert session['papers_processed_this_session'] == 0
+    clock[0] += rx.MANIFEST_REFRESH_SECONDS
+    run.complete_paper(1, _ok_paper('doi:10.1/b'))
+    session = json.load(open(run.export.manifest_json))['sessions'][0]
+    assert session['status'] == 'running' and session['papers_processed_this_session'] == 2
+    assert session['updated_at'] and session['ended_at'] is None
+
+
+def test_resume_fills_in_what_an_aborted_session_did_from_the_checkpoint(tmp_path):
+    # A manifest written before the running refresh: the killed session says 0.
+    killed = ResearchRun(export_prefix=str(tmp_path / 'audit'))
+    killed.resumed_papers = 10
+    killed.write_manifest('running')
+    resumed = ResearchRun(export_prefix=str(tmp_path / 'audit'))
+    resumed.resumed_papers = 4335
+    resumed.write_manifest('running')
+    sessions = json.load(open(resumed.export.manifest_json))['sessions']
+    assert sessions[0]['status'] == 'aborted'
+    assert sessions[0]['papers_processed_this_session'] == 4325
+    assert sessions[0]['papers_processed_from_checkpoint'] is True
+    assert sessions[1]['papers_resumed_from_checkpoint'] == 4335
