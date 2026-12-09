@@ -409,7 +409,26 @@ def hash_specs(specs: Sequence[str]) -> str:
 # ---------------------------------------------------------------------------
 
 class SourceUnavailable(Exception):
-    """A structured source could not be reached (rate limit, outage)."""
+    """A structured source could not be reached (rate limit, outage).
+
+    ``rate_limited`` is True when every failed attempt was an HTTP 429, so
+    throttling can be reported apart from an outage.
+    """
+
+    def __init__(self, message: str = '', rate_limited: bool = False) -> None:
+        super().__init__(message)
+        self.rate_limited = rate_limited
+
+
+class NoReferencesExpected(LookupError):
+    """No source has a reference list, and the item's metadata says it is a
+    kind that normally has none (an erratum, a one-page abstract, ...)."""
+
+
+#: Crossref and OpenAlex work types that normally carry no reference list.
+NO_REFERENCE_WORK_TYPES = frozenset({
+    'erratum', 'paratext', 'retraction', 'supplementary-materials', 'peer-review', 'component',
+})
 
 
 # The per-host spacing lives in refchecker.utils.http_throttle so the PubMed
@@ -519,6 +538,7 @@ def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: flo
     getter = (session or requests).get
     attempts = max(1, int(retries)) if retries else _source_max_attempts()
     last_error = ''
+    only_429 = True
     for attempt in range(attempts):
         _THROTTLE.wait(host, interval)
         retry_after = None
@@ -527,11 +547,13 @@ def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: flo
         except Exception as exc:  # network error or timeout
             kind = 'timeout' if 'timeout' in type(exc).__name__.lower() else 'network error'
             last_error = f'{kind} ({type(exc).__name__})'
+            only_429 = False
             with _CALL_LOCK:
                 _CALL_COUNTS[host]['failed'] += 1
         else:
             if response.status_code == 429 or response.status_code >= 500:
                 last_error = f'HTTP {response.status_code}'
+                only_429 = only_429 and response.status_code == 429
                 with _CALL_LOCK:
                     _CALL_COUNTS[host]['failed'] += 1
                 retry_after = response.headers.get('Retry-After') if hasattr(response, 'headers') else None
@@ -541,7 +563,8 @@ def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: flo
                 return response
         if attempt + 1 < attempts:
             _sleep(_retry_delay(attempt, retry_after, base=SOURCE_RETRY_BASE, cap=SOURCE_RETRY_CAP))
-    raise SourceUnavailable(f'{host}: {last_error or "request failed"} after {attempts} attempt(s)')
+    raise SourceUnavailable(f'{host}: {last_error or "request failed"} after {attempts} attempt(s)',
+                            rate_limited=bool(last_error) and only_429)
 
 
 # ---------------------------------------------------------------------------
@@ -875,7 +898,7 @@ def _convert_ids_eutils(identifier: str, session: Any = None) -> Dict[str, str]:
     if doi:
         response = _http_get(base + 'esearch.fcgi', {'db': 'pubmed', 'term': f'{doi}[doi]', 'retmode': 'json'}, session=session)
         if response.status_code != 200:
-            raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}')
+            raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}', rate_limited=response.status_code == 429)
         try:
             found = (response.json().get('esearchresult') or {}).get('idlist') or []
         except ValueError:
@@ -891,7 +914,7 @@ def _convert_ids_eutils(identifier: str, session: Any = None) -> Dict[str, str]:
         session=session,
     )
     if response.status_code != 200:
-        raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}')
+        raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}', rate_limited=response.status_code == 429)
     pmcid = ''
     try:
         for linkset in response.json().get('linksets') or []:
@@ -972,6 +995,8 @@ def _crossref_paper_meta(message: Dict[str, Any]) -> Dict[str, Any]:
         'authors': [author for author in authors if author],
         'year': year,
         'doi': (message.get('DOI') or '').lower(),
+        'work_type': message.get('type') or '',
+        'page': str(message.get('page') or ''),
     }
 
 
@@ -1013,6 +1038,7 @@ def _openalex_meta(work: Dict[str, Any]) -> Dict[str, Any]:
         'pmid': (ids.get('pmid') or '').rsplit('/', 1)[-1],
         'pmcid': (ids.get('pmcid') or '').rsplit('/', 1)[-1],
         'openalex_id': (work.get('id') or '').rsplit('/', 1)[-1],
+        'work_type': work.get('type') or '',
     }
 
 
@@ -1028,7 +1054,7 @@ def fetch_openalex_references(work: Dict[str, Any], session: Any = None) -> List
             session=session,
         )
         if response.status_code != 200:
-            raise SourceUnavailable(f'api.openalex.org: HTTP {response.status_code}')
+            raise SourceUnavailable(f'api.openalex.org: HTTP {response.status_code}', rate_limited=response.status_code == 429)
         for item in (response.json().get('results') or []):
             by_id[(item.get('id') or '').rsplit('/', 1)[-1]] = item
     references: List[Dict[str, Any]] = []
@@ -1090,7 +1116,7 @@ def fetch_structured_paper(
         raise ValueError(f'Not a structured identifier type: {spec_type}')
     sources = tuple(sources)
     notes: List[str] = []
-    unavailable: List[str] = []
+    unavailable: List[SourceUnavailable] = []
     doi = identifier if spec_type == SPEC_DOI else ''
     pmid = identifier if spec_type == SPEC_PMID else ''
     pmcid = identifier if spec_type == SPEC_PMCID else ''
@@ -1109,7 +1135,7 @@ def fetch_structured_paper(
         try:
             openalex_work = fetch_openalex_work(ref, session=session)
         except SourceUnavailable as exc:
-            unavailable.append(str(exc))
+            unavailable.append(exc)
             return None
         if openalex_work:
             meta = _openalex_meta(openalex_work)
@@ -1131,12 +1157,12 @@ def fetch_structured_paper(
                 doi = doi or mapped.get('doi') or ''
                 pmid = pmid or mapped.get('pmid') or ''
             except SourceUnavailable as exc:
-                unavailable.append(str(exc))
+                unavailable.append(exc)
         if pmcid:
             try:
                 xml_text = fetch_pmc_jats(pmcid, session=session)
             except SourceUnavailable as exc:
-                unavailable.append(str(exc))
+                unavailable.append(exc)
                 xml_text = None
             if xml_text:
                 try:
@@ -1166,7 +1192,7 @@ def fetch_structured_paper(
             try:
                 message = fetch_crossref_work(doi, session=session)
             except SourceUnavailable as exc:
-                unavailable.append(str(exc))
+                unavailable.append(exc)
                 message = None
             if message:
                 meta = _crossref_paper_meta(message)
@@ -1194,7 +1220,7 @@ def fetch_structured_paper(
             try:
                 references = fetch_openalex_references(work, session=session)
             except SourceUnavailable as exc:
-                unavailable.append(str(exc))
+                unavailable.append(exc)
                 references = []
             if references:
                 meta = _openalex_meta(work)
@@ -1211,9 +1237,44 @@ def fetch_structured_paper(
     if unavailable:
         raise SourceUnavailable(
             f'Could not retrieve a structured reference list for {paper_id}: '
-            + '; '.join(dict.fromkeys(unavailable)) + (f' ({detail})' if notes else '')
+            + '; '.join(dict.fromkeys(str(exc) for exc in unavailable)) + (f' ({detail})' if notes else ''),
+            rate_limited=all(getattr(exc, 'rate_limited', False) for exc in unavailable),
         )
+    why = _no_references_expected(fallback_meta)
+    if why:
+        raise NoReferencesExpected(f'{paper_id} is {why}, a kind of item that normally has no reference list: {detail}')
     raise LookupError(f'No structured reference list available for {paper_id}: {detail}')
+
+
+def _single_page(page: str) -> bool:
+    """True for a page field naming one page: "112-112", or a lone supplement
+    page such as "S12" (meeting abstracts).
+
+    Deliberately narrow: a lone "e45" or "1234" is usually an electronic
+    article number, and "1123-45" an abbreviated range, both of which can be
+    full articles with references.
+    """
+    page = (page or '').strip()
+    if not page:
+        return False
+    parts = [part.strip() for part in re.split(r'[-–—]', page) if part.strip()]
+    if len(parts) == 2:
+        return parts[0].lower() == parts[1].lower()
+    return len(parts) == 1 and re.fullmatch(r'[Ss]\d+', parts[0]) is not None
+
+
+def _no_references_expected(meta: Dict[str, Any]) -> str:
+    """Why an item without a reference list probably never had one, or ''.
+
+    Uses the work type (Crossref or OpenAlex) and a single-page extent, as for
+    errata, notices and meeting abstracts.
+    """
+    work_type = (meta.get('work_type') or '').lower()
+    if work_type in NO_REFERENCE_WORK_TYPES:
+        return f'registered as type "{work_type}"'
+    if _single_page(meta.get('page') or ''):
+        return f'a single page ({meta.get("page")})'
+    return ''
 
 
 def prepare_local_spec(path: str) -> str:
