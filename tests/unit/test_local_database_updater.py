@@ -5,8 +5,10 @@ import json
 import logging
 import sqlite3
 import tarfile
+import threading
 import tracemalloc
 from contextlib import closing
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import MagicMock
 
 import pytest
@@ -1248,6 +1250,10 @@ class _FakeResponse:
             "incremental ingest must decompress the archive, not read it as text"
         )
 
+    def iter_content(self, chunk_size):
+        while chunk := self.raw.read(chunk_size):
+            yield chunk
+
     def close(self):
         self.closed = True
 
@@ -1295,6 +1301,160 @@ def test_incremental_update_still_reads_uncompressed_diff(tmp_path, monkeypatch)
     try:
         assert downloader._process_incremental_file('https://example/diff', 'update') == 1
     finally:
+        downloader.close()
+
+
+@pytest.mark.parametrize('entrypoint', ['core', 'cli'])
+def test_incremental_download_finishes_before_ingest_and_retries_disconnects(
+    tmp_path, monkeypatch, caplog, entrypoint,
+):
+    payload = _gzipped_jsonl([{'paperId': 'recovered', 'title': 'Recovered'}])
+    downloader = _incremental_downloader(tmp_path, payload, monkeypatch)
+    interrupted = _FakeResponse(payload)
+    complete = _FakeResponse(payload)
+    url = 'https://example/update.gz?Signature=secret'
+
+    def disconnect(chunk_size):
+        yield payload[:10]
+        assert downloader.conn.execute('SELECT COUNT(*) FROM papers').fetchone()[0] == 0
+        raise requests.exceptions.ChunkedEncodingError(
+            f'Connection broken: IncompleteRead for {url}'
+        )
+
+    interrupted.iter_content = disconnect
+    session = MagicMock()
+    session.get.side_effect = [interrupted, complete]
+    monkeypatch.setattr(downloader, 'session', session)
+    monkeypatch.setattr(
+        'refchecker.database.download_semantic_scholar_db.time.sleep', lambda _: None,
+    )
+    insert = downloader._insert_paper
+
+    def insert_after_download(cursor, record):
+        assert interrupted.closed and complete.closed
+        insert(cursor, record)
+
+    monkeypatch.setattr(downloader, '_insert_paper', insert_after_download)
+    monkeypatch.setattr(downloader, 'close', lambda: None)
+    diff = {
+        'from_release': '2026-03-17', 'to_release': '2026-04-07',
+        'update_files': [url], 'delete_files': [],
+    }
+    try:
+        downloader.set_last_release_id('2026-03-17')
+        initial_files = {path.name for path in tmp_path.iterdir()}
+        monkeypatch.setattr(downloader, 'get_latest_release_id', lambda: '2026-04-07')
+        with caplog.at_level(logging.INFO):
+            if entrypoint == 'core':
+                assert downloader.download_incremental_updates([diff]) is True
+            else:
+                monkeypatch.setattr(downloader, 'check_incremental_updates', lambda _: [diff])
+                monkeypatch.setattr(updater, 'SemanticScholarDownloader', lambda **_: downloader)
+                assert updater.main(['--database', 's2', '--db-path', downloader.db_path]) == 0
+        assert session.get.call_count == 2
+        assert downloader.conn.execute('SELECT title FROM papers').fetchall() == [('Recovered',)]
+        assert downloader.get_last_release_id() == '2026-04-07'
+        assert 'secret' not in caplog.text
+        assert {path.name for path in tmp_path.iterdir()} == initial_files
+    finally:
+        SemanticScholarDownloader.close(downloader)
+
+
+@pytest.mark.parametrize('failure', ['disconnect', 'timeout', 'server', 'disk'])
+def test_incremental_failed_download_keeps_checkpoint_and_cleans_up(
+    tmp_path, monkeypatch, failure,
+):
+    payload = _gzipped_jsonl([{'paperId': 'partial', 'title': 'Partial'}])
+    downloader = _incremental_downloader(tmp_path, payload, monkeypatch)
+    responses = []
+
+    def failed_response(*args, **kwargs):
+        response = _FakeResponse(payload)
+        responses.append(response)
+
+        def disconnect(chunk_size):
+            yield payload[:10]
+            if failure == 'disk':
+                raise SemanticScholarDiskSpaceError('Disk headroom exhausted')
+            if failure == 'timeout':
+                raise requests.Timeout('Timed out')
+            raise requests.exceptions.ChunkedEncodingError('Connection broken: IncompleteRead')
+
+        if failure == 'server':
+            response.status_code = 503
+            response.raise_for_status = MagicMock(side_effect=requests.HTTPError(
+                '503 Service Unavailable', response=response,
+            ))
+        else:
+            response.iter_content = disconnect
+        return response
+
+    session = MagicMock()
+    session.get.side_effect = failed_response
+    monkeypatch.setattr(downloader, 'session', session)
+    monkeypatch.setattr(
+        'refchecker.database.download_semantic_scholar_db.time.sleep', lambda _: None,
+    )
+    try:
+        downloader.set_last_release_id('2026-03-17')
+        initial_files = {path.name for path in tmp_path.iterdir()}
+        diffs = [{
+            'from_release': '2026-03-17', 'to_release': '2026-04-07',
+            'update_files': ['https://example/failed', 'https://example/later'],
+            'delete_files': [],
+        }]
+        if failure == 'disk':
+            with pytest.raises(SemanticScholarDiskSpaceError):
+                downloader.download_incremental_updates(diffs)
+        else:
+            assert downloader.download_incremental_updates(diffs) is False
+        assert session.get.call_count == (1 if failure == 'disk' else 3)
+        assert all(response.closed for response in responses)
+        assert all(call.args[0] == 'https://example/failed' for call in session.get.call_args_list)
+        assert downloader.get_last_release_id() == '2026-03-17'
+        assert downloader.conn.execute('SELECT COUNT(*) FROM papers').fetchone()[0] == 0
+        assert downloader.conn.execute(
+            "SELECT key FROM metadata WHERE key LIKE 'incremental_file_%'"
+        ).fetchall() == []
+        assert {path.name for path in tmp_path.iterdir()} == initial_files
+    finally:
+        downloader.close()
+
+
+def test_incremental_retries_truncated_http_response(tmp_path, monkeypatch):
+    payload = _gzipped_jsonl([{'paperId': 'recovered', 'title': 'Recovered'}])
+
+    class Handler(BaseHTTPRequestHandler):
+        requests_received = 0
+
+        def do_GET(self):
+            Handler.requests_received += 1
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload[:10] if Handler.requests_received == 1 else payload)
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    downloader = SemanticScholarDownloader(output_dir=str(tmp_path))
+    server = HTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    monkeypatch.setattr(
+        'refchecker.database.download_semantic_scholar_db.time.sleep', lambda _: None,
+    )
+    try:
+        url = f'http://127.0.0.1:{server.server_port}/diff.gz'
+        assert downloader._process_incremental_file(url, 'update') == 1
+        assert Handler.requests_received == 2
+        assert downloader.conn.execute('SELECT title FROM papers').fetchall() == [('Recovered',)]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
         downloader.close()
 
 
@@ -1814,12 +1974,17 @@ def test_disk_check_at_a_commit_point_is_not_counted_as_a_bad_record(tmp_path, m
     downloader = _incremental_downloader(tmp_path, payload, monkeypatch)
     try:
         usage = collections.namedtuple('u', 'total used free')
-        calls = {'n': 0}
+        inserted = {'n': 0}
+        insert = downloader._insert_paper
+
+        def _insert_paper(cursor, record):
+            insert(cursor, record)
+            inserted['n'] += 1
+
+        monkeypatch.setattr(downloader, '_insert_paper', _insert_paper)
 
         def _disk_usage(path):
-            # Roomy at the start so ingest begins, empty by the first commit.
-            calls['n'] += 1
-            free = 50 * 1024 ** 3 if calls['n'] == 1 else 1024
+            free = 50 * 1024 ** 3 if inserted['n'] < 10000 else 1024
             return usage(100, 100, free)
 
         monkeypatch.setattr(
@@ -1829,6 +1994,7 @@ def test_disk_check_at_a_commit_point_is_not_counted_as_a_bad_record(tmp_path, m
 
         with pytest.raises(SemanticScholarDiskSpaceError):
             downloader._process_incremental_file('https://example/diff.gz', 'update')
+        assert inserted['n'] == 10000
     finally:
         downloader.close()
 
@@ -1841,7 +2007,7 @@ def _rate_limited_downloader(tmp_path, monkeypatch, responses):
     class _Resp:
         def __init__(self, status, payload=None):
             self.status_code = status
-            self._payload = payload or {}
+            self._payload = {} if payload is None else payload
             self.headers = {}
 
         def json(self):
@@ -1924,6 +2090,72 @@ def test_rate_limited_file_listing_is_retried(tmp_path, monkeypatch):
         files = downloader.list_files('2026-08-05', dataset='papers')
 
         assert len(files) == 1
+    finally:
+        downloader.close()
+
+
+def test_throttled_latest_release_uses_newest_listed_release(tmp_path, monkeypatch):
+    downloader = _rate_limited_downloader(
+        tmp_path, monkeypatch,
+        [(429, None)] * 5
+        + [(200, ['2026-08-05', '2026-12-01', '2026-03-17'])],
+    )
+    downloader.api_key = 'test-key'
+    calls = []
+    get = downloader.session.get
+
+    def _get(url, **kwargs):
+        calls.append((url, kwargs))
+        return get(url, **kwargs)
+
+    monkeypatch.setattr(downloader.session, 'get', _get)
+    try:
+        assert downloader.get_latest_release_id() == '2026-12-01'
+        assert downloader.get_latest_release_id() == '2026-12-01'
+        assert len(calls) == 6
+        assert calls[-1][0] == (
+            'https://api.semanticscholar.org/datasets/v1/release'
+        )
+        assert all(kwargs['headers'] == {'x-api-key': 'test-key'}
+                   for _, kwargs in calls)
+        assert downloader.get_last_release_id() == '2026-03-10'
+    finally:
+        downloader.close()
+
+
+@pytest.mark.parametrize('releases', [
+    [], {'release_id': '2026-12-01'}, [None],
+    ['latest'], ['2026-12-01', '2026-02-30'], ['2026-1-1'],
+])
+def test_invalid_release_list_does_not_claim_freshness(
+    tmp_path, monkeypatch, releases
+):
+    downloader = _rate_limited_downloader(
+        tmp_path, monkeypatch, [(429, None)] * 5 + [(200, releases)]
+    )
+    try:
+        with pytest.raises(ValueError):
+            downloader.get_latest_release_id()
+        assert not getattr(downloader, '_cached_latest_release_id', None)
+        assert downloader.get_last_release_id() == '2026-03-10'
+    finally:
+        downloader.close()
+
+
+def test_throttled_release_list_does_not_trigger_full_redownload(
+    tmp_path, monkeypatch
+):
+    downloader = _rate_limited_downloader(
+        tmp_path, monkeypatch, [(429, None)] * 10
+    )
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError('rate limiting must not trigger a full dataset download')
+
+    monkeypatch.setattr(downloader, 'download_dataset_files', _must_not_run)
+    try:
+        assert downloader.refresh_database() is False
+        assert downloader.get_last_release_id() == '2026-03-10'
     finally:
         downloader.close()
 
