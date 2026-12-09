@@ -1166,11 +1166,15 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
                                         getattr(research_run, 'ncbi_api_key', None)):
             return corpus.fetch_structured_paper(spec_type, identifier, sources=sources)
     except corpus.SourceUnavailable as exc:
+        # Throttling (every failed attempt a 429) is reported apart from an
+        # outage; both are failed papers that --retry-failed picks up.
         checker.fatal_error = True
-        checker.fatal_error_message = f'source_unavailable: {exc}'
+        prefix = 'rate_limited' if getattr(exc, 'rate_limited', False) else 'source_unavailable'
+        checker.fatal_error_message = f'{prefix}: {exc}'
     except LookupError as exc:
         checker.fatal_error = True
-        checker.fatal_error_message = f'no_structured_references: {exc}'
+        prefix = 'no_references_expected' if isinstance(exc, corpus.NoReferencesExpected) else 'no_structured_references'
+        checker.fatal_error_message = f'{prefix}: {exc}'
         checker.last_bibliography_extraction_method = 'structured source'
         _record_bulk_extraction_failure(checker, None, job)
     return None
