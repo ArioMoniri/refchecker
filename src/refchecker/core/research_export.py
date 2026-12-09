@@ -74,6 +74,9 @@ logger = logging.getLogger(__name__)
 # 3: source_answers and n_sources_negative_counted columns; sources_queried
 #    lists only sources actually called; grey-literature reference types.
 SCHEMA_VERSION = 3
+#: While a run is going, the manifest is rewritten at most this often, so a
+#: session that is killed still records its counts and API calls.
+MANIFEST_REFRESH_SECONDS = 60.0
 
 OUTCOME_VERIFIED = 'verified'
 OUTCOME_NOT_FOUND = 'not_found'
@@ -1247,6 +1250,10 @@ class ResearchRun:
         # measured from it so worker start-up does not inflate it after a resume.
         self._first_completion_clock: Optional[float] = None
         self._completions_at_first = 0
+        # perf_counter time of the last manifest write; while running, the
+        # manifest is refreshed every MANIFEST_REFRESH_SECONDS so a session
+        # that is killed still shows how far it got.
+        self._manifest_written_clock: Optional[float] = None
 
     # -- checkpoint -------------------------------------------------------
     @property
@@ -1317,7 +1324,26 @@ class ResearchRun:
                 self.papers_failed += 1
             elif paper['status'] == PAPER_STATUS_NO_REFERENCES:
                 self.papers_no_references += 1
+        self._refresh_running_manifest()
         return paper
+
+    def _refresh_running_manifest(self) -> None:
+        """Rewrite the manifest while running, at most every MANIFEST_REFRESH_SECONDS.
+
+        Only a clean exit wrote the session's counts before, so a killed
+        session read as if it had processed nothing.
+        """
+        if not self.export:
+            return
+        now = time.perf_counter()
+        last = self._manifest_written_clock
+        if last is not None and now - last < MANIFEST_REFRESH_SECONDS:
+            return
+        try:
+            self.write_manifest('running')
+        except Exception as exc:  # the export must never stop the run
+            logger.debug('Could not refresh the research manifest: %s', exc)
+            self._manifest_written_clock = now
 
     def restore_counters(self, resumed: Sequence[Any]) -> None:
         """Seed the progress counters from the papers a resumed run already holds.
@@ -1442,6 +1468,7 @@ class ResearchRun:
             'tool_version': __version__,
             'git_sha': git_revision(),
             'started_at': self.started_at,
+            'updated_at': utc_now(),
             'ended_at': utc_now() if status != 'running' else None,
             'status': status,
             'exit_code': exit_code,
@@ -1459,6 +1486,15 @@ class ResearchRun:
                 if earlier.get('status') == 'running':
                     # It never wrote a final status: killed or crashed.
                     earlier['status'] = 'aborted'
+            if sessions and sessions[-1].get('status') == 'aborted':
+                # The checkpoint knows how many papers the aborted session
+                # finished; its own count may be stale (last refresh) or 0
+                # (manifests written before the running refresh).
+                last = sessions[-1]
+                from_checkpoint = self.resumed_papers - int(last.get('papers_resumed_from_checkpoint') or 0)
+                if from_checkpoint > int(last.get('papers_processed_this_session') or 0):
+                    last['papers_processed_this_session'] = from_checkpoint
+                    last['papers_processed_from_checkpoint'] = True
             sessions.append(session)
         llm_config = self.config.get('llm') or {}
         manifest = {
@@ -1508,6 +1544,7 @@ class ResearchRun:
     def write_manifest(self, status: str, summary: Optional[Dict[str, Any]] = None, exit_code: Optional[int] = None) -> None:
         if self.export:
             self.export.write_manifest(self.build_manifest(status, summary=summary, exit_code=exit_code))
+            self._manifest_written_clock = time.perf_counter()
 
     def exit_code(self) -> int:
         """Shared scheme: 0 all ok, 2 some papers failed, 3 no paper yielded references."""
