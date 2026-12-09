@@ -332,9 +332,49 @@ def test_run_completes_papers_and_sets_exit_code(tmp_path):
     assert (run.papers_done, run.papers_failed, run.papers_no_references, run.references_done) == (3, 1, 1, 1)
     assert run.exit_code() == 2
 
+    run.report_progress(1, 4, 1)
+    first = stream.getvalue()
+    assert first.startswith('[refchecker] 1/4 papers  failed=1 no_refs=1 refs=1') and ' eta ' not in first
     run.report_progress(2, 4, 2)
-    line = stream.getvalue()
+    line = stream.getvalue().splitlines()[-1]
     assert line.startswith('[refchecker] 2/4 papers  failed=1 no_refs=1 refs=1') and ' eta ' in line
+
+
+def test_resume_restores_each_counter_into_its_own_bucket(tmp_path):
+    """A resumed run's progress keeps failed and no-references papers apart."""
+    from types import SimpleNamespace
+    run, entry = _staged_run(tmp_path)
+    run.complete_paper(0, {'input_spec': 'a', 'paper_id': 'a', 'status': 'ok'}, llm_entries=[entry])
+    run.complete_paper(1, {'input_spec': 'b', 'paper_id': 'b', 'status': 'failed', 'failure_reason': 'boom'})
+    run.complete_paper(2, {'input_spec': 'c', 'paper_id': 'c', 'status': 'ok'})  # no references
+
+    stream, seen = io.StringIO(), []
+    resumed = ResearchRun(export_prefix=str(tmp_path / 'audit'), structured_sources=('pmc_jats',),
+                          progress_stream=stream, progress_callback=seen.append)
+    # The bulk checkpoint marks both the failed and the empty paper fatal_error.
+    checkpoint = [SimpleNamespace(input_spec='a', fatal_error=False, references_processed=1),
+                  SimpleNamespace(input_spec='b', fatal_error=True, references_processed=0),
+                  SimpleNamespace(input_spec='c', fatal_error=True, references_processed=0)]
+    resumed.restore_counters(checkpoint)
+    assert (resumed.resumed_papers, resumed.resumed_failed, resumed.resumed_no_references,
+            resumed.resumed_references) == (3, 1, 1, 1)
+    resumed.report_progress(3, 5, 0)
+    assert stream.getvalue().startswith('[refchecker] 3/5 papers  failed=1 no_refs=1 refs=1')
+    assert seen[-1]['failed'] == 1 and seen[-1]['no_references'] == 1 and seen[-1]['references'] == 1
+
+    # Without an export, the checkpoint is all there is.
+    bare = ResearchRun(export_prefix=None)
+    bare.restore_counters(checkpoint)
+    assert (bare.resumed_failed, bare.resumed_no_references, bare.resumed_references) == (2, 0, 1)
+
+
+def test_eta_ignores_session_start_up():
+    """The rate is measured from the first finished paper, not from launch."""
+    run = ResearchRun(export_prefix=None)
+    # The first paper took 600 s to finish (start-up); later ones 10 s each.
+    assert run.eta_seconds(100, 1, now=600.0) is None
+    assert run.eta_seconds(99, 2, now=610.0) == 990.0
+    assert run.eta_seconds(0, 3, now=620.0) is None
 
 
 def test_manifest_records_config_without_secrets_and_keeps_sessions(tmp_path):
