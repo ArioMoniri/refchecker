@@ -484,8 +484,12 @@ git in a source checkout), `status`, `deterministic_no_llm`, `model_ids`,
 end time, status, exit code, papers resumed and processed, API call counts per
 source (including `pubmed`) and LLM usage, and the `tool_version` and
 `git_sha` that ran it, so a run resumed with a newer version shows which
-rows each version wrote. A session that never wrote a final
-status is marked `aborted` by the next one. The summary adds
+rows each version wrote. While a run is going, the manifest is rewritten
+about once a minute (`updated_at`), so a session that is killed still shows
+its counts and API calls up to then. A session that never wrote a final
+status is marked `aborted` by the next one, which also sets its
+`papers_processed_this_session` from the checkpoint when that is higher
+(flagged `papers_processed_from_checkpoint`). The summary adds
 `source_answer_counts` (states per source over all references) and
 `source_answer_counts_unmatched` (over unmatched references only), which
 show how much each source contributed and how often it failed.
