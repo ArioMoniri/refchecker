@@ -1241,6 +1241,12 @@ class ResearchRun:
         self.input_specs: List[str] = []
         self.resumed_papers = 0
         self.resumed_failed = 0
+        self.resumed_no_references = 0
+        self.resumed_references = 0
+        # perf_counter time of this session's first finished paper; the ETA is
+        # measured from it so worker start-up does not inflate it after a resume.
+        self._first_completion_clock: Optional[float] = None
+        self._completions_at_first = 0
 
     # -- checkpoint -------------------------------------------------------
     @property
@@ -1313,19 +1319,66 @@ class ResearchRun:
                 self.papers_no_references += 1
         return paper
 
+    def restore_counters(self, resumed: Sequence[Any]) -> None:
+        """Seed the progress counters from the papers a resumed run already holds.
+
+        Counts come from the export's own paper rows when there is an export
+        (each status in its own bucket), else from the bulk checkpoint, where
+        a paper without references and a failed one both carry fatal_error.
+        """
+        self.resumed_papers = len(resumed)
+        if self.export:
+            specs = {getattr(item, 'input_spec', None) for item in resumed}
+            papers = [paper for paper in read_jsonl(self.export.papers_jsonl)
+                      if paper.get('input_spec') in specs]
+            self.resumed_failed = sum(1 for p in papers if p.get('status') == PAPER_STATUS_FAILED)
+            self.resumed_no_references = sum(
+                1 for p in papers if p.get('status') == PAPER_STATUS_NO_REFERENCES)
+            self.resumed_references = sum(int(p.get('n_references') or 0) for p in papers)
+        else:
+            self.resumed_failed = sum(1 for item in resumed if getattr(item, 'fatal_error', False))
+            self.resumed_no_references = 0
+            self.resumed_references = sum(
+                int(getattr(item, 'references_processed', 0) or 0) for item in resumed)
+
+    def eta_seconds(self, remaining: int, session_completed: int,
+                    now: Optional[float] = None) -> Optional[float]:
+        """Seconds left at this session's throughput, or None until it is known.
+
+        The rate is taken between this session's first finished paper and now,
+        so the start-up of a fresh or resumed session (workers starting, the
+        first papers in flight together) does not count as slow throughput.
+        """
+        now = time.perf_counter() if now is None else now
+        if remaining <= 0 or session_completed <= 0:
+            return None
+        if self._first_completion_clock is None:
+            self._first_completion_clock = now
+            self._completions_at_first = session_completed
+            return None
+        done_since = session_completed - self._completions_at_first
+        span = now - self._first_completion_clock
+        if done_since <= 0 or span <= 0:
+            return None
+        return span / done_since * remaining
+
     def report_progress(self, completed: int, total: int, session_completed: int) -> None:
         """One progress line with ETA on stderr (stdout stays parseable)."""
-        elapsed = time.perf_counter() - self._start_clock
+        now = time.perf_counter()
+        elapsed = now - self._start_clock
         remaining = max(0, total - completed)
-        eta_seconds = elapsed / session_completed * remaining if session_completed > 0 and remaining else None
+        eta_seconds = self.eta_seconds(remaining, session_completed, now)
+        failed = self.papers_failed + self.resumed_failed
+        no_references = self.papers_no_references + self.resumed_no_references
+        references = self.references_done + self.resumed_references
         if self.progress_callback is not None:
             try:
                 self.progress_callback({
                     'completed': completed,
                     'total': total,
-                    'failed': self.papers_failed + self.resumed_failed,
-                    'no_references': self.papers_no_references,
-                    'references': self.references_done,
+                    'failed': failed,
+                    'no_references': no_references,
+                    'references': references,
                     'elapsed_seconds': round(elapsed, 1),
                     'eta_seconds': round(eta_seconds, 1) if eta_seconds is not None else None,
                 })
@@ -1340,8 +1393,8 @@ class ResearchRun:
             eta = f' eta {int(seconds // 3600):d}h{int(seconds % 3600 // 60):02d}m{int(seconds % 60):02d}s'
         try:
             stream.write(
-                f'[refchecker] {completed}/{total} papers  failed={self.papers_failed + self.resumed_failed} '
-                f'no_refs={self.papers_no_references} refs={self.references_done} '
+                f'[refchecker] {completed}/{total} papers  failed={failed} '
+                f'no_refs={no_references} refs={references} '
                 f'elapsed {int(elapsed)}s{eta}\n'
             )
             stream.flush()

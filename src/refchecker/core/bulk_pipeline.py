@@ -707,8 +707,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
 
     if research_run is not None:
         research_run.input_specs = list(input_specs)
-        research_run.resumed_papers = len(result_map)
-        research_run.resumed_failed = sum(1 for previous in result_map.values() if previous.fatal_error)
+        research_run.restore_counters(list(result_map.values()))
         research_run.write_manifest('running')
 
     reporter = BulkProgressReporter(total_papers=len(input_specs))

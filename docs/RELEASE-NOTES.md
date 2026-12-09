@@ -6,6 +6,12 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.6 · desktop v0.11.6 — correct progress after resuming a research run
+
+**Fixes**
+- **Resumed research runs count papers correctly**: after a run is stopped and resumed, the progress line (CLI) and the live progress (app) counted papers without references as failed, and dropped them and the earlier references from `no_refs` and `refs`. Each counter is now restored from the run's own paper rows. The export files were always correct; only the live counters were wrong.
+- **The ETA no longer starts wildly high**: the time left is measured from the session's first finished paper, so the start-up of a new or resumed session no longer makes it read like days. No ETA is shown until the rate is known.
+
 ### v3.4.5 · desktop v0.11.5 — choosing a model in Settings works again
 
 **Fixes**
