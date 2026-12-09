@@ -12,6 +12,7 @@ The newest build is first. For every build (including patch releases), see the
 - **Throttling is reported as throttling**: when fetching a paper's reference list fails because every attempt got HTTP 429, `failure_reason` now starts `rate_limited:` instead of `source_unavailable:`. Both are failed papers that `--retry-failed` picks up.
 - **Items that normally have no references say so**: an erratum, retraction, or one-page supplement abstract (`S12`) with no reference list now gets `no_references_expected:` instead of `no_structured_references:`.
 - **No misleading LLM/GROBID hint for identifiers**: a DOI, PMID or PMCID whose sources hold no reference list no longer suggests configuring an LLM provider or GROBID, which only help parse documents.
+- **A killed research session keeps its counts**: the manifest is now refreshed about once a minute while a run is going. Before, only a clean exit wrote a session's papers and API calls, so a session ended by a container kill showed 0 papers processed. On resume, an aborted session's count is also filled in from the checkpoint, which repairs manifests from older versions too.
 - **Local database downloads (from upstream 3.1.21)**: incremental Semantic Scholar shards are staged and interrupted downloads retried; a failed manual refresh is reported as failed.
 
 ### v3.4.6 · desktop v0.11.6 — correct progress after resuming a research run
