@@ -116,8 +116,12 @@ A paper with no reference list in any enabled source is recorded as
 `no_structured_references:`. When the item's metadata says it is a kind that
 normally has no reference list (Crossref or OpenAlex type `erratum`,
 `paratext`, `retraction`, `supplementary-materials`, `peer-review` or
-`component`, or a single page such as `S12` or `112-112`, as for meeting
-abstracts), the reason starts `no_references_expected:` instead. A source that
+`component`; a single printed page such as `112-112` or `2051-2051.e1`; a
+supplement page or two-page supplement range such as `S12` or `S90-S91`, as
+for meeting abstracts; or front-matter pages such as `A4-A8`), the reason
+starts `no_references_expected:` instead. A lone number or `e45` (usually an
+article number), an abbreviated range such as `1123-45`, and longer `S`
+ranges (full supplement articles) are not counted. A source that
 could not be reached gives status
 `failed` and a reason starting `source_unavailable:` that names the host and
 what failed (for example `api.crossref.org: HTTP 503 after 6 attempt(s)` or
