@@ -937,10 +937,21 @@ def _retry_indeterminate_references(
     if hybrid is not None and hasattr(hybrid, 'set_contact_credentials'):
         hybrid.set_contact_credentials(research_run.contact_email, research_run.ncbi_api_key)
     paper_by_spec = {paper.get('input_spec'): paper for paper in papers}
+    from refchecker.core.research_export import RETRY_CHECKPOINT_SECONDS
+    saved_at = time.perf_counter()
+    papers_done = 0
+    research_run.report_retry_progress(0, total, 0, 0, len(targets))
 
     for spec, positions in targets.items():
         if research_run.stop_requested():
             break
+        if papers_done and time.perf_counter() - saved_at >= RETRY_CHECKPOINT_SECONDS:
+            # Save what has been re-verified so far: a pass stopped part-way
+            # (container reclaimed, crash) keeps it, and running the pass
+            # again re-asks only the references that still hold a failed answer.
+            export.replace_all(papers, rows)
+            research_run.write_manifest('running')
+            saved_at = time.perf_counter()
         _reset_worker_state(checker)
         checker._last_reference_results = []
         paper_row = paper_by_spec.get(spec) or {}
@@ -994,8 +1005,13 @@ def _retry_indeterminate_references(
             updated = summarize_paper(paper_row, [row for row in rows if row.get('input_spec') == spec])
             papers[papers.index(paper_row)] = updated
             paper_by_spec[spec] = updated
+        papers_done += 1
+        research_run.report_retry_progress(stats['references_retried'], total, stats['recovered'],
+                                           papers_done, len(targets))
 
     export.replace_all(papers, rows)
+    research_run.report_retry_progress(stats['references_retried'], total, stats['recovered'],
+                                       papers_done, len(targets), final=True)
     _safe_print(
         f"🔁 --retry-indeterminate: {stats['references_retried']} re-verified, {stats['recovered']} now answered by "
         f"every source, {stats['still_failed']} still with a failed source, {stats['outcome_changed']} changed outcome"

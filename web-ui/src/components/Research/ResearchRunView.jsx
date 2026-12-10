@@ -224,12 +224,26 @@ export default function ResearchRunView({ runId, onDeleted }) {
 
       {(active || !!progress.total) && (
         <Card>
-          <ProgressBar completed={progress.completed || 0} total={total} label={active ? 'Papers checked' : 'Papers'} />
-          <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            {formatCount(progress.references)} references · {formatCount(progress.failed)} failed ·{' '}
-            {formatCount(progress.no_references)} without references
-            {active && progress.eta_seconds ? ` · about ${formatDuration(progress.eta_seconds)} left` : ''}
-          </div>
+          {active && progress.phase === 'retry_indeterminate' ? (
+            <>
+              <ProgressBar completed={progress.retry_done || 0} total={progress.retry_total || 0}
+                label="Re-checking references a source could not answer for" />
+              <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                {formatCount(progress.retry_recovered)} now answered · paper{' '}
+                {formatCount(progress.retry_papers_done)} of {formatCount(progress.retry_papers_total)}
+                {progress.eta_seconds ? ` · about ${formatDuration(progress.eta_seconds)} left` : ''}
+              </div>
+            </>
+          ) : (
+            <>
+              <ProgressBar completed={progress.completed || 0} total={total} label={active ? 'Papers checked' : 'Papers'} />
+              <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                {formatCount(progress.references)} references · {formatCount(progress.failed)} failed ·{' '}
+                {formatCount(progress.no_references)} without references
+                {active && progress.eta_seconds ? ` · about ${formatDuration(progress.eta_seconds)} left` : ''}
+              </div>
+            </>
+          )}
         </Card>
       )}
 

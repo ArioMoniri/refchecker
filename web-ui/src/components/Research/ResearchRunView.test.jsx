@@ -208,6 +208,27 @@ describe('ResearchRunView', () => {
     expect(body.has('contact_email')).toBe(false)
   })
 
+  it('shows the --retry-indeterminate pass while it runs', async () => {
+    mocks.getResearchRun.mockResolvedValue({
+      data: { ...completedRun, status: 'running', summary: null, files: [], progress: { completed: 3, total: 3 } },
+    })
+    render(<ResearchRunView runId={RUN_ID} />)
+    await screen.findByText('Pilot')
+    await waitFor(() => expect(mocks.ws.connect).toHaveBeenCalled())
+    act(() => {
+      mocks.ws.handlers.onMessage({
+        type: 'run_progress', run_id: RUN_ID,
+        progress: {
+          completed: 3, total: 3, phase: 'retry_indeterminate', retry_done: 40, retry_total: 160,
+          retry_recovered: 31, retry_papers_done: 12, retry_papers_total: 50, eta_seconds: 90,
+        },
+      })
+    })
+    expect(screen.getByText('Re-checking references a source could not answer for')).toBeInTheDocument()
+    expect(screen.getByText('40 / 160 (25%)')).toBeInTheDocument()
+    expect(screen.getByText(/31 now answered · paper 12 of 50/)).toBeInTheDocument()
+  })
+
   it('resumes with --retry-failed transient', async () => {
     mocks.getResearchRun.mockResolvedValue({ data: { ...completedRun, status: 'completed' } })
     mocks.resumeResearchRun.mockResolvedValue({ data: { ...completedRun, status: 'queued' } })
