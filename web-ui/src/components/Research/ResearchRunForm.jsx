@@ -132,8 +132,15 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
         <Checkbox id="research-no-llm" label="Deterministic mode (no LLM)" checked={options.noLlm}
           onChange={set('noLlm')}
           hint="Never calls an LLM or LLM web search; recorded in the manifest." />
-        <Checkbox id="research-retry-failed" label="Retry failed papers" checked={options.retryFailed}
-          onChange={set('retryFailed')} hint="On resume, re-run papers whose sources were unreachable." />
+        <div className="space-y-1">
+          <Checkbox id="research-retry-failed" label="Retry failed papers" checked={options.retryFailed}
+            onChange={set('retryFailed')} hint="On resume, re-run papers that failed or yielded no references." />
+          <div className="pl-6">
+            <Checkbox id="research-retry-transient" label="Only rate-limited or unreachable sources"
+              checked={options.retryTransientOnly} onChange={set('retryTransientOnly')} disabled={!options.retryFailed}
+              hint="Skip papers with no reference list; they would fail again." />
+          </div>
+        </div>
         <Checkbox id="research-retry-indeterminate" label="Retry indeterminate references"
           checked={options.retryIndeterminate} onChange={set('retryIndeterminate')}
           hint="On resume, re-check only the references a source could not answer for (failed in source_answers); other rows are kept." />
