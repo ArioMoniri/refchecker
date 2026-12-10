@@ -6,6 +6,12 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.9 · desktop v0.11.9 — visible, resumable `--retry-indeterminate`
+
+**Fixes**
+- **`--retry-indeterminate` shows progress**: the pass printed nothing between its first and last line, so on a large export it looked hung. It now prints a progress line with an ETA at most every 15 s, and the web UI and desktop app show a second progress bar for it.
+- **A stopped retry pass keeps its work**: results are saved about every two minutes instead of only at the end. If the pass is stopped or killed, running it again finishes the remaining references.
+
 ### v3.4.8 · desktop v0.11.8 — retry only the papers that can recover
 
 **New**
