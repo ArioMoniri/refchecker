@@ -22,7 +22,7 @@ import {
   Stat,
   StatusBadge,
 } from './ui'
-import { inputClass, inputStyle } from './requests'
+import { inputClass, inputStyle, retryFailedValue } from './requests'
 import { MakeValidationSheet, ScoreRaterSheets, ValidationScore } from './ValidationTools'
 
 const FILE_LABELS = {
@@ -92,6 +92,7 @@ function OverallSummary({ summary }) {
 
 function ResumeControls({ run, onResumed }) {
   const [retryFailed, setRetryFailed] = useState(!!run.options?.retry_failed)
+  const [retryTransientOnly, setRetryTransientOnly] = useState(run.options?.retry_failed === 'transient')
   const [retryIndeterminate, setRetryIndeterminate] = useState(false)
   const [contactEmail, setContactEmail] = useState('')
   const [ncbiKey, setNcbiKey] = useState('')
@@ -104,7 +105,7 @@ function ResumeControls({ run, onResumed }) {
     try {
       const formData = new FormData()
       appendFields(formData, {
-        retry_failed: retryFailed,
+        retry_failed: retryFailedValue(retryFailed, retryTransientOnly),
         retry_indeterminate: retryIndeterminate,
         contact_email: contactEmail.trim() || null,
         ncbi_api_key: ncbiKey.trim() || null,
@@ -132,6 +133,11 @@ function ResumeControls({ run, onResumed }) {
         Finished papers are kept; only the rest are checked, as when re-running the same CLI command.
       </p>
       <Checkbox id="resume-retry-failed" label="Retry failed papers" checked={retryFailed} onChange={setRetryFailed} />
+      <div className="pl-6">
+        <Checkbox id="resume-retry-transient" label="Only rate-limited or unreachable sources"
+          checked={retryTransientOnly} onChange={setRetryTransientOnly} disabled={!retryFailed}
+          hint="Skip papers with no reference list; they would fail again." />
+      </div>
       <Checkbox id="resume-retry-indeterminate" label="Retry indeterminate references" checked={retryIndeterminate}
         onChange={setRetryIndeterminate}
         hint="Re-check only the references a source could not answer for; every other row is kept." />

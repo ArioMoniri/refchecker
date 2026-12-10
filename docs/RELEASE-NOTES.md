@@ -6,6 +6,11 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.8 · desktop v0.11.8 — retry only the papers that can recover
+
+**New**
+- **`--retry-failed transient`**: on resume, re-runs only papers whose reference list could not be fetched because a source was rate-limited or unreachable (`rate_limited:` / `source_unavailable:`). Papers with no reference list keep their rows, since they would fail again. Plain `--retry-failed` still re-runs every failed paper. In the web UI and desktop app, it is the new **Only rate-limited or unreachable sources** option under **Retry failed papers**, for new runs and on resume.
+
 ### v3.4.7 · desktop v0.11.7 — clearer reasons when a paper's reference list is missing
 
 **Fixes**

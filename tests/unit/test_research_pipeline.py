@@ -416,3 +416,58 @@ def test_failure_reasons_tell_throttling_and_reference_free_items_apart(pipeline
     assert missing['failure_reason'].startswith('no_structured_references:')
     # A structured identifier has no document to parse, so no LLM/GROBID hint.
     assert '--llm-provider' not in erratum['failure_reason'] + missing['failure_reason']
+
+
+def test_retry_failed_transient_skips_papers_without_a_reference_list(pipeline):
+    pipeline.run(SPECS)
+    pipeline.fetched.clear()
+    pipeline.down.clear()
+    PAPERS['doi:10.1000/down'] = [_reference('A real paper about recovery')]
+    try:
+        result = pipeline.run(SPECS, retry_failed='transient')
+    finally:
+        del PAPERS['doi:10.1000/down']
+    # Only the unreachable paper is asked again; the one with no reference
+    # list (deterministic) keeps its row.
+    assert pipeline.fetched == ['doi:10.1000/down']
+    assert result.papers['doi:10.1000/down']['status'] == 'ok'
+    missing = result.papers['doi:10.1000/missing']
+    assert missing['status'] == 'extraction_failed' and missing['failure_reason'].startswith('no_structured_references:')
+    assert len(rx.read_jsonl(result.export.papers_jsonl)) == 5
+
+
+@pytest.mark.parametrize('value, expected', [
+    (None, ''), (False, ''), ('', ''), ('false', ''),
+    (True, 'all'), ('true', 'all'), ('1', 'all'), ('all', 'all'), ('ALL', 'all'), ('transient', 'transient'),
+])
+def test_normalize_retry_failed(value, expected):
+    assert rx.normalize_retry_failed(value) == expected
+
+
+def test_normalize_retry_failed_rejects_unknown_modes():
+    with pytest.raises(ValueError, match='all, transient'):
+        rx.normalize_retry_failed('sometimes')
+
+
+@pytest.mark.parametrize('reason, transient', [
+    ('rate_limited: api.crossref.org: HTTP 429 after 6 attempt(s)', True),
+    ('source_unavailable: api.crossref.org: HTTP 503 after 6 attempt(s)', True),
+    ('no_structured_references: nothing deposited', False),
+    ('no_references_expected: erratum', False),
+    ('', False), (None, False),
+])
+def test_is_transient_failure(reason, transient):
+    assert rx.is_transient_failure(reason) is transient
+
+
+@pytest.mark.parametrize('value, expected', [
+    (None, []), (True, ['--retry-failed']), ('all', ['--retry-failed']),
+    ('transient', ['--retry-failed', 'transient']),
+])
+def test_research_command_line_keeps_the_retry_failed_mode(value, expected):
+    from refchecker.core.research_cli import research_command_line
+    argv = research_command_line(SimpleNamespace(research_export='x', retry_failed=value))
+    found = argv[argv.index('--retry-failed'):argv.index('--retry-failed') + len(expected)] if expected else []
+    assert found == expected
+    if not expected:
+        assert '--retry-failed' not in argv

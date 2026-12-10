@@ -313,7 +313,13 @@ again. Finished papers are skipped, the paper in flight is redone, and rows
 from a half-written paper are removed first, so no reference is counted twice.
 
 Failed papers are not retried on a plain resume. Add `--retry-failed` to run
-them again, for example after an outage.
+them again, for example after an outage. It re-runs every paper with status
+`failed` or `extraction_failed`. `--retry-failed transient` re-runs only
+those whose `failure_reason` starts `rate_limited:` or `source_unavailable:`;
+a paper with no reference list (`no_structured_references:`,
+`no_references_expected:`) would almost always fail again, so it keeps its
+row. In the web UI and desktop app, tick **Retry failed papers** and then
+**Only rate-limited or unreachable sources**.
 
 Add `--retry-indeterminate` to check again only the references for which a
 source answered `failed(...)`, for example after a run that was throttled.

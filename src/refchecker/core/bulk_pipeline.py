@@ -690,11 +690,18 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
     if checkpoint_path:
         result_map = _load_checkpoint(checkpoint_path, input_specs)
         if research_run is not None and research_run.retry_failed:
-            retried = [index for index, previous in result_map.items() if previous.fatal_error]
+            from refchecker.core.research_export import is_transient_failure
+            transient_only = research_run.retry_failed == 'transient'
+            failed = [index for index, previous in result_map.items() if previous.fatal_error]
+            retried = [index for index in failed
+                       if not transient_only or is_transient_failure(result_map[index].fatal_error_message)]
             for index in retried:
                 del result_map[index]
-            if retried:
-                _safe_print(f'🔁 Retrying {len(retried)} previously failed paper(s) (--retry-failed)')
+            if retried or failed:
+                kept = len(failed) - len(retried)
+                _safe_print(f'🔁 Retrying {len(retried)} previously failed paper(s) (--retry-failed '
+                            f'{research_run.retry_failed})'
+                            + (f'; {kept} with a non-transient reason kept as they are' if kept else ''))
         if research_run is not None and research_run.export is not None:
             research_run.export.reconcile(previous.input_spec for previous in result_map.values())
             if result_map or os.path.exists(checkpoint_path):
