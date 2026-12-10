@@ -6,6 +6,11 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.10 · desktop v0.11.10 — more reference-free items recognised
+
+**Fixes**
+- **`no_references_expected` covers more page patterns**: two-page supplement abstracts (`S90-S91`), front-matter pages (`A4-A8`) and a printed page with an online e-page (`2051-2051.e1`) are now recognised as items that normally have no reference list. Lone numbers, `e45`, abbreviated ranges and longer supplement articles are still not counted.
+
 ### v3.4.9 · desktop v0.11.9 — visible, resumable `--retry-indeterminate`
 
 **Fixes**
