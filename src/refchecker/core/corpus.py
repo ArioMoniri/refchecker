@@ -1246,21 +1246,50 @@ def fetch_structured_paper(
     raise LookupError(f'No structured reference list available for {paper_id}: {detail}')
 
 
-def _single_page(page: str) -> bool:
-    """True for a page field naming one page: "112-112", or a lone supplement
-    page such as "S12" (meeting abstracts).
+_E_PAGE_SUFFIX = re.compile(r'\.e\d+$', re.IGNORECASE)
+_PREFIXED_PAGE = re.compile(r'^([A-Za-z])(\d+)$')
+
+
+def _reference_free_extent(page: str) -> str:
+    """Describe a page field typical of items without references, or ''.
+
+    Matches:
+    - one printed page: "112-112", or "2051-2051.e1" (a printed page plus an
+      online e-page);
+    - a supplement page or two-page supplement range: "S12", "S90-S91"
+      (meeting abstracts);
+    - front-matter pages: "A4", "A4-A8".
 
     Deliberately narrow: a lone "e45" or "1234" is usually an electronic
-    article number, and "1123-45" an abbreviated range, both of which can be
-    full articles with references.
+    article number, "1123-45" an abbreviated range, and a longer "S" range a
+    full supplement article, all of which can have references.
     """
     page = (page or '').strip()
     if not page:
-        return False
-    parts = [part.strip() for part in re.split(r'[-–—]', page) if part.strip()]
+        return ''
+    parts = [_E_PAGE_SUFFIX.sub('', part.strip()) for part in re.split(r'[-–—]', page) if part.strip()]
+    if len(parts) == 2 and parts[0].lower() == parts[1].lower():
+        return f'a single page ({page})'
+    first = _PREFIXED_PAGE.match(parts[0]) if parts else None
+    if not first or first.group(1).lower() not in ('s', 'a') or len(parts) > 2:
+        return ''
+    prefix, start = first.group(1).lower(), int(first.group(2))
+    end = start
     if len(parts) == 2:
-        return parts[0].lower() == parts[1].lower()
-    return len(parts) == 1 and re.fullmatch(r'[Ss]\d+', parts[0]) is not None
+        tail = _PREFIXED_PAGE.match(parts[1])
+        if tail and tail.group(1).lower() == prefix:
+            end = int(tail.group(2))
+        elif parts[1].isdigit():
+            end = int(parts[1])
+        else:
+            return ''
+        if end < start:
+            return ''
+    if prefix == 'a':
+        return f'front matter (page {page})'
+    if end - start <= 1:
+        return f'a supplement abstract (page {page})'
+    return ''
 
 
 def _no_references_expected(meta: Dict[str, Any]) -> str:
@@ -1272,9 +1301,7 @@ def _no_references_expected(meta: Dict[str, Any]) -> str:
     work_type = (meta.get('work_type') or '').lower()
     if work_type in NO_REFERENCE_WORK_TYPES:
         return f'registered as type "{work_type}"'
-    if _single_page(meta.get('page') or ''):
-        return f'a single page ({meta.get("page")})'
-    return ''
+    return _reference_free_extent(meta.get('page') or '')
 
 
 def prepare_local_spec(path: str) -> str:
