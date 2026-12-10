@@ -77,6 +77,11 @@ SCHEMA_VERSION = 3
 #: While a run is going, the manifest is rewritten at most this often, so a
 #: session that is killed still records its counts and API calls.
 MANIFEST_REFRESH_SECONDS = 60.0
+#: --retry-indeterminate: a progress line on stderr at most this often, and
+#: the partial result written to the export (and manifest) at most this often,
+#: so a pass stopped part-way keeps what it re-verified.
+RETRY_PROGRESS_SECONDS = 15.0
+RETRY_CHECKPOINT_SECONDS = 120.0
 
 OUTCOME_VERIFIED = 'verified'
 OUTCOME_NOT_FOUND = 'not_found'
@@ -1283,6 +1288,9 @@ class ResearchRun:
         # manifest is refreshed every MANIFEST_REFRESH_SECONDS so a session
         # that is killed still shows how far it got.
         self._manifest_written_clock: Optional[float] = None
+        # --retry-indeterminate progress: start of the pass, last stderr line.
+        self._retry_started_clock: Optional[float] = None
+        self._retry_line_clock: Optional[float] = None
 
     # -- checkpoint -------------------------------------------------------
     @property
@@ -1417,6 +1425,60 @@ class ResearchRun:
             return None
         return span / done_since * remaining
 
+    def report_retry_progress(self, done: int, total: int, recovered: int,
+                              papers_done: int, papers_total: int, final: bool = False) -> None:
+        """Progress of the --retry-indeterminate pass (references re-verified).
+
+        Without it the pass printed nothing between its first and last line,
+        which on a large export looks the same as a hang. The callback payload
+        keeps the paper counters (the web UI replaces the whole payload) and
+        adds ``phase='retry_indeterminate'`` and the ``retry_*`` fields. The
+        stderr line is written at most every RETRY_PROGRESS_SECONDS.
+        """
+        now = time.perf_counter()
+        if self._retry_started_clock is None:
+            self._retry_started_clock = now
+        spent = now - self._retry_started_clock
+        eta_seconds = spent / done * (total - done) if done and total > done else (0.0 if done >= total else None)
+        payload = self._paper_progress_payload(self.resumed_papers + self.papers_done, len(self.input_specs) or 0)
+        payload.update({
+            'phase': 'retry_indeterminate',
+            'retry_done': done, 'retry_total': total, 'retry_recovered': recovered,
+            'retry_papers_done': papers_done, 'retry_papers_total': papers_total,
+            'eta_seconds': round(eta_seconds, 1) if eta_seconds is not None else None,
+        })
+        if self.progress_callback is not None:
+            try:
+                self.progress_callback(payload)
+            except Exception as exc:
+                logger.debug('Research progress callback failed: %s', exc)
+        stream = self.progress_stream
+        last = self._retry_line_clock
+        if stream is None or (not final and last is not None and now - last < RETRY_PROGRESS_SECONDS):
+            return
+        self._retry_line_clock = now
+        eta = ''
+        if eta_seconds is not None and not final:
+            eta = f' eta {int(eta_seconds // 3600):d}h{int(eta_seconds % 3600 // 60):02d}m{int(eta_seconds % 60):02d}s'
+        try:
+            stream.write(
+                f'[refchecker] retry-indeterminate {done}/{total} refs  recovered={recovered} '
+                f'papers {papers_done}/{papers_total} elapsed {int(spent)}s{eta}\n'
+            )
+            stream.flush()
+        except Exception:
+            pass
+
+    def _paper_progress_payload(self, completed: int, total: int) -> Dict[str, Any]:
+        return {
+            'completed': completed,
+            'total': total,
+            'failed': self.papers_failed + self.resumed_failed,
+            'no_references': self.papers_no_references + self.resumed_no_references,
+            'references': self.references_done + self.resumed_references,
+            'elapsed_seconds': round(time.perf_counter() - self._start_clock, 1),
+        }
+
     def report_progress(self, completed: int, total: int, session_completed: int) -> None:
         """One progress line with ETA on stderr (stdout stays parseable)."""
         now = time.perf_counter()
@@ -1428,15 +1490,9 @@ class ResearchRun:
         references = self.references_done + self.resumed_references
         if self.progress_callback is not None:
             try:
-                self.progress_callback({
-                    'completed': completed,
-                    'total': total,
-                    'failed': failed,
-                    'no_references': no_references,
-                    'references': references,
-                    'elapsed_seconds': round(elapsed, 1),
-                    'eta_seconds': round(eta_seconds, 1) if eta_seconds is not None else None,
-                })
+                payload = self._paper_progress_payload(completed, total)
+                payload['eta_seconds'] = round(eta_seconds, 1) if eta_seconds is not None else None
+                self.progress_callback(payload)
             except Exception as exc:
                 logger.debug('Research progress callback failed: %s', exc)
         stream = self.progress_stream

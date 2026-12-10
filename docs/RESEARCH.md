@@ -331,6 +331,14 @@ rebuilt from their columns). The manifest session records how many were
 retried, recovered, still failed and changed outcome
 (`sessions[].retry_indeterminate`).
 
+While it runs, a progress line goes to stderr at most every 15 s, for example
+`[refchecker] retry-indeterminate 1200/4309 refs  recovered=950 papers 700/2634 elapsed 1800s eta 1h17m`.
+The web UI and desktop app show the same as a second progress bar. About
+every two minutes the JSONL files and the manifest are rewritten with what has
+been re-verified so far, so a pass that is stopped or killed keeps it; run
+`--retry-indeterminate` again to finish, and it re-asks only the references
+that still hold a failed answer.
+
 ```bash
 academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit --retry-indeterminate
 ```

@@ -358,3 +358,39 @@ def test_cli_and_webui_resume_with_retry_indeterminate_match(stub, webui, tmp_pa
     assert web_manifest['sessions'][-1]['retry_indeterminate'] == cli_manifest['sessions'][-1]['retry_indeterminate']
     assert '--retry-indeterminate' in web_manifest['config']['command_line']
     assert web_manifest['config']['semantic_scholar_rate']['rps'] == 0.5 == cli_manifest['config']['semantic_scholar_rate']['rps']
+
+
+def test_retry_pass_reports_progress_and_saves_partial_results(stub, tmp_path, monkeypatch):
+    prefix = tmp_path / 'audit'
+    stub.run(prefix)
+    stub.recovered = True
+
+    # Save after every paper, and record what each save held.
+    monkeypatch.setattr(rx, 'RETRY_CHECKPOINT_SECONDS', 0.0)
+    saves = []
+    original = rx.ResearchExport.replace_all
+
+    def spy(self, papers, rows):
+        saves.append([dict(row) for row in rows])
+        return original(self, papers, rows)
+
+    monkeypatch.setattr(rx.ResearchExport, 'replace_all', spy)
+    payloads, stream = [], io.StringIO()
+    second = stub.run(prefix, retry_indeterminate=True, progress_callback=payloads.append, progress_stream=stream)
+
+    retry = [payload for payload in payloads if payload.get('phase') == 'retry_indeterminate']
+    assert retry[0]['retry_done'] == 0 and retry[0]['retry_total'] == 2
+    assert retry[-1]['retry_done'] == 2 and retry[-1]['retry_recovered'] >= 1
+    assert retry[-1]['retry_papers_done'] == retry[-1]['retry_papers_total'] == 2
+    # The paper counters ride along, since the web UI replaces the whole payload.
+    assert retry[-1]['total'] == len(second.input_specs) and 'references' in retry[-1]
+    assert '[refchecker] retry-indeterminate 2/2 refs' in stream.getvalue()
+
+    # A save happened between the two papers, holding the first paper's
+    # re-verified row: a pass stopped there would keep it.
+    assert len(saves) >= 2
+    between = {(row['input_spec'], row['ref_index']): row for row in saves[0]}
+    first_paper = next(spec for spec in ('doi:10.1000/one', 'doi:10.1000/two')
+                       if any('failed' not in row['source_answers'] and 'flaky' in row['ref_title']
+                              for key, row in between.items() if key[0] == spec))
+    assert first_paper
