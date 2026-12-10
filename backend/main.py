@@ -11137,6 +11137,15 @@ def _form_bool(value: Any, default: bool = False) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _form_retry_failed(value: Any) -> str:
+    """retry_failed form field: '' (off), 'all' (also 'true') or 'transient'."""
+    from refchecker.core.research_export import normalize_retry_failed
+    try:
+        return normalize_retry_failed(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 def _form_int(value: Any, name: str, *, minimum: Optional[int] = None) -> Optional[int]:
     if value is None or str(value).strip() == "":
         return None
@@ -11395,7 +11404,7 @@ async def start_research_run(
         "structured_sources": (structured_sources or "").strip() or None,
         "not_found_min_sources": _form_int(not_found_min_sources, "not_found_min_sources", minimum=0) or 0,
         "not_found_sources": (not_found_sources or "").strip() or None,
-        "retry_failed": _form_bool(retry_failed),
+        "retry_failed": _form_retry_failed(retry_failed),
         "retry_indeterminate": _form_bool(retry_indeterminate),
         "s2_rps": _form_positive_float(s2_rps, "s2_rps"),
         "s2_max_attempts": _form_int(s2_max_attempts, "s2_max_attempts", minimum=1),
@@ -11504,7 +11513,7 @@ async def resume_research_run(
         hallucination_model=hallucination_model, hallucination_api_key=hallucination_api_key,
     )
     options["llm"] = llm_display
-    options["retry_failed"] = _form_bool(retry_failed)
+    options["retry_failed"] = _form_retry_failed(retry_failed)
     options["retry_indeterminate"] = _form_bool(retry_indeterminate)
     # The Semantic Scholar pace is kept from the original run unless changed.
     if (s2_rps or "").strip():

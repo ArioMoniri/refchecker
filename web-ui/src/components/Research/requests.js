@@ -20,11 +20,22 @@ export const DEFAULT_RESEARCH_OPTIONS = {
   stratifyBy: '',
   seed: 0,
   retryFailed: false,
+  retryTransientOnly: false,
   retryIndeterminate: false,
   s2Rps: '',
   s2MaxAttempts: '',
   contactEmail: '',
   ncbiApiKey: '',
+}
+
+/**
+ * retry_failed form value, as the CLI's --retry-failed [all|transient]:
+ * false (off), true (all; the server reads it as 'all'), or 'transient'
+ * (only rate_limited / source_unavailable failures).
+ */
+export function retryFailedValue(retryFailed, transientOnly) {
+  if (!retryFailed) return false
+  return transientOnly ? 'transient' : true
 }
 
 function optionalNumber(value) {
@@ -50,7 +61,7 @@ export function buildResearchFormData({ identifiers, file, label, options, llmFi
     structured_sources: options.structuredSources?.trim() || null,
     not_found_min_sources: Number(options.notFoundMinSources) || 0,
     not_found_sources: options.notFoundSources?.trim() || null,
-    retry_failed: options.retryFailed,
+    retry_failed: retryFailedValue(options.retryFailed, options.retryTransientOnly),
     retry_indeterminate: options.retryIndeterminate,
     s2_rps: optionalNumber(options.s2Rps),
     s2_max_attempts: optionalNumber(options.s2MaxAttempts),

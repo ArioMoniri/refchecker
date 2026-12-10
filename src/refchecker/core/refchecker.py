@@ -7882,8 +7882,11 @@ def main():
                           help="With --not-found-min-sources: count only negatives from these sources toward K, "
                                "e.g. crossref,openalex,semantic_scholar,pubmed. Other sources are still queried "
                                "and recorded in source_answers")
-    research.add_argument("--retry-failed", action="store_true",
-                          help="On resume, re-run papers that failed (e.g. a source was unreachable)")
+    research.add_argument("--retry-failed", nargs="?", const="all", default=None, choices=("all", "transient"),
+                          metavar="{all,transient}",
+                          help="On resume, re-run papers that failed or yielded no references. 'all' (the "
+                               "default) re-runs every one; 'transient' only those whose failure_reason starts "
+                               "rate_limited: or source_unavailable: (a missing reference list would fail again)")
     research.add_argument("--retry-indeterminate", action="store_true",
                           help="On resume, re-verify only the references whose source_answers hold a failed(...) "
                                "answer (rate limit, timeout, outage) and replace their rows; every other row is "

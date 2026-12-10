@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_RESEARCH_OPTIONS, buildBenchmarkPayload, buildResearchFormData } from './requests'
+import { DEFAULT_RESEARCH_OPTIONS, buildBenchmarkPayload, buildResearchFormData, retryFailedValue } from './requests'
 import { countIdentifiers, formatInterval, formatPercent } from './format'
 
 const llmFields = {
@@ -139,5 +139,13 @@ describe('format helpers', () => {
     expect(formatPercent(null)).toBe('—')
     expect(formatInterval(0.05, 0.2)).toBe('5.0–20.0%')
     expect(countIdentifiers('a\n\n# comment\n b \n')).toBe(2)
+  })
+})
+
+describe('retryFailedValue', () => {
+  it('maps the two checkboxes to --retry-failed [all|transient]', () => {
+    expect(retryFailedValue(false, true)).toBe(false)
+    expect(retryFailedValue(true, false)).toBe(true)
+    expect(retryFailedValue(true, true)).toBe('transient')
   })
 })

@@ -448,3 +448,16 @@ def test_contact_details_are_per_thread(monkeypatch):
         thread.join()
     assert seen == {'alice': ('alice@example.org', 'key-alice'), 'bob': ('bob@example.org', 'key-bob')}
     assert corpus._contact_email() == 'server@example.org'  # the server default outside a run
+
+
+@pytest.mark.parametrize('stored, expected', [
+    (True, 'all'), (False, ''), ('transient', 'transient'), ('all', 'all'),
+])
+def test_web_runs_pass_the_retry_failed_mode_to_the_shared_core(tmp_path, stored, expected):
+    from pathlib import Path
+    from backend import research_runs
+    from backend.main import _form_retry_failed
+    args = research_runs.research_args(Path(tmp_path), {'paper_list_name': 'papers.txt', 'retry_failed': stored})
+    assert args.retry_failed == expected
+    # The form field reads 'true' as before and 'transient' for the new mode.
+    assert _form_retry_failed('true') == 'all' and _form_retry_failed('transient') == 'transient'
