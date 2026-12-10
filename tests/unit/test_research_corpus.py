@@ -445,6 +445,10 @@ def test_rate_limited_fetch_is_marked_as_throttling(monkeypatch):
     ({'page': 'A4-A8'}, 'front matter (page A4-A8)'),
     ({'page': '112-112'}, 'a single page (112-112)'),
     ({'page': '2051-2051.e1'}, 'a single page (2051-2051.e1)'),
+    ({'title': ['Erratum']}, 'a correction notice (titled "Erratum")'),
+    ({'title': ['Corrigendum to "A study"']}, 'a correction notice'),
+    ({'title': ['Correction to: Outcomes of TIPS']}, 'a correction notice'),
+    ({'title': ['Correction']}, 'a correction notice'),
 ])
 def test_items_that_normally_have_no_references_say_so(monkeypatch, extra, expected):
     message = dict(CROSSREF_MESSAGE, reference=[], **extra)
@@ -466,6 +470,30 @@ def test_ordinary_articles_without_references_stay_unexplained(monkeypatch, page
     with pytest.raises(LookupError) as caught:
         fetch_structured_paper('doi', '10.1000/x')
     assert not isinstance(caught.value, corpus.NoReferencesExpected)
+
+
+@pytest.mark.parametrize('title', ['Correction of scoliosis in adolescents', 'Errata in coding', 'Corrections officers'])
+def test_titles_that_only_start_like_a_correction_stay_unexplained(monkeypatch, title):
+    message = dict(CROSSREF_MESSAGE, reference=[], type='journal-article', title=[title])
+    monkeypatch.setattr(corpus, '_http_get', _router({
+        'idconv': _Response(200, {'records': []}),
+        'api.crossref.org': _Response(200, {'message': message}),
+    }, []))
+    with pytest.raises(LookupError) as caught:
+        fetch_structured_paper('doi', '10.1000/x')
+    assert not isinstance(caught.value, corpus.NoReferencesExpected)
+
+
+def test_openalex_work_type_counts_when_crossref_calls_it_an_article(monkeypatch):
+    message = dict(CROSSREF_MESSAGE, reference=[], type='journal-article', title=['Notice'])
+    work = dict(OPENALEX_WORK, type='erratum', referenced_works=[])
+    monkeypatch.setattr(corpus, '_http_get', _router({
+        'idconv': _Response(200, {'records': []}),
+        'api.crossref.org': _Response(200, {'message': message}),
+        'api.openalex.org/works': _Response(200, work),
+    }, []))
+    with pytest.raises(corpus.NoReferencesExpected, match='registered as type "erratum"'):
+        fetch_structured_paper('doi', '10.1000/x', sources=(corpus.METHOD_CROSSREF, corpus.METHOD_OPENALEX))
 
 
 def test_structured_failure_has_no_llm_hint():

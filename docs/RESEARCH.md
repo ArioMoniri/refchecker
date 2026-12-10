@@ -116,7 +116,9 @@ A paper with no reference list in any enabled source is recorded as
 `no_structured_references:`. When the item's metadata says it is a kind that
 normally has no reference list (Crossref or OpenAlex type `erratum`,
 `paratext`, `retraction`, `supplementary-materials`, `peer-review` or
-`component`; a single printed page such as `112-112` or `2051-2051.e1`; a
+`component`, from either source even when the other calls it an article; a
+title that starts `Erratum`, `Corrigendum`, `Correction:` or `Correction to`,
+or is just `Correction`; a single printed page such as `112-112` or `2051-2051.e1`; a
 supplement page or two-page supplement range such as `S12` or `S90-S91`, as
 for meeting abstracts; or front-matter pages such as `A4-A8`), the reason
 starts `no_references_expected:` instead. A lone number or `e45` (usually an
