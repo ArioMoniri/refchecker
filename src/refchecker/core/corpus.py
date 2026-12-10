@@ -1125,6 +1125,16 @@ def fetch_structured_paper(
     fallback_meta: Dict[str, Any] = {}
     openalex_work: Optional[Dict[str, Any]] = None
 
+    def _absorb(meta: Dict[str, Any], overwrite: bool = False) -> None:
+        # Keep every source's work type: Crossref may say journal-article
+        # where OpenAlex knows the item is an erratum.
+        work_type = (meta.get('work_type') or '').lower()
+        if work_type and work_type not in fallback_meta.setdefault('work_types', []):
+            fallback_meta['work_types'].append(work_type)
+        fallback_meta.update({
+            key: value for key, value in meta.items() if value and (overwrite or not fallback_meta.get(key))
+        })
+
     def _load_openalex() -> Optional[Dict[str, Any]]:
         nonlocal openalex_work, doi, pmid, pmcid
         if openalex_work is not None:
@@ -1139,7 +1149,7 @@ def fetch_structured_paper(
             return None
         if openalex_work:
             meta = _openalex_meta(openalex_work)
-            fallback_meta.update({key: value for key, value in meta.items() if value and not fallback_meta.get(key)})
+            _absorb(meta)
             doi = doi or meta['doi']
             pmid = pmid or meta['pmid']
             pmcid = pmcid or meta['pmcid']
@@ -1178,7 +1188,7 @@ def fetch_structured_paper(
                     url = f'https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/'
                     return StructuredResult(_paper_from_meta(paper_id, meta, url), references, METHOD_PMC_JATS, notes)
                 if meta:
-                    fallback_meta.update({key: value for key, value in meta.items() if value})
+                    _absorb(meta, overwrite=True)
                     notes.append('pmc_jats: article has no reference list in PMC')
             else:
                 notes.append('pmc_jats: no full text available from PMC for this article')
@@ -1196,7 +1206,7 @@ def fetch_structured_paper(
                 message = None
             if message:
                 meta = _crossref_paper_meta(message)
-                fallback_meta.update({key: value for key, value in meta.items() if value and not fallback_meta.get(key)})
+                _absorb(meta)
                 deposited = message.get('reference') or []
                 if deposited:
                     references = [_crossref_reference(item) for item in deposited]
@@ -1246,6 +1256,10 @@ def fetch_structured_paper(
     raise LookupError(f'No structured reference list available for {paper_id}: {detail}')
 
 
+# Anchored at the start, so "Correction of scoliosis ..." does not match.
+_CORRECTION_NOTICE_TITLE = re.compile(
+    r'^\s*(?:erratum|corrigendum)\b|^\s*correction\s*(?:$|:|to\b)', re.IGNORECASE,
+)
 _E_PAGE_SUFFIX = re.compile(r'\.e\d+$', re.IGNORECASE)
 _PREFIXED_PAGE = re.compile(r'^([A-Za-z])(\d+)$')
 
@@ -1295,12 +1309,17 @@ def _reference_free_extent(page: str) -> str:
 def _no_references_expected(meta: Dict[str, Any]) -> str:
     """Why an item without a reference list probably never had one, or ''.
 
-    Uses the work type (Crossref or OpenAlex) and a single-page extent, as for
-    errata, notices and meeting abstracts.
+    Uses the work type from any source (Crossref or OpenAlex), a correction
+    notice title, and a single-page extent, as for errata, notices and
+    meeting abstracts.
     """
-    work_type = (meta.get('work_type') or '').lower()
-    if work_type in NO_REFERENCE_WORK_TYPES:
-        return f'registered as type "{work_type}"'
+    work_types = list(meta.get('work_types') or []) + [meta.get('work_type') or '']
+    for work_type in work_types:
+        work_type = work_type.lower()
+        if work_type in NO_REFERENCE_WORK_TYPES:
+            return f'registered as type "{work_type}"'
+    if _CORRECTION_NOTICE_TITLE.match(meta.get('title') or ''):
+        return 'a correction notice (titled "{}")'.format((meta.get('title') or '').strip()[:80])
     return _reference_free_extent(meta.get('page') or '')
 
 
