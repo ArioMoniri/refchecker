@@ -99,6 +99,33 @@ PAPER_STATUS_OK = 'ok'
 PAPER_STATUS_NO_REFERENCES = EXTRACTION_FAILED_STATUS
 PAPER_STATUS_FAILED = 'failed'
 
+#: --retry-failed modes: 'all' re-runs every failed or reference-less paper;
+#: 'transient' only those whose failure reason says a source was throttled or
+#: unreachable (a missing reference list is deterministic and would fail again).
+RETRY_FAILED_MODES = ('all', 'transient')
+TRANSIENT_FAILURE_PREFIXES = ('rate_limited:', 'source_unavailable:')
+
+
+def normalize_retry_failed(value: Any) -> str:
+    """'' (off), 'all' or 'transient' from a CLI value, form value or bool."""
+    if value is None or value is False:
+        return ''
+    if value is True:
+        return 'all'
+    text = str(value).strip().lower()
+    if text in RETRY_FAILED_MODES:
+        return text
+    if text in ('', '0', 'false', 'no', 'off', 'none'):
+        return ''
+    if text in ('1', 'true', 'yes', 'on'):
+        return 'all'
+    raise ValueError(f"--retry-failed: expected one of {', '.join(RETRY_FAILED_MODES)}, got {value!r}")
+
+
+def is_transient_failure(reason: Optional[str]) -> bool:
+    """True when a paper's failure reason names throttling or an unreachable source."""
+    return (reason or '').strip().startswith(TRANSIENT_FAILURE_PREFIXES)
+
 REFERENCE_COLUMNS = [
     'schema_version', 'paper_id', 'input_spec', 'paper_title', 'paper_year', 'paper_venue', 'paper_url',
     'extraction_method', 'extraction_confidence', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
@@ -1192,7 +1219,7 @@ class ResearchRun:
         structured_sources: Sequence[str] = (),
         min_negative_sources: int = 0,
         no_llm: bool = False,
-        retry_failed: bool = False,
+        retry_failed: Any = False,
         seed: Optional[int] = None,
         retry_indeterminate: bool = False,
         config: Optional[Dict[str, Any]] = None,
@@ -1211,7 +1238,9 @@ class ResearchRun:
         # --not-found-sources: only negatives from these sources count toward K.
         self.not_found_sources = tuple(not_found_sources or ())
         self.no_llm = bool(no_llm)
-        self.retry_failed = bool(retry_failed)
+        # '' (off), 'all' or 'transient'; truthy when on, so older callers
+        # that pass a bool keep working.
+        self.retry_failed = normalize_retry_failed(retry_failed)
         # --retry-indeterminate: on resume, re-verify the references whose
         # source_answers hold a failed(...) answer (see bulk_pipeline).
         self.retry_indeterminate = bool(retry_indeterminate)

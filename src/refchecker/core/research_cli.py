@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from refchecker.utils.source_trace import parse_source_list
 from refchecker.core import corpus
-from refchecker.core.research_export import ResearchExport, ResearchRun
+from refchecker.core.research_export import ResearchExport, ResearchRun, normalize_retry_failed
 from refchecker.core import validation
 from refchecker.utils import semantic_scholar_http
 
@@ -284,7 +284,8 @@ def research_command_line(args: Any) -> List[str]:
     if getattr(args, 'not_found_sources', None):
         argv += ['--not-found-sources', ','.join(parse_source_list(args.not_found_sources))]
     if getattr(args, 'retry_failed', False):
-        argv.append('--retry-failed')
+        mode = normalize_retry_failed(args.retry_failed)
+        argv += ['--retry-failed'] + ([mode] if mode != 'all' else [])
     if getattr(args, 'retry_indeterminate', False):
         argv.append('--retry-indeterminate')
     if getattr(args, 's2_rps', None) is not None:
@@ -381,7 +382,7 @@ def build_research_run(
         min_negative_sources=getattr(args, 'not_found_min_sources', 0) or 0,
         not_found_sources=parse_source_list(getattr(args, 'not_found_sources', None)),
         no_llm=bool(getattr(args, 'no_llm', False)),
-        retry_failed=bool(getattr(args, 'retry_failed', False)),
+        retry_failed=normalize_retry_failed(getattr(args, 'retry_failed', None)),
         retry_indeterminate=bool(getattr(args, 'retry_indeterminate', False)),
         seed=getattr(args, 'seed', None),
         config=config,
