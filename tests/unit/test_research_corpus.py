@@ -439,8 +439,12 @@ def test_rate_limited_fetch_is_marked_as_throttling(monkeypatch):
 
 @pytest.mark.parametrize('extra, expected', [
     ({'type': 'erratum'}, 'registered as type "erratum"'),
-    ({'page': 'S12'}, 'a single page (S12)'),
+    ({'page': 'S12'}, 'a supplement abstract (page S12)'),
+    ({'page': 'S90-S91'}, 'a supplement abstract (page S90-S91)'),
+    ({'page': 'S90-91'}, 'a supplement abstract (page S90-91)'),
+    ({'page': 'A4-A8'}, 'front matter (page A4-A8)'),
     ({'page': '112-112'}, 'a single page (112-112)'),
+    ({'page': '2051-2051.e1'}, 'a single page (2051-2051.e1)'),
 ])
 def test_items_that_normally_have_no_references_say_so(monkeypatch, extra, expected):
     message = dict(CROSSREF_MESSAGE, reference=[], **extra)
@@ -452,7 +456,7 @@ def test_items_that_normally_have_no_references_say_so(monkeypatch, extra, expec
         fetch_structured_paper('doi', '10.1000/x')
 
 
-@pytest.mark.parametrize('page', ['e45', '1123-45', '12-19', ''])
+@pytest.mark.parametrize('page', ['e45', '1123-45', '12-19', '', '1234', 'S1-S12', 'S12-S10', 'e45-e52', '2051-2058.e3'])
 def test_ordinary_articles_without_references_stay_unexplained(monkeypatch, page):
     message = dict(CROSSREF_MESSAGE, reference=[], type='journal-article', page=page)
     monkeypatch.setattr(corpus, '_http_get', _router({
