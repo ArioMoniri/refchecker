@@ -6,6 +6,11 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.11 · desktop v0.11.11 — errata recognised by type or title
+
+**Fixes**
+- **Errata are recognised when Crossref calls them articles**: an OpenAlex type of `erratum` (or another reference-free type) now counts even when Crossref registers the item as `journal-article`. A title that starts `Erratum`, `Corrigendum`, `Correction:` or `Correction to` (or is just `Correction`) also gives `no_references_expected:`. Titles such as "Correction of scoliosis…" are not affected.
+
 ### v3.4.10 · desktop v0.11.10 — more reference-free items recognised
 
 **Fixes**
