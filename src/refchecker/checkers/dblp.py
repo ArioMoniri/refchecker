@@ -201,6 +201,20 @@ class DBLPReferenceChecker:
         logger.debug(f'DBLP: search failed after retries: {last_exc}')
         raise last_exc
 
+    def probe_available(self) -> bool:
+        """One search: False when DBLP still answers with a non-JSON page.
+
+        A timeout or outage counts as available (asking again may help);
+        only a bot-check or other non-JSON answer is a refusal.
+        """
+        try:
+            self._search_uncached('neural network', max_hits=1)
+        except DBLPNonJSONResponse:
+            return False
+        except Exception as exc:
+            logger.debug(f'DBLP: probe failed ({exc}); treating DBLP as available')
+        return True
+
     @staticmethod
     def not_applicable_reason(reference: Dict[str, Any]) -> Optional[str]:
         """DBLP is searched by title only, and holds computer science only."""

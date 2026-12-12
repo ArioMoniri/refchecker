@@ -6,6 +6,11 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.12 · desktop v0.11.12 — retry passes skip sources that refuse scripted requests
+
+**Fixes**
+- **`--retry-indeterminate` no longer re-queries references that only a bot-checking source failed on**: when DBLP (or another source) answers with a bot-check page instead of JSON (`failed(non_json_response)`), the pass asks it once at the start. If it still refuses, the references whose only failed answer is from that source are kept as they are, instead of being re-verified one by one for the same answer. The pass prints how many it kept, and the manifest records them. References with another failed answer, such as a rate-limited Semantic Scholar lookup, are still re-verified, and verdicts are unchanged.
+
 ### v3.4.11 · desktop v0.11.11 — errata recognised by type or title
 
 **Fixes**
