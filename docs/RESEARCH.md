@@ -333,7 +333,15 @@ It works on a finished run too. Only those references are queried; their
 rows are replaced, every other row is kept as it was, and the CSV, JSONL,
 paper rows and summary are rewritten together. References are rebuilt from
 the `reference_input` stored in the JSONL (rows written before v3.4.2 are
-rebuilt from their columns). The manifest session records how many were
+rebuilt from their columns). A source that answered with a bot-check page
+(`failed(non_json_response)`, for example DBLP behind a "making sure you're
+not a bot" challenge) is asked once when the pass starts. If it still refuses,
+references whose only failed answers come from it are kept as they are and
+not re-queried, since asking again would give the same answer; the pass
+prints the source and how many references it kept, and the manifest session
+records them as `refusing_sources` and `skipped_source_refusing`. A
+reference that also has another failed answer (say, a rate-limited Semantic
+Scholar lookup) is still re-verified. The manifest session records how many were
 retried, recovered, still failed and changed outcome
 (`sessions[].retry_indeterminate`).
 

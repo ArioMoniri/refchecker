@@ -887,6 +887,24 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             pass
 
 
+def _source_answers_now(hybrid: Any, name: str) -> bool:
+    """False when source *name* is refusing scripted requests right now.
+
+    Asks the source's checker once (``probe_available``). A source without a
+    probe, or a probe that fails for another reason (timeout, outage), counts
+    as answering: only a confirmed refusal skips its references.
+    """
+    instance = getattr(hybrid, name, None) if hybrid is not None else None
+    probe = getattr(instance, 'probe_available', None)
+    if not callable(probe):
+        return True
+    try:
+        return bool(probe())
+    except Exception as exc:  # pragma: no cover - probes catch their own errors
+        logger.debug('Probe of %s failed: %s', name, exc)
+        return True
+
+
 def _retry_indeterminate_references(
     config: '_BulkCheckerConfig',
     research_run: Any,
@@ -906,29 +924,26 @@ def _retry_indeterminate_references(
     """
     from refchecker.core.corpus import StructuredPaper
     from refchecker.core.research_export import (
-        PAPER_STATUS_OK, apply_final_assessment, build_reference_row, merge_retried_row,
-        paper_context_from_row, read_jsonl, reference_from_row, row_has_failed_answer, summarize_paper,
+        PAPER_STATUS_OK, REFUSED_FAILURE_REASONS, apply_final_assessment, build_reference_row, merge_retried_row,
+        paper_context_from_row, read_jsonl, reference_from_row, row_failed_answers, row_has_failed_answer,
+        summarize_paper,
     )
 
     export = research_run.export
     papers = read_jsonl(export.papers_jsonl)
     rows = read_jsonl(export.references_jsonl)
     ok_specs = {paper.get('input_spec') for paper in papers if paper.get('status') == PAPER_STATUS_OK}
-    targets: Dict[str, List[int]] = {}
-    for position, row in enumerate(rows):
-        if row.get('input_spec') in ok_specs and row_has_failed_answer(row):
-            targets.setdefault(row.get('input_spec'), []).append(position)
-    stats = {
-        'references_retried': 0, 'papers_affected': len(targets),
+    candidates = [position for position, row in enumerate(rows)
+                  if row.get('input_spec') in ok_specs and row_has_failed_answer(row)]
+    stats: Dict[str, Any] = {
+        'references_retried': 0, 'papers_affected': 0,
         'recovered': 0, 'still_failed': 0, 'outcome_changed': 0,
+        'skipped_source_refusing': 0, 'refusing_sources': [],
     }
     research_run.retry_indeterminate_stats = stats
-    total = sum(len(positions) for positions in targets.values())
-    if not total:
+    if not candidates:
         _safe_print('🔁 --retry-indeterminate: no reference has a failed source answer')
         return stats
-    _safe_print(f'🔁 --retry-indeterminate: re-verifying {total} reference(s) with a failed source answer '
-                f'in {len(targets)} paper(s)')
 
     checker = config.create_worker_checker()
     checker.research_run = research_run
@@ -936,6 +951,34 @@ def _retry_indeterminate_references(
     hybrid = getattr(checker, 'non_arxiv_checker', None)
     if hybrid is not None and hasattr(hybrid, 'set_contact_credentials'):
         hybrid.set_contact_credentials(research_run.contact_email, research_run.ncbi_api_key)
+
+    # A source that answered with a bot-check page is asked once now. If it
+    # still refuses, a reference whose only failed answers are from refusing
+    # sources would get the same answer again: it is not re-queried, and the
+    # run says so once instead of spending a lookup per reference on it.
+    refused = sorted({
+        name for position in candidates
+        for name, reason in row_failed_answers(rows[position]).items() if reason in REFUSED_FAILURE_REASONS
+    })
+    refusing = [name for name in refused if not _source_answers_now(hybrid, name)]
+    stats['refusing_sources'] = refusing
+    targets: Dict[str, List[int]] = {}
+    for position in candidates:
+        if row_has_failed_answer(rows[position], ignore_sources=refusing):
+            targets.setdefault(rows[position].get('input_spec'), []).append(position)
+        else:
+            stats['skipped_source_refusing'] += 1
+    stats['papers_affected'] = len(targets)
+    if refusing:
+        _safe_print(f"🔁 --retry-indeterminate: {', '.join(refusing)} still refuses scripted requests "
+                    f"(bot check); {stats['skipped_source_refusing']} reference(s) whose only failed answer "
+                    f"is from it are kept as they are")
+    total = sum(len(positions) for positions in targets.values())
+    if not total:
+        _safe_print('🔁 --retry-indeterminate: no reference has a failed answer that asking again could settle')
+        return stats
+    _safe_print(f'🔁 --retry-indeterminate: re-verifying {total} reference(s) with a failed source answer '
+                f'in {len(targets)} paper(s)')
     paper_by_spec = {paper.get('input_spec'): paper for paper in papers}
     from refchecker.core.research_export import RETRY_CHECKPOINT_SECONDS
     saved_at = time.perf_counter()
@@ -994,7 +1037,7 @@ def _retry_indeterminate_references(
             apply_final_assessment(fresh, entry, llm_stage=id(entry) in llm_ids if entry is not None else False)
             merged = merge_retried_row(old, fresh)
             stats['references_retried'] += 1
-            if row_has_failed_answer(merged):
+            if row_has_failed_answer(merged, ignore_sources=refusing):
                 stats['still_failed'] += 1
             else:
                 stats['recovered'] += 1
