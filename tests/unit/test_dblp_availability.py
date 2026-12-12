@@ -157,3 +157,15 @@ def test_non_cs_heuristic_is_conservative():
                                          'venue': 'Journal of Biomedical Informatics'})
     # Nothing marks it biomedical: DBLP is asked.
     assert not outside_computer_science({'title': 'A survey of example methods', 'venue': 'Example Letters'})
+
+
+def test_probe_reports_a_refusal_and_an_answer():
+    DBLPReferenceChecker.reset_non_json_state()
+    assert DBLPReferenceChecker.probe_available(_dblp(_challenge())) is False
+    DBLPReferenceChecker.reset_non_json_state()
+    payload = {'result': {'hits': {'hit': []}}}
+    assert DBLPReferenceChecker.probe_available(_dblp(_response(200, json.dumps(payload), 'application/json'))) is True
+    # A timeout is not a refusal: asking again may well help.
+    assert DBLPReferenceChecker.probe_available(
+        _dblp(requests.exceptions.Timeout('slow'), requests.exceptions.Timeout('slow'))) is True
+    DBLPReferenceChecker.reset_non_json_state()
