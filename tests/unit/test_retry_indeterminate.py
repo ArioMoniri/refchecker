@@ -188,6 +188,7 @@ def test_resume_requeries_only_failed_references_and_keeps_the_rest(stub, tmp_pa
     assert len(manifest['sessions']) == 2
     assert manifest['sessions'][-1]['retry_indeterminate'] == {
         'references_retried': 2, 'papers_affected': 2, 'recovered': 2, 'still_failed': 0, 'outcome_changed': 2,
+        'skipped_source_refusing': 0, 'refusing_sources': [],
     }
     assert 'retry_indeterminate' not in manifest['sessions'][0]
     assert manifest['counts']['indeterminate'] == 0
@@ -394,3 +395,74 @@ def test_retry_pass_reports_progress_and_saves_partial_results(stub, tmp_path, m
                        if any('failed' not in row['source_answers'] and 'flaky' in row['ref_title']
                               for key, row in between.items() if key[0] == spec))
     assert first_paper
+
+
+DBLP_REFUSED = {'queried': ['crossref', 'openalex', 'semantic_scholar', 'dblp'],
+                'failed': [{'name': 'dblp', 'failure_type': 'non_json_response'}]}
+
+
+@pytest.mark.parametrize('dblp_answers, requeried, skipped', [(False, 0, 2), (True, 2, 0)])
+def test_references_failed_only_by_a_refusing_source_are_not_requeried(
+        stub, tmp_path, monkeypatch, dblp_answers, requeried, skipped):
+    # The first run records DBLP's bot-check page as the only failed answer.
+    monkeypatch.setattr(sys.modules[__name__], 'RATE_LIMITED', DBLP_REFUSED)
+    prefix = tmp_path / 'audit'
+    stub.run(prefix)
+    before = _lines(rx.ResearchExport(str(prefix)).references_jsonl)
+    probed = []
+
+    def fake_probe(hybrid, name):
+        probed.append(name)
+        return dblp_answers
+
+    monkeypatch.setattr(bulk_pipeline, '_source_answers_now', fake_probe)
+    stub.verified.clear()
+    run = stub.run(prefix, retry_indeterminate=True)
+    assert probed == ['dblp']
+    assert len(stub.verified) == requeried
+    stats = run.retry_indeterminate_stats
+    assert stats['skipped_source_refusing'] == skipped
+    assert stats['refusing_sources'] == ([] if dblp_answers else ['dblp'])
+    if not dblp_answers:
+        assert _lines(run.export.references_jsonl) == before
+
+
+def test_a_rate_limited_answer_is_retried_even_when_dblp_refuses(stub, tmp_path, monkeypatch):
+    both = {'queried': ['crossref', 'openalex', 'semantic_scholar', 'dblp'],
+            'failed': [{'name': 'dblp', 'failure_type': 'non_json_response'},
+                       {'name': 'semantic_scholar', 'failure_type': 'rate_limited'}]}
+    monkeypatch.setattr(sys.modules[__name__], 'RATE_LIMITED', both)
+    prefix = tmp_path / 'audit'
+    stub.run(prefix)
+    monkeypatch.setattr(bulk_pipeline, '_source_answers_now', lambda hybrid, name: False)
+    monkeypatch.setattr(sys.modules[__name__], 'RATE_LIMITED', DBLP_REFUSED)
+    stub.verified.clear()
+    run = stub.run(prefix, retry_indeterminate=True)
+    assert len(stub.verified) == 2
+    stats = run.retry_indeterminate_stats
+    # Semantic Scholar answered this time; only the refusing DBLP is left.
+    assert stats['recovered'] == 2 and stats['still_failed'] == 0 and stats['skipped_source_refusing'] == 0
+
+
+def test_row_failed_answers_and_ignored_sources():
+    row = {'source_answers': 'crossref:negative; dblp:failed(non_json_response); semantic_scholar:failed(rate_limited)'}
+    assert rx.row_failed_answers(row) == {'dblp': 'non_json_response', 'semantic_scholar': 'rate_limited'}
+    assert rx.row_has_failed_answer(row, ignore_sources=['dblp'])
+    assert not rx.row_has_failed_answer({'source_answers': 'crossref:negative; dblp:failed(non_json_response)'},
+                                        ignore_sources=['dblp'])
+
+
+def test_source_probe_only_skips_on_a_confirmed_refusal():
+    class Refusing:
+        def probe_available(self):
+            return False
+
+    class Broken:
+        def probe_available(self):
+            raise RuntimeError('boom')
+
+    hybrid = SimpleNamespace(dblp=Refusing(), openalex=object(), pubmed=Broken())
+    assert bulk_pipeline._source_answers_now(hybrid, 'dblp') is False
+    assert bulk_pipeline._source_answers_now(hybrid, 'openalex') is True  # no probe
+    assert bulk_pipeline._source_answers_now(hybrid, 'pubmed') is True    # probe error
+    assert bulk_pipeline._source_answers_now(None, 'dblp') is True

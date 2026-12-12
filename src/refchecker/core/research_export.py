@@ -786,11 +786,26 @@ def reference_from_row(row: Dict[str, Any]) -> Dict[str, Any]:
 VERIFICATION_COLUMNS = tuple(REFERENCE_COLUMNS[REFERENCE_COLUMNS.index('outcome'):])
 
 
-def row_has_failed_answer(row: Dict[str, Any]) -> bool:
-    """True when a source could not answer for this row (``failed(...)`` in source_answers)."""
+#: ``failed(...)`` reasons meaning the source refused scripted requests (a
+#: bot-check page instead of an API answer), not that it was briefly
+#: unavailable: asking again while it refuses gives the same answer.
+REFUSED_FAILURE_REASONS = frozenset({'non_json_response'})
+
+
+def row_failed_answers(row: Dict[str, Any]) -> Dict[str, str]:
+    """``{source: reason}`` for each ``failed(...)`` answer in the row's source_answers."""
     from refchecker.utils.source_trace import parse_source_answers
     answers = parse_source_answers(row.get('source_answers') or '')
-    return any(entry.get('state') == STATE_FAILED for entry in answers.values())
+    return {name: entry.get('reason', '') for name, entry in answers.items() if entry.get('state') == STATE_FAILED}
+
+
+def row_has_failed_answer(row: Dict[str, Any], ignore_sources: Iterable[str] = ()) -> bool:
+    """True when a source could not answer for this row (``failed(...)`` in source_answers).
+
+    Failures of the sources in *ignore_sources* do not count.
+    """
+    ignored = set(ignore_sources)
+    return any(name not in ignored for name in row_failed_answers(row))
 
 
 def merge_retried_row(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
