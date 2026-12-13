@@ -140,3 +140,70 @@ def test_build_info_is_gitignored_and_written_before_release_builds():
     workflow = (ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
     assert workflow.count('write_build_info.py') >= 1
     assert workflow.index('write_build_info.py') < workflow.index('Run build script')
+
+
+# Patterns from a medical-literature audit where existing, unindexed works were
+# typed as papers and so entered the academic-like denominator.
+@pytest.mark.parametrize('reference, expected', [
+    # Chapters and books without "(eds)" or a "Press" imprint
+    ({'title': 'Abdominal angiography', 'authors': ['H Abrams'],
+      'raw_text': 'Abrams HL. Abdominal angiography. Boston: Little, Brown; 1983.'}, 'book'),
+    ({'title': 'Portal hypertension', 'authors': ['J Roe'],
+      'raw_text': 'Roe J. Portal hypertension. Chapter 12. Interventional radiology, 1997.'}, 'book'),
+    # Meeting abstracts: a meeting as venue, the RSNA programme issue, A-pages,
+    # numbered abstract locators and a trailing "Abstract." label
+    ({'title': 'Outcomes of shunt revision', 'authors': ['E Lee'], 'venue': 'RSNA Scientific Assembly and Annual Meeting',
+      'raw_text': 'Lee E. Outcomes of shunt revision. RSNA Scientific Assembly and Annual Meeting; 2015; Chicago.'},
+     'meeting_abstract'),
+    ({'title': 'Radioembolization outcomes', 'venue': 'Radiology',
+      'raw_text': 'Doe J. Radioembolization outcomes. Radiology. 2001;221(P):512.'}, 'meeting_abstract'),
+    ({'title': 'Chemoembolization response', 'venue': 'Hepatology', 'pages': '1234A',
+      'raw_text': 'Doe J. Chemoembolization response. Hepatology 2015;62(Suppl 1):1234A.'}, 'meeting_abstract'),
+    ({'title': 'Renal denervation', 'venue': 'Eur Heart J',
+      'raw_text': 'Doe J. Renal denervation. Eur Heart J. 2019;40(Suppl 1):ehz745.0123.'}, 'meeting_abstract'),
+    ({'title': 'Fibroid embolization', 'venue': 'J Vasc Interv Radiol',
+      'raw_text': 'Doe J. Fibroid embolization. J Vasc Interv Radiol. 2003;14(2 Pt 2):312. Abstract.'}, 'meeting_abstract'),
+    # Reports of official public-health bodies
+    ({'title': 'Antibiotic resistance threats', 'authors': ['Centers for Disease Control and Prevention'],
+      'raw_text': 'Centers for Disease Control and Prevention. Antibiotic resistance threats. Atlanta: CDC; 2019.'}, 'report'),
+    ({'title': 'Irreversible electroporation for treating pancreatic cancer', 'authors': ['NICE'],
+      'raw_text': 'NICE. Irreversible electroporation for treating pancreatic cancer. Interventional procedures guidance [IPG579]. 2017.'},
+     'report'),
+    ({'title': 'Global tuberculosis report 2020', 'authors': ['World Health Organization'],
+      'url': 'https://apps.who.int/iris/handle/10665/336069',
+      'raw_text': 'World Health Organization. Global tuberculosis report 2020. Geneva; 2020.'}, 'report'),
+    # Court opinions and statistical software
+    ({'title': 'Daubert v. Merrell Dow Pharmaceuticals, Inc.',
+      'raw_text': 'Daubert v. Merrell Dow Pharmaceuticals, Inc., 509 U.S. 579 (1993).'}, 'other'),
+    ({'title': 'Smith v. Jones', 'raw_text': 'Smith v. Jones, 123 F.3d 456 (9th Cir. 1997).'}, 'other'),
+    ({'title': 'R: A language and environment for statistical computing', 'authors': ['R Core Team'],
+      'raw_text': 'R Core Team. R: A language and environment for statistical computing. Vienna; 2020.'}, 'software'),
+])
+def test_unindexed_work_kinds_are_not_academic_like(reference, expected):
+    assert rx.classify_reference_type(reference) == expected
+    assert expected not in rx.ACADEMIC_TYPES
+
+
+@pytest.mark.parametrize('reference', [
+    {'title': 'Shunt outcomes in cirrhosis', 'venue': 'J Vasc Interv Radiol', 'authors': ['J Doe'],
+     'raw_text': 'Doe J. Shunt outcomes in cirrhosis. J Vasc Interv Radiol. 2015;26(2):123-130.'},
+    # A journal whose title contains "Suppl", with A-pages, is still a journal
+    {'title': 'Oxygen during sedation', 'venue': 'Eur Heart J Suppl', 'authors': ['J Doe'],
+     'raw_text': 'Doe J. Oxygen during sedation. Eur Heart J Suppl. 2018;20:A1-A10.'},
+    # A public body publishing in an indexed journal
+    {'title': 'Vital signs: central line-associated blood stream infections', 'venue': 'MMWR Morb Mortal Wkly Rep',
+     'authors': ['Centers for Disease Control and Prevention'],
+     'raw_text': 'Centers for Disease Control and Prevention. Vital signs. MMWR Morb Mortal Wkly Rep. 2011;60(8):243-248.'},
+    # Acronyms and meeting names that also name methods and conferences
+    {'title': 'NICE: Non-linear independent components estimation', 'authors': ['L Dinh', 'D Krueger'],
+     'raw_text': 'Dinh L, Krueger D, Bengio Y. NICE: Non-linear independent components estimation. 2014.'},
+    {'title': 'Grounded language', 'authors': ['J Smith'],
+     'venue': 'Annual Meeting of the Association for Computational Linguistics',
+     'raw_text': 'Smith J. Grounded language. In Annual Meeting of the Association for Computational Linguistics, 2019.'},
+    {'title': "Users' guides to the medical literature", 'venue': 'JAMA', 'authors': ['G Guyatt'],
+     'raw_text': "Guyatt GH. Users' guides to the medical literature. JAMA. 1993;270:2093-5."},
+    {'title': 'Attention is all you need', 'venue': 'Advances in Neural Information Processing Systems', 'authors': ['A Vaswani'],
+     'raw_text': 'Vaswani A. Attention is all you need. In: Advances in Neural Information Processing Systems 30; 2017. p. 5998-6008.'},
+])
+def test_journal_and_conference_papers_stay_papers(reference):
+    assert rx.classify_reference_type(reference) == 'paper'
