@@ -533,9 +533,12 @@ papers alone. Cues, in order:
 | `trial_registration` | A registry link or identifier (ClinicalTrials.gov NCT number, ISRCTN, EudraCT and similar) without a DOI or journal. |
 | `regulatory` | A regulator's site or name (510(k) clearances, adverse-event databases, safety notices) without a DOI. |
 | `instructions_for_use` | Instructions for use, package inserts, user manuals. |
-| `meeting_abstract` | An `[abstract]` marker or "abstract presented at", or a supplement issue with S-numbered pages. |
+| `other` (legal) | A court opinion (`A v. B, 509 U.S. 579 (1993)`, `(9th Cir. 1997)`) with no journal or DOI. |
+| `software` | Statistical software cited as such (`R Core Team`, SAS Institute, StataCorp, IBM SPSS, a user's guide) with no journal or DOI. |
+| `meeting_abstract` | An `[abstract]` marker, "abstract presented at" or a trailing `Abstract.`; a meeting named as the venue (`Scientific Assembly`, `Annual Scientific Meeting`, `Annual Congress`) with no journal, DOI or "Proceedings"; the RSNA programme issue (`221(P):512`); or a supplement issue (`62(Suppl 1):`) with S-numbered pages, A-pages (`1234A`, `A123`) or numbered abstract locators (`ehz745.0123`). A journal whose own title contains "Suppl" is not a supplement issue. |
 | `guideline` | Practice guidelines, recommendations, standards of care, position and consensus statements from a society, panel or working group. |
-| `book` | A chapter (`In: … (eds)`), an edition, or `City: Publisher`, when nothing names a journal. |
+| `report` | A report or guidance document of an official public-health body (CDC, NICE, AHRQ, WHO including WHO IRIS links, ministries and departments of health), or a numbered guidance or publication series (`[IPG579]`, `Publication No.`), with no journal or DOI. Acronyms such as `NICE` count only as the author or publisher, since they also name methods. |
+| `book` | A chapter (`In: … (eds)`, `Chapter 12`), an edition, `City: Publisher` or a Vancouver imprint (`Boston: Little, Brown; 1983`), when nothing names a journal. |
 | `web` | A URL with an access date and no journal or DOI. |
 
 A definite type from the source (BibTeX or JATS book, thesis, report,
