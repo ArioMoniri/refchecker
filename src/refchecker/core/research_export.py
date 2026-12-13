@@ -205,6 +205,57 @@ _ABSTRACT_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 _SUPPLEMENT_RE = re.compile(r'\bsuppl(?:ement)?\b\.?', re.IGNORECASE)
+# A trailing "Abstract." label, as some styles append to a cited abstract.
+_TRAILING_ABSTRACT_RE = re.compile(r'[.;,]\s*\(?abstract\)?\s*(?:[.;]|$)', re.IGNORECASE)
+# A meeting named as the venue, with no journal: "RSNA Scientific Assembly",
+# "Annual Scientific Meeting", "CIRSE Annual Congress", "Scientific Sessions".
+_MEETING_VENUE_RE = re.compile(
+    r'\b(?:scientific\s+assembly|(?:annual\s+)?scientific\s+(?:meeting|sessions?|congress)|annual\s+(?:congress|convention)|'
+    r'annual\s+meeting\s+of\s+the\s+(?!association\s+for\s+computational|cognitive\s+science)[\w\s]{0,60}?(?:society|association|college|academy))\b',
+    re.IGNORECASE,
+)
+# A supplement given in the issue position, "62(Suppl 1):" or "23(3 Suppl):",
+# rather than a journal whose title contains "Suppl".
+_ISSUE_SUPPLEMENT_RE = re.compile(r'\b\d+\s*\(\s*[^)]*\bsuppl(?:ement)?\b[^)]*\)\s*:', re.IGNORECASE)
+# Abstract-book paging inside such a supplement: A-pages ("1234A", "A123")
+# or numbered abstract locators ("ehz745.0123").
+_ABSTRACT_PAGE_RE = re.compile(r':\s*(?:\d{1,5}A|A\d{1,5}|[a-z]{2,4}\d{2,5}\.\d{2,5})\b')
+# The RSNA programme issue of Radiology, cited as volume "(P)".
+_PROGRAM_ISSUE_RE = re.compile(r'\b\d+\s*\(\s*P\s*\)\s*:')
+# Official public-health and statistics bodies as authors or publishers.
+_PUBLIC_BODY_RE = re.compile(
+    r'(\bCenters?\s+for\s+Disease\s+Control\b|\bNational\s+Institute\s+for\s+(?:Health\s+and\s+)?(?:Care|Clinical)\s+Excellence\b|'
+    r'\bAgency\s+for\s+Healthcare\s+Research\s+and\s+Quality\b|\bAHRQ\b|\bWorld\s+Health\s+Organi[sz]ation\b|'
+    r'\bDepartment\s+of\s+Health\b|\bMinistry\s+of\s+Health\b|\bPublic\s+Health\s+(?:England|Agency)\b|'
+    r'\bEuropean\s+Centre\s+for\s+Disease\b|\bOffice\s+for\s+National\s+Statistics\b|\bCensus\s+Bureau\b|'
+    r'\bCenters\s+for\s+Medicare\b|\bInstitute\s+of\s+Medicine\b|\bNational\s+Academies\b|\bNational\s+Center\s+for\s+Health\s+Statistics\b)'
+)
+# Their acronyms, trusted only as the corporate author or the publisher
+# ("London: NICE; 2017"), since "NICE" also names methods and models.
+_PUBLIC_BODY_ACRONYM_RE = re.compile(r'^\s*(?:CDC|NICE|AHRQ|WHO|NCHS|ECDC|CMS)\b|:\s*(?:CDC|NICE|AHRQ|WHO)\s*[;,]')
+_PUBLIC_BODY_HOST_RE = re.compile(r'(apps\.who\.int/iris|who\.int/publications|cdc\.gov|nice\.org\.uk|ahrq\.gov)', re.IGNORECASE)
+# Numbered guidance and report series of those bodies.
+_GUIDANCE_SERIES_RE = re.compile(
+    r'\b(?:interventional\s+procedures?|technology\s+appraisal|diagnostics|medical\s+technologies)\s+guidance\b|'
+    r'\[(?:IPG|TA|NG|CG|DG|MTG)\d{1,4}\]|\b(?:AHRQ\s+)?Publication\s+No\.',
+    re.IGNORECASE,
+)
+# Court opinions: "A v. B, 509 U.S. 579 (1993)" or "(9th Cir. 1997)".
+_LEGAL_CASE_RE = re.compile(
+    r'\bv\.\s.{2,120}?\b\d{1,4}\s+(?:U\.\s?S\.|S\.\s?Ct\.|F\.\s?(?:2d|3d|4th|Supp\.?(?:\s?\d?d)?)|[A-Z]\.[A-Z]\.(?:\s?\dd)?|'
+    r'[A-Z][a-z]{1,6}\.\s?(?:App\.\s?)?(?:\dd|\d(?:st|nd|rd|th))?|WL|EWCA|UKSC|AC|QB|WLR)\s+\d+|'
+    r'\(\s*\d{1,2}(?:st|nd|rd|th)\s+Cir\.\s+(?:19|20)\d{2}\s*\)'
+)
+# Statistical and analysis software cited as such.
+_SOFTWARE_CITATION_RE = re.compile(
+    r"(\bR\s+Core\s+Team\b|\bR\s+Foundation\s+for\s+Statistical\s+Computing\b|\bSAS\s+Institute\b|\bStataCorp\b|"
+    r"\bStata\s+Statistical\s+Software\b|\bIBM\s+SPSS\s+Statistics\b|\bIBM\s+Corp\b|\bSPSS\s+Inc\b|\bGraphPad\s+Software\b|"
+    r"\bMathWorks\b|\bstatistical\s+software\b|\buser'?s\s+guide\b)",
+    re.IGNORECASE,
+)
+# Vancouver book imprint: "Place: Publisher; 2014" (or ", 2014").
+_IMPRINT_RE = re.compile(r"\b[A-Z][A-Za-z.]+(?:\s[A-Z][A-Za-z.]+)?(?:,\s*[A-Z]{2})?\s*:\s*[A-Z][^;:.]{1,60}[;,]\s*(?:19|20)\d{2}\b")
+_CHAPTER_RE = re.compile(r'\bchapter\s+\d+\b', re.IGNORECASE)
 _S_PAGE_RE = re.compile(r'(?:^|[\s:;,(p.])S\d{1,4}(?:\s*[-\u2013]\s*S?\d{1,4})?\b')
 _GUIDELINE_RE = re.compile(
     r'(\bpractice\s+(?:guidelines?|parameters?|standards?|advisory)\b|\bclinical\s+(?:practice\s+)?guidelines?\b|'
@@ -292,8 +343,22 @@ def _grey_literature_type(reference: Dict[str, Any]) -> Optional[str]:
     # Manufacturer instructions for use, package inserts, manuals.
     if _IFU_RE.search(blob) and not doi:
         return 'instructions_for_use'
-    # Meeting abstracts: an explicit marker, or a supplement with S-pages.
-    if _ABSTRACT_MARKER_RE.search(blob):
+    # Court opinions and other legal citations.
+    no_journal = not doi and not journal_like and not _VENUE_HINT_RE.search(venue)
+    if _LEGAL_CASE_RE.search(raw or title) and no_journal:
+        return 'other'
+    # Statistical and analysis software.
+    if _SOFTWARE_CITATION_RE.search(blob) and no_journal:
+        return 'software'
+    # Meeting abstracts: an explicit marker, a meeting as the venue, the RSNA
+    # programme issue, or a supplement issue with S-, A- or abstract-numbered pages.
+    if _ABSTRACT_MARKER_RE.search(blob) or _TRAILING_ABSTRACT_RE.search(raw):
+        return 'meeting_abstract'
+    if not doi and not journal_like and 'proceedings' not in blob.lower() and _MEETING_VENUE_RE.search(' '.join((venue, raw))):
+        return 'meeting_abstract'
+    if _PROGRAM_ISSUE_RE.search(raw):
+        return 'meeting_abstract'
+    if _ISSUE_SUPPLEMENT_RE.search(raw) and (_ABSTRACT_PAGE_RE.search(raw) or re.search(r'\d{1,5}A\b|\bA\d{1,5}\b', pages)):
         return 'meeting_abstract'
     supplement = _SUPPLEMENT_RE.search(' '.join((venue, raw, str(reference.get('issue') or ''), str(reference.get('volume') or ''))))
     if supplement and (_S_PAGE_RE.search(' ' + pages) or _S_PAGE_RE.search(raw)):
@@ -303,13 +368,23 @@ def _grey_literature_type(reference: Dict[str, Any]) -> Optional[str]:
         return 'guideline'
     if _CONSENSUS_RE.search(title) and _SOCIETY_RE.search(' '.join((title, venue, raw))):
         return 'guideline'
+    # Reports and guidance documents of official public-health bodies.
+    if no_journal and 'arxiv' not in blob.lower():
+        authors_text = ' '.join(str(a) for a in (reference.get('authors') or []) if a)
+        if _PUBLIC_BODY_HOST_RE.search(url) or _GUIDANCE_SERIES_RE.search(blob) or \
+                _PUBLIC_BODY_RE.search(' '.join((authors_text, raw, publisher))) or \
+                _PUBLIC_BODY_ACRONYM_RE.search(authors_text) or _PUBLIC_BODY_ACRONYM_RE.search(publisher) or \
+                _PUBLIC_BODY_ACRONYM_RE.search(raw):
+            return 'report'
     # Books and chapters: "In: ... (eds)", editions, "City: Publisher".
     if not journal_like:
-        if _BOOK_CHAPTER_RE.search(raw) or _EDITION_RE.search(blob):
+        if _BOOK_CHAPTER_RE.search(raw) or _EDITION_RE.search(blob) or _CHAPTER_RE.search(raw):
             return 'book'
         if _PUBLISHER_CITY_RE.search(raw) or _PUBLISHER_CITY_RE.search(venue):
             return 'book'
         if _BOOK_PUBLISHER_RE_MEDICAL.search(' '.join((venue, raw, publisher))):
+            return 'book'
+        if _IMPRINT_RE.search(raw) and not _VENUE_HINT_RE.search(venue):
             return 'book'
     # Web pages: a URL with an access date and nothing that names a journal.
     if url and not doi and not journal_like and _ACCESSED_RE.search(raw):

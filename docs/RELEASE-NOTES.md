@@ -6,6 +6,17 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.13 · desktop v0.11.13 — fewer unindexed works counted as academic papers
+
+**Fixes**
+- **`reference_type` recognises more kinds of work that indexes do not hold**, so they leave the academic-like denominator (`academic_like`):
+  - book chapters cited by chapter number or with a Vancouver imprint (`Boston: Little, Brown; 1983`);
+  - meeting abstracts cited by meeting name (`RSNA Scientific Assembly`), the RSNA programme issue (`221(P):512`), supplement A-pages (`62(Suppl 1):1234A`), numbered abstract locators (`ehz745.0123`) or a trailing `Abstract.`;
+  - reports and guidance from public-health bodies (CDC, NICE, AHRQ, WHO);
+  - court opinions;
+  - statistical software (R, SAS, Stata, SPSS).
+- Journal articles keep the `paper` type. This includes articles that public bodies publish in indexed journals, journals whose title contains "Suppl", and methods or conferences that share a name with these cues, such as NICE or the ACL Annual Meeting. Typing is descriptive only, so outcomes and verdicts do not change and the verification logic version stays 13.
+
 ### v3.4.12 · desktop v0.11.12 — retry passes skip sources that refuse scripted requests
 
 **Fixes**
