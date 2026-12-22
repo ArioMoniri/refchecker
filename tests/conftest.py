@@ -306,3 +306,24 @@ def _no_real_semantic_scholar_waits(monkeypatch):
     semantic_scholar_http.configure(None, None)
     if DBLPReferenceChecker is not None:
         DBLPReferenceChecker.reset_non_json_state()
+
+
+@pytest.fixture(autouse=True)
+def _no_live_locator_lookups(request, monkeypatch):
+    """Keep the occupied-locator check off the network in unit tests.
+
+    Pipeline tests mock the verification sources but not the locator
+    lookups; without this they would ask PubMed and Crossref for real. The
+    lookups raise, so such rows record ``locator_check = failed``. The tests
+    of the check itself (test_locator_check.py) inject fake PubMed and
+    Crossref clients instead; live tests (``-m network``) keep the real ones.
+    """
+    if "network" in request.keywords or request.module.__name__.endswith("test_locator_check"):
+        return
+    from refchecker.core import locator_check
+
+    def _offline(self, *args, **kwargs):
+        raise ConnectionError("live locator lookups are disabled in unit tests")
+
+    monkeypatch.setattr(locator_check.LocatorChecker, "_pubmed_records", _offline)
+    monkeypatch.setattr(locator_check.LocatorChecker, "_crossref_records", _offline)

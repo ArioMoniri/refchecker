@@ -345,6 +345,13 @@ Scholar lookup) is still re-verified. The manifest session records how many were
 retried, recovered, still failed and changed outcome
 (`sessions[].retry_indeterminate`).
 
+`--retry-sources NAMES` limits the pass to references where one of the
+named sources failed, for example `--retry-sources semantic_scholar` after a
+throttled run, or `s2,dblp`. It implies `--retry-indeterminate` and takes the
+same names as `--not-found-sources`. The manifest session records the list
+as `retry_indeterminate.retry_sources`. In the web UI and desktop app, fill in
+**Only where these sources failed** under **Retry indeterminate references**.
+
 While it runs, a progress line goes to stderr at most every 15 s, for example
 `[refchecker] retry-indeterminate 1200/4309 refs  recovered=950 papers 700/2634 elapsed 1800s eta 1h17m`.
 The web UI and desktop app show the same as a second progress bar. About
@@ -460,8 +467,10 @@ and `n_low_confidence`, and renamed the paper status
 | `ref_index` | Position in the reference list, from 1. |
 | `raw_text` | Citation string as given by the source, when available. |
 | `ref_title`, `ref_authors`, `ref_year`, `ref_venue`, `ref_doi`, `ref_arxiv_id`, `ref_url` | Parsed fields of the cited reference. |
+| `ref_volume`, `ref_first_page` | The cited volume and first page, from the source's structured fields (JATS `volume`/`fpage`, Crossref `volume`/`first-page`) or read from the citation string (`2015;26(2):123`, `26 (2015) 123`, `26(2), 123-130`). Used only by the [occupied-locator check](#occupied-locator-check); no checker compares them. |
 | `reference_type` | `paper`, `book`, `thesis`, `dataset`, `software`, `web`, `standard`, `report`, `meeting_abstract`, `guideline`, `instructions_for_use`, `regulatory`, `trial_registration` or `other`. Heuristic and descriptive only: it never changes the outcome or verdict. See [Reference types](#reference-types). |
 | `academic_like` | True for `paper` and `thesis`. |
+| `pre_indexing_era` | True when the cited year is before 1966, when routine MEDLINE indexing began. A database negative is weak evidence for these references; empty when the year is missing. |
 | `outcome` | `verified`, `not_found`, `indeterminate` or `not_checked`. |
 | `verdict` | `verified`, `verified_with_warnings`, `verified_with_errors`, or the outcome. |
 | `error_codes`, `warning_codes`, `info_codes`, `error_details` | Findings of the shared checker (title, author, year, venue, doi, url, unverified, …). |
@@ -469,6 +478,7 @@ and `n_low_confidence`, and renamed the paper status
 | `matched_source`, `matched_id`, `matched_url` | Database and record that matched. |
 | `matched_title`, `matched_authors`, `matched_year`, `matched_venue` | Metadata of the matched record. |
 | `verified_by` | All sources that confirmed the match, when more than one did. |
+| `ref_doi_source` | Where the reference's DOI came from: `cited` (written in the citation), `publisher` (a Crossref deposit whose DOI the citing publisher asserted), `crossref` (a Crossref deposit whose DOI Crossref's own matching asserted), `matched` (no DOI was cited; the matched record has one), or empty. A `crossref` DOI implies the work was already found, so audits limited to references with identifiers should not treat it as independent. |
 | `title_similarity` | 0–1 similarity between cited and matched title. |
 | `author_match`, `first_author_match` | Whether the author lists agree, and whether the first surnames agree. |
 | `year_delta` | Cited year minus matched year. |
@@ -480,6 +490,10 @@ and `n_low_confidence`, and renamed the paper status
 | `hallucination_verdict`, `hallucination_explanation` | Result of the shared hallucination policy, when it ran. |
 | `deciding_stage` | `deterministic`, `llm` or `llm_web_search`. |
 | `evidence_url` | Link supporting the outcome. |
+| `locator_check` | For `not_found` rows: `occupied` (another article is at the cited journal, volume and page), `free` (every lookup answered and nothing indexed is there), `failed` (a lookup failed, or the volume was too large to read), `not_applicable` (the citation gives no journal, volume and page, or the page is a supplement page or e-locator such as `S45`, `e123` or `1234A`, or the issue is a supplement). Other rows: `not_checked`. Descriptive only. See [Occupied-locator check](#occupied-locator-check). |
+| `locator_occupied_by_title`, `locator_occupied_by_doi`, `locator_source` | The article at the cited locator, and whether PubMed or Crossref named it. |
+| `locator_title_similarity` | 0–1 similarity between the cited title and that article's title. |
+| `locator_query` | The queries actually sent, in order, separated by ` \| ` (for example `pubmed: "J Example Stud"[journal] AND 48[vi] AND 214[pg]`), so that a `free` or `occupied` result can be audited. |
 | `flagged`, `flag_basis` | Candidate for manual review, and why (`not_found` or `hallucination_likely`). |
 | `from_cache` | The result was reused from an identical reference in another paper of this run. |
 | `checked_at` | UTC timestamp. |
@@ -521,6 +535,34 @@ status is marked `aborted` by the next one, which also sets its
 `source_answer_counts` (states per source over all references) and
 `source_answer_counts_unmatched` (over unmatched references only), which
 show how much each source contributed and how often it failed.
+
+### Occupied-locator check
+
+A citation that gives a journal, a volume and a page names a place in the
+published record. For every `not_found` reference that has all three, the
+export asks what is published there. First it asks PubMed for an article in
+that journal volume that starts on the cited page, then for the articles of
+the volume whose page range contains it (volumes of up to 1,500 records). It
+then asks Crossref the same way.
+
+- `occupied` means the cited page belongs to a different article. This is
+  common in fabricated and chimeric citations: a plausible title on a real
+  journal, with a volume and page that belong to another paper. A high
+  `locator_title_similarity` instead means the cited work is there and the
+  verification missed it.
+- `free` means nothing indexed covers the page. This is typical of
+  unindexed works such as regional journals and old volumes.
+
+Supplement pages and e-locators (`S45`, `e123`, `1234A`, or any page in a
+`(Suppl …)` issue) are `not_applicable`. Supplement abstracts are mostly
+unindexed, and e-locators are article numbers rather than pages, so "nothing
+indexed there" would say nothing. `locator_query` records every query sent.
+
+The check adds columns only. Outcomes, verdicts and flags are the same with or
+without it, in every path. It runs in the same worker as the verification,
+uses the same contact details and per-host spacing as the verification
+sources, and runs again on rows that the `--retry-indeterminate` pass leaves
+`not_found`.
 
 ### Reference types
 

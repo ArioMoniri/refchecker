@@ -29,6 +29,7 @@ describe('buildResearchFormData', () => {
         notFoundSources: ' crossref,openalex,pubmed ',
         retryFailed: true,
         retryIndeterminate: true,
+        retrySources: ' semantic_scholar,dblp ',
         s2Rps: '0.5',
         s2MaxAttempts: '8',
         sample: '10',
@@ -48,6 +49,7 @@ describe('buildResearchFormData', () => {
       not_found_sources: 'crossref,openalex,pubmed',
       retry_failed: 'true',
       retry_indeterminate: 'true',
+      retry_sources: 'semantic_scholar,dblp',
       s2_rps: '0.5',
       s2_max_attempts: '8',
       sample: '10',
@@ -78,6 +80,15 @@ describe('buildResearchFormData', () => {
     expect(body).not.toHaveProperty('s2_rps')
     expect(body).not.toHaveProperty('s2_max_attempts')
     expect(body.retry_indeterminate).toBe('false')
+    expect(body).not.toHaveProperty('retry_sources')
+  })
+
+  it('sends retry sources only with retry indeterminate references', () => {
+    const off = entries(buildResearchFormData({
+      identifiers: '2401.12345',
+      options: { ...DEFAULT_RESEARCH_OPTIONS, retrySources: 'semantic_scholar' },
+    }))
+    expect(off).not.toHaveProperty('retry_sources')
   })
 
   it('uploads a file instead of pasted identifiers', () => {

@@ -281,6 +281,7 @@ def research_args(directory: Path, options: Dict[str, Any], *, contact_email: Op
         retry_failed=normalize_retry_failed(options.get('retry_failed') if retry_failed is None else retry_failed),
         retry_indeterminate=bool(options.get('retry_indeterminate') if retry_indeterminate is None
                                  else retry_indeterminate),
+        retry_sources=options.get('retry_sources') or None,
         s2_rps=options.get('s2_rps'),
         s2_max_attempts=options.get('s2_max_attempts'),
         sample=options.get('sample'),
