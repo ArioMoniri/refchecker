@@ -141,11 +141,52 @@ def test_stratified_score_weights_each_cell_by_its_population(tmp_path):
     _rate(sheet, result['sheet'],
           lambda row: 'fabricated' if by_index[row['sample_id']]['cell'] == 'flagged|late' else 'exists')
     score = v.score_validation(result['key'], [sheet])
-    assert score['fabricated_share_by_cell']['flagged|late']['estimate'] == 1.0
-    assert score['fabricated_share_by_cell']['flagged|early']['estimate'] == 0.0
+    assert score['non_locatable_share_by_cell']['flagged|late']['estimate'] == 1.0
+    assert score['non_locatable_share_by_cell']['flagged|early']['estimate'] == 0.0
     estimate = score['population_estimate']
     # 10 late-period flagged references in the population, all fabricated.
     assert estimate['estimated_fabricated_references'] == 10.0
     assert estimate['population_checked'] == 124
     assert estimate['cells_without_decisive_ratings'] == []
-    assert score['fabricated_share_by_stratum']['flagged']['denominator'] == 10
+    assert score['non_locatable_share_by_stratum']['flagged']['denominator'] == 10
+
+
+def test_masked_sheet_carries_no_cue_to_period_verdict_or_stratum(tmp_path):
+    rows = _rows()
+    for row in rows:
+        row['paper_doi'] = row['input_spec']
+    prefix = str(tmp_path / 'audit')
+    result = v.write_validation_sample(rows, prefix, 20, seed=8, strata='flagged=10,unflagged_verified=10',
+                                       by='period', mask_citing_paper=True)
+    text = open(result['sheet'], encoding='utf-8').read()
+    for cue in ('early', 'late', 'flagged', 'unflagged', 'not_found', 'verified', 'doi:10.5555/p', 'Citing paper',
+                'example.org/p', '2019', '2024', 'period', '|'):
+        assert cue not in text, cue
+    with open(result['sheet'], encoding='utf-8') as handle:
+        assert list(csv.DictReader(handle).fieldnames) == v.SHEET_COLUMNS
+    # Order does not follow stratum or cell.
+    key = json.load(open(result['key']))
+    cells = [key['items'][sample_id]['cell'] for sample_id in sorted(key['items'])]
+    assert cells != sorted(cells)
+
+
+def test_unsure_ratings_are_bounded(tmp_path):
+    prefix = str(tmp_path / 'audit')
+    result = v.write_validation_sample(_rows(), prefix, 20, seed=9, strata='flagged=10,unflagged_verified=10')
+    key = json.load(open(result['key']))
+    flagged_ids = sorted(sample_id for sample_id, item in key['items'].items() if item['stratum'] == 'flagged')
+    labels = {sample_id: 'exists' for sample_id in key['items']}
+    labels.update({flagged_ids[0]: 'fabricated', flagged_ids[1]: 'fabricated'})
+    labels.update({sample_id: 'unsure' for sample_id in flagged_ids[2:6]})
+    sheet = str(tmp_path / 'rater.csv')
+    _rate(sheet, result['sheet'], lambda row: labels[row['sample_id']])
+    score = v.score_validation(result['key'], [sheet])
+    flagged = score['non_locatable_share_by_stratum']['flagged']
+    assert (flagged['numerator'], flagged['denominator'], flagged['unsure']) == (2, 6, 4)
+    assert flagged['share_if_unsure_exist'] == 0.2 and flagged['share_if_unsure_non_locatable'] == 0.6
+    estimate = score['population_estimate']
+    # 20 flagged in the population; nothing unflagged was rated non-locatable.
+    assert estimate['estimated_non_locatable_references'] == round(20 * 2 / 6, 2)
+    assert estimate['bounds']['unsure_as_existing'] == 4.0
+    assert estimate['bounds']['unsure_as_non_locatable'] == 12.0
+    assert 'missing at random' in estimate['unsure_handling']

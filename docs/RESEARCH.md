@@ -437,10 +437,13 @@ academic-refchecker --research-export out/audit --validation-sample 400 --seed 1
   and sample size.
 - `--validation-mask-citing-paper` leaves the citing paper's title and link
   off the sheet, so raters cannot tell its year or period. The key keeps
-  them.
+  them. The sheet never carries the citing paper's DOI, id or year, any
+  `stratum_*` column, the cell, or the tool's verdict or flag, with or
+  without masking, and its rows are in random order.
 
-With these options the score adds `fabricated_share_by_stratum` and
-`fabricated_share_by_cell` (Wilson intervals). Its `population_estimate`
+With these options the score adds `non_locatable_share_by_stratum` and
+`non_locatable_share_by_cell` (Wilson intervals; raters can establish that a
+work cannot be found, not that it was fabricated). Its `population_estimate`
 becomes a stratified estimate: each cell's population times its rated
 share. Cells with no decisive rating are listed in
 `cells_without_decisive_ratings` rather than guessed. In the web UI and
@@ -460,8 +463,13 @@ The result (also saved as `out/audit.validation_result.json`) contains:
 - The false-omission rate among unflagged references, with its interval.
 - Inter-rater agreement: percent agreement and Fleiss' kappa, plus Cohen's
   kappa for two raters.
-- A stratum-weighted estimate of fabricated references among the references
-  the tool could check.
+- A stratum-weighted estimate of non-locatable references among the
+  references the tool could check (`estimated_non_locatable_references`;
+  `estimated_fabricated_references` holds the same value for older readers).
+  Unsure ratings are left out of the point estimate (treated as missing at
+  random); `bounds` gives the estimate with every unsure item counted as
+  existing and as non-locatable, and `unsure_handling` says so. When unsure
+  ratings are common, report the bounds.
 
 With several raters the majority label is used; ties count as `unsure`, and
 unsure items are left out of the proportions.

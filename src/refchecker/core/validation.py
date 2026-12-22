@@ -499,6 +499,11 @@ def score_validation(key_path: str, sheet_paths: Sequence[str]) -> Dict[str, Any
         decisive = [sample_id for sample_id in sample_ids if consensus[sample_id] != LABEL_UNSURE]
         result = _proportion(sum(1 for sample_id in decisive if consensus[sample_id] == LABEL_FABRICATED), len(decisive))
         result['unsure'] = len(sample_ids) - len(decisive)
+        rated = len(sample_ids)
+        fabricated = result['numerator']
+        # Bounds over every rated item: unsure as existing / as non-locatable.
+        result['share_if_unsure_exist'] = round(fabricated / rated, 6) if rated else None
+        result['share_if_unsure_non_locatable'] = round((fabricated + result['unsure']) / rated, 6) if rated else None
         return result
 
     by_stratum: Dict[str, Dict[str, Any]] = {}
@@ -518,39 +523,64 @@ def score_validation(key_path: str, sheet_paths: Sequence[str]) -> Dict[str, Any
     cells = frame.get('cells') or {}
     custom = bool(cells) and (frame.get('by') or list(frame.get('strata') or DEFAULT_STRATA) != list(DEFAULT_STRATA))
     n_flagged, n_unflagged = population.get(STRATUM_FLAGGED), population.get(STRATUM_UNFLAGGED)
-    if custom:
-        # Stratified (Horvitz-Thompson) estimate: each cell's population times
-        # its rated share. Cells without a decisive rating are listed, not guessed.
-        total = sum(int(cell.get('population') or 0) for cell in cells.values())
-        fabricated = 0.0
-        missing = []
-        for name, cell in cells.items():
-            share = (by_cell.get(name) or {}).get('estimate')
-            if int(cell.get('population') or 0) == 0:
-                continue
-            if share is None:
-                missing.append(name)
-                continue
-            fabricated += int(cell['population']) * share
-        if total:
-            estimate = {
-                'estimated_fabricated_references': round(fabricated, 2),
-                'population_checked': total,
-                'estimated_rate': round(fabricated / total, 6),
-                'cells_without_decisive_ratings': missing,
-                'note': 'Stratified estimate over the sampled strata (population x rated share per cell); '
-                        'cells without decisive ratings add nothing and are listed. References outside the '
-                        'strata are outside this population.',
-            }
-    elif (precision['estimate'] is not None and false_omission['estimate'] is not None
+    if cells:
+        groups = [(name, int(cell.get('population') or 0), by_cell.get(name) or {}) for name, cell in cells.items()]
+    else:  # keys written before cells were recorded
+        groups = [(name, int(population.get(name) or 0), by_stratum.get(name) or {})
+                  for name in (STRATUM_FLAGGED, STRATUM_UNFLAGGED) if population.get(name) is not None]
+    total = sum(size for _name, size, _share in groups)
+    point = low = high = 0.0
+    missing = []
+    for name, size, share in groups:
+        if not size:
+            continue
+        if share.get('share_if_unsure_exist') is None:
+            # Nothing rated in this cell: it can hold anything from none to all.
+            missing.append(name)
+            high += size
+            continue
+        low += size * share['share_if_unsure_exist']
+        high += size * share['share_if_unsure_non_locatable']
+        if share.get('estimate') is not None:
+            point += size * share['estimate']
+        else:
+            missing.append(name)
+    bounds = {
+        'unsure_as_existing': round(low, 2),
+        'unsure_as_non_locatable': round(high, 2),
+        'rate_unsure_as_existing': round(low / total, 6) if total else None,
+        'rate_unsure_as_non_locatable': round(high / total, 6) if total else None,
+    }
+    unsure_handling = ('The point estimate leaves unsure ratings out (treated as missing at random). The bounds '
+                       'count every unsure item as existing, then as non-locatable; a cell with no rating at all '
+                       'counts as none, then as all.')
+    if custom and total:
+        estimate = {
+            'estimated_non_locatable_references': round(point, 2),
+            'estimated_fabricated_references': round(point, 2),
+            'population_checked': total,
+            'estimated_rate': round(point / total, 6),
+            'bounds': bounds,
+            'unsure_handling': unsure_handling,
+            'cells_without_decisive_ratings': missing,
+            'note': 'Stratified estimate over the sampled strata (population x rated share per cell); '
+                    'cells without decisive ratings add nothing to the point estimate and are listed. References '
+                    'outside the strata are outside this population. Raters can establish that a work cannot be '
+                    'found, not that it was fabricated.',
+        }
+    elif (not custom and precision['estimate'] is not None and false_omission['estimate'] is not None
             and n_flagged is not None and n_unflagged is not None and (n_flagged + n_unflagged) > 0):
         fabricated = n_flagged * precision['estimate'] + n_unflagged * false_omission['estimate']
         estimate = {
+            'estimated_non_locatable_references': round(fabricated, 2),
             'estimated_fabricated_references': round(fabricated, 2),
             'population_checked': n_flagged + n_unflagged,
             'estimated_rate': round(fabricated / (n_flagged + n_unflagged), 6),
+            'bounds': bounds,
+            'unsure_handling': unsure_handling,
             'note': 'Stratum-weighted point estimate over references the tool could check; '
-                    'indeterminate and unchecked references are outside this population.',
+                    'indeterminate and unchecked references are outside this population. Raters can establish '
+                    'that a work cannot be found, not that it was fabricated.',
         }
 
     return {
@@ -566,8 +596,8 @@ def score_validation(key_path: str, sheet_paths: Sequence[str]) -> Dict[str, Any
         'false_omission_rate_unflagged': false_omission,
         'flag_precision_by_basis': by_basis,
         'flag_precision_by_extraction_method': by_method,
-        'fabricated_share_by_stratum': by_stratum,
-        'fabricated_share_by_cell': by_cell,
+        'non_locatable_share_by_stratum': by_stratum,
+        'non_locatable_share_by_cell': by_cell,
         'agreement': agreement,
         'population_estimate': estimate,
         'consensus_rule': 'majority label per item; ties count as unsure; unsure items are excluded from proportions',

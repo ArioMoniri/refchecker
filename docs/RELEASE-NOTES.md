@@ -15,7 +15,8 @@ The newest build is first. For every build (including patch releases), see the
   - `--validation-strata` adds `indeterminate` and `metadata_discrepancy` strata to `flagged` and `unflagged_verified`, with optional counts per stratum.
   - `--validation-by COLUMN` splits each stratum into cells, for example by period, and records each item's inclusion probability.
   - `--validation-mask-citing-paper` hides the citing paper from raters.
-  - Scoring reports the fabricated share per stratum and per cell, with a stratified population estimate.
+  - Scoring reports the non-locatable share per stratum and per cell, with a stratified population estimate.
+  - Every population estimate now also gives bounds with unsure ratings counted as existing and as non-locatable, and says how unsure ratings are handled.
   - In the web UI and desktop app, these are new fields under **Make validation sheet**.
   - The default sample is unchanged.
 - The new export columns are descriptive and do not change any outcome or verdict. Export schema 5.

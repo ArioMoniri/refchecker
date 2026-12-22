@@ -245,8 +245,16 @@ export function ValidationScore({ result }) {
       )}
       {estimate && (
         <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-          Stratum-weighted estimate: {estimate.estimated_fabricated_references} fabricated of{' '}
-          {formatCount(estimate.population_checked)} checked references ({formatPercent(estimate.estimated_rate, 2)}).{' '}
+          Stratum-weighted estimate: {estimate.estimated_non_locatable_references ?? estimate.estimated_fabricated_references}{' '}
+          non-locatable of {formatCount(estimate.population_checked)} checked references
+          ({formatPercent(estimate.estimated_rate, 2)}).{' '}
+          {estimate.bounds && (
+            <>
+              With unsure ratings counted as existing / as non-locatable: {estimate.bounds.unsure_as_existing} to{' '}
+              {estimate.bounds.unsure_as_non_locatable} ({formatPercent(estimate.bounds.rate_unsure_as_existing, 2)} to{' '}
+              {formatPercent(estimate.bounds.rate_unsure_as_non_locatable, 2)}).{' '}
+            </>
+          )}
           {estimate.note}
         </p>
       )}
