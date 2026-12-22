@@ -6,6 +6,12 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.16 · desktop v0.11.16 — journal names checked against NLM's catalogue
+
+**Fixes**
+- **Fewer false venue warnings for medical journals**: journal names are now also compared through NLM's catalogue of about 38,000 journals (title, MEDLINE and ISO abbreviations, shipped with the app). A citation that names the journal by its abbreviation or by a shorter form of its title, such as `BMJ` for `BMJ (Clinical research ed.)`, `Lancet` for `The Lancet` or `N Engl J Med` for `The New England journal of medicine`, no longer gets a venue warning. Such a candidate is also no longer rejected as a different work. Different journals, such as `JAMA` and `JAMA Surgery`, are still reported.
+- Verification logic version 14, so cached verdicts are checked again once.
+
 ### v3.4.15 · desktop v0.11.15 — what each source was asked, the closest miss, and a stratified validation sampler
 
 **New**

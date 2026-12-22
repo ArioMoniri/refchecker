@@ -75,8 +75,14 @@ History:
         source both hold can be decided by the other source's record, whose
         metadata (venue, year, authors) may give different warnings or
         errors than Semantic Scholar's would have.
+   14 - Venue names are also compared through NLM's journal catalogue
+        (J_Medline, about 38,000 journals): a cited title, MEDLINE or ISO
+        abbreviation that names the same catalogue journal as the record's
+        venue is no longer a venue mismatch ('BMJ' / 'BMJ (Clinical research
+        ed.)', 'Lancet' / 'The Lancet'), and the same check keeps such a
+        candidate from being rejected as another work.
 """
 
-VERIFICATION_LOGIC_VERSION = 13
+VERIFICATION_LOGIC_VERSION = 14
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

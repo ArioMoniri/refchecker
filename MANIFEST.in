@@ -48,3 +48,6 @@ prune backend/uploads
 exclude backend/*.db
 exclude backend/*.log
 exclude backend/.encryption_key
+
+# NLM journal catalogue (venue matching)
+recursive-include src/refchecker/data *.gz

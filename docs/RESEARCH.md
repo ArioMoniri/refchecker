@@ -246,6 +246,16 @@ literature. Its requests share the NCBI rate limit with the structured
 sources (3 per second, 10 with `NCBI_API_KEY`), carry the contact e-mail,
 and are retried before being recorded as `failed`.
 
+Journal names are compared through NLM's journal catalogue (`J_Medline.txt`,
+about 38,000 journals, shipped with the package as
+`refchecker/data/nlm_journals.tsv.gz`; rebuild it with
+`scripts/build_nlm_journals.py --download`). A cited title, MEDLINE
+abbreviation or ISO abbreviation that names the same catalogue journal as the
+matched record's venue is not a venue mismatch: `BMJ` / `BMJ (Clinical
+research ed.)`, `Lancet` / `The Lancet`, `N Engl J Med` / `The New England
+journal of medicine`. Different journals, such as `JAMA` and `JAMA Surgery`,
+stay different. This is verification logic version 14.
+
 A reference is `flagged` when the outcome is `not_found`, or when the shared
 hallucination policy returned LIKELY. `indeterminate` and `not_checked`
 references are never flagged. `flag_basis` says which rule applied.
