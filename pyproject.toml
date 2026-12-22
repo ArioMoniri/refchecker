@@ -104,6 +104,6 @@ include = ["refchecker*", "backend*"]
 version = {attr = "refchecker.__version__.__version__"}
 
 [tool.setuptools.package-data]
-"refchecker" = ["*.txt", "*.md", "*.conf"]
+"refchecker" = ["*.txt", "*.md", "*.conf", "data/*.gz"]
 "refchecker.config" = ["*.conf"]
 "backend" = ["static/*", "static/**/*"]

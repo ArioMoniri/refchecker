@@ -6695,6 +6695,17 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
     if venues_core_match(venue1, venue2):
         return False
 
+    # Both names resolve to one journal in NLM's catalogue: title, MEDLINE
+    # or ISO abbreviation, with or without a place qualifier ('BMJ' / 'BMJ
+    # (Clinical research ed.)', 'N Engl J Med' / 'The New England journal
+    # of medicine'). Style-independent; only suppresses false positives.
+    try:
+        from refchecker.utils.nlm_journals import same_nlm_journal
+        if same_nlm_journal(venue1, venue2):
+            return False
+    except Exception:  # the catalogue must never break a comparison
+        pass
+
     # Style-aware abbreviation short-circuit. If the citation style
     # permits the cited venue's abbreviated form, accept "ANZ J Surg"
     # against the database's "ANZ journal of surgery" without firing a
