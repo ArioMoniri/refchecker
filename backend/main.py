@@ -11367,6 +11367,7 @@ async def start_research_run(
     not_found_sources: Optional[str] = Form(None),
     retry_failed: Optional[str] = Form(None),
     retry_indeterminate: Optional[str] = Form(None),
+    retry_sources: Optional[str] = Form(None),
     s2_rps: Optional[str] = Form(None),
     s2_max_attempts: Optional[str] = Form(None),
     sample: Optional[str] = Form(None),
@@ -11406,6 +11407,7 @@ async def start_research_run(
         "not_found_sources": (not_found_sources or "").strip() or None,
         "retry_failed": _form_retry_failed(retry_failed),
         "retry_indeterminate": _form_bool(retry_indeterminate),
+        "retry_sources": (retry_sources or "").strip() or None,
         "s2_rps": _form_positive_float(s2_rps, "s2_rps"),
         "s2_max_attempts": _form_int(s2_max_attempts, "s2_max_attempts", minimum=1),
         "sample": _form_int(sample, "sample", minimum=1),
@@ -11480,6 +11482,7 @@ async def resume_research_run(
     run_id: str,
     retry_failed: Optional[str] = Form(None),
     retry_indeterminate: Optional[str] = Form(None),
+    retry_sources: Optional[str] = Form(None),
     s2_rps: Optional[str] = Form(None),
     s2_max_attempts: Optional[str] = Form(None),
     contact_email: Optional[str] = Form(None),
@@ -11515,6 +11518,7 @@ async def resume_research_run(
     options["llm"] = llm_display
     options["retry_failed"] = _form_retry_failed(retry_failed)
     options["retry_indeterminate"] = _form_bool(retry_indeterminate)
+    options["retry_sources"] = (retry_sources or "").strip() or None
     # The Semantic Scholar pace is kept from the original run unless changed.
     if (s2_rps or "").strip():
         options["s2_rps"] = _form_positive_float(s2_rps, "s2_rps")

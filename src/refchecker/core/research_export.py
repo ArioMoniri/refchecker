@@ -73,7 +73,12 @@ logger = logging.getLogger(__name__)
 
 # 3: source_answers and n_sources_negative_counted columns; sources_queried
 #    lists only sources actually called; grey-literature reference types.
-SCHEMA_VERSION = 3
+# 4: ref_volume, ref_first_page, pre_indexing_era, ref_doi_source and the
+#    occupied-locator columns (locator_*).
+SCHEMA_VERSION = 4
+#: Cited years before routine MEDLINE indexing (1966): a database negative is
+#: weak evidence for them (``pre_indexing_era``).
+PRE_INDEXING_YEAR = 1966
 #: While a run is going, the manifest is rewritten at most this often, so a
 #: session that is killed still records its counts and API calls.
 MANIFEST_REFRESH_SECONDS = 60.0
@@ -134,13 +139,16 @@ def is_transient_failure(reason: Optional[str]) -> bool:
 REFERENCE_COLUMNS = [
     'schema_version', 'paper_id', 'input_spec', 'paper_title', 'paper_year', 'paper_venue', 'paper_url',
     'extraction_method', 'extraction_confidence', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
-    'ref_doi', 'ref_arxiv_id', 'ref_url', 'reference_type', 'academic_like',
+    'ref_doi', 'ref_arxiv_id', 'ref_url', 'ref_volume', 'ref_first_page', 'reference_type', 'academic_like',
+    'pre_indexing_era',
     'outcome', 'verdict', 'error_codes', 'minor_error_codes', 'warning_codes', 'info_codes', 'error_details',
     'matched_source', 'matched_id', 'matched_url', 'matched_title', 'matched_authors', 'matched_year',
-    'matched_venue', 'verified_by',
+    'matched_venue', 'verified_by', 'ref_doi_source',
     'title_similarity', 'author_match', 'first_author_match', 'year_delta',
     'sources_queried', 'sources_failed', 'n_sources_negative', 'n_sources_negative_counted', 'source_answers',
     'hallucination_verdict', 'hallucination_explanation', 'deciding_stage', 'evidence_url',
+    'locator_check', 'locator_occupied_by_title', 'locator_occupied_by_doi', 'locator_title_similarity', 'locator_source',
+    'locator_query',
     'flagged', 'flag_basis', 'from_cache', 'checked_at',
 ]
 
@@ -670,6 +678,53 @@ def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+#: ``locator_check`` before the occupied-locator check has run for a row
+#: (rows the check does not apply to keep it).
+LOCATOR_NOT_CHECKED = 'not_checked'
+#: Outcomes the occupied-locator check runs for: every source answered and
+#: none had the work. (Indeterminate rows are settled by --retry-indeterminate
+#: first; the retry pass runs the check on rows that end not_found.)
+LOCATOR_OUTCOMES = frozenset({OUTCOME_NOT_FOUND})
+
+
+def _pre_indexing_era(year: Any) -> Optional[bool]:
+    try:
+        return int(str(year)[:4]) < PRE_INDEXING_YEAR
+    except (TypeError, ValueError):
+        return None
+
+
+def doi_source(reference: Dict[str, Any], matched_id: str = '') -> str:
+    """Where the reference's DOI came from.
+
+    ``cited`` (written in the citation), ``publisher`` or ``crossref`` (a
+    Crossref deposit; ``crossref`` means Crossref's own matching asserted
+    it, not the citing publisher), ``matched`` (no DOI was cited; RefChecker
+    found the work and it has one), or empty. A DOI asserted by matching
+    implies the work exists, so audits restricted to references with
+    identifiers must not count ``crossref`` DOIs as independent evidence.
+    """
+    if reference.get('doi'):
+        asserted = str(reference.get('crossref_doi_asserted_by') or '').strip().lower()
+        if asserted in ('publisher', 'crossref'):
+            return asserted
+        return str(reference.get('doi_source') or 'cited')
+    if str(matched_id).startswith('doi:'):
+        return 'matched'
+    return ''
+
+
+def apply_locator_check(row: Dict[str, Any], reference: Dict[str, Any], checker: Any) -> None:
+    """Fill the ``locator_*`` columns for an unmatched reference (descriptive only)."""
+    if checker is None or row.get('outcome') not in LOCATOR_OUTCOMES:
+        return
+    try:
+        row.update(checker.check(reference))
+    except Exception as exc:  # the check must never break the export
+        logger.debug('locator check failed: %s', exc)
+        row['locator_check'] = 'failed'
+
+
 def build_reference_row(
     paper_context: Dict[str, Any],
     ref_index: int,
@@ -698,6 +753,8 @@ def build_reference_row(
     matched = _matched_fields(verified_data if outcome == OUTCOME_VERIFIED else None,
                               reference_url if outcome == OUTCOME_VERIFIED else None)
     reference_type = classify_reference_type(reference)
+    from refchecker.core.locator_check import cited_locator
+    locator = cited_locator(reference)
     real_errors = [code for code in error_codes if code != 'unverified']
     if outcome == OUTCOME_VERIFIED:
         verdict = 'verified_with_errors' if real_errors else ('verified_with_warnings' if warning_codes else 'verified')
@@ -750,8 +807,11 @@ def build_reference_row(
         'ref_doi': reference.get('doi') or '',
         'ref_arxiv_id': _arxiv_id(reference),
         'ref_url': reference.get('url') or reference.get('cited_url') or '',
+        'ref_volume': locator[1],
+        'ref_first_page': locator[2],
         'reference_type': reference_type,
         'academic_like': reference_type in ACADEMIC_TYPES,
+        'pre_indexing_era': _pre_indexing_era(reference.get('year')),
         'outcome': outcome,
         'verdict': verdict,
         'error_codes': error_codes,
@@ -772,6 +832,12 @@ def build_reference_row(
         'hallucination_explanation': '',
         'deciding_stage': STAGE_DETERMINISTIC,
         'evidence_url': matched['matched_url'],
+        'locator_check': LOCATOR_NOT_CHECKED,
+        'locator_occupied_by_title': '',
+        'locator_occupied_by_doi': '',
+        'locator_title_similarity': None,
+        'locator_source': '',
+        'locator_query': '',
         'flagged': False,
         'flag_basis': '',
         'from_cache': bool(from_cache),
@@ -781,6 +847,7 @@ def build_reference_row(
         'reference_input': reference_input(reference),
     }
     row.update(matched)
+    row['ref_doi_source'] = doi_source(reference, matched.get('matched_id') or '')
     row.update(_similarities(reference, matched))
     for key, value in (paper_context.get('strata') or {}).items():
         row[f'stratum_{key}'] = value
@@ -793,6 +860,7 @@ _REFERENCE_INPUT_KEYS = (
     'title', 'authors', 'year', 'venue', 'journal', 'booktitle', 'publisher', 'volume', 'issue', 'pages',
     'doi', 'url', 'cited_url', 'arxiv_id', 'pmid', 'pmcid', 'openalex_id', 'isbn', 'type', 'raw_text',
     'raw_text_synthesized', 'first_author_only', 'crossref_doi_asserted_by', 'extraction_confidence',
+    'cited_volume', 'cited_first_page', 'doi_source',
 )
 
 
@@ -844,6 +912,10 @@ def reference_from_row(row: Dict[str, Any]) -> Dict[str, Any]:
     }
     reference['doi'] = row.get('ref_doi') or ''
     reference['url'] = row.get('ref_url') or ''
+    if row.get('ref_volume'):
+        reference['cited_volume'] = str(row['ref_volume'])
+    if row.get('ref_first_page'):
+        reference['cited_first_page'] = str(row['ref_first_page'])
     if row.get('ref_url'):
         match = re.search(r'pubmed\.ncbi\.nlm\.nih\.gov/(\d{5,9})', str(row['ref_url']))
         if match:
@@ -1317,6 +1389,7 @@ class ResearchRun:
         retry_failed: Any = False,
         seed: Optional[int] = None,
         retry_indeterminate: bool = False,
+        retry_sources: Sequence[str] = (),
         config: Optional[Dict[str, Any]] = None,
         strata: Optional[Dict[str, Dict[str, str]]] = None,
         progress_stream: Any = None,
@@ -1338,7 +1411,9 @@ class ResearchRun:
         self.retry_failed = normalize_retry_failed(retry_failed)
         # --retry-indeterminate: on resume, re-verify the references whose
         # source_answers hold a failed(...) answer (see bulk_pipeline).
-        self.retry_indeterminate = bool(retry_indeterminate)
+        self.retry_indeterminate = bool(retry_indeterminate or retry_sources)
+        #: --retry-sources: re-verify only the references where one of these failed.
+        self.retry_sources = tuple(retry_sources or ())
         self.retry_indeterminate_stats: Dict[str, Any] = {}
         self.seed = seed
         self.config = dict(config or {})
@@ -1654,6 +1729,8 @@ class ResearchRun:
         }
         if self.retry_indeterminate:
             session['retry_indeterminate'] = dict(self.retry_indeterminate_stats)
+            if self.retry_sources:
+                session['retry_indeterminate']['retry_sources'] = list(self.retry_sources)
         if sessions and sessions[-1].get('session_id') == self.session_id:
             sessions[-1] = session
         else:

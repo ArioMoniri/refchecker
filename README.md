@@ -820,7 +820,9 @@ academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit
 This writes one row per reference (JSONL and CSV) with a `verified` / `not_found` / `indeterminate`
 outcome and the sources queried, per-paper and per-venue/year summaries, a run manifest, and a
 blinded sheet for manual validation. An interrupted run resumes when the same command is run again;
-add `--retry-indeterminate` to re-check only the references a source could not answer for.
+add `--retry-indeterminate` to re-check only the references a source could not answer for
+(`--retry-sources semantic_scholar` to limit it to one source). For unmatched references the export
+also records what is actually published at the cited journal, volume and page.
 `--no-llm` guarantees no LLM calls. See [docs/RESEARCH.md](docs/RESEARCH.md) for the workflow, the
 schema and the caveats.
 

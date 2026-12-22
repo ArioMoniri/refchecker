@@ -6,6 +6,16 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.14 · desktop v0.11.14 — what is at the cited page, and targeted retries
+
+**New**
+- **Occupied-locator check**: for each `not_found` reference that cites a journal, a volume and a page, the research export records what is actually published there. It asks PubMed, then Crossref, including articles whose page range contains the cited page. `locator_check` is `occupied`, `free`, `failed` or `not_applicable`, and the article found is given by title, DOI and title similarity. `locator_query` records the queries sent, so a result can be audited. Supplement pages and e-locators are `not_applicable`. A plausible title whose page belongs to another article is a strong sign of a fabricated or mixed-up citation. A free locator points instead to an unindexed work. The check never changes an outcome or verdict.
+- **`--retry-sources NAMES`**: limits `--retry-indeterminate` to references where one of these sources failed, for example `semantic_scholar`. In the web UI and desktop app, fill in **Only where these sources failed** under **Retry indeterminate references** (new runs and resume).
+- **New export columns** (schema 4):
+  - `ref_volume` and `ref_first_page`;
+  - `ref_doi_source`: whether the DOI was in the citation, asserted by the publisher or by Crossref matching, or found by RefChecker;
+  - `pre_indexing_era`: a cited year before 1966, where a database negative is weak evidence.
+
 ### v3.4.13 · desktop v0.11.13 — fewer unindexed works counted as academic papers
 
 **Fixes**

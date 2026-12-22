@@ -94,6 +94,7 @@ function ResumeControls({ run, onResumed }) {
   const [retryFailed, setRetryFailed] = useState(!!run.options?.retry_failed)
   const [retryTransientOnly, setRetryTransientOnly] = useState(run.options?.retry_failed === 'transient')
   const [retryIndeterminate, setRetryIndeterminate] = useState(false)
+  const [retrySources, setRetrySources] = useState('')
   const [contactEmail, setContactEmail] = useState('')
   const [ncbiKey, setNcbiKey] = useState('')
   const [busy, setBusy] = useState(false)
@@ -107,6 +108,7 @@ function ResumeControls({ run, onResumed }) {
       appendFields(formData, {
         retry_failed: retryFailedValue(retryFailed, retryTransientOnly),
         retry_indeterminate: retryIndeterminate,
+        retry_sources: retryIndeterminate ? retrySources.trim() || null : null,
         contact_email: contactEmail.trim() || null,
         ncbi_api_key: ncbiKey.trim() || null,
       })
@@ -141,6 +143,11 @@ function ResumeControls({ run, onResumed }) {
       <Checkbox id="resume-retry-indeterminate" label="Retry indeterminate references" checked={retryIndeterminate}
         onChange={setRetryIndeterminate}
         hint="Re-check only the references a source could not answer for; every other row is kept." />
+      <div className="pl-6">
+        <input aria-label="Only where these sources failed" className={inputClass} style={inputStyle}
+          placeholder="Only where these sources failed, e.g. semantic_scholar (optional)" value={retrySources}
+          disabled={!retryIndeterminate} onChange={(e) => setRetrySources(e.target.value)} />
+      </div>
       <div className="grid gap-2 sm:grid-cols-2">
         <input aria-label="Contact e-mail for this run" type="email" autoComplete="off" className={inputClass}
           style={inputStyle} placeholder="Contact e-mail (optional)" value={contactEmail}
