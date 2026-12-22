@@ -413,6 +413,43 @@ tool verified. The second gives an estimate of what the tool missed.
 and unchecked references are not sampled; the key records how many were
 excluded.
 
+More strata, cells and masking, for designs that estimate precision per
+stratum and period:
+
+```bash
+academic-refchecker --research-export out/audit --validation-sample 400 --seed 1 \
+  --validation-strata flagged=200,indeterminate=50,metadata_discrepancy=50,unflagged_verified=100 \
+  --validation-by period --validation-mask-citing-paper
+```
+
+- `--validation-strata` chooses from `flagged`, `indeterminate` (unmatched,
+  with a failed source), `metadata_discrepancy` (verified, with an error
+  such as a title, author, year or venue mismatch) and `unflagged_verified`.
+  A reference belongs to the first of these, in that order, that it
+  qualifies for, so the strata do not overlap. Give a count for every
+  stratum, or none: without counts the flagged stratum gets
+  `--validation-flagged-fraction` of N and the others share the rest
+  equally. A stratum too small for its share passes the rest on.
+- `--validation-by COLUMN` splits every stratum into cells by a row column,
+  for example `paper_year` or a paper-list column such as `period`, with
+  proportional allocation. Each item in the key carries its `cell` and
+  `inclusion_probability`, and `frame.cells` gives each cell's population
+  and sample size.
+- `--validation-mask-citing-paper` leaves the citing paper's title and link
+  off the sheet, so raters cannot tell its year or period. The key keeps
+  them. The sheet never carries the citing paper's DOI, id or year, any
+  `stratum_*` column, the cell, or the tool's verdict or flag, with or
+  without masking, and its rows are in random order.
+
+With these options the score adds `non_locatable_share_by_stratum` and
+`non_locatable_share_by_cell` (Wilson intervals; raters can establish that a
+work cannot be found, not that it was fabricated). Its `population_estimate`
+becomes a stratified estimate: each cell's population times its rated
+share. Cells with no decisive rating are listed in
+`cells_without_decisive_ratings` rather than guessed. In the web UI and
+desktop app, these are the **Strata**, **Split strata by column** and **Hide
+the citing paper** fields under **Make validation sheet**.
+
 Raters fill `rater_label` with `exists`, `fabricated` or `unsure`. Then:
 
 ```bash
@@ -426,8 +463,13 @@ The result (also saved as `out/audit.validation_result.json`) contains:
 - The false-omission rate among unflagged references, with its interval.
 - Inter-rater agreement: percent agreement and Fleiss' kappa, plus Cohen's
   kappa for two raters.
-- A stratum-weighted estimate of fabricated references among the references
-  the tool could check.
+- A stratum-weighted estimate of non-locatable references among the
+  references the tool could check (`estimated_non_locatable_references`;
+  `estimated_fabricated_references` holds the same value for older readers).
+  Unsure ratings are left out of the point estimate (treated as missing at
+  random); `bounds` gives the estimate with every unsure item counted as
+  existing and as non-locatable, and `unsure_handling` says so. When unsure
+  ratings are common, report the bounds.
 
 With several raters the majority label is used; ties count as `unsure`, and
 unsure items are left out of the proportions.
@@ -487,6 +529,10 @@ and `n_low_confidence`, and renamed the paper status
 | `n_sources_negative` | Sources that were called and gave a valid answer without a match. |
 | `n_sources_negative_counted` | The negative answers that count toward `--not-found-min-sources` (all of them unless `--not-found-sources` is set). |
 | `source_answers` | Every source's answer: `name:state`, with the reason for `failed`, `not_applicable` and `skipped` (for example `crossref:negative; datacite:not_applicable(no_doi); semantic_scholar:failed(rate_limited)`). The same string in CSV and JSONL. See [Not found, or could not check](#not-found-or-could-not-check). |
+| `source_queries` | What each source was asked for this reference and how many records came back, in order: `source/kind: query -> hits` (for example `pubmed/esearch: anatomy[ti] AND ... -> 0`), with `failed` for a lookup that raised. Kind is `search`, `bibliographic`, `doi`, `arxiv`, `title_match` or `esearch`. A `0` is a negative answer only where `source_answers` says `negative`: some sources return an empty list when they fail. Up to 40 queries of up to 300 characters each. Descriptive only. |
+| `near_miss_source`, `near_miss_title`, `near_miss_id` | For `not_found` and `indeterminate` rows: the record, among those the sources returned, that is closest to the citation (by title similarity, then by agreeing fields), with its source and DOI or source id. Empty when no source returned a record. |
+| `near_miss_title_similarity` | 0–1 similarity between the cited title and that record's title. |
+| `near_miss_agree`, `near_miss_conflict` | The fields of that record that agree or conflict with the citation, from `title` (at least 0.9 / below 0.5), `first_author`, `year` (±1), `venue`, `volume` and `pages` (the cited page inside its range). A garbled citation of a real work agrees on most fields; one that mixes details of several works agrees on some and conflicts on others; one with nothing similar conflicts everywhere or has no candidate. Descriptive only. |
 | `hallucination_verdict`, `hallucination_explanation` | Result of the shared hallucination policy, when it ran. |
 | `deciding_stage` | `deterministic`, `llm` or `llm_web_search`. |
 | `evidence_url` | Link supporting the outcome. |

@@ -140,8 +140,10 @@ export const cancelResearchRun = (runId) => api.post(`${runPath(runId)}/cancel`)
 export const deleteResearchRun = (runId) => api.delete(runPath(runId))
 export const downloadResearchFile = (runId, name) =>
   api.get(`${runPath(runId)}/files/${encodeURIComponent(name)}`, { responseType: 'blob', timeout: 120000 })
-export const makeValidationSample = (runId, { n, flaggedFraction, seed }) =>
-  api.post(`${runPath(runId)}/validation-sample`, { n, flagged_fraction: flaggedFraction, seed })
+export const makeValidationSample = (runId, { n, flaggedFraction, seed, strata = null, by = null, maskCitingPaper = false }) =>
+  api.post(`${runPath(runId)}/validation-sample`, {
+    n, flagged_fraction: flaggedFraction, seed, strata, by, mask_citing_paper: maskCitingPaper,
+  })
 export const scoreRunValidation = (runId, formData) =>
   api.post(`${runPath(runId)}/validation-score`, formData, multipart)
 export const scoreValidationUpload = (formData) => api.post('/research/validation-score', formData, multipart)

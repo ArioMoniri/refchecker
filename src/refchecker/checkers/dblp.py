@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from refchecker.utils.http_throttle import HOST_THROTTLE
+from refchecker.utils.source_trace import logs_query
 from refchecker.utils.source_trace import outside_computer_science
 
 from refchecker.utils.text_utils import (
@@ -145,6 +146,7 @@ class DBLPReferenceChecker:
     def reset_non_json_state(cls) -> None:
         cls._note_json()
 
+    @logs_query('dblp', 'search')
     def _search(self, query: str, max_hits: int = 5) -> List[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         cache_q = f"{query}|{max_hits}"

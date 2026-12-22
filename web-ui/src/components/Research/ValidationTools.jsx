@@ -12,6 +12,9 @@ export function MakeValidationSheet({ run, onDone, disabled }) {
   const [n, setN] = useState(200)
   const [fraction, setFraction] = useState(0.5)
   const [seed, setSeed] = useState(run?.options?.seed ?? 0)
+  const [strata, setStrata] = useState('')
+  const [by, setBy] = useState('')
+  const [maskCitingPaper, setMaskCitingPaper] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
 
@@ -23,7 +26,10 @@ export function MakeValidationSheet({ run, onDone, disabled }) {
     setBusy(true)
     setError(null)
     try {
-      const res = await makeValidationSample(run.run_id, { n: size, flaggedFraction: share, seed: Number(seed) || 0 })
+      const res = await makeValidationSample(run.run_id, {
+        n: size, flaggedFraction: share, seed: Number(seed) || 0,
+        strata: strata.trim() || null, by: by.trim() || null, maskCitingPaper,
+      })
       onDone?.(res.data)
     } catch (e) {
       setError(apiError(e, 'Could not make the validation sheet'))
@@ -54,6 +60,23 @@ export function MakeValidationSheet({ run, onDone, disabled }) {
             value={seed} onChange={(e) => setSeed(e.target.value)} />
         </Field>
       </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Strata (optional)" htmlFor="validation-strata"
+          hint="flagged, indeterminate, metadata_discrepancy, unflagged_verified; counts as flagged=100,... Empty: flagged and unflagged verified.">
+          <input id="validation-strata" className={inputClass} style={inputStyle} value={strata}
+            onChange={(e) => setStrata(e.target.value)} placeholder="flagged,unflagged_verified" />
+        </Field>
+        <Field label="Split strata by column (optional)" htmlFor="validation-by"
+          hint="For example paper_year, or a paper-list column such as period. Inclusion probabilities are recorded per cell.">
+          <input id="validation-by" className={inputClass} style={inputStyle} value={by}
+            onChange={(e) => setBy(e.target.value)} placeholder="paper_year" />
+        </Field>
+      </div>
+      <label className="flex items-center gap-2 text-sm" htmlFor="validation-mask">
+        <input id="validation-mask" type="checkbox" checked={maskCitingPaper}
+          onChange={(e) => setMaskCitingPaper(e.target.checked)} />
+        Hide the citing paper on the sheet (raters cannot tell its year or period)
+      </label>
       <ErrorText>{error}</ErrorText>
       <div className="flex items-center gap-3">
         <Button size="sm" onClick={submit} loading={busy} disabled={disabled}>
@@ -61,7 +84,7 @@ export function MakeValidationSheet({ run, onDone, disabled }) {
         </Button>
         {frame && (
           <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-            Last sheet: {formatCount(frame.sampled?.flagged)} flagged + {formatCount(frame.sampled?.unflagged_verified)} unflagged
+            Last sheet: {Object.entries(frame.sampled || {}).map(([name, count]) => `${formatCount(count)} ${name.replace(/_/g, ' ')}`).join(' + ')}
           </span>
         )}
       </div>
@@ -222,8 +245,16 @@ export function ValidationScore({ result }) {
       )}
       {estimate && (
         <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-          Stratum-weighted estimate: {estimate.estimated_fabricated_references} fabricated of{' '}
-          {formatCount(estimate.population_checked)} checked references ({formatPercent(estimate.estimated_rate, 2)}).{' '}
+          Stratum-weighted estimate: {estimate.estimated_non_locatable_references ?? estimate.estimated_fabricated_references}{' '}
+          non-locatable of {formatCount(estimate.population_checked)} checked references
+          ({formatPercent(estimate.estimated_rate, 2)}).{' '}
+          {estimate.bounds && (
+            <>
+              With unsure ratings counted as existing / as non-locatable: {estimate.bounds.unsure_as_existing} to{' '}
+              {estimate.bounds.unsure_as_non_locatable} ({formatPercent(estimate.bounds.rate_unsure_as_existing, 2)} to{' '}
+              {formatPercent(estimate.bounds.rate_unsure_as_non_locatable, 2)}).{' '}
+            </>
+          )}
           {estimate.note}
         </p>
       )}

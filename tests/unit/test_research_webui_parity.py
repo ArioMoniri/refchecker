@@ -461,3 +461,37 @@ def test_web_runs_pass_the_retry_failed_mode_to_the_shared_core(tmp_path, stored
     assert args.retry_failed == expected
     # The form field reads 'true' as before and 'transient' for the new mode.
     assert _form_retry_failed('true') == 'all' and _form_retry_failed('transient') == 'transient'
+
+
+def test_validation_strata_split_and_masking_match_the_cli(stubbed, webui, tmp_path):
+    backend_main, _messages, _user = webui
+    listing = tmp_path / 'corpus.csv'
+    listing.write_text(PAPER_LIST)
+    cli_prefix = tmp_path / 'cli' / 'audit'
+    options = ['--validation-sample', '4', '--seed', '3', '--validation-strata', 'flagged=2,unflagged_verified=2',
+               '--validation-by', 'ref_year', '--validation-mask-citing-paper']
+    assert stubbed['run_cli']('--paper-list', str(listing), '--no-llm', '--research-export', str(cli_prefix),
+                              *options) == 2
+
+    started, _final = _run_endpoint_and_wait(
+        backend_main, 'POST', '/api/research/runs',
+        data={'identifiers': '\n'.join(['doi:10.1000/a', 'doi:10.1000/b', 'doi:10.1000/c', 'doi:10.1000/missing']),
+              'no_llm': 'true', 'seed': '3'},
+    )
+    run_id = started['run_id']
+    response = asyncio.run(_request(backend_main.app, 'POST', f'/api/research/runs/{run_id}/validation-sample',
+                                    json={'n': 4, 'flagged_fraction': 0.5, 'seed': 3,
+                                          'strata': 'flagged=2,unflagged_verified=2', 'by': 'ref_year',
+                                          'mask_citing_paper': True}))
+    assert response.status_code == 200, response.text
+    web_key = json.loads(_download(backend_main, run_id, 'validation_key.json'))
+    cli_key = json.loads((cli_prefix.parent / 'audit.validation_key.json').read_text())
+    assert web_key == cli_key
+    assert web_key['frame']['by'] == 'ref_year' and web_key['frame']['citing_paper_masked'] is True
+    web_sheet = _download(backend_main, run_id, 'validation_sheet.csv').decode()
+    assert web_sheet.encode() == (cli_prefix.parent / 'audit.validation_sheet.csv').read_bytes()
+    assert all(row['paper_title'] == '' for row in csv.DictReader(web_sheet.splitlines()))
+
+    bad = asyncio.run(_request(backend_main.app, 'POST', f'/api/research/runs/{run_id}/validation-sample',
+                               json={'n': 4, 'strata': 'flagged,bogus'}))
+    assert bad.status_code == 400 and "unknown stratum 'bogus'" in bad.json()['detail']
