@@ -7891,6 +7891,10 @@ def main():
                           help="On resume, re-verify only the references whose source_answers hold a failed(...) "
                                "answer (rate limit, timeout, outage) and replace their rows; every other row is "
                                "kept as it is. The tables and summaries are rewritten to match")
+    research.add_argument("--retry-sources", type=str, metavar="NAMES",
+                          help="With --retry-indeterminate (implied): re-verify only the references where one of "
+                               "these sources failed, e.g. semantic_scholar or s2,dblp. Same names as "
+                               "--not-found-sources")
     research.add_argument("--sample", type=int, metavar="N",
                           help="Check a reproducible random sample of N papers from --paper-list")
     research.add_argument("--sample-stratify-by", type=str, metavar="COLUMN",

@@ -146,6 +146,13 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
           hint="On resume, re-check only the references a source could not answer for (failed in source_answers); other rows are kept." />
       </div>
 
+      <Field label="Only where these sources failed (optional)" htmlFor="research-retry-sources"
+        hint="With Retry indeterminate references: re-check only references where one of these sources failed, e.g. semantic_scholar or semantic_scholar,dblp.">
+        <input id="research-retry-sources" className={inputClass} style={inputStyle}
+          value={options.retrySources} disabled={!options.retryIndeterminate}
+          onChange={(e) => set('retrySources')(e.target.value)} placeholder="semantic_scholar" />
+      </Field>
+
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Semantic Scholar requests per second (optional)" htmlFor="research-s2-rps"
           hint="Shared by all workers. Empty: 1 with an API key, 0.5 without.">

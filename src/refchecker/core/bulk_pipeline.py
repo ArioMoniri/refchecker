@@ -924,7 +924,8 @@ def _retry_indeterminate_references(
     """
     from refchecker.core.corpus import StructuredPaper
     from refchecker.core.research_export import (
-        PAPER_STATUS_OK, REFUSED_FAILURE_REASONS, apply_final_assessment, build_reference_row, merge_retried_row,
+        PAPER_STATUS_OK, REFUSED_FAILURE_REASONS, apply_final_assessment, apply_locator_check, build_reference_row,
+        merge_retried_row,
         paper_context_from_row, read_jsonl, reference_from_row, row_failed_answers, row_has_failed_answer,
         summarize_paper,
     )
@@ -933,8 +934,11 @@ def _retry_indeterminate_references(
     papers = read_jsonl(export.papers_jsonl)
     rows = read_jsonl(export.references_jsonl)
     ok_specs = {paper.get('input_spec') for paper in papers if paper.get('status') == PAPER_STATUS_OK}
+    # --retry-sources: only the rows where one of the named sources failed.
+    wanted = set(getattr(research_run, 'retry_sources', ()) or ())
     candidates = [position for position, row in enumerate(rows)
-                  if row.get('input_spec') in ok_specs and row_has_failed_answer(row)]
+                  if row.get('input_spec') in ok_specs and row_has_failed_answer(row)
+                  and (not wanted or wanted & set(row_failed_answers(row)))]
     stats: Dict[str, Any] = {
         'references_retried': 0, 'papers_affected': 0,
         'recovered': 0, 'still_failed': 0, 'outcome_changed': 0,
@@ -942,7 +946,8 @@ def _retry_indeterminate_references(
     }
     research_run.retry_indeterminate_stats = stats
     if not candidates:
-        _safe_print('🔁 --retry-indeterminate: no reference has a failed source answer')
+        _safe_print('🔁 --retry-indeterminate: no reference has a failed source answer'
+                    + (f" from {', '.join(sorted(wanted))}" if wanted else ''))
         return stats
 
     checker = config.create_worker_checker()
@@ -1033,6 +1038,7 @@ def _retry_indeterminate_references(
                 source_trace=trace, min_negative_sources=research_run.min_negative_sources, from_cache=was_cached,
                 count_sources=getattr(research_run, 'not_found_sources', ()),
             )
+            apply_locator_check(fresh, reference, _locator_checker(checker, research_run))
             entry = entry_by_reference.get(id(reference))
             apply_final_assessment(fresh, entry, llm_stage=id(entry) in llm_ids if entry is not None else False)
             merged = merge_retried_row(old, fresh)
@@ -1441,6 +1447,18 @@ def _research_paper_context(checker: Any, job: BulkPaperJob, paper: Any, researc
     }
 
 
+def _locator_checker(checker: Any, research_run: Any) -> Any:
+    """The worker's occupied-locator checker, sharing its PubMed client and contact details."""
+    existing = getattr(checker, '_locator_checker', None)
+    if existing is not None:
+        return existing
+    from refchecker.core.locator_check import LocatorChecker
+    hybrid = getattr(checker, 'non_arxiv_checker', None)
+    locator = LocatorChecker(pubmed=getattr(hybrid, 'pubmed', None), email=getattr(research_run, 'contact_email', None))
+    checker._locator_checker = locator
+    return locator
+
+
 def _stage_research_rows(checker: Any, job: BulkPaperJob, paper: Any, research_run: Any, verification_cache: Optional[BulkVerificationCache]) -> None:
     """Build one export row per reference and hand them to the research run.
 
@@ -1449,7 +1467,7 @@ def _stage_research_rows(checker: Any, job: BulkPaperJob, paper: Any, research_r
     """
     if research_run is None or research_run.export is None:
         return
-    from refchecker.core.research_export import PAPER_STATUS_OK, build_reference_row
+    from refchecker.core.research_export import PAPER_STATUS_OK, apply_locator_check, build_reference_row
 
     context = _research_paper_context(checker, job, paper, research_run)
     entry_by_reference = {
@@ -1467,11 +1485,13 @@ def _stage_research_rows(checker: Any, job: BulkPaperJob, paper: Any, research_r
             research_run.remember_trace(cache_key, trace)
         else:
             trace = research_run.recall_trace(cache_key)
-        rows.append(build_reference_row(
+        row = build_reference_row(
             context, index + 1, reference, errors, reference_url, verified_data,
             source_trace=trace, min_negative_sources=research_run.min_negative_sources, from_cache=was_cached,
             count_sources=getattr(research_run, 'not_found_sources', ()),
-        ))
+        )
+        apply_locator_check(row, reference, _locator_checker(checker, research_run))
+        rows.append(row)
         entries.append(entry_by_reference.get(id(reference)))
     paper_row = dict(context)
     paper_row.pop('strata', None)
