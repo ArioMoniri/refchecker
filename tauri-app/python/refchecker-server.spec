@@ -60,6 +60,11 @@ if _pkg_src.exists():
         if path.is_file():
             rel_parent = path.parent.relative_to(_src_root)
             datas.append((str(path), str(rel_parent)))
+    # Package data read next to the modules (refchecker/data/…), e.g. the
+    # NLM journal catalogue used for venue matching.
+    for path in (_pkg_src / "data").glob("*.gz"):
+        if path.is_file():
+            datas.append((str(path), str(path.parent.relative_to(_src_root))))
 
 datas += collect_data_files("uvicorn")
 datas += collect_data_files("fastapi")

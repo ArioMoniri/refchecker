@@ -1231,6 +1231,9 @@ class EnhancedHybridReferenceChecker:
             from refchecker.utils.venue_abbreviations import is_acceptable_abbreviation
             if is_acceptable_abbreviation(cv, av) or is_acceptable_abbreviation(av, cv):
                 return True
+            from refchecker.utils.nlm_journals import same_nlm_journal
+            if same_nlm_journal(cv, av):
+                return True
         except Exception:
             pass
         return False
