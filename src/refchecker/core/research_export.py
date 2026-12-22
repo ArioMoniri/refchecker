@@ -58,6 +58,7 @@ from refchecker.utils.source_trace import (
     called_sources,
     count_states,
     failed_sources,
+    format_queries,
     format_source_answers,
     negative_sources,
 )
@@ -75,7 +76,9 @@ logger = logging.getLogger(__name__)
 #    lists only sources actually called; grey-literature reference types.
 # 4: ref_volume, ref_first_page, pre_indexing_era, ref_doi_source and the
 #    occupied-locator columns (locator_*).
-SCHEMA_VERSION = 4
+# 5: source_queries (each source's queries and hit counts) and the
+#    near-miss diagnostics (near_miss_*) for unmatched references.
+SCHEMA_VERSION = 5
 #: Cited years before routine MEDLINE indexing (1966): a database negative is
 #: weak evidence for them (``pre_indexing_era``).
 PRE_INDEXING_YEAR = 1966
@@ -145,7 +148,9 @@ REFERENCE_COLUMNS = [
     'matched_source', 'matched_id', 'matched_url', 'matched_title', 'matched_authors', 'matched_year',
     'matched_venue', 'verified_by', 'ref_doi_source',
     'title_similarity', 'author_match', 'first_author_match', 'year_delta',
-    'sources_queried', 'sources_failed', 'n_sources_negative', 'n_sources_negative_counted', 'source_answers',
+    'sources_queried', 'sources_failed', 'n_sources_negative', 'n_sources_negative_counted', 'source_answers', 'source_queries',
+    'near_miss_source', 'near_miss_title', 'near_miss_id', 'near_miss_title_similarity', 'near_miss_agree',
+    'near_miss_conflict',
     'hallucination_verdict', 'hallucination_explanation', 'deciding_stage', 'evidence_url',
     'locator_check', 'locator_occupied_by_title', 'locator_occupied_by_doi', 'locator_title_similarity', 'locator_source',
     'locator_query',
@@ -714,6 +719,91 @@ def doi_source(reference: Dict[str, Any], matched_id: str = '') -> str:
     return ''
 
 
+#: Near-miss diagnostics: the closest record any source returned for an
+#: unmatched reference, and which of its fields agree with the citation.
+NEAR_MISS_COLUMNS = ['near_miss_source', 'near_miss_title', 'near_miss_id', 'near_miss_title_similarity',
+                     'near_miss_agree', 'near_miss_conflict']
+NEAR_MISS_AGREE_TITLE = 0.9
+NEAR_MISS_CONFLICT_TITLE = 0.5
+
+
+def _field_agreement(reference: Dict[str, Any], candidate: Dict[str, Any], title_similarity: Optional[float]
+                     ) -> Tuple[List[str], List[str]]:
+    agree: List[str] = []
+    conflict: List[str] = []
+    if title_similarity is not None:
+        if title_similarity >= NEAR_MISS_AGREE_TITLE:
+            agree.append('title')
+        elif title_similarity < NEAR_MISS_CONFLICT_TITLE:
+            conflict.append('title')
+    cited_authors = [name for name in _author_names(reference.get('authors')) if name not in ('et al.', 'URL Reference')]
+    if cited_authors and candidate.get('authors'):
+        same = _surname(cited_authors[0]) == _surname(candidate['authors'][0])
+        (agree if same else conflict).append('first_author')
+    try:
+        cited_year = int(str(reference.get('year'))[:4]) if reference.get('year') else None
+    except ValueError:
+        cited_year = None
+    if cited_year and candidate.get('year'):
+        (agree if abs(cited_year - int(candidate['year'])) <= 1 else conflict).append('year')
+    cited_venue = str(reference.get('venue') or reference.get('journal') or '')
+    if cited_venue and candidate.get('venue'):
+        try:
+            from refchecker.utils.text_utils import are_venues_substantially_different
+            different = bool(are_venues_substantially_different(cited_venue, candidate['venue']))
+        except Exception:
+            different = None
+        if different is not None:
+            (conflict if different else agree).append('venue')
+    from refchecker.core.locator_check import cited_locator, page_in_range
+    _venue, volume, first_page = cited_locator(reference)
+    if volume and candidate.get('volume'):
+        (agree if str(candidate['volume']).strip() == volume else conflict).append('volume')
+    if first_page and candidate.get('pages'):
+        (agree if page_in_range(first_page, candidate['pages']) else conflict).append('pages')
+    return agree, conflict
+
+
+def near_miss(reference: Dict[str, Any], queries: Optional[Sequence[Dict[str, Any]]]) -> Dict[str, Any]:
+    """The ``near_miss_*`` columns: the returned record closest to the citation.
+
+    Chosen by title similarity, then by the number of agreeing fields. It
+    separates a garbled citation of a real work (title and most fields
+    agree), a citation that mixes details of several works (some fields
+    agree, others conflict) and one with nothing similar (no candidate, or
+    every field conflicts). Descriptive only.
+    """
+    result: Dict[str, Any] = {column: '' for column in NEAR_MISS_COLUMNS}
+    result['near_miss_title_similarity'] = None
+    cited_title = str(reference.get('title') or '')
+    best = None
+    for entry in queries or []:
+        for candidate in entry.get('candidates') or []:
+            similarity = None
+            if cited_title and candidate.get('title'):
+                try:
+                    from refchecker.utils.text_utils import calculate_title_similarity
+                    similarity = round(float(calculate_title_similarity(cited_title, candidate['title'])), 4)
+                except Exception:
+                    similarity = None
+            agree, conflict = _field_agreement(reference, candidate, similarity)
+            key = (similarity or 0.0, len(agree) - len(conflict))
+            if best is None or key > best[0]:
+                best = (key, entry.get('source') or '', candidate, similarity, agree, conflict)
+    if best is None:
+        return result
+    _key, source, candidate, similarity, agree, conflict = best
+    result.update({
+        'near_miss_source': source,
+        'near_miss_title': candidate.get('title') or '',
+        'near_miss_id': candidate.get('id') or '',
+        'near_miss_title_similarity': similarity,
+        'near_miss_agree': ','.join(agree),
+        'near_miss_conflict': ','.join(conflict),
+    })
+    return result
+
+
 def apply_locator_check(row: Dict[str, Any], reference: Dict[str, Any], checker: Any) -> None:
     """Fill the ``locator_*`` columns for an unmatched reference (descriptive only)."""
     if checker is None or row.get('outcome') not in LOCATOR_OUTCOMES:
@@ -828,6 +918,13 @@ def build_reference_row(
         'n_sources_negative': negative,
         'n_sources_negative_counted': negative_counted,
         'source_answers': format_source_answers(answers),
+        'source_queries': format_queries(trace.get('queries')),
+        'near_miss_source': '',
+        'near_miss_title': '',
+        'near_miss_id': '',
+        'near_miss_title_similarity': None,
+        'near_miss_agree': '',
+        'near_miss_conflict': '',
         'hallucination_verdict': '',
         'hallucination_explanation': '',
         'deciding_stage': STAGE_DETERMINISTIC,
@@ -848,6 +945,11 @@ def build_reference_row(
     }
     row.update(matched)
     row['ref_doi_source'] = doi_source(reference, matched.get('matched_id') or '')
+    if outcome in (OUTCOME_NOT_FOUND, OUTCOME_INDETERMINATE):
+        try:
+            row.update(near_miss(reference, trace.get('queries')))
+        except Exception as exc:  # diagnostics must never break the export
+            logger.debug('near-miss diagnostics failed: %s', exc)
     row.update(_similarities(reference, matched))
     for key, value in (paper_context.get('strata') or {}).items():
         row[f'stratum_{key}'] = value

@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from refchecker.config.settings import get_config
+from refchecker.utils.source_trace import logs_query
 from refchecker.utils.doi_utils import compare_dois, extract_doi_from_url, normalize_doi
 from refchecker.utils.error_utils import format_doi_mismatch, format_year_mismatch
 from refchecker.utils.text_utils import clean_title_for_search, compare_authors, find_best_match
@@ -264,6 +265,7 @@ class PubMedReferenceChecker:
         terms = [word.strip("'-") for word in words if word.lower() not in _STOPWORDS and len(word) > 1]
         return terms[:12]
 
+    @logs_query('pubmed', 'esearch')
     def _esearch(self, term: str) -> List[str]:
         payload = self._get(ESEARCH_URL, {'db': 'pubmed', 'term': term, 'retmax': self.MAX_CANDIDATES})
         result = payload.get('esearchresult') or {}
@@ -273,6 +275,7 @@ class PubMedReferenceChecker:
             return []
         return [str(pmid) for pmid in result.get('idlist') or [] if str(pmid).isdigit()]
 
+    @logs_query('pubmed', 'summary')
     def _esummary(self, pmids: List[str]) -> List[Dict[str, Any]]:
         if not pmids:
             return []

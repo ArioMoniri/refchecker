@@ -7906,6 +7906,17 @@ def main():
                                "next to the research export. Works on a finished export without re-running")
     research.add_argument("--validation-flagged-fraction", type=float, default=0.5, metavar="F",
                           help="Share of the validation sample drawn from flagged references (default: 0.5)")
+    research.add_argument("--validation-strata", type=str, metavar="LIST",
+                          help="Strata for --validation-sample: flagged, indeterminate, metadata_discrepancy, "
+                               "unflagged_verified (default: flagged,unflagged_verified). Give counts as "
+                               "flagged=100,metadata_discrepancy=40,... or none to split N")
+    research.add_argument("--validation-by", type=str, metavar="COLUMN",
+                          help="Split each validation stratum by a row column (e.g. paper_year, or a paper-list "
+                               "column such as period) with proportional allocation; inclusion probabilities "
+                               "are recorded per cell")
+    research.add_argument("--validation-mask-citing-paper", action="store_true",
+                          help="Leave the citing paper's title and link off the rater sheet, so raters cannot "
+                               "tell its year or period")
     research.add_argument("--validation-score", nargs='+', metavar="FILE",
                           help="Score completed rater sheets: KEY.json SHEET.csv [SHEET.csv ...]. Reports flag "
                                "precision with Wilson 95%% CI, false-omission rate, Cohen's/Fleiss' kappa")
