@@ -179,11 +179,12 @@ through the same shared core (`refchecker.core.research_cli` and
   minimum sources, **Sources that count toward K** (`--not-found-sources`, a
   comma-separated list such as `crossref,openalex,pubmed`; it needs a minimum
   above 0), sample N + stratify column + seed, retry failed, **Retry
-  indeterminate references** (`--retry-indeterminate`), **Semantic Scholar
+  indeterminate references** (`--retry-indeterminate`) with **Only where
+  these sources failed** (`--retry-sources`), **Semantic Scholar
   requests per second** (`--s2-rps`) and **attempts per request**
   (`--s2-max-attempts`), contact e-mail, NCBI key). The resume controls
-  also offer **Retry indeterminate references**, including for a finished
-  run. The contact e-mail and NCBI key are used for that run
+  also offer **Retry indeterminate references** and **Only where these
+  sources failed**, including for a finished run. The contact e-mail and NCBI key are used for that run
   only and never stored or returned.
 - **Sidebar → Research & Benchmark** lists your runs with live progress, Stop /
   Resume / Delete, downloads for every export file, **Make validation sheet**

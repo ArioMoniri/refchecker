@@ -84,6 +84,14 @@ def validate_research_args(args: Any) -> Optional[str]:
         return '--retry-failed requires --research-export PREFIX'
     if getattr(args, 'retry_indeterminate', False) and not getattr(args, 'research_export', None):
         return '--retry-indeterminate requires --research-export PREFIX'
+    if getattr(args, 'retry_sources', None):
+        if not getattr(args, 'research_export', None):
+            return '--retry-sources requires --research-export PREFIX'
+        try:
+            if not parse_source_list(args.retry_sources):
+                return '--retry-sources needs at least one source name'
+        except ValueError as exc:
+            return str(exc).replace('--not-found-sources', '--retry-sources')
     try:
         semantic_scholar_http.validate_rps(getattr(args, 's2_rps', None))
         semantic_scholar_http.validate_max_attempts(getattr(args, 's2_max_attempts', None))
@@ -286,8 +294,10 @@ def research_command_line(args: Any) -> List[str]:
     if getattr(args, 'retry_failed', False):
         mode = normalize_retry_failed(args.retry_failed)
         argv += ['--retry-failed'] + ([mode] if mode != 'all' else [])
-    if getattr(args, 'retry_indeterminate', False):
+    if getattr(args, 'retry_indeterminate', False) or getattr(args, 'retry_sources', None):
         argv.append('--retry-indeterminate')
+    if getattr(args, 'retry_sources', None):
+        argv += ['--retry-sources', ','.join(parse_source_list(args.retry_sources))]
     if getattr(args, 's2_rps', None) is not None:
         argv += ['--s2-rps', f'{float(args.s2_rps):g}']
     if getattr(args, 's2_max_attempts', None) is not None:
@@ -383,7 +393,8 @@ def build_research_run(
         not_found_sources=parse_source_list(getattr(args, 'not_found_sources', None)),
         no_llm=bool(getattr(args, 'no_llm', False)),
         retry_failed=normalize_retry_failed(getattr(args, 'retry_failed', None)),
-        retry_indeterminate=bool(getattr(args, 'retry_indeterminate', False)),
+        retry_indeterminate=bool(getattr(args, 'retry_indeterminate', False) or getattr(args, 'retry_sources', None)),
+        retry_sources=parse_source_list(getattr(args, 'retry_sources', None)),
         seed=getattr(args, 'seed', None),
         config=config,
         strata=strata or {},

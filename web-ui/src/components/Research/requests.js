@@ -22,6 +22,7 @@ export const DEFAULT_RESEARCH_OPTIONS = {
   retryFailed: false,
   retryTransientOnly: false,
   retryIndeterminate: false,
+  retrySources: '',
   s2Rps: '',
   s2MaxAttempts: '',
   contactEmail: '',
@@ -46,7 +47,7 @@ function optionalNumber(value) {
 
 /**
  * Multipart body for POST /api/research/runs (--no-llm, --structured-sources,
- * --not-found-min-sources, --not-found-sources, --retry-failed, --retry-indeterminate,
+ * --not-found-min-sources, --not-found-sources, --retry-failed, --retry-indeterminate, --retry-sources,
  * --s2-rps, --s2-max-attempts, --sample, --sample-stratify-by, --seed, --contact-email,
  * --ncbi-api-key). The contact e-mail and NCBI key are sent for this run only; the
  * server never stores or returns them.
@@ -63,6 +64,7 @@ export function buildResearchFormData({ identifiers, file, label, options, llmFi
     not_found_sources: options.notFoundSources?.trim() || null,
     retry_failed: retryFailedValue(options.retryFailed, options.retryTransientOnly),
     retry_indeterminate: options.retryIndeterminate,
+    retry_sources: options.retryIndeterminate ? options.retrySources?.trim() || null : null,
     s2_rps: optionalNumber(options.s2Rps),
     s2_max_attempts: optionalNumber(options.s2MaxAttempts),
     sample: options.sample === '' || options.sample === null ? null : Number(options.sample),

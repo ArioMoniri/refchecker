@@ -466,3 +466,68 @@ def test_source_probe_only_skips_on_a_confirmed_refusal():
     assert bulk_pipeline._source_answers_now(hybrid, 'openalex') is True  # no probe
     assert bulk_pipeline._source_answers_now(hybrid, 'pubmed') is True    # probe error
     assert bulk_pipeline._source_answers_now(None, 'dblp') is True
+
+
+# ---------------------------------------------------------------------------
+# --retry-sources: only references where one of the named sources failed
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('sources, requeried', [(('semantic_scholar',), 2), (('dblp',), 0)])
+def test_retry_sources_limits_the_pass_to_those_sources(stub, tmp_path, sources, requeried):
+    prefix = tmp_path / 'audit'
+    stub.run(prefix)
+    before = _lines(rx.ResearchExport(str(prefix)).references_jsonl)
+    stub.recovered = True
+    stub.verified.clear()
+    run = stub.run(prefix, retry_sources=sources)
+    assert run.retry_indeterminate is True  # implied
+    assert len(stub.verified) == requeried
+    if not requeried:
+        assert _lines(run.export.references_jsonl) == before
+    manifest = json.load(open(run.export.manifest_json))
+    assert manifest['sessions'][-1]['retry_indeterminate']['retry_sources'] == list(sources)
+
+
+def test_retry_sources_validation_and_command_line():
+    assert validate_research_args(SimpleNamespace(retry_sources='s2', research_export=None)) == \
+        '--retry-sources requires --research-export PREFIX'
+    message = validate_research_args(SimpleNamespace(retry_sources='nosuchsource', research_export='x'))
+    assert message and '--retry-sources' in message and 'nosuchsource' in message
+    assert validate_research_args(SimpleNamespace(retry_sources=' , ', research_export='x')) == \
+        '--retry-sources needs at least one source name'
+    argv = research_command_line(SimpleNamespace(research_export='x', retry_sources='s2,dblp'))
+    assert '--retry-indeterminate' in argv
+    assert argv[argv.index('--retry-sources') + 1] == 'semantic_scholar,dblp'
+
+
+def test_cli_and_webui_resume_with_retry_sources_match(stub, webui, tmp_path):
+    listing = tmp_path / 'papers.txt'
+    listing.write_text('\n'.join(SPECS) + '\n')
+    cli_prefix = tmp_path / 'cli' / 'audit'
+    base = ['--paper-list', str(listing), '--no-llm', '--research-export', str(cli_prefix),
+            '--structured-sources', 'crossref']
+    stub.recovered = False
+    stub.run_cli(*base)
+    web_run, _files = _call(webui, 'POST', '/api/research/runs',
+                            data={'identifiers': '\n'.join(SPECS), 'no_llm': 'true', 'structured_sources': 'crossref'})
+
+    stub.recovered = True
+    stub.verified.clear()
+    stub.run_cli(*base, '--retry-sources', 's2')
+    cli_verified = sorted(stub.verified)
+    stub.verified.clear()
+    final, files = _call(webui, 'POST', f"/api/research/runs/{web_run['run_id']}/resume",
+                         data={'retry_indeterminate': 'true', 'retry_sources': 's2'})
+    assert sorted(stub.verified) == cli_verified and len(cli_verified) == 2
+    assert final['options']['retry_sources'] == 's2'
+    cli_rows = _sorted_rows((tmp_path / 'cli' / 'audit.references.jsonl').read_text())
+    web_rows = _sorted_rows(files['references.jsonl'].decode())
+    for rows in (cli_rows, web_rows):
+        for row in rows:
+            row.pop('paper_url', None)
+    assert web_rows == cli_rows
+    web_manifest = json.loads(files['manifest.json'])
+    cli_manifest = json.loads((tmp_path / 'cli' / 'audit.manifest.json').read_text())
+    assert web_manifest['sessions'][-1]['retry_indeterminate'] == cli_manifest['sessions'][-1]['retry_indeterminate']
+    assert web_manifest['sessions'][-1]['retry_indeterminate']['retry_sources'] == ['semantic_scholar']
+    assert '--retry-sources' in web_manifest['config']['command_line']

@@ -190,6 +190,23 @@ describe('ResearchRunView', () => {
     const body = mocks.resumeResearchRun.mock.calls[0][1]
     expect(body.get('retry_indeterminate')).toBe('true')
     expect(body.get('retry_failed')).toBe('false')
+    expect(body.has('retry_sources')).toBe(false)
+  })
+
+  it('resumes with --retry-sources', async () => {
+    mocks.getResearchRun.mockResolvedValue({ data: { ...completedRun, status: 'completed' } })
+    mocks.resumeResearchRun.mockResolvedValue({ data: { ...completedRun, status: 'queued' } })
+    render(<ResearchRunView runId={RUN_ID} />)
+    await screen.findByText('Pilot')
+    const sources = screen.getByLabelText('Only where these sources failed')
+    expect(sources).toBeDisabled()
+    fireEvent.click(screen.getByLabelText(/Retry indeterminate references/))
+    fireEvent.change(sources, { target: { value: ' semantic_scholar ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Resume run' }))
+    await waitFor(() => expect(mocks.resumeResearchRun).toHaveBeenCalled())
+    const body = mocks.resumeResearchRun.mock.calls[0][1]
+    expect(body.get('retry_indeterminate')).toBe('true')
+    expect(body.get('retry_sources')).toBe('semantic_scholar')
   })
 
   it('offers resume for a stopped run without resending stored credentials', async () => {

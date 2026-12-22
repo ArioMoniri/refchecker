@@ -279,7 +279,13 @@ def test_fixed_set_rows_match_the_rows_before_the_change(clock):
     after = [sc.without_s2(row) for row in out['rows']]
     assert len(after) == len(before['rows'])
 
-    by_title = {row['ref_title']: row for row in after}
+    # Schema 4 only added descriptive columns: compare the columns the
+    # fixture has, with the schema version it was written under.
+    by_title = {}
+    for row in after:
+        kept = {key: value for key, value in row.items() if key in before['rows'][0]}
+        kept['schema_version'] = before['rows'][0]['schema_version']
+        by_title[row['ref_title']] = kept
     for old in before['rows']:
         new = by_title[old['ref_title']]
         if old['ref_title'].startswith('golf'):

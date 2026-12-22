@@ -780,7 +780,13 @@ def parse_jats_reference(ref: ET.Element) -> Optional[Dict[str, Any]]:
         # <element-citation> is tagged fields only; its text is not a
         # citation string that could be re-parsed.
         'raw_text_synthesized': _local(citation.tag) == 'element-citation',
+        # Kept apart from 'volume'/'pages' so no checker compares them: they
+        # feed only the occupied-locator check of the research export.
+        'cited_volume': _text(_find_first(citation, 'volume')),
+        'cited_first_page': _text(_find_first(citation, 'fpage')),
     }
+    if doi:
+        reference['doi_source'] = 'cited'
     if pmid:
         reference['pmid'] = pmid
     if pmcid:
@@ -959,6 +965,8 @@ def _crossref_reference(item: Dict[str, Any]) -> Dict[str, Any]:
         'type': 'non-arxiv' if (title or doi) else 'other',
         'raw_text': raw_text,
         'crossref_doi_asserted_by': item.get('doi-asserted-by', ''),
+        'cited_volume': str(item.get('volume') or '').strip(),
+        'cited_first_page': str(item.get('first-page') or '').strip(),
         # No citation string was deposited: raw_text was assembled from the
         # structured fields, so it must not be re-parsed or searched as one.
         'raw_text_synthesized': not unstructured,
