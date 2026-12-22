@@ -84,6 +84,11 @@ def validate_research_args(args: Any) -> Optional[str]:
         return '--retry-failed requires --research-export PREFIX'
     if getattr(args, 'retry_indeterminate', False) and not getattr(args, 'research_export', None):
         return '--retry-indeterminate requires --research-export PREFIX'
+    if getattr(args, 'validation_strata', None):
+        try:
+            validation.parse_strata(args.validation_strata)
+        except ValueError as exc:
+            return str(exc)
     if getattr(args, 'retry_sources', None):
         if not getattr(args, 'research_export', None):
             return '--retry-sources requires --research-export PREFIX'
@@ -116,6 +121,7 @@ def validate_research_args(args: Any) -> Optional[str]:
 
 def write_validation_sample_for_export(
     export: ResearchExport, n: int, seed: int = 0, flagged_fraction: float = 0.5,
+    strata: Any = None, by: Optional[str] = None, mask_citing_paper: bool = False,
 ) -> Dict[str, Any]:
     """Draw the blinded rater sheet + key for a finished research export.
 
@@ -127,6 +133,7 @@ def write_validation_sample_for_export(
         raise ValueError(f'no reference rows found for {export.prefix} (run with --research-export first)')
     return validation.write_validation_sample(
         rows, export.prefix, int(n), seed=seed, flagged_fraction=float(flagged_fraction),
+        strata=strata or None, by=(by or '').strip() or None, mask_citing_paper=bool(mask_citing_paper),
     )
 
 
@@ -152,18 +159,25 @@ def _write_validation_sample(args: Any, export: ResearchExport) -> int:
     try:
         result = write_validation_sample_for_export(
             export, args.validation_sample, seed=args.seed, flagged_fraction=args.validation_flagged_fraction,
+            strata=getattr(args, 'validation_strata', None), by=getattr(args, 'validation_by', None),
+            mask_citing_paper=bool(getattr(args, 'validation_mask_citing_paper', False)),
         )
     except ValueError as exc:
         print(f'Error: {exc}')
         return EXIT_ERROR
     frame = result['frame']
-    print(
-        f"Validation sample: {frame['sampled'][validation.STRATUM_FLAGGED]} flagged + "
-        f"{frame['sampled'][validation.STRATUM_UNFLAGGED]} unflagged references "
-        f"(population {frame['population'][validation.STRATUM_FLAGGED]} / "
-        f"{frame['population'][validation.STRATUM_UNFLAGGED]}; "
-        f"{frame['excluded_indeterminate_or_unchecked']} indeterminate or unchecked excluded)"
-    )
+    if 'excluded_indeterminate_or_unchecked' in frame:
+        print(
+            f"Validation sample: {frame['sampled'][validation.STRATUM_FLAGGED]} flagged + "
+            f"{frame['sampled'][validation.STRATUM_UNFLAGGED]} unflagged references "
+            f"(population {frame['population'][validation.STRATUM_FLAGGED]} / "
+            f"{frame['population'][validation.STRATUM_UNFLAGGED]}; "
+            f"{frame['excluded_indeterminate_or_unchecked']} indeterminate or unchecked excluded)"
+        )
+    else:
+        parts = ', '.join(f"{name} {frame['sampled'][name]}/{frame['population'][name]}" for name in frame['strata'])
+        print(f"Validation sample (sampled/population): {parts}; {frame['excluded_outside_strata']} outside the strata"
+              + (f"; cells by {frame['by']}" if frame.get('by') else ''))
     print(f"  Rater sheet (blinded): {result['sheet']}")
     print(f"  Key (keep from raters): {result['key']}")
     return EXIT_OK

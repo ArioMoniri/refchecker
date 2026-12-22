@@ -39,6 +39,7 @@ from refchecker.utils.database_config import DATABASE_LABELS, DATABASE_LOOKUP_OR
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.doi_utils import construct_doi_url, is_valid_doi_format, normalize_doi
 from refchecker.utils.semantic_scholar_http import SKIP_RATE_LIMIT_PAUSE, yield_to_pause
+from refchecker.utils import source_trace as _query_log
 from refchecker.utils.source_trace import (
     STATE_FAILED,
     STATE_FOUND,
@@ -404,15 +405,18 @@ class EnhancedHybridReferenceChecker:
     def _bind_trace(self, fn):
         """Wrap *fn* so that, on a pool thread, it records into this thread's answers."""
         answers = getattr(self._trace_local(), 'answers', None)
+        queries = _query_log.current_query_log()
 
         def run(*args, **kwargs):
             local = self._trace_local()
             previous = getattr(local, 'answers', None)
             local.answers = answers
+            previous_queries = _query_log.bind_query_log(queries)
             try:
                 return fn(*args, **kwargs)
             finally:
                 local.answers = previous
+                _query_log.bind_query_log(previous_queries)
         return run
 
     def _bump_stat(self, api_name: str, key: str) -> None:
@@ -2209,6 +2213,11 @@ class EnhancedHybridReferenceChecker:
         local.attempted = attempted_apis
         local.failed = failed_apis
         local.answers = None if attempted_apis is None and failed_apis is None else {}
+        # The queries each source is sent for this reference (source_queries).
+        if local.answers is None:
+            _query_log.bind_query_log(None)
+        else:
+            _query_log.open_query_log()
 
     def _wants_pubmed_early(self, reference: Dict[str, Any]) -> bool:
         try:
@@ -2234,6 +2243,7 @@ class EnhancedHybridReferenceChecker:
         if attempted is None and failed is None:
             if local is not None:
                 local.answers = None
+            _query_log.bind_query_log(None)
             return
         try:
             failed_entries = []
@@ -2273,13 +2283,24 @@ class EnhancedHybridReferenceChecker:
                 [name for name in (attempted or []) if answers.get(name, {}).get('state') not in (STATE_NOT_APPLICABLE, STATE_SKIPPED)]
                 + [entry['name'] for entry in failed_entries]
             ))
-            reference['_source_trace'] = {'queried': queried, 'failed': failed_entries, 'answers': answers}
+            # Candidate summaries serve only the near-miss diagnostics of an
+            # unmatched reference; a matched one keeps just the queries, so
+            # large runs do not hold every returned record in memory.
+            queries = []
+            for entry in _query_log.current_query_log() or []:
+                entry = dict(entry)
+                if matched:
+                    entry.pop('candidates', None)
+                queries.append(entry)
+            reference['_source_trace'] = {'queried': queried, 'failed': failed_entries, 'answers': answers,
+                                          'queries': queries}
         except Exception as exc:  # tracing must never affect verification
             logger.debug("Source trace skipped: %s", exc)
         finally:
             local.attempted = None
             local.failed = None
             local.answers = None
+            _query_log.bind_query_log(None)
 
     def _cross_verify_secondary(self, verified_data: Dict[str, Any], reference: Dict[str, Any]) -> None:
         """Ask Paperclip + Wikidata whether they also confirm the matched paper.

@@ -34,6 +34,7 @@ import re
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import quote_plus
 from refchecker.utils.doi_utils import extract_doi_from_url
+from refchecker.utils.source_trace import logs_query
 from refchecker.utils.text_utils import normalize_author_name, normalize_text, clean_title_basic, find_best_match, is_name_match, compare_authors, clean_title_for_search
 from refchecker.utils.error_utils import format_year_mismatch, format_doi_mismatch
 from refchecker.config.settings import get_config
@@ -93,6 +94,7 @@ class OpenAlexReferenceChecker:
     def _lookup_failure_count(self) -> int:
         return len(getattr(self._lookup_state, 'failures', None) or [])
 
+    @logs_query('openalex', 'search')
     def search_works(self, query: str, year: Optional[int] = None, limit: int = 5) -> List[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         cache_q = f"{query}|{year}|{limit}"
@@ -156,6 +158,7 @@ class OpenAlexReferenceChecker:
         self._note_lookup_failure('title search: rate limited or unavailable')
         return []
     
+    @logs_query('openalex', 'doi')
     def get_work_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         hit = cached_api_response(getattr(self, 'cache_dir', None), 'openalex', 'get_by_doi', doi)

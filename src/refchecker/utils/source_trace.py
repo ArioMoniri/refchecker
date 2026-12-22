@@ -195,6 +195,190 @@ def format_source_answers(answers: Mapping[str, Mapping[str, str]]) -> str:
     return '; '.join(parts)
 
 
+# ---------------------------------------------------------------------------
+# Per-source query log
+# ---------------------------------------------------------------------------
+#
+# Each source's search entry points are wrapped with :func:`logs_query`, which
+# appends ``{source, kind, query, hits}`` to the log of the verification
+# running on this thread (the hybrid checker opens it, binds it into its pool
+# threads and stamps it onto ``_source_trace['queries']``). Outside a traced
+# verification nothing is recorded. The log never changes a lookup: an audit
+# can see what was asked and how many records came back, so a negative answer
+# can be confirmed. A lookup that raised is logged with ``hits = None``; some
+# sources report failures by returning an empty list, so ``hits = 0`` is a
+# negative only where ``source_answers`` says ``negative``.
+
+import functools
+import threading
+
+_QUERY_LOCAL = threading.local()
+#: Most queries kept per reference, and longest query text kept.
+MAX_LOGGED_QUERIES = 40
+MAX_QUERY_LENGTH = 300
+
+
+def open_query_log() -> List[Dict[str, Any]]:
+    """Start a query log for the verification running on this thread."""
+    log: List[Dict[str, Any]] = []
+    _QUERY_LOCAL.log = log
+    return log
+
+
+def current_query_log() -> Optional[List[Dict[str, Any]]]:
+    return getattr(_QUERY_LOCAL, 'log', None)
+
+
+def bind_query_log(log: Optional[List[Dict[str, Any]]]) -> Optional[List[Dict[str, Any]]]:
+    """Make *log* this thread's query log; returns the previous one."""
+    previous = getattr(_QUERY_LOCAL, 'log', None)
+    _QUERY_LOCAL.log = log
+    return previous
+
+
+#: Records kept per logged query for the near-miss diagnostics.
+MAX_CANDIDATES_PER_QUERY = 3
+
+
+def note_query(source: str, kind: str, query: Any, hits: Optional[int],
+               candidates: Optional[List[Dict[str, Any]]] = None) -> None:
+    log = getattr(_QUERY_LOCAL, 'log', None)
+    if log is None or len(log) >= MAX_LOGGED_QUERIES:
+        return
+    if isinstance(query, (list, tuple)):
+        query = ','.join(str(part) for part in query)
+    entry: Dict[str, Any] = {'source': source, 'kind': kind, 'query': str(query or '')[:MAX_QUERY_LENGTH], 'hits': hits}
+    if candidates:
+        entry['candidates'] = candidates[:MAX_CANDIDATES_PER_QUERY]
+    log.append(entry)
+
+
+def _hit_count(result: Any) -> int:
+    if result is None:
+        return 0
+    if isinstance(result, (list, tuple)):
+        return len(result)
+    if isinstance(result, dict):
+        return 1 if result else 0
+    return 1
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else ''
+    if isinstance(value, dict):
+        value = value.get('text') or value.get('name') or value.get('display_name') or ''
+    return str(value or '').strip()
+
+
+def _author_names(record: Mapping[str, Any]) -> List[str]:
+    names: List[str] = []
+    raw = record.get('authors')
+    if isinstance(raw, dict):  # DBLP: {'author': [{'text': ...}]}
+        raw = raw.get('author')
+        raw = raw if isinstance(raw, list) else [raw]
+    for author in raw or record.get('author') or []:
+        if isinstance(author, str):
+            name = author
+        elif isinstance(author, dict):
+            name = (author.get('name') or author.get('text') or author.get('display_name')
+                    or ' '.join(part for part in (author.get('given'), author.get('family')) if part))
+        else:
+            name = ''
+        if name:
+            names.append(str(name).strip())
+    for authorship in record.get('authorships') or []:  # OpenAlex
+        name = ((authorship or {}).get('author') or {}).get('display_name')
+        if name:
+            names.append(str(name).strip())
+    return names
+
+
+def _year(record: Mapping[str, Any]) -> Optional[int]:
+    for value in (record.get('year'), record.get('publication_year')):
+        try:
+            if value:
+                return int(str(value)[:4])
+        except ValueError:
+            pass
+    for key in ('issued', 'published-print', 'published-online', 'published'):
+        parts = (record.get(key) or {}).get('date-parts') if isinstance(record.get(key), dict) else None
+        if parts and parts[0] and parts[0][0]:
+            try:
+                return int(parts[0][0])
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def candidate_summary(record: Any) -> Optional[Dict[str, Any]]:
+    """A compact, source-independent view of one returned record (or None)."""
+    if not isinstance(record, dict):
+        return None
+    if isinstance(record.get('info'), dict):  # DBLP hit
+        record = record['info']
+    title = _text(record.get('title') or record.get('display_name'))
+    if not title:
+        return None
+    location = (record.get('primary_location') or {}).get('source') or {}
+    venue = _text(record.get('venue') or record.get('journal') or record.get('fulljournalname')
+                  or record.get('container-title') or (location.get('display_name') if isinstance(location, dict) else ''))
+    external = record.get('externalIds') if isinstance(record.get('externalIds'), dict) else {}
+    doi = _text(record.get('doi') or record.get('DOI') or external.get('DOI'))
+    doi = doi.lower().replace('https://doi.org/', '')
+    return {
+        'title': title[:300],
+        'authors': _author_names(record)[:3],
+        'year': _year(record),
+        'venue': venue[:200],
+        'volume': _text(record.get('volume'))[:20],
+        'pages': _text(record.get('pages') or record.get('page'))[:30],
+        'id': doi or _text(record.get('pmid') or record.get('paperId') or record.get('id'))[:100],
+    }
+
+
+def _candidates(result: Any) -> List[Dict[str, Any]]:
+    records = result if isinstance(result, (list, tuple)) else ([result] if isinstance(result, dict) else [])
+    summaries = []
+    for record in records[:MAX_CANDIDATES_PER_QUERY]:
+        summary = candidate_summary(record)
+        if summary:
+            summaries.append(summary)
+    return summaries
+
+
+def logs_query(source: str, kind: str):
+    """Decorator for a source method whose first argument is the query string."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(self, query, *args, **kwargs):
+            if getattr(_QUERY_LOCAL, 'log', None) is None:
+                return fn(self, query, *args, **kwargs)
+            try:
+                result = fn(self, query, *args, **kwargs)
+            except BaseException:
+                note_query(source, kind, query, None)
+                raise
+            try:
+                candidates = _candidates(result)
+            except Exception:  # the log must never affect a lookup
+                candidates = []
+            note_query(source, kind, query, _hit_count(result), candidates)
+            return result
+        return run
+    return wrap
+
+
+def format_queries(queries: Optional[Sequence[Mapping[str, Any]]]) -> str:
+    """``pubmed/esearch: <query> -> 0; crossref/search: <query> -> 5`` (``failed`` when it raised)."""
+    parts = []
+    for entry in queries or []:
+        hits = entry.get('hits')
+        parts.append(f"{entry.get('source')}/{entry.get('kind')}: {entry.get('query')} -> "
+                     f"{'failed' if hits is None else hits}")
+    return '; '.join(parts)
+
+
 def parse_source_answers(text: str) -> Dict[str, Dict[str, str]]:
     """Inverse of :func:`format_source_answers` (for re-scoring an exported CSV)."""
     answers: Dict[str, Dict[str, str]] = {}

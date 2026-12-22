@@ -31,6 +31,7 @@ import re
 import html
 from typing import Dict, List, Tuple, Optional, Any, Union
 from refchecker.utils.doi_utils import extract_doi_from_url, is_valid_doi_format
+from refchecker.utils.source_trace import logs_query
 from refchecker.utils.url_utils import construct_semantic_scholar_url
 from refchecker.utils.text_utils import normalize_text, clean_title_basic, find_best_match, is_name_match, are_venues_substantially_different, calculate_title_similarity, compare_authors, clean_title_for_search, strip_latex_commands, compare_titles_with_latex_cleaning, is_derivative_work_title
 from refchecker.utils.error_utils import format_title_mismatch
@@ -225,6 +226,7 @@ class NonArxivReferenceChecker:
         except Exception:
             return False
 
+    @logs_query('semantic_scholar', 'search')
     def search_paper(self, query: str, year: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Search for papers matching the query
@@ -271,6 +273,7 @@ class NonArxivReferenceChecker:
             return None
         return (data or {}).get('data', []) or []
 
+    @logs_query('semantic_scholar', 'doi')
     def get_paper_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         method = f"get_by_doi_{S2_FIELDS_CACHE_VERSION}"
@@ -301,6 +304,7 @@ class NonArxivReferenceChecker:
             self._record_unreadable('DOI lookup', response)
             return None
 
+    @logs_query('semantic_scholar', 'arxiv')
     def get_paper_by_arxiv_id(self, arxiv_id: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         clean_id = re.sub(r'v\d+$', '', arxiv_id.strip().rstrip('.'))
@@ -330,6 +334,7 @@ class NonArxivReferenceChecker:
         # 404 (unknown id) and 400 (malformed id) are answers.
         return None
 
+    @logs_query('semantic_scholar', 'title_match')
     def match_paper_by_title(self, title: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         method = f"match_title_{S2_FIELDS_CACHE_VERSION}"

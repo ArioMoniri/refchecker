@@ -11615,6 +11615,9 @@ class _ValidationSampleRequest(BaseModel):
     n: int = 200
     flagged_fraction: float = 0.5
     seed: int = 0
+    strata: Optional[str] = None
+    by: Optional[str] = None
+    mask_citing_paper: bool = False
 
 
 @app.post("/api/research/runs/{run_id}/validation-sample")
@@ -11629,11 +11632,13 @@ async def make_validation_sample(run_id: str, req: _ValidationSampleRequest,
     if run_id in active_checks:
         raise HTTPException(status_code=409, detail="Wait for the run to finish")
     try:
-        result = await asyncio.to_thread(rr.write_validation_sample, directory, req.n, req.seed, req.flagged_fraction)
+        result = await asyncio.to_thread(rr.write_validation_sample, directory, req.n, req.seed, req.flagged_fraction,
+                                         req.strata, req.by, req.mask_citing_paper)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     rr.update_meta(directory, validation={"n": req.n, "seed": req.seed, "flagged_fraction": req.flagged_fraction,
-                                          "frame": result["frame"]})
+                                          "strata": req.strata, "by": req.by,
+                                          "mask_citing_paper": req.mask_citing_paper, "frame": result["frame"]})
     return rr.public_run(directory, rr.read_meta(directory))
 
 

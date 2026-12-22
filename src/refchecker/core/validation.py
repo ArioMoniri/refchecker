@@ -118,53 +118,205 @@ def fleiss_kappa(ratings: Sequence[Sequence[str]]) -> Optional[float]:
 # Sampling
 # ---------------------------------------------------------------------------
 
+STRATUM_INDETERMINATE = 'indeterminate'
+STRATUM_METADATA = 'metadata_discrepancy'
+#: Strata a sample can be drawn from, in membership order: a row belongs to
+#: the first stratum (of those requested) it qualifies for, so strata are
+#: disjoint and inclusion probabilities are well defined.
+STRATA = (STRATUM_FLAGGED, STRATUM_INDETERMINATE, STRATUM_METADATA, STRATUM_UNFLAGGED)
+DEFAULT_STRATA = (STRATUM_FLAGGED, STRATUM_UNFLAGGED)
+#: Error codes that make a verified reference a metadata discrepancy.
+_DISCREPANCY_EXCLUDED_CODES = frozenset({'unverified'})
+
+
+def parse_strata(value: Any) -> Tuple[Tuple[str, ...], Dict[str, int]]:
+    """``--validation-strata``: ``"flagged,indeterminate"`` or ``"flagged=100,metadata_discrepancy=40"``.
+
+    Returns the stratum names (in :data:`STRATA` order) and any explicit
+    counts. Raises ``ValueError`` naming an unknown stratum or bad count.
+    """
+    if value is None or value == '':
+        return DEFAULT_STRATA, {}
+    items = value.split(',') if isinstance(value, str) else list(value)
+    names: List[str] = []
+    counts: Dict[str, int] = {}
+    for item in items:
+        text = str(item).strip()
+        if not text:
+            continue
+        name, _, count = text.partition('=')
+        name = name.strip().lower().replace('-', '_')
+        if name == 'unflagged':
+            name = STRATUM_UNFLAGGED
+        if name not in STRATA:
+            raise ValueError(f"--validation-strata: unknown stratum '{name}'. Use: {', '.join(STRATA)}")
+        if count.strip():
+            try:
+                counts[name] = int(count)
+            except ValueError:
+                raise ValueError(f"--validation-strata: '{text}' needs a whole number after '='") from None
+            if counts[name] < 0:
+                raise ValueError(f"--validation-strata: '{text}' must not be negative")
+        if name not in names:
+            names.append(name)
+    if not names:
+        return DEFAULT_STRATA, {}
+    if counts and len(counts) != len(names):
+        raise ValueError('--validation-strata: give a count for every stratum, or for none')
+    return tuple(name for name in STRATA if name in names), counts
+
+
+def _has_discrepancy(row: Dict[str, Any]) -> bool:
+    return any(code not in _DISCREPANCY_EXCLUDED_CODES for code in row.get('error_codes') or [])
+
+
+def assign_stratum(row: Dict[str, Any], strata: Sequence[str]) -> Optional[str]:
+    """The stratum (of *strata*) *row* belongs to, or None when it is outside the frame."""
+    if row.get('flagged'):
+        return STRATUM_FLAGGED if STRATUM_FLAGGED in strata else None
+    outcome = row.get('outcome')
+    if outcome == 'indeterminate':
+        return STRATUM_INDETERMINATE if STRATUM_INDETERMINATE in strata else None
+    if outcome != 'verified':
+        return None
+    if STRATUM_METADATA in strata and _has_discrepancy(row):
+        return STRATUM_METADATA
+    return STRATUM_UNFLAGGED if STRATUM_UNFLAGGED in strata else None
+
+
+def _allocate(total: int, sizes: Dict[str, int]) -> Dict[str, int]:
+    """Largest-remainder proportional allocation of *total* over groups, capped at their sizes."""
+    allocation = {name: 0 for name in sizes}
+    remaining = min(total, sum(sizes.values()))
+    while remaining > 0:
+        open_groups = {name: size - allocation[name] for name, size in sizes.items() if size > allocation[name]}
+        if not open_groups:
+            break
+        weight = sum(open_groups.values())
+        shares = {name: remaining * size / weight for name, size in open_groups.items()}
+        given = 0
+        for name, share in shares.items():
+            take = min(int(share), open_groups[name])
+            allocation[name] += take
+            given += take
+        if given == 0:
+            name = max(open_groups, key=lambda key: (shares[key] - int(shares[key]), open_groups[key], key))
+            allocation[name] += 1
+            given = 1
+        remaining -= given
+    return allocation
+
+
+def _cell_value(row: Dict[str, Any], by: Optional[str]) -> str:
+    if not by:
+        return ''
+    value = row.get(by)
+    if value in (None, '') and not by.startswith('stratum_'):
+        value = row.get(f'stratum_{by}')
+    return '' if value is None else str(value)
+
+
 def draw_validation_sample(
     rows: Sequence[Dict[str, Any]],
     n: int,
     seed: int = 0,
     flagged_fraction: float = 0.5,
+    strata: Any = None,
+    by: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Pick rows for manual validation.
 
-    Two strata: flagged references, and unflagged references the tool marked
-    verified (for a false-negative estimate). Indeterminate and unchecked
-    references are excluded and counted in the returned frame description.
-    If one stratum is too small the remainder goes to the other.
+    By default two strata: flagged references, and unflagged references the
+    tool marked verified (for a false-negative estimate). *strata* adds
+    ``indeterminate`` (unmatched, a source failed) and
+    ``metadata_discrepancy`` (verified with an error), and may give each a
+    count. Without counts the flagged stratum gets *flagged_fraction* of *n*
+    and the others share the rest equally. A stratum too small for its share
+    passes the remainder on. *by* names a row column (for example
+    ``paper_year`` or a paper-list column such as ``period``): each stratum
+    is then split into cells by its value, with proportional allocation, so
+    every cell's inclusion probability is recorded. Rows outside the
+    requested strata are excluded and counted.
     """
     if n <= 0:
         raise ValueError('--validation-sample must be a positive integer')
     if not 0.0 <= flagged_fraction <= 1.0:
         raise ValueError('--validation-flagged-fraction must be between 0 and 1')
-    flagged = [row for row in rows if row.get('flagged')]
-    unflagged = [row for row in rows if not row.get('flagged') and row.get('outcome') == 'verified']
-    excluded = len(rows) - len(flagged) - len(unflagged)
+    names, counts = parse_strata(strata)
+    members: Dict[str, List[Dict[str, Any]]] = {name: [] for name in names}
+    excluded = 0
+    for row in rows:
+        stratum = assign_stratum(row, names)
+        if stratum is None:
+            excluded += 1
+        else:
+            members[stratum].append(row)
 
-    want_flagged = min(len(flagged), int(round(n * flagged_fraction)))
-    want_unflagged = min(len(unflagged), n - want_flagged)
-    shortfall = n - want_flagged - want_unflagged
-    if shortfall > 0:
-        want_flagged = min(len(flagged), want_flagged + shortfall)
+    if counts:
+        want = {name: min(counts[name], len(members[name])) for name in names}
+    else:
+        want = {name: 0 for name in names}
+        rest = n
+        if STRATUM_FLAGGED in names:
+            share = n if len(names) == 1 else int(round(n * flagged_fraction))
+            want[STRATUM_FLAGGED] = min(len(members[STRATUM_FLAGGED]), share)
+            rest = n - want[STRATUM_FLAGGED]
+        others = [name for name in names if name != STRATUM_FLAGGED]
+        # Equal shares for the other strata; what one cannot fill passes on.
+        while rest > 0 and others:
+            open_names = [name for name in others if len(members[name]) > want[name]]
+            if not open_names:
+                break
+            each = max(1, rest // len(open_names))
+            for name in open_names:
+                take = min(each, len(members[name]) - want[name], rest)
+                want[name] += take
+                rest -= take
+                if rest <= 0:
+                    break
+        if rest > 0 and STRATUM_FLAGGED in names:
+            extra = min(rest, len(members[STRATUM_FLAGGED]) - want[STRATUM_FLAGGED])
+            want[STRATUM_FLAGGED] += extra
 
     rng = random.Random(seed)
     key = lambda row: (str(row.get('input_spec')), int(row.get('ref_index') or 0))  # noqa: E731
-    chosen_flagged = rng.sample(sorted(flagged, key=key), want_flagged)
-    chosen_unflagged = rng.sample(sorted(unflagged, key=key), want_unflagged)
-    sample = [(STRATUM_FLAGGED, row) for row in chosen_flagged] + [(STRATUM_UNFLAGGED, row) for row in chosen_unflagged]
+    sample: List[Tuple[str, str, Dict[str, Any]]] = []
+    cells: Dict[str, Dict[str, Any]] = {}
+    for name in names:
+        groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for row in members[name]:
+            groups[_cell_value(row, by)].append(row)
+        allocation = _allocate(want[name], {value: len(group) for value, group in groups.items()})
+        for value in sorted(groups):
+            chosen = rng.sample(sorted(groups[value], key=key), allocation[value])
+            cell = f'{name}|{value}' if by else name
+            population = len(groups[value])
+            cells[cell] = {
+                'stratum': name, 'value': value, 'population': population, 'sampled': len(chosen),
+                'inclusion_probability': round(len(chosen) / population, 8) if population else None,
+            }
+            sample.extend((name, cell, row) for row in chosen)
     rng.shuffle(sample)  # raters must not infer the stratum from the order
 
     frame = {
         'seed': seed,
         'requested': n,
         'flagged_fraction': flagged_fraction,
-        'population': {STRATUM_FLAGGED: len(flagged), STRATUM_UNFLAGGED: len(unflagged)},
-        'sampled': {STRATUM_FLAGGED: want_flagged, STRATUM_UNFLAGGED: want_unflagged},
-        'excluded_indeterminate_or_unchecked': excluded,
+        'strata': list(names),
+        'stratum_counts': counts or None,
+        'by': by or None,
+        'population': {name: len(members[name]) for name in names},
+        'sampled': {name: sum(1 for stratum, _cell, _row in sample if stratum == name) for name in names},
+        'cells': cells,
+        'excluded_indeterminate_or_unchecked' if names == DEFAULT_STRATA else 'excluded_outside_strata': excluded,
     }
     items = []
-    for position, (stratum, row) in enumerate(sample, 1):
+    for position, (stratum, cell, row) in enumerate(sample, 1):
         item = dict(row)
         item['sample_id'] = f'S{position:05d}'
         item['validation_stratum'] = stratum
+        item['validation_cell'] = cell
+        item['inclusion_probability'] = cells[cell]['inclusion_probability']
         items.append(item)
     return items, frame
 
@@ -175,9 +327,18 @@ def write_validation_sample(
     n: int,
     seed: int = 0,
     flagged_fraction: float = 0.5,
+    strata: Any = None,
+    by: Optional[str] = None,
+    mask_citing_paper: bool = False,
 ) -> Dict[str, Any]:
-    """Write ``PREFIX.validation_sheet.csv`` (blinded) and ``PREFIX.validation_key.json``."""
-    items, frame = draw_validation_sample(rows, n, seed=seed, flagged_fraction=flagged_fraction)
+    """Write ``PREFIX.validation_sheet.csv`` (blinded) and ``PREFIX.validation_key.json``.
+
+    *mask_citing_paper* leaves the citing paper's title and link off the
+    sheet, so raters cannot tell its year or period (the key keeps them).
+    """
+    items, frame = draw_validation_sample(rows, n, seed=seed, flagged_fraction=flagged_fraction,
+                                          strata=strata, by=by)
+    frame['citing_paper_masked'] = bool(mask_citing_paper)
     sheet_path = prefix + '.validation_sheet.csv'
     key_path = prefix + '.validation_key.json'
     with open(sheet_path, 'w', encoding='utf-8', newline='') as handle:
@@ -187,8 +348,8 @@ def write_validation_sample(
             authors = item.get('ref_authors') or []
             writer.writerow({
                 'sample_id': item['sample_id'],
-                'paper_title': item.get('paper_title', ''),
-                'paper_url': item.get('paper_url', ''),
+                'paper_title': '' if mask_citing_paper else item.get('paper_title', ''),
+                'paper_url': '' if mask_citing_paper else item.get('paper_url', ''),
                 'ref_index': item.get('ref_index', ''),
                 'raw_text': item.get('raw_text', ''),
                 'ref_title': item.get('ref_title', ''),
@@ -209,6 +370,8 @@ def write_validation_sample(
                 'paper_id': item.get('paper_id'),
                 'ref_index': item.get('ref_index'),
                 'stratum': item['validation_stratum'],
+                'cell': item['validation_cell'],
+                'inclusion_probability': item['inclusion_probability'],
                 'flagged': bool(item.get('flagged')),
                 'flag_basis': item.get('flag_basis', ''),
                 'outcome': item.get('outcome', ''),
@@ -331,23 +494,100 @@ def score_validation(key_path: str, sheet_paths: Sequence[str]) -> Dict[str, Any
 
     frame = key.get('frame') or {}
     population = frame.get('population') or {}
+
+    def _share(sample_ids: Sequence[str]) -> Dict[str, Any]:
+        decisive = [sample_id for sample_id in sample_ids if consensus[sample_id] != LABEL_UNSURE]
+        result = _proportion(sum(1 for sample_id in decisive if consensus[sample_id] == LABEL_FABRICATED), len(decisive))
+        result['unsure'] = len(sample_ids) - len(decisive)
+        rated = len(sample_ids)
+        fabricated = result['numerator']
+        # Bounds over every rated item: unsure as existing / as non-locatable.
+        result['share_if_unsure_exist'] = round(fabricated / rated, 6) if rated else None
+        result['share_if_unsure_non_locatable'] = round((fabricated + result['unsure']) / rated, 6) if rated else None
+        return result
+
+    by_stratum: Dict[str, Dict[str, Any]] = {}
+    by_cell: Dict[str, Dict[str, Any]] = {}
+    grouped = defaultdict(list)
+    cell_groups = defaultdict(list)
+    for sample_id, item in items.items():
+        if sample_id in consensus:
+            grouped[item.get('stratum') or ''].append(sample_id)
+            cell_groups[item.get('cell') or item.get('stratum') or ''].append(sample_id)
+    for name, sample_ids in sorted(grouped.items()):
+        by_stratum[name] = _share(sample_ids)
+    for name, sample_ids in sorted(cell_groups.items()):
+        by_cell[name] = _share(sample_ids)
+
     estimate = None
+    cells = frame.get('cells') or {}
+    custom = bool(cells) and (frame.get('by') or list(frame.get('strata') or DEFAULT_STRATA) != list(DEFAULT_STRATA))
     n_flagged, n_unflagged = population.get(STRATUM_FLAGGED), population.get(STRATUM_UNFLAGGED)
-    if (precision['estimate'] is not None and false_omission['estimate'] is not None
+    if cells:
+        groups = [(name, int(cell.get('population') or 0), by_cell.get(name) or {}) for name, cell in cells.items()]
+    else:  # keys written before cells were recorded
+        groups = [(name, int(population.get(name) or 0), by_stratum.get(name) or {})
+                  for name in (STRATUM_FLAGGED, STRATUM_UNFLAGGED) if population.get(name) is not None]
+    total = sum(size for _name, size, _share in groups)
+    point = low = high = 0.0
+    missing = []
+    for name, size, share in groups:
+        if not size:
+            continue
+        if share.get('share_if_unsure_exist') is None:
+            # Nothing rated in this cell: it can hold anything from none to all.
+            missing.append(name)
+            high += size
+            continue
+        low += size * share['share_if_unsure_exist']
+        high += size * share['share_if_unsure_non_locatable']
+        if share.get('estimate') is not None:
+            point += size * share['estimate']
+        else:
+            missing.append(name)
+    bounds = {
+        'unsure_as_existing': round(low, 2),
+        'unsure_as_non_locatable': round(high, 2),
+        'rate_unsure_as_existing': round(low / total, 6) if total else None,
+        'rate_unsure_as_non_locatable': round(high / total, 6) if total else None,
+    }
+    unsure_handling = ('The point estimate leaves unsure ratings out (treated as missing at random). The bounds '
+                       'count every unsure item as existing, then as non-locatable; a cell with no rating at all '
+                       'counts as none, then as all.')
+    if custom and total:
+        estimate = {
+            'estimated_non_locatable_references': round(point, 2),
+            'estimated_fabricated_references': round(point, 2),
+            'population_checked': total,
+            'estimated_rate': round(point / total, 6),
+            'bounds': bounds,
+            'unsure_handling': unsure_handling,
+            'cells_without_decisive_ratings': missing,
+            'note': 'Stratified estimate over the sampled strata (population x rated share per cell); '
+                    'cells without decisive ratings add nothing to the point estimate and are listed. References '
+                    'outside the strata are outside this population. Raters can establish that a work cannot be '
+                    'found, not that it was fabricated.',
+        }
+    elif (not custom and precision['estimate'] is not None and false_omission['estimate'] is not None
             and n_flagged is not None and n_unflagged is not None and (n_flagged + n_unflagged) > 0):
         fabricated = n_flagged * precision['estimate'] + n_unflagged * false_omission['estimate']
         estimate = {
+            'estimated_non_locatable_references': round(fabricated, 2),
             'estimated_fabricated_references': round(fabricated, 2),
             'population_checked': n_flagged + n_unflagged,
             'estimated_rate': round(fabricated / (n_flagged + n_unflagged), 6),
+            'bounds': bounds,
+            'unsure_handling': unsure_handling,
             'note': 'Stratum-weighted point estimate over references the tool could check; '
-                    'indeterminate and unchecked references are outside this population.',
+                    'indeterminate and unchecked references are outside this population. Raters can establish '
+                    'that a work cannot be found, not that it was fabricated.',
         }
 
     return {
         'sheets': [os.path.basename(path) for path in sheet_paths],
         'frame': frame,
-        'rated': {STRATUM_FLAGGED: len(flagged_ids), STRATUM_UNFLAGGED: len(unflagged_ids)},
+        'rated': {STRATUM_FLAGGED: len(flagged_ids), STRATUM_UNFLAGGED: len(unflagged_ids),
+                  **{name: len(ids) for name, ids in grouped.items() if name not in (STRATUM_FLAGGED, STRATUM_UNFLAGGED)}},
         'unsure': {
             STRATUM_FLAGGED: len(flagged_ids) - len(flagged_decisive),
             STRATUM_UNFLAGGED: len(unflagged_ids) - len(unflagged_decisive),
@@ -356,6 +596,8 @@ def score_validation(key_path: str, sheet_paths: Sequence[str]) -> Dict[str, Any
         'false_omission_rate_unflagged': false_omission,
         'flag_precision_by_basis': by_basis,
         'flag_precision_by_extraction_method': by_method,
+        'non_locatable_share_by_stratum': by_stratum,
+        'non_locatable_share_by_cell': by_cell,
         'agreement': agreement,
         'population_estimate': estimate,
         'consensus_rule': 'majority label per item; ties count as unsure; unsure items are excluded from proportions',

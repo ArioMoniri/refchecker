@@ -134,6 +134,23 @@ describe('ResearchRunView', () => {
     expect(await screen.findByTitle('Download references.csv')).toBeInTheDocument()
   })
 
+  it('sends validation strata, a split column and citing-paper masking', async () => {
+    mocks.getResearchRun.mockResolvedValue({ data: completedRun })
+    mocks.makeValidationSample.mockResolvedValue({
+      data: { ...completedRun, validation: { frame: { sampled: { flagged: 4, metadata_discrepancy: 2 } } } },
+    })
+    render(<ResearchRunView runId={RUN_ID} />)
+    await screen.findByText('Pilot')
+    fireEvent.change(screen.getByLabelText(/Strata/), { target: { value: ' flagged=4,metadata_discrepancy=2 ' } })
+    fireEvent.change(screen.getByLabelText(/Split strata by column/), { target: { value: 'period' } })
+    fireEvent.click(screen.getByLabelText(/Hide the citing paper/))
+    fireEvent.click(screen.getByRole('button', { name: 'Make validation sheet' }))
+    await waitFor(() => expect(mocks.makeValidationSample).toHaveBeenCalledWith(RUN_ID, expect.objectContaining({
+      strata: 'flagged=4,metadata_discrepancy=2', by: 'period', maskCitingPaper: true,
+    })))
+    expect(await screen.findByText(/Last sheet: 4 flagged \+ 2 metadata discrepancy/)).toBeInTheDocument()
+  })
+
   it('makes a validation sheet and scores rater sheets with Wilson CIs and kappa', async () => {
     mocks.getResearchRun.mockResolvedValue({ data: completedRun })
     mocks.makeValidationSample.mockResolvedValue({
@@ -159,7 +176,9 @@ describe('ResearchRunView', () => {
 
     fireEvent.change(screen.getByLabelText('N references'), { target: { value: '6' } })
     fireEvent.click(screen.getByRole('button', { name: 'Make validation sheet' }))
-    await waitFor(() => expect(mocks.makeValidationSample).toHaveBeenCalledWith(RUN_ID, { n: 6, flaggedFraction: 0.5, seed: 5 }))
+    await waitFor(() => expect(mocks.makeValidationSample).toHaveBeenCalledWith(RUN_ID, {
+      n: 6, flaggedFraction: 0.5, seed: 5, strata: null, by: null, maskCitingPaper: false,
+    }))
     expect(await screen.findByText(/Last sheet: 3 flagged \+ 3 unflagged/)).toBeInTheDocument()
 
     fireEvent.change(screen.getByTestId('validation-sheets-input'), {
