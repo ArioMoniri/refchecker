@@ -413,6 +413,40 @@ tool verified. The second gives an estimate of what the tool missed.
 and unchecked references are not sampled; the key records how many were
 excluded.
 
+More strata, cells and masking, for designs that estimate precision per
+stratum and period:
+
+```bash
+academic-refchecker --research-export out/audit --validation-sample 400 --seed 1 \
+  --validation-strata flagged=200,indeterminate=50,metadata_discrepancy=50,unflagged_verified=100 \
+  --validation-by period --validation-mask-citing-paper
+```
+
+- `--validation-strata` chooses from `flagged`, `indeterminate` (unmatched,
+  with a failed source), `metadata_discrepancy` (verified, with an error
+  such as a title, author, year or venue mismatch) and `unflagged_verified`.
+  A reference belongs to the first of these, in that order, that it
+  qualifies for, so the strata do not overlap. Give a count for every
+  stratum, or none: without counts the flagged stratum gets
+  `--validation-flagged-fraction` of N and the others share the rest
+  equally. A stratum too small for its share passes the rest on.
+- `--validation-by COLUMN` splits every stratum into cells by a row column,
+  for example `paper_year` or a paper-list column such as `period`, with
+  proportional allocation. Each item in the key carries its `cell` and
+  `inclusion_probability`, and `frame.cells` gives each cell's population
+  and sample size.
+- `--validation-mask-citing-paper` leaves the citing paper's title and link
+  off the sheet, so raters cannot tell its year or period. The key keeps
+  them.
+
+With these options the score adds `fabricated_share_by_stratum` and
+`fabricated_share_by_cell` (Wilson intervals). Its `population_estimate`
+becomes a stratified estimate: each cell's population times its rated
+share. Cells with no decisive rating are listed in
+`cells_without_decisive_ratings` rather than guessed. In the web UI and
+desktop app, these are the **Strata**, **Split strata by column** and **Hide
+the citing paper** fields under **Make validation sheet**.
+
 Raters fill `rater_label` with `exists`, `fabricated` or `unsure`. Then:
 
 ```bash

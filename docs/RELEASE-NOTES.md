@@ -6,12 +6,19 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
-### v3.4.15 · desktop v0.11.15 — what each source was asked, and the closest miss
+### v3.4.15 · desktop v0.11.15 — what each source was asked, the closest miss, and a stratified validation sampler
 
 **New**
 - **`source_queries`**: the research export records, for each reference, every query sent to each source (Crossref, OpenAlex, Semantic Scholar, PubMed, DBLP) and how many records came back, for example `pubmed/esearch: … -> 0`. An audit can then confirm that a negative answer really searched for the work.
 - **Near-miss diagnostics**: for unmatched references, `near_miss_*` columns name the closest record any source returned and list which fields agree or conflict with the citation (title, first author, year, venue, volume, pages). This separates a garbled citation of a real work from one that mixes details of several works, and from one where nothing similar exists.
-- Both are descriptive and do not change any outcome or verdict. Export schema 5.
+- **Validation sampler with more strata**:
+  - `--validation-strata` adds `indeterminate` and `metadata_discrepancy` strata to `flagged` and `unflagged_verified`, with optional counts per stratum.
+  - `--validation-by COLUMN` splits each stratum into cells, for example by period, and records each item's inclusion probability.
+  - `--validation-mask-citing-paper` hides the citing paper from raters.
+  - Scoring reports the fabricated share per stratum and per cell, with a stratified population estimate.
+  - In the web UI and desktop app, these are new fields under **Make validation sheet**.
+  - The default sample is unchanged.
+- The new export columns are descriptive and do not change any outcome or verdict. Export schema 5.
 
 ### v3.4.14 · desktop v0.11.14 — what is at the cited page, and targeted retries
 

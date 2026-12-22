@@ -349,12 +349,15 @@ def execute_research(
     return int(code if code is not None else 0)
 
 
-def write_validation_sample(directory: Path, n: int, seed: int, flagged_fraction: float) -> Dict[str, Any]:
+def write_validation_sample(directory: Path, n: int, seed: int, flagged_fraction: float,
+                            strata: Optional[str] = None, by: Optional[str] = None,
+                            mask_citing_paper: bool = False) -> Dict[str, Any]:
     from refchecker.core.research_cli import write_validation_sample_for_export
     from refchecker.core.research_export import ResearchExport
 
     result = write_validation_sample_for_export(
         ResearchExport(str(directory / EXPORT_PREFIX)), n, seed=seed, flagged_fraction=flagged_fraction,
+        strata=strata, by=by, mask_citing_paper=mask_citing_paper,
     )
     return {'frame': result['frame'], 'sheet': 'validation_sheet.csv', 'key': 'validation_key.json'}
 
