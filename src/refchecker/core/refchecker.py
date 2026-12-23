@@ -7871,8 +7871,9 @@ def main():
                           help="Deterministic mode: guarantee that no LLM or LLM-backed web search is called "
                                "(recorded in the manifest). Incompatible with --llm-provider")
     research.add_argument("--structured-sources", type=str, default=None, metavar="LIST",
-                          help="Structured reference-list sources for DOI/PMID/PMCID/OpenAlex inputs, in the order "
-                               "jats,crossref,openalex (default: jats,crossref; 'all'; 'none'). OpenAlex lists only "
+                          help="Structured reference-list sources for DOI/PMID/PMCID/OpenAlex inputs, tried in the order "
+                               "given; the first with a reference list wins (e.g. crossref,jats; default: jats,crossref; "
+                               "'all' = jats,crossref,openalex; 'none'). OpenAlex lists only "
                                "references it could resolve, so it cannot reveal fabricated references")
     research.add_argument("--not-found-min-sources", type=int, default=0, metavar="K",
                           help="By default an unmatched reference is 'indeterminate' if any source lookup failed. "

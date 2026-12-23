@@ -168,7 +168,7 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Structured sources" htmlFor="research-structured"
-          hint="For DOI/PMID/PMCID/OpenAlex inputs: jats, crossref, openalex, all or none. Default: jats,crossref.">
+          hint="For DOI/PMID/PMCID/OpenAlex inputs: jats, crossref, openalex, all or none, tried in the order given. Default: jats,crossref.">
           <input id="research-structured" className={inputClass} style={inputStyle} value={options.structuredSources}
             onChange={(e) => set('structuredSources')(e.target.value)} placeholder="jats,crossref" />
         </Field>
