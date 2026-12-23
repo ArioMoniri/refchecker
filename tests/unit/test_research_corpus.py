@@ -501,3 +501,23 @@ def test_structured_failure_has_no_llm_hint():
     reason = 'no_structured_references: No structured reference list available for doi:10.1000/x'
     assert 'llm' not in describe_extraction_failure(reason, 'structured source').lower()
     assert '--llm-provider' in describe_extraction_failure('', 'pdf')
+
+
+@pytest.mark.parametrize('order, method', [
+    (('pmc_jats', 'crossref_deposited'), 'pmc_jats'),
+    (('crossref_deposited', 'pmc_jats'), 'crossref_deposited'),
+])
+def test_structured_sources_are_tried_in_the_order_given(monkeypatch, order, method):
+    """An article with both a PMC reference list and a Crossref deposit: the first source listed wins."""
+    calls = []
+    monkeypatch.setattr(corpus, '_http_get', _router({
+        'idconv': _Response(200, {'records': [{'pmcid': 'PMC7000001', 'doi': '10.1000/x', 'pmid': '111'}]}),
+        'efetch': _Response(200, text=JATS_XML),
+        'api.crossref.org': _Response(200, {'message': CROSSREF_MESSAGE}),
+    }, calls))
+    result = fetch_structured_paper('doi', '10.1000/x', sources=order)
+    assert result.extraction_method == method
+    if method == 'crossref_deposited':
+        # PMC was never asked: Crossref already had the list.
+        assert not any('efetch' in url or 'idconv' in url for url in calls)
+    assert corpus.parse_structured_sources('crossref,jats') == ('crossref_deposited', 'pmc_jats')

@@ -6,6 +6,11 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.17 · desktop v0.11.17 — `--structured-sources` follows the order given
+
+**Fixes**
+- **The order in `--structured-sources` now counts**: sources are tried in the order given, and the first with a reference list is used. So `crossref,jats` now prefers a Crossref deposit and uses PMC only when there is none. Before, PMC JATS was always tried first whatever the order, while the manifest recorded the order as given. The default (`jats,crossref`) is unchanged.
+
 ### v3.4.16 · desktop v0.11.16 — journal names checked against NLM's catalogue
 
 **Fixes**

@@ -1114,8 +1114,8 @@ def fetch_structured_paper(
 ) -> StructuredResult:
     """Resolve a DOI/PMID/PMCID/OpenAlex id to a structured reference list.
 
-    Tries the enabled sources in a fixed order (JATS, Crossref, OpenAlex) and
-    returns the first that yields references. Raises ``LookupError`` when the
+    Tries the enabled sources in the order given (default: JATS, then
+    Crossref) and returns the first that yields references. Raises ``LookupError`` when the
     paper is known but no enabled source has a reference list, and
     :class:`SourceUnavailable` when every attempt failed for transport
     reasons (so the caller can report "could not check", not "no references").
@@ -1167,7 +1167,8 @@ def fetch_structured_paper(
     if spec_type == SPEC_OPENALEX:
         _load_openalex()
 
-    if METHOD_PMC_JATS in sources:
+    def _try_pmc_jats() -> Optional[StructuredResult]:
+        nonlocal doi, pmid, pmcid
         if not pmcid and (doi or pmid):
             try:
                 mapped = convert_ids(doi or pmid, session=session)
@@ -1202,8 +1203,9 @@ def fetch_structured_paper(
                 notes.append('pmc_jats: no full text available from PMC for this article')
         else:
             notes.append('pmc_jats: article is not in PubMed Central')
+        return None
 
-    if METHOD_CROSSREF in sources:
+    def _try_crossref() -> Optional[StructuredResult]:
         if not doi:
             _load_openalex()
         if doi:
@@ -1231,8 +1233,9 @@ def fetch_structured_paper(
                 notes.append('crossref_deposited: DOI not registered with Crossref')
         else:
             notes.append('crossref_deposited: no DOI known for this article')
+        return None
 
-    if METHOD_OPENALEX in sources:
+    def _try_openalex() -> Optional[StructuredResult]:
         work = _load_openalex()
         if work and work.get('referenced_works'):
             try:
@@ -1250,6 +1253,22 @@ def fetch_structured_paper(
                 return StructuredResult(_paper_from_meta(paper_id, meta, url), references, METHOD_OPENALEX, notes)
         elif work is not None:
             notes.append('openalex_referenced_works: OpenAlex has no outgoing citations for this work')
+        return None
+
+    attempts = {
+        METHOD_PMC_JATS: _try_pmc_jats,
+        METHOD_CROSSREF: _try_crossref,
+        METHOD_OPENALEX: _try_openalex,
+    }
+    # In the order given (``--structured-sources crossref,jats`` asks Crossref
+    # first); the first source with a reference list wins.
+    for method in sources:
+        attempt = attempts.get(method)
+        if attempt is None:
+            continue
+        result = attempt()
+        if result is not None:
+            return result
 
     detail = '; '.join(notes) or 'no structured source enabled'
     if unavailable:

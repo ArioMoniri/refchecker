@@ -106,10 +106,12 @@ list instead of parsing a PDF. Each paper records which one it used in
 | `latex_source_bbl`, `latex_source_bib`, `latex_file`, `bibtex_file`, `text_file` | arXiv source (compiled `.bbl` or `.bib`) or local files | Author-supplied fields. |
 | `pdf_llm`, `pdf_grobid`, `pdf_text_regex`, `pdf_text_heuristic` | PDF text | Subject to extraction errors; see [Caveats](#caveats). `pdf_text_heuristic` is the deterministic parser used when neither an LLM nor GROBID is available, and is the least reliable. |
 
-`--structured-sources` chooses the sources and their order of preference is
-fixed (JATS, then Crossref, then OpenAlex). The default is `jats,crossref`.
-Use `all` to add OpenAlex, or `none` to refuse identifier inputs that have no
-PDF.
+`--structured-sources` chooses the sources and their order: they are tried
+in the order given, and the first with a reference list is used. For example,
+`crossref,jats` uses a Crossref deposit when there is one and PMC only
+otherwise. The default is `jats,crossref`. `all` means
+`jats,crossref,openalex`, and `none` refuses identifier inputs that have no
+PDF. Before v3.4.17 the order given was ignored: JATS was always tried first.
 
 A paper with no reference list in any enabled source is recorded as
 `extraction_failed` with `failure_reason` starting
