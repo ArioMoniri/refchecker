@@ -55,7 +55,7 @@ academic-refchecker --curate schema.json --paper-list papers.csv --curate-output
 | `--curate-part-chars N` | Characters sent at once (default 120,000). Longer papers are split at paragraphs and table rows, with an overlap |
 | `--no-supplements` | Leave supplementary files out |
 
-The web UI takes up to 200 papers per run (`MAX_CURATION_PAPERS`) and offers the supplement switch and the token limit. The API also accepts the other limits.
+The web UI has the same options; it takes up to 200 papers per run (`MAX_CURATION_PAPERS`).
 
 Text of the papers is sent to the provider you choose. Stopping keeps finished papers, and stored answers are used again on resume, so they are not paid for twice.
 

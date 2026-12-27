@@ -223,9 +223,11 @@ def pdf_blocks(data: bytes, file_id: str = '', prefix: str = '') -> Tuple[List[B
             heading = heading and repeated.get(re.sub(r'\W+|\d+', ' ', text).strip(), 0) < 3
             titled = _AFTER_REFERENCES.match(text) and len(text.split()) <= 6
             larger = heading and block['size'] > body_size * 1.1 and not re.search(r'\d{4}', text)
-            if in_references and short and not _REFERENCES.match(text) and (titled or larger):
+            lettered = heading and re.match(r'[A-Z]\.?\s+[A-Z][a-z]', text) and not re.search(r'\d', text)
+            if in_references and short and not _REFERENCES.match(text) and (titled or larger or lettered):
                 # What follows the list (legends, appendices) is read again. Its
-                # title is known by its words, or by a font larger than the text.
+                # title is known by its words, by a font larger than the text, or
+                # by the letter of an appendix set in bold.
                 heading, in_references = True, False
             elif heading and _REFERENCES.match(text):
                 in_references = True

@@ -13,6 +13,13 @@ import PaperPicker, { buildPaperList } from './PaperPicker'
 import { buildSchema, fieldsFromSchema, newField, plural } from './model'
 
 const STEPS = ['Fields', 'Papers', 'Extract']
+// The same limits as --curate-max-tokens, -max-usd, -max-calls and -part-chars.
+const LIMITS = [
+  ['max_tokens_per_run', 'Stop after this many tokens', { min: 1, step: 1 }],
+  ['max_usd_per_run', 'Stop at this cost in USD (needs a model with a known price)', { min: 0.01, step: 0.01 }],
+  ['max_calls_per_paper', 'Model calls per paper (default 20)', { min: 1, step: 1 }],
+  ['max_input_chars', 'Characters sent at once (default 120,000)', { min: 8000, step: 1000 }],
+]
 
 export default function DatasetSetup() {
   const { draft, openDataset, clearDraft } = useCuratorStore()
@@ -27,7 +34,7 @@ export default function DatasetSetup() {
   const [uploads, setUploads] = useState([])
   const [supplements, setSupplements] = useState(true)
   const [email, setEmail] = useState('')
-  const [maxTokens, setMaxTokens] = useState('')
+  const [limits, setLimits] = useState({ max_tokens_per_run: '', max_usd_per_run: '', max_calls_per_paper: '', max_input_chars: '' })
   const [errors, setErrors] = useState([])
   const [unknownUnits, setUnknownUnits] = useState([])
   const [busy, setBusy] = useState(false)
@@ -66,7 +73,7 @@ export default function DatasetSetup() {
       const { fields: llm } = collectLlmRequestFields()
       const form = appendFields(new FormData(), {
         table: JSON.stringify(buildSchema(table, true)), papers: JSON.stringify(list), title: table.title, supplements,
-        contact_email: email.trim(), max_tokens_per_run: Number(maxTokens) > 0 ? Math.floor(Number(maxTokens)) : null,
+        contact_email: email.trim(), ...limits,
         llm_config_id: llm.llm_config_id, llm_provider: llm.llm_provider, llm_model: llm.llm_model, api_key: llm.api_key,
       })
       files.forEach((file) => form.append('files', file))
@@ -109,10 +116,18 @@ export default function DatasetSetup() {
                 <Field label="Contact e-mail for Unpaywall (optional, not stored)" htmlFor="dataset-email">
                   <input id="dataset-email" type="email" autoComplete="email" className={inputClass} style={inputStyle} value={email} onChange={(e) => setEmail(e.target.value)} />
                 </Field>
-                <Field label="Stop after this many tokens (optional)" htmlFor="dataset-tokens">
-                  <input id="dataset-tokens" type="number" min="1" className={inputClass} style={inputStyle} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />
-                </Field>
               </div>
+              <details>
+                <summary className="text-sm cursor-pointer">Limits</summary>
+                <div className="grid gap-3 md:grid-cols-2 pt-3">
+                  {LIMITS.map(([name, label, attributes]) => (
+                    <Field key={name} label={label} htmlFor={`limit-${name}`}>
+                      <input id={`limit-${name}`} type="number" className={inputClass} style={inputStyle} value={limits[name]} {...attributes}
+                        onChange={(e) => setLimits({ ...limits, [name]: e.target.value })} />
+                    </Field>
+                  ))}
+                </div>
+              </details>
               {config ? (
                 <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
                   Text from these papers is sent to {config.provider}, {config.model || 'its default model'}. Usage is recorded as the run goes; no estimate is available beforehand.
