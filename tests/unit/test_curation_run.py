@@ -93,7 +93,7 @@ def test_reference_list_is_not_sent_and_that_is_stated(tmp_path):
     execute(folder, provider)
     record = folder.paper('p0001')
     assert 'A cited title' not in provider.calls[0][1]
-    assert 'The reference list was left out' in record['warnings']
+    assert 'The reference list was left out (PDF page 3)' in record['warnings']
     assert record['reason'] == 'No rows extracted from the text that was read.'
 
 

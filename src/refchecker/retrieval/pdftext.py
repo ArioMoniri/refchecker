@@ -20,7 +20,7 @@ from refchecker.retrieval.models import Block
 MAX_PAGES = 2000
 MIN_PAGE_CHARS = 20
 _SUPERSCRIPT_FLAG = 1
-_REFERENCES = re.compile(r'^\W*(?:\d+\.?\s*)?(references|bibliography|literature cited|works cited|reference list)\W*$', re.I)
+_REFERENCES = re.compile(r'^\W*(?:\d+\.?\s*)?(references|bibliography|literature cited|works cited|reference list)\W*\d*\W*$', re.I)
 _AFTER_REFERENCES = re.compile(
     r'^\W*(?:[A-Z0-9]+\.?\s*)?(appendi|supplement|supporting information|figure legends|tables?\b|acknowledg|'
     r'author contributions|extended data|methods\b|annex)', re.I)
@@ -89,8 +89,27 @@ def _page_text_blocks(page: Any) -> List[Dict[str, Any]]:
     return result
 
 
+def _has_ruling(page: Any) -> bool:
+    """True when the page draws at least two long horizontal lines or a grid of boxes."""
+    across = set()
+    for drawing in page.get_cdrawings():
+        box = drawing.get('rect')
+        if box is None:
+            continue
+        if drawing.get('type') and len(drawing.get('items') or []) > 200:
+            continue  # a plot, not a table
+        if box[2] - box[0] >= 40:
+            across.add(round(box[1]))
+            across.add(round(box[3]))
+        if len(across) >= 3:
+            return True
+    return False
+
+
 def _page_tables(page: Any) -> List[Dict[str, Any]]:
     """Ruled tables whose grid PyMuPDF recovers; others stay ordinary text."""
+    if not _has_ruling(page):
+        return []  # the table search is slow and finds nothing without lines
     try:
         found = page.find_tables()
     except Exception:  # the table finder fails on some damaged pages
@@ -183,6 +202,10 @@ def pdf_blocks(data: bytes, file_id: str = '', prefix: str = '') -> Tuple[List[B
         for block in outside:
             weights[round(block['size'], 1)] = weights.get(round(block['size'], 1), 0) + len(block['text'])
     body_size = max(weights, key=lambda size: weights[size]) if weights else 0.0
+    repeated: Dict[str, int] = {}
+    for _page, outside, _tables in layouts:
+        for text in {re.sub(r'\W+|\d+', ' ', block['text']).strip() for block in outside}:
+            repeated[text] = repeated.get(text, 0) + 1
     section = ''
     in_references = False
     table_number = 0
@@ -196,13 +219,19 @@ def pdf_blocks(data: bytes, file_id: str = '', prefix: str = '') -> Tuple[List[B
             short = block['lines'] <= 2 and len(text) <= 150
             heading = short and not text.endswith(('.', ',', ';')) and re.search(r'[A-Za-z]{3}', text) and (
                 block['size'] > body_size * 1.1 or block['bold'] or bool(_REFERENCES.match(text)))
+            # A line printed on many pages is a running header, not a heading.
+            heading = heading and repeated.get(re.sub(r'\W+|\d+', ' ', text).strip(), 0) < 3
+            titled = _AFTER_REFERENCES.match(text) and len(text.split()) <= 6
+            larger = heading and block['size'] > body_size * 1.1 and not re.search(r'\d{4}', text)
+            if in_references and short and not _REFERENCES.match(text) and (titled or larger):
+                # What follows the list (legends, appendices) is read again. Its
+                # title is known by its words, or by a font larger than the text.
+                heading, in_references = True, False
+            elif heading and _REFERENCES.match(text):
+                in_references = True
             if heading:
-                if _REFERENCES.match(text):
-                    in_references = True
-                elif in_references and _AFTER_REFERENCES.match(text):
-                    in_references = False
                 section = re.sub(r'\s+', ' ', text)
-            kind = 'heading' if heading else 'reference' if in_references else 'caption' if _CAPTION.match(text) else 'text'
+            kind = 'heading' if heading else 'caption' if _CAPTION.match(text) else 'reference' if in_references else 'text'
             blocks.append(Block(id=f'{prefix}p{page_number}.b{number}', kind=kind, text=block['text'],
                                 page=page_number, section=section, file_id=file_id))
         for _top, table in pending:

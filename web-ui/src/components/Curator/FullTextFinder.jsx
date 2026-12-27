@@ -178,7 +178,7 @@ export default function FullTextFinder() {
                           )}
                         </td>
                         <td className="p-2"><StatusText>{FULLTEXT_STATUS[paper.status] || paper.status}</StatusText></td>
-                        <td className="p-2" style={{ minWidth: 220 }}>
+                        <td className="p-2" style={{ minWidth: 180 }}>
                           <div>{paper.ids.title || paper.requested}</div>
                           <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
                             {paper.status === 'found' ? paper.requested : paper.message}
@@ -195,13 +195,13 @@ export default function FullTextFinder() {
                             </ul>
                           )}
                         </td>
-                        <td className="p-2" style={{ minWidth: 150 }}>
+                        <td className="p-2" style={{ minWidth: 130 }}>
                           {main ? <>{main.source}<div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>{VERSIONS[main.version]}{main.version_note ? `. ${main.version_note}` : ''}</div></> : null}
                         </td>
-                        <td className="p-2" style={{ minWidth: 120 }}>{main ? (main.license || 'Licence not stated') : null}</td>
+                        <td className="p-2" style={{ minWidth: 90 }}>{main ? (main.license || 'Licence not stated') : null}</td>
                         <td className="p-2">
                           {paper.files.map((file) => (
-                            <button key={file.file_id} type="button" className="block text-left underline text-xs py-1"
+                            <button key={file.file_id} type="button" className="block text-left underline text-xs py-1 truncate" style={{ maxWidth: 150 }} title={file.name}
                               onClick={() => act(() => downloadFullTextFile(run.run_id, paper.index, file.file_id))}>
                               {file.role === 'main' ? file.kind.toUpperCase().replace('JATS', 'XML') : file.name}
                             </button>

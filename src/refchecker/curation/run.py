@@ -510,8 +510,11 @@ class CurationRun:
             status = DONE
             if not checked:
                 reason = 'No rows extracted from the text that was read.'
-        if any(block.kind == 'reference' for block in document.blocks):
-            found['warnings'].append('The reference list was left out')
+        left_out = [block for block in document.blocks if block.kind == 'reference']
+        if left_out:
+            pages = sorted({block.page for block in left_out if block.page})
+            where = f' (PDF pages {pages[0]} to {pages[-1]})' if len(pages) > 1 else f' (PDF page {pages[0]})' if pages else ''
+            found['warnings'].append(f'The reference list was left out{where}')
         return self._record(entry, status, reason=reason, parts=parts, unknown_fields=unknown,
                             raw_rows=[list(item) for item in raw_rows], rows=[row.to_dict() for row in checked],
                             characters=document.total_chars, extraction_method=document.extraction_method, **found)

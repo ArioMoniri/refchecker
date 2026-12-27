@@ -451,6 +451,18 @@ def test_pdf_pages_tables_superscripts_and_references():
     assert not any('1.5' in block.text for block in blocks if block.kind != 'table')
 
 
+def test_legends_after_the_reference_list_are_read():
+    pdf = make_pdf(['Body.'], references='1. Roe J. An example title. J Example Stud. 2020.')
+    import pymupdf
+    document = pymupdf.open(stream=pdf, filetype='pdf')
+    page = document.new_page()
+    page.insert_text((60, 60), 'Figure legends', fontsize=10)
+    page.insert_text((60, 90), 'Animals received 7 mg in every arm of the study.', fontsize=10)
+    blocks, _facts = pdftext.pdf_blocks(document.tobytes())
+    assert [block.kind for block in blocks if '7 mg' in block.text] == ['text']
+    assert [block.kind for block in blocks if 'example title' in block.text] == ['reference']
+
+
 def test_scanned_pages_are_named():
     result, _session = find('', {}, uploads=[UploadedFile('a.pdf', make_pdf(['Body.'], blank_pages=2))])
     assert result.document.main_file().pages_without_text == [3, 4]
