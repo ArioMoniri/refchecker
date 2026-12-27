@@ -115,9 +115,9 @@ export default function LoginPage() {
           <div
             className="w-full rounded-lg px-4 py-3 text-sm"
             style={{
-              backgroundColor: 'var(--color-error-bg, #fef2f2)',
-              color: 'var(--color-error, #dc2626)',
-              border: '1px solid var(--color-error-border, #fecaca)',
+              backgroundColor: 'var(--color-error-bg)',
+              color: 'var(--color-error)',
+              border: '1px solid var(--color-error-border)',
             }}
           >
             {error}
@@ -186,7 +186,7 @@ export default function LoginPage() {
 
         <p
           className="w-full text-xs text-left"
-          style={{ color: 'var(--color-text-tertiary, #9ca3af)' }}
+          style={{ color: 'var(--color-text-tertiary)' }}
         >
           By signing in you agree to use this service for research purposes.
         </p>

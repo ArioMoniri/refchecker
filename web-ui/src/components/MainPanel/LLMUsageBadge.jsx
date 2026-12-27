@@ -123,7 +123,7 @@ export default function LLMUsageBadge({ checkId, isComplete }) {
     >
       <span style={{ color: 'var(--color-text-secondary)' }}>LLM</span>
       <span>{fmtTokens(totalTokens)} tok</span>
-      <span style={{ color: 'var(--color-success, #10b981)', fontWeight: 700 }}>
+      <span style={{ color: 'var(--color-success)', fontWeight: 700 }}>
         {fmtCost(usage ? usage.cost_usd : 0)}
       </span>
       {/* Live tick indicator while polling — fades when complete. */}
@@ -131,7 +131,7 @@ export default function LLMUsageBadge({ checkId, isComplete }) {
         <span
           aria-hidden
           className="inline-block w-1.5 h-1.5 rounded-full animate-pulse"
-          style={{ background: 'var(--color-success, #10b981)' }}
+          style={{ background: 'var(--color-success)' }}
         />
       )}
 
@@ -171,7 +171,7 @@ export default function LLMUsageBadge({ checkId, isComplete }) {
                   <span style={{ color: 'var(--color-text-muted)' }}>
                     {fmtTokens((v.input_tokens || 0) + (v.output_tokens || 0))}
                     {' · '}
-                    <span style={{ color: 'var(--color-success, #10b981)' }}>{fmtCost(v.cost_usd)}</span>
+                    <span style={{ color: 'var(--color-success)' }}>{fmtCost(v.cost_usd)}</span>
                   </span>
                 </div>
               ))}

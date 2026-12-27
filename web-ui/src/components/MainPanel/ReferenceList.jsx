@@ -171,7 +171,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
         className="rounded-lg border p-8 text-center"
         style={{
           backgroundColor: 'var(--color-bg-secondary)',
-          borderColor: finished ? 'var(--color-warning, #f59e0b)' : 'var(--color-border)',
+          borderColor: finished ? 'var(--color-warning)' : 'var(--color-border)',
         }}
       >
         <svg
@@ -179,7 +179,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
-          style={{ color: finished ? 'var(--color-warning, #f59e0b)' : 'var(--color-text-muted)' }}
+          style={{ color: finished ? 'var(--color-warning)' : 'var(--color-text-muted)' }}
         >
           {finished ? (
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />

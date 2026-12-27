@@ -374,7 +374,7 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
               }}
               onMouseEnter={(e) => {
                 if (!isCancelling) {
-                  e.currentTarget.style.backgroundColor = 'var(--color-error)'
+                  e.currentTarget.style.backgroundColor = 'var(--color-destructive)'
                   e.currentTarget.style.color = 'white'
                 }
               }}
@@ -397,7 +397,7 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
               style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
             >
               <div 
-                className="h-full rounded-full transition-all duration-300 progress-bar"
+                className="h-full rounded-full transition-colors duration-300 progress-bar"
                 style={{ 
                   width: `${Math.round(progressPercent)}%`,
                 }}
@@ -424,7 +424,7 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
             className="p-1 rounded transition-colors"
             style={{ color: 'var(--color-error)' }}
             onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--color-error)'
+              e.currentTarget.style.backgroundColor = 'var(--color-destructive)'
               e.currentTarget.style.color = 'white'
             }}
             onMouseLeave={(e) => {
@@ -475,7 +475,7 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
               style={{ color: 'var(--color-text-secondary)' }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.backgroundColor = 'var(--color-accent)'
-                e.currentTarget.style.color = 'white'
+                e.currentTarget.style.color = 'var(--color-on-accent)'
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.backgroundColor = 'transparent'

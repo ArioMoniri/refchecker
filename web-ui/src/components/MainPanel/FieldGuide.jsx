@@ -59,7 +59,7 @@ export default function FieldGuide() {
           <button key={f.id} type="button" onClick={() => setActive(f.id)}
             className="px-2.5 py-1 rounded-full text-xs border transition-colors"
             style={active === f.id
-              ? { background: 'var(--color-accent)', color: '#fff', borderColor: 'var(--color-accent)' }
+              ? { background: 'var(--color-accent)', color: 'var(--color-on-accent)', borderColor: 'var(--color-accent)' }
               : { background: 'transparent', color: 'var(--color-text-secondary)', borderColor: 'var(--color-border)' }}>
             {f.label}
           </button>

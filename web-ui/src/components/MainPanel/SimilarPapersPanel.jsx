@@ -224,8 +224,8 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
               onClick={() => { if (m.id !== mode) { setMode(m.id); setExpandedShared(null) } }}
               className="px-3 py-1 text-xs font-medium"
               style={{
-                background: active ? 'var(--color-accent, #3b82f6)' : 'transparent',
-                color: active ? 'white' : 'var(--color-text-secondary)',
+                background: active ? 'var(--color-accent)' : 'transparent',
+                color: active ? 'var(--color-on-accent)' : 'var(--color-text-secondary)',
                 border: 'none',
                 cursor: 'pointer',
               }}
@@ -250,7 +250,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
           onClick={load}
           disabled={loading}
           className="px-3 py-1 rounded text-xs font-medium"
-          style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white', opacity: loading ? 0.5 : 1 }}
+          style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: loading ? 0.5 : 1 }}
           type="button"
         >
           {loading
@@ -285,10 +285,10 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
           </div>
           <div className="h-1 rounded overflow-hidden" style={{ background: 'var(--color-bg-tertiary)' }}>
             <div
-              className="h-full transition-all"
+              className="h-full transition-colors"
               style={{
                 width: `${Math.min(95, (elapsedSec / 30) * 100)}%`,
-                background: 'var(--color-accent, #3b82f6)',
+                background: 'var(--color-accent)',
               }}
             />
           </div>
@@ -296,7 +296,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
       )}
 
       {error && (
-        <div className="text-xs p-2 rounded" style={{ backgroundColor: 'rgba(239,68,68,0.08)', color: 'var(--color-error, #ef4444)' }}>
+        <div className="text-xs p-2 rounded" style={{ backgroundColor: 'rgba(239,68,68,0.08)', color: 'var(--color-error)' }}>
           {error}
         </div>
       )}
@@ -405,7 +405,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                         rel="noopener noreferrer"
                         className="px-1.5 py-0.5 rounded underline"
                         style={{
-                          color: openalexUrl ? 'var(--color-success, #16a34a)' : 'var(--color-accent, #3b82f6)',
+                          color: openalexUrl ? 'var(--color-success)' : 'var(--color-accent)',
                           fontSize: '0.7rem',
                           border: '1px solid var(--color-border)',
                           background: 'var(--color-bg-primary)',
@@ -438,7 +438,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                             background: isRef
                               ? 'rgba(139,92,246,0.12)' : 'rgba(234,179,8,0.14)',
                             color: isRef
-                              ? 'var(--color-accent, #8b5cf6)' : '#a16207',
+                              ? 'var(--color-accent)' : '#a16207',
                             fontSize: '0.7rem',
                             border: isRef
                               ? '1px solid rgba(139,92,246,0.35)' : '1px solid rgba(234,179,8,0.4)',
@@ -477,8 +477,8 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                             onClick={() => setExpandedShared(expandedShared === rowKey ? null : rowKey)}
                             className="px-1.5 py-0.5 rounded"
                             style={{
-                              background: 'rgba(59,130,246,0.12)',
-                              color: 'var(--color-accent, #3b82f6)',
+                              background: 'var(--color-accent-muted)',
+                              color: 'var(--color-accent)',
                               fontSize: '0.7rem',
                               border: '1px solid rgba(59,130,246,0.35)',
                               cursor: 'pointer',
@@ -530,7 +530,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                         className="px-1.5 py-0.5 rounded"
                         style={{
                           background: 'rgba(34,197,94,0.12)',
-                          color: 'var(--color-success, #16a34a)',
+                          color: 'var(--color-success)',
                           fontSize: '0.7rem',
                           border: '1px solid rgba(34,197,94,0.35)',
                         }}
@@ -543,7 +543,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                         className="px-1.5 py-0.5 rounded"
                         style={{
                           background: 'rgba(239,68,68,0.1)',
-                          color: 'var(--color-error, #ef4444)',
+                          color: 'var(--color-error)',
                           fontSize: '0.7rem',
                           border: '1px solid rgba(239,68,68,0.35)',
                         }}
@@ -600,7 +600,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="ml-1 underline"
-                                  style={{ color: 'var(--color-accent, #3b82f6)' }}
+                                  style={{ color: 'var(--color-accent)' }}
                                 >↗</a>
                               )}
                             </li>
@@ -668,7 +668,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                         }
                       }}
                       className="text-xs px-2 py-0.5 rounded border"
-                      style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-accent, #3b82f6)' }}
+                      style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-accent)' }}
                       type="button"
                     >Open</button>
                   )}
@@ -676,7 +676,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                     <button
                       onClick={() => onCheckPaper(c.arxiv_id ? c.arxiv_id : `https://doi.org/${c.doi}`)}
                       className="text-xs px-2 py-0.5 rounded"
-                      style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white' }}
+                      style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
                       type="button"
                     >Check this too</button>
                   )}

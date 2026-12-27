@@ -83,7 +83,7 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
           className="px-2 py-1 rounded font-medium"
           style={{
             background: mode === 'doi' ? 'var(--color-accent)' : 'transparent',
-            color: mode === 'doi' ? '#fff' : 'var(--color-text-secondary)',
+            color: mode === 'doi' ? 'var(--color-on-accent)' : 'var(--color-text-secondary)',
             border: '1px solid var(--color-border)',
           }}
         >
@@ -94,7 +94,7 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
           className="px-2 py-1 rounded font-medium"
           style={{
             background: mode === 'manual' ? 'var(--color-accent)' : 'transparent',
-            color: mode === 'manual' ? '#fff' : 'var(--color-text-secondary)',
+            color: mode === 'manual' ? 'var(--color-on-accent)' : 'var(--color-text-secondary)',
             border: '1px solid var(--color-border)',
           }}
         >
@@ -119,7 +119,7 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
               className="px-3 py-1 rounded text-sm font-medium"
               style={{
                 background: 'var(--color-accent)',
-                color: '#fff',
+                color: 'var(--color-on-accent)',
                 opacity: (resolving || !doiInput.trim()) ? 0.6 : 1,
               }}
             >
@@ -127,7 +127,7 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
             </button>
           </div>
           {resolveError && (
-            <div className="mt-2 text-xs" style={{ color: 'var(--color-error, #ef4444)' }}>
+            <div className="mt-2 text-xs" style={{ color: 'var(--color-error)' }}>
               {resolveError}
             </div>
           )}
@@ -208,7 +208,7 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
           onClick={handleAddAndResolve}
           disabled={disabled}
           className="px-3 py-1 rounded text-sm"
-          style={{ background: 'var(--color-accent)', color: '#fff', opacity: disabled ? 0.6 : 1 }}
+          style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: disabled ? 0.6 : 1 }}
         >
           {disabled ? 'Adding…' : 'Add reference'}
         </button>
@@ -314,7 +314,7 @@ export function SuggestAltPanel({ suggestFor, onClose }) {
                       className="px-1.5 py-0.5 rounded"
                       style={{
                         background: 'rgba(34,197,94,0.12)',
-                        color: 'var(--color-success, #16a34a)',
+                        color: 'var(--color-success)',
                         border: '1px solid rgba(34,197,94,0.35)',
                       }}
                       title="Shares N other references with this paper's bibliography (co-citation overlap)"
@@ -399,8 +399,8 @@ export function ReferenceRowActions({
         className="px-2.5 py-1 rounded-md font-medium"
         style={{
           ...styleFor(removeBusy),
-          color: 'var(--color-error, #ef4444)',
-          borderColor: 'var(--color-error, #ef4444)55',
+          color: 'var(--color-error)',
+          borderColor: 'var(--color-error)55',
         }}
         title="Remove this reference from the check"
       >

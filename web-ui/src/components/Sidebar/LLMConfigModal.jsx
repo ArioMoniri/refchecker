@@ -679,8 +679,8 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
             className="p-3 rounded-lg border text-sm"
             style={{
               backgroundColor: testResult.ok ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)',
-              borderColor: testResult.ok ? 'var(--color-success, #22c55e)' : 'var(--color-error, #ef4444)',
-              color: testResult.ok ? 'var(--color-success, #22c55e)' : 'var(--color-error, #ef4444)',
+              borderColor: testResult.ok ? 'var(--color-success)' : 'var(--color-error)',
+              color: testResult.ok ? 'var(--color-success)' : 'var(--color-error)',
               wordBreak: 'break-word',
             }}
           >

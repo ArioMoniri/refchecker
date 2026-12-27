@@ -162,7 +162,7 @@ export default function ReferenceEnrichmentStrip({ enrichment }) {
   const hasAdditional = has_funding || has_affiliation || (Array.isArray(fields_of_study) && fields_of_study.length > 0)
 
   return (
-    <div className="flex flex-col gap-1.5 mt-2 text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>
+    <div className="flex flex-col gap-1.5 mt-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
       {/* Row 1: "Type:" label + publication type chip + bibliographic
           detail. The type chip used to float alone with no context; now
           it's labelled "Type:" so the user can tell what it means at
@@ -248,7 +248,7 @@ export default function ReferenceEnrichmentStrip({ enrichment }) {
               renders without needing FE changes. Falls back to the
               single source_label. */}
           {(verified_by?.length || source_label) && (
-            <span className="ml-1 text-[10px]" style={{ color: 'var(--color-text-muted)' }}>
+            <span className="ml-1 text-xs" style={{ color: 'var(--color-text-muted)' }}>
               via {verified_by?.length ? verified_by.join(' + ') : source_label}
             </span>
           )}
@@ -331,7 +331,7 @@ function CountValue({ value, href, linkTitle }) {
       rel="noopener noreferrer"
       title={linkTitle || ''}
       className="ml-1 font-semibold hover:underline"
-      style={{ color: 'var(--color-link, #3b82f6)', textDecoration: 'none' }}
+      style={{ color: 'var(--color-link)', textDecoration: 'none' }}
     >
       {value}
     </a>
@@ -358,9 +358,9 @@ function PillLink({ href, children, variant = 'primary', icon, title }) {
   // coloured text).
   const palette = {
     primary: {
-      fg: 'var(--color-link, #3b82f6)',
+      fg: 'var(--color-link)',
       bg: 'var(--color-info-bg)',
-      border: 'var(--color-info, #3b82f6)',
+      border: 'var(--color-info)',
     },
     libkey: {
       fg: '#ea580c',
@@ -373,9 +373,9 @@ function PillLink({ href, children, variant = 'primary', icon, title }) {
       border: 'rgba(22, 163, 74, 0.45)',
     },
   }[variant] || {
-    fg: 'var(--color-link, #3b82f6)',
+    fg: 'var(--color-link)',
     bg: 'var(--color-info-bg)',
-    border: 'var(--color-info, #3b82f6)',
+    border: 'var(--color-info)',
   }
   return (
     <a
@@ -542,11 +542,11 @@ function AuthorsPopover({ authors }) {
           className="absolute z-50 mt-1 p-2 rounded-md shadow-lg"
           style={popoverStyle}
         >
-          <div className="text-[11px] font-semibold mb-1.5" style={{ color: 'var(--color-text-primary)' }}>
+          <div className="text-xs font-semibold mb-1.5" style={{ color: 'var(--color-text-primary)' }}>
             Author profiles
           </div>
           {authors.map((a, i) => (
-            <div key={`${a.name || i}`} className="py-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <div key={`${a.name || i}`} className="py-1 flex flex-wrap items-center gap-1.5 text-xs">
               <span style={{ color: 'var(--color-text-primary)', fontWeight: 500 }}>
                 {a.name}
               </span>
@@ -561,7 +561,7 @@ function AuthorsPopover({ authors }) {
                 </PillLink>
               )}
               {Array.isArray(a.institutions) && a.institutions.length > 0 && (
-                <span className="text-[10px]" style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                <span className="text-xs" style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
                   {a.institutions.slice(0, 2).join(', ')}
                 </span>
               )}

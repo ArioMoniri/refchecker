@@ -138,7 +138,7 @@ export default function CrashReportsSection() {
             Nothing is sent anywhere — use “Report on GitHub” to file one yourself.
           </div>
           {data && data.enabled === false && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-warning, #f59e0b)' }}>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-warning)' }}>
               Recording is turned off (REFCHECKER_NO_CRASH_REPORTS is set).
             </div>
           )}
@@ -148,13 +148,13 @@ export default function CrashReportsSection() {
             {loading ? 'Loading…' : 'Refresh'}
           </button>
           <button type="button" onClick={handleDeleteAll} disabled={!reports.length} className={btnClass}
-            style={{ ...secondaryBtn, color: 'var(--color-error, #ef4444)', opacity: reports.length ? 1 : 0.5 }}>
+            style={{ ...secondaryBtn, color: 'var(--color-error)', opacity: reports.length ? 1 : 0.5 }}>
             Delete all
           </button>
         </div>
       </div>
 
-      {error && <div className="text-xs mb-2" style={{ color: 'var(--color-error, #ef4444)' }}>{error}</div>}
+      {error && <div className="text-xs mb-2" style={{ color: 'var(--color-error)' }}>{error}</div>}
 
       {!error && data && reports.length === 0 && (
         <div className="text-sm" style={muted}>No crash reports saved.</div>
@@ -185,13 +185,13 @@ export default function CrashReportsSection() {
                   title="Copies the report and opens a prefilled GitHub issue. Review the report before pasting it.">
                   Report on GitHub
                 </button>
-                <button type="button" className={btnClass} style={{ ...secondaryBtn, color: 'var(--color-error, #ef4444)' }} onClick={() => handleDelete(r.id)}>
+                <button type="button" className={btnClass} style={{ ...secondaryBtn, color: 'var(--color-error)' }} onClick={() => handleDelete(r.id)}>
                   Delete
                 </button>
                 {flash && flash.id === r.id && <span className="text-xs" style={muted}>{flash.text}</span>}
               </div>
               {viewing && viewing.id === r.id && (
-                <pre className="text-[11px] p-2 mt-2 rounded overflow-auto" data-testid="crash-report-json"
+                <pre className="text-xs p-2 mt-2 rounded overflow-auto" data-testid="crash-report-json"
                   style={{ backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', maxHeight: '300px', border: '1px solid var(--color-border)' }}>
                   {crashReportToText(viewing)}
                 </pre>

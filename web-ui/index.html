@@ -1,11 +1,22 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-glisse-refraction="off">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Theme before first paint. Mirrors src/utils/appearance.js. -->
+    <script>
+      (function () {
+        var theme = 'system'
+        try { theme = localStorage.getItem('refchecker-theme') || 'system' } catch (e) { /* storage blocked */ }
+        var dark = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.classList.toggle('dark', dark)
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
+      })()
+    </script>
     <title>RefChecker - Academic Reference Validator</title>
-    <meta name="description" content="Validate academic paper references using AI-powered verification" />
+    <meta name="description" content="Check the references in a manuscript against scholarly databases" />
   </head>
   <body>
     <div id="root"></div>

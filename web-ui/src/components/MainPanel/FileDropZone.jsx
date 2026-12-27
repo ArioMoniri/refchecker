@@ -33,7 +33,7 @@ export default function FileDropZone({
         onDragOver={onDragOver}
         onDrop={onDrop}
         className={`
-          relative rounded-lg border-2 border-dashed p-8 text-center transition-all cursor-pointer
+          relative rounded-lg border-2 border-dashed p-8 text-center transition-colors cursor-pointer
           ${isDragging ? 'active' : ''}
         `}
         style={{

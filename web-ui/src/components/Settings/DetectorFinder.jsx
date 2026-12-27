@@ -26,7 +26,7 @@ export default function DetectorFinder() {
   const [added, setAdded] = useState(null)
 
   const known = new Set((detectors || []).map((d) => d.key))
-  const accent = 'var(--color-accent, #3b82f6)'
+  const accent = 'var(--color-accent)'
   const inputStyle = {
     borderColor: 'var(--color-border)',
     backgroundColor: 'var(--color-bg-secondary)',
@@ -48,7 +48,7 @@ export default function DetectorFinder() {
     <div className="rounded-lg p-3 border space-y-3" style={{ borderColor: 'var(--color-border)' }}>
       <div>
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Add a detector from Hugging Face</div>
-        <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+        <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
           Any sequence-classification model can be added by its repo id. Added models are not
           reviewed by RefChecker, never run code from their repo, and are uncalibrated until you
           calibrate them. Gated models need the <code>HF_TOKEN</code> environment variable.
@@ -79,7 +79,7 @@ export default function DetectorFinder() {
       </form>
       {hubError && (
         <div className="text-xs rounded p-1.5" role="alert"
-          style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{hubError}</div>
+          style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{hubError}</div>
       )}
       {Array.isArray(hubResults) && hubResults.length === 0 && !hubBusy && (
         <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>No text-classification models matched.</div>
@@ -91,7 +91,7 @@ export default function DetectorFinder() {
               style={{ borderColor: 'var(--color-border)' }}>
               <div className="min-w-0">
                 <div className="font-medium truncate" style={{ color: 'var(--color-text-primary)' }}>{r.repo}</div>
-                <div style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                <div style={{ color: 'var(--color-text-muted)' }}>
                   {[
                     r.downloads != null ? `${r.downloads} downloads` : null,
                     r.license,
@@ -153,7 +153,7 @@ export default function DetectorFinder() {
       </form>
       {addError && (
         <div className="text-xs rounded p-1.5 whitespace-pre-wrap" role="alert"
-          style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{addError}</div>
+          style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{addError}</div>
       )}
       {added && !addError && (
         <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>

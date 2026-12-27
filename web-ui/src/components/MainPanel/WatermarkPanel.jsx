@@ -2,7 +2,7 @@ const muted = { color: 'var(--color-text-secondary)' }
 const primary = { color: 'var(--color-text-primary)' }
 
 const STATUS = {
-  detected: { label: 'Watermark detected', color: 'var(--color-warning, #f59e0b)' },
+  detected: { label: 'Watermark detected', color: 'var(--color-warning)' },
   not_detected: { label: 'Not detected', color: 'var(--color-text-secondary)' },
   not_checkable: { label: 'Not checkable', color: 'var(--color-text-secondary)' },
 }

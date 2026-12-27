@@ -280,7 +280,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
                           className="p-1 rounded transition-colors"
                           style={{ color: 'var(--color-error)' }}
                           onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = 'var(--color-error)'
+                            e.currentTarget.style.backgroundColor = 'var(--color-destructive)'
                             e.currentTarget.style.color = 'white'
                           }}
                           onMouseLeave={(e) => {
@@ -323,7 +323,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
                           style={{ color: 'var(--color-text-secondary)' }}
                           onMouseEnter={(e) => {
                             e.currentTarget.style.backgroundColor = 'var(--color-accent)'
-                            e.currentTarget.style.color = 'white'
+                            e.currentTarget.style.color = 'var(--color-on-accent)'
                           }}
                           onMouseLeave={(e) => {
                             e.currentTarget.style.backgroundColor = 'transparent'

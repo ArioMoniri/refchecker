@@ -76,7 +76,7 @@ export default function SemanticScholarConfig() {
   return (
     <div>
       <h2 
-        className="text-sm font-semibold mb-2 uppercase tracking-wide"
+        className="text-sm font-semibold mb-2"
         style={{ color: 'var(--color-text-secondary)' }}
       >
         Semantic Scholar
@@ -161,7 +161,7 @@ export default function SemanticScholarConfig() {
               className="flex-1 px-3 py-1.5 text-sm rounded"
               style={{
                 backgroundColor: 'var(--color-accent)',
-                color: 'white',
+                color: 'var(--color-on-accent)',
                 opacity: isSaving || isValidating || !apiKey.trim() ? 0.5 : 1,
               }}
             >

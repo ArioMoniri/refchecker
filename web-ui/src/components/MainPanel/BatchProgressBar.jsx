@@ -78,7 +78,7 @@ export default function BatchProgressBar({ batchChecks, batchLabel }) {
         style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
       >
         <div 
-          className="h-full transition-all duration-300 rounded-full"
+          className="h-full transition-colors duration-300 rounded-full"
           style={{ 
             width: `${stats.progress}%`,
             backgroundColor: stats.errors > 0 

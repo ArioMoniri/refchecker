@@ -1,150 +1,210 @@
 @import "tailwindcss";
 
-/* Theme variables - ChatGPT-inspired palette */
+/* ════════════════════════════════════════════════════════════════════════
+   Design tokens. docs/DESIGN_SYSTEM.md explains each role; the contrast of
+   every text/surface pair is asserted in src/test/tokens.contrast.test.js,
+   so a colour change that drops below WCAG AA fails the build.
+   ════════════════════════════════════════════════════════════════════════ */
 :root {
-  --color-bg-primary: #ffffff;
-  --color-bg-secondary: #f7f7f8;
-  --color-bg-tertiary: #ececf1;
-  --color-bg-hover: #e0e0e5;
-  --color-text-primary: #0d0d0d;
-  --color-text-secondary: #676767;
-  --color-text-muted: #8e8ea0;
-  --color-border: #e5e5e5;
-  --color-accent: #10a37f;
-  --color-accent-hover: #0d8a6f;
-  --color-error: #ef4146;
-  --color-error-bg: #fef2f2;
-  --color-warning: #f59e0b;
-  --color-warning-bg: #fffbeb;
-  --color-success: #10a37f;
-  --color-success-bg: #ecfdf5;
-  --color-info: #6366f1;
-  --color-info-bg: #eef2ff;
-  --color-link: #2563eb;
-  --color-suggestion: #8b5cf6;
-  --color-suggestion-bg: #f5f3ff;
-  --color-hallucination: #dc6b1d;
-  --color-hallucination-bg: #fff7ed;
-  /* Previously referenced-but-undefined tokens (were falling back to hardcoded
-     values in MainPanel/UserMenu/LoginPage). */
-  --color-text-tertiary: #9aa0ad;
-  --color-accent-muted: rgba(16, 163, 127, 0.12);
-  /* Structural tokens for a calmer, Mac-native feel: system font stack
-     (SF/-apple-system first), radii, card shadow, panel surface. */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-pill: 9999px;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 2px 10px rgba(0, 0, 0, 0.06);
+  /* Surfaces: one neutral ramp with a trace of the accent's green */
+  --color-bg-primary: #f6f8f7;
+  --color-bg-secondary: #ffffff;
+  --color-surface: #ffffff;
+  --color-bg-tertiary: #eef1f0;
+  --color-bg-hover: #e4e9e7;
   --panel-bg: #ffffff;
+  --sidebar-bg: #eef1f0;
 
-  /* Sidebar */
+  /* Lines */
+  --color-border: rgba(21, 26, 24, 0.1);
+  --color-border-control: #7b8782;
+
+  /* Text */
+  --color-text-primary: #151a18;
+  --color-text-secondary: #4a5450;
+  --color-text-muted: #5c6762;
+  --color-text-tertiary: #5c6762;
+
+  /* Accent */
+  --color-accent: #0b7a5e;
+  --color-accent-hover: #096850;
+  --color-on-accent: #ffffff;
+  --color-accent-text: #0b7a5e;
+  --color-accent-muted: rgba(11, 122, 94, 0.1);
+  --color-link: #0b7a5e;
+  --color-info: #0b7a5e;
+  --color-info-bg: rgba(11, 122, 94, 0.08);
+
+  /* Verdicts. Always shown with a mark and a word, never by colour alone. */
+  --color-error: #c02b30;
+  --color-error-bg: rgba(192, 43, 48, 0.1);
+  --color-warning: #8f5600;
+  --color-warning-bg: rgba(143, 86, 0, 0.1);
+  --color-success: #0b7a5e;
+  --color-success-bg: rgba(11, 122, 94, 0.1);
+  --color-suggestion: #6d45c9;
+  --color-suggestion-bg: rgba(109, 69, 201, 0.1);
+  --color-hallucination: #a8480b;
+  --color-hallucination-bg: rgba(168, 72, 11, 0.1);
+  --color-on-status: #ffffff;
+  /* Destructive buttons keep one fill in both themes: white on it is 5.6:1. */
+  --color-destructive: #c02b30;
+  --color-destructive-hover: #a32227;
+
+  /* Type */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+  /* Shape and depth */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 9999px;
+  --shadow-card: none;
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --scrim: rgba(12, 18, 16, 0.42);
+
+  /* Motion: one curve, three durations */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-1: 140ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
+
+  /* Layers */
+  --z-toolbar: 10;
+  --z-topbar: 20;
+  --z-drawer: 40;
+  --z-dialog: 50;
+  --z-viewer: 60;
+  --z-menu: 70;
+  --z-tooltip: 80;
+  --z-drop: 90;
+
+  /* Shell geometry */
+  --topbar-h: 56px;
   --sidebar-width: 280px;
-  --sidebar-bg: #f9f9f9;
 
-  /* === Action-control geometry (theme-agnostic) — BUTTON_DESIGN §1.1 ===
-     The shared token system every article-level action control consumes, so the
-     re-check pills, gap-finder header, citation split-button, assistant trigger,
-     AI-likelihood pill and AdditionalInfoBar pills all read as ONE family. */
-  --control-h:            28px;   /* the ONE canonical control height */
-  --control-h-sm:         22px;   /* dense inline pills (AI-likelihood, AdditionalInfoBar) */
-  --control-pad-x:        12px;   /* horizontal padding for default controls */
-  --control-pad-x-sm:     9px;    /* horizontal padding for dense pills */
-  --control-gap:          6px;    /* icon↔label gap inside a control */
-  --control-icon:         14px;   /* the ONE icon-glyph size for every control */
-  --control-icon-slot:    16px;   /* fixed square that holds icon/refresh/spinner — never reflows */
-  --control-radius:       8px;    /* THE radius for every pill/button/segment */
-  --control-caret-w:      28px;   /* split-button caret segment width (square) */
-  --control-font:         12px;   /* 0.75rem — matches existing text-xs usage */
-  --control-font-weight:  500;    /* matches existing font-medium */
-  --control-font-weight-active: 600; /* segmented-control active tab weight */
+  /* Control geometry shared by every button, pill and segment. */
+  --control-h:            28px;
+  --control-h-sm:         22px;
+  --control-h-form:       32px;
+  --control-h-lg:         36px;
+  --control-pad-x:        12px;
+  --control-pad-x-sm:     9px;
+  --control-gap:          6px;
+  --control-icon:         14px;
+  --control-icon-slot:    16px;
+  --control-radius:       8px;
+  --control-caret-w:      28px;
+  --control-font:         12px;
+  --control-font-weight:  500;
+  --control-font-weight-active: 500;
   --control-border:       1px solid var(--color-border);
-  --control-focus-ring:   0 0 0 2px var(--color-bg-secondary), 0 0 0 4px var(--color-accent);
-  --control-row-gap:      8px;    /* vertical rhythm BETWEEN action blocks */
-  --control-caption-gap:  4px;    /* gap between a pill and its caption bubble */
-  --control-transition:   background 120ms ease, color 120ms ease, border-color 120ms ease;
+  --control-focus-ring:   0 0 0 2px var(--color-bg-secondary), 0 0 0 4px var(--color-accent-text);
+  --control-row-gap:      8px;
+  --control-caption-gap:  4px;
+  --control-transition:   background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 
-  /* === Status pill fills + hovers (light theme) — BUTTON_DESIGN §1.1 ===
-     These ARE the live translucent tints already used inline in the source
-     (RetractionCheck/CitationIntegrity), now named. They deliberately do NOT
-     route through the opaque themed *-bg tokens (which are the wrong brown/red
-     tint in dark mode). +0.08 alpha on hover, deterministic. */
-  --status-success-fill:        rgba(16, 185, 129, 0.12);
-  --status-success-fill-hover:  rgba(16, 185, 129, 0.20);
-  --status-warning-fill:        rgba(245, 158, 11, 0.14);
-  --status-warning-fill-hover:  rgba(245, 158, 11, 0.22);
-  --status-error-fill:          rgba(239, 68, 68, 0.12);
-  --status-error-fill-hover:    rgba(239, 68, 68, 0.20);
-  --outline-fill:               var(--color-bg-secondary); /* resting action pill */
-  --outline-fill-hover:         var(--color-bg-tertiary);  /* deterministic, themed */
+  --status-success-fill:        rgba(11, 122, 94, 0.1);
+  --status-success-fill-hover:  rgba(11, 122, 94, 0.14);
+  --status-warning-fill:        rgba(143, 86, 0, 0.1);
+  --status-warning-fill-hover:  rgba(143, 86, 0, 0.14);
+  --status-error-fill:          rgba(192, 43, 48, 0.1);
+  --status-error-fill-hover:    rgba(192, 43, 48, 0.14);
+  --outline-fill:               var(--color-bg-secondary);
+  --outline-fill-hover:         var(--color-bg-tertiary);
+
+  --hover-tint: rgba(21, 26, 24, 0.05);
+
+  /* Glass (glisse). Set only through its documented properties. The tint is
+     heavy on purpose: text on it stays readable over a black or a white
+     backdrop. */
+  --glass-tint: rgb(255 255 255 / 0.86);
+  --lg-glass: var(--glass-tint);
+  --lg-fill: var(--color-accent);
+  --lg-on: var(--color-accent);
+  --lg-foreground: var(--color-text-primary);
+  --lg-destructive: var(--color-error);
+  --lg-glass-dispersion: 0;
+  --lg-press-stretch: none;
+  color-scheme: light;
 }
 
 .dark {
-  --color-bg-primary: #212121;
-  /* Dark surfaces need a lightening tint (see the hover baseline below). */
-  --hover-tint: rgba(255, 255, 255, 0.12);
-  --color-bg-secondary: #2f2f2f;
-  --color-bg-tertiary: #424242;
-  --color-bg-hover: #525252;
-  --color-text-primary: #ececec;
-  --color-text-secondary: #b4b4b4;
-  --color-text-muted: #8e8e8e;
-  --color-border: #444444;
-  --color-accent: #10a37f;
-  --color-accent-hover: #1a7f64;
-  --color-error: #f87171;
-  --color-error-bg: #3b1818;
-  --color-warning: #fbbf24;
-  --color-warning-bg: #3b2f05;
-  --color-success: #10a37f;
-  --color-success-bg: #052e22;
-  --color-info: #818cf8;
-  --color-info-bg: #1e1b4b;
-  --color-link: #60a5fa;
-  --color-suggestion: #a78bfa;
-  --color-suggestion-bg: #2e1f4d;
-  --color-hallucination: #fb923c;
-  --color-hallucination-bg: #431c07;
-  --color-text-tertiary: #8b8b96;
-  --color-accent-muted: rgba(16, 163, 127, 0.18);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 12px rgba(0, 0, 0, 0.4);
-  --panel-bg: #2f2f2f;
-  --sidebar-bg: #171717;
+  --color-bg-primary: #141716;
+  --color-bg-secondary: #1b1f1d;
+  --color-surface: #1b1f1d;
+  --color-bg-tertiary: #262b29;
+  --color-bg-hover: #303633;
+  --panel-bg: #1b1f1d;
+  --sidebar-bg: #101312;
 
-  /* === Status pill fills + hovers (dark theme) — BUTTON_DESIGN §1.1 ===
-     Slightly higher base alpha in dark so the tint reads on the dark surface,
-     matching the perceived weight of the light-theme tints. Same +0.08 hover
-     delta. --outline-fill / --outline-fill-hover already resolve via the themed
-     --color-bg-secondary / --color-bg-tertiary, so no dark override needed. */
-  --status-success-fill:        rgba(16, 185, 129, 0.18);
-  --status-success-fill-hover:  rgba(16, 185, 129, 0.26);
-  --status-warning-fill:        rgba(251, 191, 36, 0.18);
-  --status-warning-fill-hover:  rgba(251, 191, 36, 0.26);
-  --status-error-fill:          rgba(248, 113, 113, 0.18);
-  --status-error-fill-hover:    rgba(248, 113, 113, 0.26);
+  --color-border: rgba(233, 238, 236, 0.1);
+  --color-border-control: #6d7873;
+
+  --color-text-primary: #e9eeec;
+  --color-text-secondary: #b0bab6;
+  --color-text-muted: #97a29d;
+  --color-text-tertiary: #97a29d;
+
+  --color-accent: #3cc9a0;
+  --color-accent-hover: #58d6b2;
+  --color-on-accent: #07130f;
+  --color-accent-text: #3cc9a0;
+  --color-accent-muted: rgba(60, 201, 160, 0.14);
+  --color-link: #3cc9a0;
+  --color-info: #3cc9a0;
+  --color-info-bg: rgba(60, 201, 160, 0.1);
+
+  --color-error: #ff8a8a;
+  --color-error-bg: rgba(255, 138, 138, 0.14);
+  --color-warning: #f2b84b;
+  --color-warning-bg: rgba(242, 184, 75, 0.14);
+  --color-success: #3cc9a0;
+  --color-success-bg: rgba(60, 201, 160, 0.14);
+  --color-suggestion: #b9a0ff;
+  --color-suggestion-bg: rgba(185, 160, 255, 0.14);
+  --color-hallucination: #ff9e5e;
+  --color-hallucination-bg: rgba(255, 158, 94, 0.14);
+  --color-on-status: #141716;
+
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --scrim: rgba(0, 0, 0, 0.6);
+
+  --status-success-fill:        rgba(60, 201, 160, 0.14);
+  --status-success-fill-hover:  rgba(60, 201, 160, 0.22);
+  --status-warning-fill:        rgba(242, 184, 75, 0.14);
+  --status-warning-fill-hover:  rgba(242, 184, 75, 0.22);
+  --status-error-fill:          rgba(255, 138, 138, 0.14);
+  --status-error-fill-hover:    rgba(255, 138, 138, 0.22);
+
+  --hover-tint: rgba(233, 238, 236, 0.07);
+  --glass-tint: rgb(38 43 41 / 0.88);
+  color-scheme: dark;
 }
 
-/* Mac-native typography: SF/-apple-system first, smoothed, controls inherit. */
-html, body, #root {
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
-}
-button, input, select, textarea { font: inherit; }
-
-/* Base styles */
-html {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-}
-
-body {
-  margin: 0;
-  background-color: var(--color-bg-primary);
-  color: var(--color-text-primary);
-  min-height: 100vh;
+/* Element resets live in the base layer. Unlayered, `font: inherit` beat every
+   Tailwind text-size utility and forced buttons and selects to 16px. */
+@layer base {
+  html, body, #root {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  /* Tailwind's divide and border utilities otherwise fall back to the text colour. */
+  *, ::before, ::after { border-color: var(--color-border); }
+  body {
+    margin: 0;
+    font-size: 14px;
+    line-height: 20px;
+    background-color: var(--color-bg-primary);
+    color: var(--color-text-primary);
+    min-height: 100vh;
+  }
+  #root { min-height: 100vh; }
+  ::selection { background: var(--color-accent-muted); }
 }
 
 button:not(:disabled),
@@ -157,8 +217,11 @@ button:disabled,
   cursor: not-allowed !important;
 }
 
-#root {
-  min-height: 100vh;
+/* One focus treatment. The ring uses an outline so it also shows in
+   forced-colors mode, where box-shadow is dropped. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-accent-text);
+  outline-offset: 2px;
 }
 
 /* Scrollbar styling */
@@ -168,11 +231,11 @@ button:disabled,
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--color-bg-secondary);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--color-border);
+  background: color-mix(in srgb, var(--color-text-muted) 40%, transparent);
   border-radius: 4px;
 }
 
@@ -193,8 +256,8 @@ button:disabled,
 
 /* Drop zone styles */
 .drop-zone {
-  border: 2px dashed var(--color-border);
-  transition: all 0.2s ease;
+  border: 1px dashed var(--color-border-control);
+  transition: background-color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 }
 
 .drop-zone.active {
@@ -204,7 +267,7 @@ button:disabled,
 
 /* Progress bar */
 .progress-bar {
-  background: linear-gradient(90deg, var(--color-accent) 0%, var(--color-info) 100%);
+  background: var(--color-accent);
 }
 
 /* History item hover - uses CSS :hover for proper behavior when items shift under cursor */
@@ -220,11 +283,13 @@ button:disabled,
 .history-item-actions {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--dur-1) var(--ease);
 }
 
 .history-item-hoverable:hover .history-item-actions,
-[data-history-item]:hover .history-item-actions {
+.history-item-hoverable:focus-within .history-item-actions,
+[data-history-item]:hover .history-item-actions,
+[data-history-item]:focus-within .history-item-actions {
   opacity: 1;
   pointer-events: auto;
 }
@@ -233,11 +298,13 @@ button:disabled,
 .history-item-cancel {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--dur-1) var(--ease);
 }
 
 .history-item-hoverable:hover .history-item-cancel,
-[data-history-item]:hover .history-item-cancel {
+.history-item-hoverable:focus-within .history-item-cancel,
+[data-history-item]:hover .history-item-cancel,
+[data-history-item]:focus-within .history-item-cancel {
   opacity: 1;
   pointer-events: auto;
 }
@@ -246,11 +313,11 @@ button:disabled,
 
 /* Sidebar drawer */
 .sidebar-drawer {
-  transition: transform 0.25s ease;
+  transition: transform var(--dur-3) var(--ease);
 }
 
 .sidebar-backdrop {
-  transition: opacity 0.25s ease;
+  transition: opacity var(--dur-3) var(--ease);
 }
 
 /* On touch devices, always show history-item actions (no hover) */
@@ -305,11 +372,9 @@ button:disabled,
 
    Wrapped in `:where()` so it carries ZERO specificity for every OTHER
    property — a component's own hover colors always still apply underneath.
-   Opt out entirely with `.no-hover-fx`.
+   Opt out entirely with `.no-hover-fx`. glisse controls (`lg-*`) are left out:
+   they paint their lit rim as a background-image, which this would erase.
    ════════════════════════════════════════════════════════════════════════ */
-:root {
-  --hover-tint: rgba(0, 0, 0, 0.10);
-}
 :where(
   button,
   select,
@@ -318,7 +383,7 @@ button:disabled,
   [role="tab"],
   [role="menuitem"],
   [role="option"]
-):not(:disabled):not([aria-disabled="true"]):not(.no-hover-fx):hover {
+):not(:disabled):not([aria-disabled="true"]):not(.no-hover-fx):not([class^="lg-"]):not([class*=" lg-"]):hover {
   background-image: linear-gradient(var(--hover-tint), var(--hover-tint)) !important;
   cursor: pointer;
 }
@@ -336,7 +401,7 @@ button:disabled,
 a[href^="http"],
 a[href^="https"],
 a[href^="mailto:"] {
-  color: var(--color-accent, #3b82f6);
+  color: var(--color-link);
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
@@ -349,9 +414,9 @@ a[href^="mailto:"]:hover {
 
 /* Reference card flash when navigated to from a citation highlight. */
 @keyframes rcRefFlash {
-  0%   { box-shadow: 0 0 0 0 rgba(59,130,246,0.0); }
-  20%  { box-shadow: 0 0 0 3px rgba(59,130,246,0.65); }
-  100% { box-shadow: 0 0 0 0 rgba(59,130,246,0.0); }
+  0%   { box-shadow: 0 0 0 0 transparent; }
+  20%  { box-shadow: 0 0 0 3px var(--color-accent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
 }
 .rc-ref-flash { animation: rcRefFlash 1.6s ease-out 1; border-radius: 8px; }
 @media (prefers-reduced-motion: reduce) {
@@ -365,7 +430,7 @@ a[href^="mailto:"]:hover {
 .rc-diff-old { color: var(--color-text-muted); text-decoration: line-through; }
 .rc-diff-arrow { color: var(--color-text-muted); }
 .rc-diff-new { color: var(--color-accent); font-weight: 600; }
-.rc-diff-added { color: var(--color-success, #22c55e); font-weight: 600; }
+.rc-diff-added { color: var(--color-success); font-weight: 600; }
 
 /* ── Shared button/pill control system (BUTTON_DESIGN §1.2, §1.4, §3.4) ──
    Every control rendered through common/Button, IconButton or SplitButton
@@ -375,7 +440,7 @@ a[href^="mailto:"]:hover {
    escape rounded/scroll ancestors (split-button segments, scrolling result
    panels) per the §1.2 overflow note. */
 .rc-control { outline: none; overflow: visible; }
-.rc-control:focus-visible { box-shadow: var(--control-focus-ring); }
+.rc-control:focus-visible { box-shadow: var(--control-focus-ring); outline: 2px solid transparent; }
 
 /* macOS-native segmented control (BUTTON_DESIGN §3.4b). The active indicator is
    a filled segment (a moving background), NEVER an added border — a border adds
@@ -402,8 +467,8 @@ a[href^="mailto:"]:hover {
   transition: var(--control-transition);
 }
 .rc-segment[aria-selected="true"] {
-  background: var(--color-bg-primary);
-  color: var(--color-accent);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
 }
 
 /* Top-bar icon buttons (GitHub, help, accounts, admin, team and user menus):
@@ -422,17 +487,17 @@ a[href^="mailto:"]:hover {
   color: var(--color-text-secondary);
   text-decoration: none;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
   outline: none;
 }
 .header-iconbtn:hover {
   background-color: var(--color-bg-tertiary);
   color: var(--color-text-primary);
 }
-.header-iconbtn:focus-visible { box-shadow: var(--control-focus-ring); }
+.header-iconbtn:focus-visible { box-shadow: var(--control-focus-ring); outline: 2px solid transparent; }
 .header-iconbtn-round { border-radius: 9999px; padding: 0 2px; }
 a.header-iconbtn,
-a.header-iconbtn:hover { text-decoration: none; color: var(--color-accent); }
+a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondary); }
 
 /* Fixed-square icon-button (BUTTON_DESIGN §1.4). 28×28 by default, 22×22 for
    size="sm"; never reflows because its size is fixed regardless of content. */
@@ -458,7 +523,7 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-accent); }
   min-width: var(--control-h-sm);
 }
 .rc-iconbtn[disabled] { opacity: 0.6; cursor: default; }
-.rc-iconbtn-chevron { transition: transform 150ms ease; }
+.rc-iconbtn-chevron { transition: transform var(--dur-2) var(--ease); }
 .rc-iconbtn-chevron.rc-rotated { transform: rotate(180deg); }
 
 /* Split-button caret entrance (BUTTON_DESIGN §3.2): fades + slides in so the
@@ -467,7 +532,7 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-accent); }
   from { opacity: 0; transform: translateX(-4px); }
   to   { opacity: 1; transform: translateX(0); }
 }
-.rc-caret-in { animation: rcCaretIn 120ms ease; }
+.rc-caret-in { animation: rcCaretIn var(--dur-1) var(--ease); }
 
 /* === 2×2 action-button grid (ActionPanelGrid) ===
    The four article-tool triggers (Retractions / Gap-finder / Citation-numbering
@@ -500,7 +565,7 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-accent); }
 .rc-collapse {
   display: grid;
   grid-template-rows: 1fr;
-  transition: grid-template-rows 160ms ease;
+  transition: grid-template-rows var(--dur-2) var(--ease);
 }
 .rc-collapse.rc-collapsed { grid-template-rows: 0fr; }
 .rc-collapse > .rc-collapse-inner { overflow: hidden; min-height: 0; }
@@ -513,3 +578,287 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-accent); }
   .rc-collapse { transition: none; }
   .rc-caret-in { animation: none; }
 }
+
+/* ════════════════════════════════════════════════════════════════════════
+   Shared components (docs/DESIGN_SYSTEM.md). These rules are unlayered on
+   purpose: glisse injects an unlayered stylesheet, which beats every Tailwind
+   utility, so glass is styled only through these classes.
+   ════════════════════════════════════════════════════════════════════════ */
+
+/* ── Glass layer ── */
+.rc-glass-layer { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: -1; }
+.rc-glass.lg-glass {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  --lg-blur: 12px;
+}
+/* Solid mode: no backdrop filter support, reduced transparency, more contrast,
+   Linux desktop, or the user's own choice (utils/appearance.js). */
+[data-glass="solid"] .lg-glass {
+  background-color: var(--color-surface) !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .lg-glass { background-color: var(--color-surface) !important; background-image: none !important; }
+}
+
+.rc-glass-bar { isolation: isolate; color: var(--color-text-primary); }
+.rc-glass-bar-content { display: flex; align-items: center; gap: 8px; width: 100%; height: 100%; min-width: 0; }
+.rc-glass-bar-top {
+  position: absolute; inset: 0 0 auto 0; height: var(--topbar-h);
+  z-index: var(--z-topbar);
+  border-bottom: 1px solid var(--color-border);
+}
+.rc-glass-bar-top .rc-glass { box-shadow: none; }
+.rc-glass-bar-sticky {
+  position: sticky; top: calc(var(--topbar-h) + 8px);
+  z-index: var(--z-toolbar);
+  border-radius: var(--radius-lg);
+  padding: 6px 8px;
+  box-shadow: 0 0 0 1px var(--color-border);
+}
+.rc-glass-bar-floating { position: absolute; border-radius: var(--radius-lg); padding: 6px 8px; box-shadow: var(--shadow-float), 0 0 0 1px var(--color-border); }
+
+/* ── Segmented control ── */
+.rc-seg {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  max-width: 100%;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--color-bg-tertiary);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+.rc-seg-fill { display: flex; width: 100%; }
+.rc-seg-fill > .rc-seg-item { flex: 1 1 0; }
+.rc-seg-thumb {
+  position: absolute; left: 0; top: 2px; bottom: 2px;
+  z-index: -1;
+  border-radius: 7px;
+  background: var(--color-surface);
+  box-shadow: 0 0 0 1px var(--color-border), 0 1px 2px rgba(0, 0, 0, 0.08);
+  transition: transform var(--dur-2) var(--ease), width var(--dur-2) var(--ease);
+}
+.dark .rc-seg-thumb { background: var(--color-bg-hover); }
+.rc-seg-thumb .rc-glass-layer { z-index: 0; }
+.rc-seg-item {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 0;
+  height: var(--control-h);
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 13px; line-height: 20px; font-weight: 500;
+  white-space: nowrap;
+  transition: color var(--dur-1) var(--ease);
+}
+.rc-seg-sm .rc-seg-item { height: 24px; padding: 0 10px; font-size: 12px; }
+.rc-seg-lg .rc-seg-item { height: 32px; padding: 0 14px; }
+.rc-seg-item:hover:not(:disabled) { color: var(--color-text-primary); }
+.rc-seg-item[data-active="true"] { color: var(--color-text-primary); }
+.rc-seg-item:disabled { opacity: 0.55; }
+.rc-seg-item:focus-visible { outline-offset: -2px; }
+.rc-seg-label { overflow: hidden; text-overflow: ellipsis; }
+.rc-seg-count { color: var(--color-text-muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+
+/* ── Menus and popovers ── */
+.rc-menu-anchor { position: relative; display: inline-flex; }
+.rc-menu {
+  position: fixed;
+  z-index: var(--z-menu);
+  isolation: isolate;
+  display: flex; flex-direction: column;
+  min-width: 180px; max-width: min(360px, calc(100vw - 16px));
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float), 0 0 0 1px var(--color-border);
+  color: var(--color-text-primary);
+  font-size: 13px; line-height: 20px;
+  transform-origin: top;
+  animation: rcMenuIn var(--dur-2) var(--ease);
+}
+.rc-menu[data-up] { transform-origin: bottom; }
+.rc-menu-body { min-height: 0; overflow-y: auto; padding: 4px; }
+@keyframes rcMenuIn { from { opacity: 0; transform: translateY(-4px); } }
+.rc-menu-item {
+  display: flex; align-items: flex-start; gap: 8px;
+  width: 100%; padding: 6px 8px;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--color-text-primary);
+  text-align: left;
+}
+.rc-menu-item:hover:not(:disabled), .rc-menu-item:focus-visible { background: var(--color-accent-muted); }
+.rc-menu-item:focus-visible { outline-offset: -2px; }
+.rc-menu-item:disabled { opacity: 0.55; }
+.rc-menu-item-destructive { color: var(--color-error); }
+.rc-menu-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 20px; flex: none; color: var(--color-text-secondary); }
+.rc-menu-item-destructive .rc-menu-icon { color: inherit; }
+.rc-menu-text { display: flex; flex-direction: column; min-width: 0; }
+.rc-menu-hint { color: var(--color-text-secondary); font-size: 12px; line-height: 16px; }
+.rc-menu-label { padding: 6px 8px 2px; color: var(--color-text-secondary); font-size: 12px; line-height: 16px; }
+.rc-menu-separator { height: 1px; margin: 4px 8px; background: var(--color-border); }
+
+/* ── Dialogs ── */
+.rc-dialog-scrim {
+  position: fixed; inset: 0; z-index: var(--z-dialog);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+  background: var(--scrim);
+  animation: rcFadeIn var(--dur-2) var(--ease);
+}
+.rc-dialog {
+  display: flex;
+  width: 100%; max-height: min(90vh, 100%);
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  box-shadow: 0 0 0 1px var(--color-border), 0 24px 64px rgba(0, 0, 0, 0.24);
+  animation: rcDialogIn var(--dur-3) var(--ease);
+}
+.rc-dialog:focus { outline: none; }
+.rc-dialog-sm { max-width: 400px; }
+.rc-dialog-md { max-width: 560px; }
+.rc-dialog-lg { max-width: 880px; }
+.rc-dialog-xl { max-width: 1040px; }
+.rc-dialog-full { max-width: 1120px; }
+.rc-dialog-nav { flex: none; width: 200px; padding: 12px 8px; overflow-y: auto; background: var(--sidebar-bg); border-right: 1px solid var(--color-border); }
+/* The scroller holds the sticky title bar and footer, so content really passes beneath them. */
+.rc-dialog-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; overflow-y: auto; scroll-padding: 64px 0; }
+.rc-dialog-header, .rc-dialog-footer { position: sticky; z-index: 5; isolation: isolate; flex: none; }
+.rc-dialog-header {
+  top: 0;
+  display: flex; align-items: center; gap: 12px;
+  min-height: 52px; padding: 8px 12px 8px 20px;
+  border-bottom: 1px solid var(--color-border);
+}
+.rc-dialog-header .rc-glass, .rc-dialog-footer .rc-glass { box-shadow: none; }
+.rc-dialog-title { font-size: 16px; line-height: 24px; font-weight: 600; min-width: 0; }
+.rc-dialog-header-extra { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.rc-dialog-body { flex: 1 0 auto; padding: 16px 20px 20px; }
+.rc-dialog-description { margin-bottom: 12px; color: var(--color-text-secondary); font-size: 13px; }
+.rc-dialog-footer { bottom: 0; border-top: 1px solid var(--color-border); }
+.rc-dialog-footer-content { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; }
+@keyframes rcFadeIn { from { opacity: 0; } }
+@keyframes rcDialogIn { from { opacity: 0; transform: translateY(8px); } }
+
+.rc-confirm { --lg-dialog-width: 380px; --lg-dialog-radius: 16px; --lg-scrim: var(--scrim); font-family: var(--font-sans); }
+.rc-confirm .lg-dialog-card.lg-glass { padding: 20px; }
+.rc-confirm .lg-dialog-card .lg-dialog-title { font-size: 16px; line-height: 24px; font-weight: 600; text-align: left; margin: 0; }
+.rc-confirm .lg-dialog-card .lg-dialog-description { font-size: 13px; line-height: 20px; text-align: left; margin: 4px 0 0; color: var(--color-text-secondary); }
+.rc-confirm .lg-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.rc-confirm .lg-dialog-actions > * { flex: none; width: auto; }
+
+/* ── Plain (solid) buttons for markup that cannot use <Button> ── */
+.rc-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: var(--control-h); padding: 0 12px;
+  border: 1px solid transparent; border-radius: var(--control-radius);
+  font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap;
+  transition: var(--control-transition);
+}
+.rc-btn:disabled { opacity: 0.55; }
+.rc-btn-form { height: var(--control-h-form); font-size: 13px; }
+.rc-btn-sm { height: var(--control-h-sm); padding: 0 8px; }
+.rc-btn-primary { background: var(--color-accent); color: var(--color-on-accent); }
+.rc-btn-primary:hover:not(:disabled) { background: var(--color-accent-hover); }
+.rc-btn-secondary { background: var(--color-bg-tertiary); color: var(--color-text-primary); }
+.rc-btn-secondary:hover:not(:disabled) { background: var(--color-bg-hover); }
+.rc-btn-outline { background: var(--color-surface); color: var(--color-text-primary); border-color: var(--color-border); }
+.rc-btn-outline:hover:not(:disabled) { background: var(--color-bg-tertiary); }
+.rc-btn-ghost { background: transparent; color: var(--color-text-secondary); }
+.rc-btn-ghost:hover:not(:disabled) { background: var(--color-bg-tertiary); color: var(--color-text-primary); }
+.rc-btn-danger { background: transparent; color: var(--color-error); }
+.rc-btn-danger:hover:not(:disabled) { background: var(--color-error-bg); }
+.rc-confirm .rc-btn { height: var(--control-h-form); font-size: 13px; }
+
+/* ── Fields ── */
+.rc-input, .rc-select, .rc-textarea {
+  width: 100%;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--control-radius);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 13px; line-height: 20px;
+}
+.rc-input, .rc-select { height: var(--control-h-form); padding: 0 10px; }
+.rc-textarea { padding: 8px 10px; }
+.rc-select-sm { width: auto; height: var(--control-h); padding: 0 6px; font-size: 12px; }
+.rc-input::placeholder, .rc-textarea::placeholder { color: var(--color-text-muted); opacity: 1; }
+.rc-hint { color: var(--color-text-secondary); font-size: 12px; line-height: 16px; }
+
+/* ── Surfaces ── */
+.rc-card { border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
+.rc-section-title { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--color-text-primary); }
+.rc-label { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--color-text-secondary); }
+
+.rc-status-mark { display: inline-flex; flex: none; vertical-align: middle; }
+
+.rc-notice { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); font-size: 13px; line-height: 20px; }
+.rc-notice-icon { margin-top: 2px; color: var(--color-text-secondary); }
+.rc-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.rc-notice-title { font-weight: 500; }
+.rc-notice-error { border-color: var(--color-error); }
+.rc-notice-error .rc-notice-icon, .rc-notice-error .rc-notice-title { color: var(--color-error); }
+.rc-notice-warning { border-color: var(--color-warning); }
+.rc-notice-warning .rc-notice-icon, .rc-notice-warning .rc-notice-title { color: var(--color-warning); }
+
+.rc-empty { padding: 32px 24px; text-align: center; color: var(--color-text-secondary); }
+.rc-empty-icon { margin: 0 auto 8px; color: var(--color-text-muted); }
+.rc-empty-title { font-weight: 500; color: var(--color-text-primary); }
+.rc-empty-text { max-width: 56ch; margin: 4px auto 0; font-size: 13px; }
+
+.rc-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.rc-switch-label { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--color-text-primary); }
+
+/* ── Scroll to top ── */
+.rc-fab {
+  position: fixed; right: 24px; bottom: 24px; z-index: var(--z-topbar);
+  isolation: isolate;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px;
+  border: 0; border-radius: 9999px; background: transparent;
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-float), 0 0 0 1px var(--color-border);
+}
+
+.rc-skip-link { position: absolute; left: 8px; top: -48px; z-index: var(--z-tooltip); padding: 8px 12px; border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); box-shadow: var(--shadow-float); }
+.rc-skip-link:focus { top: 8px; }
+
+/* ── Preferences ── */
+@media (prefers-reduced-motion: reduce) {
+  .rc-seg-thumb, .rc-btn, .rc-seg-item, .header-iconbtn, .sidebar-drawer, .sidebar-backdrop { transition: none; }
+  .rc-dialog, .rc-menu { animation-name: rcFadeIn; animation-duration: 120ms; }
+}
+@media (forced-colors: active) {
+  .rc-seg-thumb { outline: 2px solid Highlight; }
+  .rc-status-mark svg { forced-color-adjust: none; }
+  .rc-card, .rc-menu, .rc-dialog, .rc-glass-bar { border: 1px solid CanvasText; }
+}
+@media (prefers-contrast: more) {
+  :root { --color-border: rgba(21, 26, 24, 0.5); --color-text-muted: #3d4642; }
+  .dark { --color-border: rgba(233, 238, 236, 0.5); --color-text-muted: #c4cdc9; }
+}
+@media print {
+  .rc-glass-layer, .rc-glass-bar, .rc-fab, .sidebar-desktop { display: none !important; }
+}
+
+/* ── Lazy panels ── */
+.rc-lazy-inline { padding: 24px; min-height: 80px; }
+.rc-lazy-overlay { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--scrim); }
+.rc-lazy-overlay > * { max-width: 420px; background: var(--color-surface); border-radius: var(--radius-lg); }
+.rc-lazy-wait { display: inline-flex; align-items: center; gap: 8px; padding: 12px 16px; color: var(--color-text-secondary); font-size: 13px; }
+
+/* ── Shell ── */
+.rc-main { padding-top: var(--topbar-h); scroll-padding: calc(var(--topbar-h) + 64px) 0 24px; }
+.rc-main::-webkit-scrollbar-track { margin-top: var(--topbar-h); }
+.rc-content { max-width: 1024px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+@media (min-width: 1200px) { .rc-content { padding: 24px 32px; } }
+@media (max-width: 639px) { .rc-content { padding: 16px; } }
+.rc-topbar-side { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.rc-wordmark { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--color-text-primary); }

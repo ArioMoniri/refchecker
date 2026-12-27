@@ -529,7 +529,7 @@ export default function GraphView({ references, paperTitle }) {
             border: '1px solid var(--color-border)',
             background: 'var(--color-bg-secondary)',
             color: autoExpanded
-              ? 'var(--color-success, #16a34a)'
+              ? 'var(--color-success)'
               : eligibleNodes.length === 0
                 ? 'var(--color-text-muted)'
                 : 'var(--color-text-secondary)',
@@ -577,7 +577,7 @@ export default function GraphView({ references, paperTitle }) {
           <button
             onClick={() => setExpandedNodes([])}
             className="underline"
-            style={{ color: 'var(--color-accent, #3b82f6)' }}
+            style={{ color: 'var(--color-accent)' }}
           >
             Clear expanded ({expandedNodes.length})
           </button>
@@ -588,7 +588,7 @@ export default function GraphView({ references, paperTitle }) {
           "expanded but unknown verification status" from the green
           "verified" without forcing the user to hover each node. */}
       <div
-        className="absolute bottom-2 right-2 z-10 text-[10px] px-2 py-1 rounded flex items-center gap-2 flex-wrap"
+        className="absolute bottom-2 right-2 z-10 text-xs px-2 py-1 rounded flex items-center gap-2 flex-wrap"
         style={{
           background: 'var(--color-bg-tertiary)',
           color: 'var(--color-text-secondary)',
@@ -801,7 +801,7 @@ export default function GraphView({ references, paperTitle }) {
                     openExternal(selected.ref.verified_url || selected.ref.cited_url)
                   }}
                   className="block mt-1 underline"
-                  style={{ color: 'var(--color-accent, #3b82f6)' }}
+                  style={{ color: 'var(--color-accent)' }}
                 >
                   Open source
                 </a>
@@ -811,7 +811,7 @@ export default function GraphView({ references, paperTitle }) {
                   onClick={() => handleExpand(selected)}
                   disabled={expanding === selected.id}
                   className="mt-1 underline text-xs"
-                  style={{ color: 'var(--color-accent, #3b82f6)' }}
+                  style={{ color: 'var(--color-accent)' }}
                 >
                   {expanding === selected.id ? 'Expanding…' : 'Expand one hop'}
                 </button>

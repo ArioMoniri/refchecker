@@ -231,7 +231,7 @@ export default function BatchGroup({
                 style={{ color: 'var(--color-text-secondary)' }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.backgroundColor = 'var(--color-accent)'
-                  e.currentTarget.style.color = 'white'
+                  e.currentTarget.style.color = 'var(--color-on-accent)'
                 }}
                 onMouseLeave={(e) => {
                   e.currentTarget.style.backgroundColor = 'transparent'
@@ -253,7 +253,7 @@ export default function BatchGroup({
                   className="p-0.5 rounded transition-colors"
                   style={{ color: 'var(--color-error)' }}
                   onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = 'var(--color-error)'
+                    e.currentTarget.style.backgroundColor = 'var(--color-destructive)'
                     e.currentTarget.style.color = 'white'
                   }}
                   onMouseLeave={(e) => {
@@ -286,7 +286,7 @@ export default function BatchGroup({
             ) : (
               <button
                 onClick={handleDeleteClick}
-                className="p-1 rounded opacity-50 hover:opacity-100 transition-all"
+                className="p-1 rounded opacity-50 hover:opacity-100 transition-colors"
                 style={{ color: 'var(--color-text-muted)' }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.backgroundColor = 'var(--color-error-bg)'
@@ -343,7 +343,7 @@ export default function BatchGroup({
               }}
               onMouseEnter={(e) => {
                 if (!isCancelling) {
-                  e.currentTarget.style.backgroundColor = 'var(--color-error)'
+                  e.currentTarget.style.backgroundColor = 'var(--color-destructive)'
                   e.currentTarget.style.color = 'white'
                 }
               }}

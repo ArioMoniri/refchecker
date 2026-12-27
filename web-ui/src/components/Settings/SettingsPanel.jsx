@@ -621,7 +621,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     const backend = aiDetection.backend
     const fmtMB = (b) => (b ? `${(b / (1024 * 1024)).toFixed(0)} MB` : '')
     const aiKeyName = aiDetection.service // 'pangram' | 'gptzero' | 'assetfeed'
-    const accent = 'var(--color-accent, #3b82f6)'
+    const accent = 'var(--color-accent)'
     return (
       <div className="space-y-4">
         {/* Permanent honesty banner — warning token pair so it flips between
@@ -657,7 +657,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         {aiDetection.enabled && (
           <div className="py-1">
             <div className="font-medium mb-1" style={{ color: 'var(--color-text-primary)' }}>Run mode</div>
-            <div className="text-xs mb-1.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+            <div className="text-xs mb-1.5" style={{ color: 'var(--color-text-muted)' }}>
               Turn off “Detect AI-generated text” above for reference checking only.
             </div>
             {[
@@ -674,7 +674,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 />
                 <span>
                   <span style={{ color: 'var(--color-text-primary)' }}>{label}</span>
-                  <span className="block text-xs" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>{desc}</span>
+                  <span className="block text-xs" style={{ color: 'var(--color-text-muted)' }}>{desc}</span>
                 </span>
               </label>
             ))}
@@ -699,7 +699,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               />
               <span>
                 <span style={{ color: 'var(--color-text-primary)' }}>{label}</span>
-                <span className="block text-xs" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>{desc}</span>
+                <span className="block text-xs" style={{ color: 'var(--color-text-muted)' }}>{desc}</span>
               </span>
             </label>
           ))}
@@ -718,21 +718,21 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   {ms && !ms.installed && !ms.deps_available &&
                     'Inference runtime not installed — install it below, or use the LLM-judge / API engine.'}
                 </div>
-                <div className="text-xs mt-1" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                <div className="text-xs mt-1" style={{ color: 'var(--color-text-muted)' }}>
                   Model:{' '}
                   <a
                     href={`https://huggingface.co/${ms?.repo || 'desklib/ai-text-detector-v1.01'}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(`https://huggingface.co/${ms?.repo || 'desklib/ai-text-detector-v1.01'}`) } }}
-                    style={{ color: 'var(--color-link, #3b82f6)', textDecoration: 'underline' }}
+                    style={{ color: 'var(--color-link)', textDecoration: 'underline' }}
                   >
                     {ms?.repo || 'desklib/ai-text-detector-v1.01'}
                   </a>
                   {' '}— DeBERTa-v3 detector by Desklib (MIT), via Hugging Face.
                 </div>
                 {aiDetection.modelError && (
-                  <div className="text-xs mt-1 rounded p-2 whitespace-pre-wrap" style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{aiDetection.modelError}</div>
+                  <div className="text-xs mt-1 rounded p-2 whitespace-pre-wrap" style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{aiDetection.modelError}</div>
                 )}
               </div>
               <div className="flex gap-2">
@@ -762,7 +762,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </div>
             {ms && ms.installed && modelUpdate?.update_available && !aiDetection.modelBusy && (
               <div className="mt-2 flex items-center justify-between flex-wrap gap-2 rounded-lg p-2"
-                style={{ backgroundColor: 'var(--color-accent-bg, rgba(59,130,246,0.1))', border: '1px solid var(--color-accent, #3b82f6)' }}>
+                style={{ backgroundColor: 'var(--color-accent-bg)', border: '1px solid var(--color-accent)' }}>
                 <div className="text-sm" style={{ color: 'var(--color-text-primary)' }}>
                   A newer version of the detection model is available.
                 </div>
@@ -788,7 +788,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 <div style={{ height: 6, borderRadius: 4, background: 'var(--color-border)', overflow: 'hidden' }}>
                   <div className="animate-pulse" style={{ height: '100%', width: '45%', background: accent, borderRadius: 4 }} />
                 </div>
-                <div className="text-[11px] mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                <div className="text-xs mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted)' }}>
                   {(ms && ms.message) || 'Downloading…'}
                 </div>
               </div>
@@ -810,7 +810,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   >
                     {aiDetection.runtimeBusy ? 'Installing runtime…' : 'Install runtime'}
                   </button>
-                  <span className="text-xs" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                  <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
                     {aiDetection.runtimeBusy
                       ? (rs && rs.message) || 'Downloading torch + transformers…'
                       : 'Large one-time download (torch).'}
@@ -822,17 +822,17 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                       <div className="animate-pulse" style={{ height: '100%', width: '45%', background: accent, borderRadius: 4 }} />
                     </div>
                     {rs && rs.log && rs.log.length > 0 && (
-                      <div className="text-[11px] mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                      <div className="text-xs mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted)' }}>
                         {rs.log[rs.log.length - 1]}
                       </div>
                     )}
                   </div>
                 )}
                 {aiDetection.runtimeError && (
-                  <div className="text-xs mt-2 rounded p-2 whitespace-pre-wrap" style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{aiDetection.runtimeError}</div>
+                  <div className="text-xs mt-2 rounded p-2 whitespace-pre-wrap" style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{aiDetection.runtimeError}</div>
                 )}
                 {rs && rs.is_frozen && (
-                  <div className="text-xs mt-1" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                  <div className="text-xs mt-1" style={{ color: 'var(--color-text-muted)' }}>
                     Installs into the app’s data folder. If it can’t install here, run{' '}
                     <code>pip install torch transformers</code> in your environment instead.
                   </div>
@@ -851,7 +851,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <div className="rounded-lg p-3 border space-y-3" style={{ borderColor: 'var(--color-border)' }}>
             <div>
               <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Detectors</div>
-              <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+              <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
                 Install one or more open-source detectors and run them side by side. Each shows its
                 own verdict — there is no blended “ensemble” score. Heavy (Tier-2) detectors download
                 multi-GB models and need extra RAM. A detector marked <em>uncalibrated</em> has no
@@ -884,33 +884,33 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                             {d.label || d.key}
                           </span>
                           {heavy && (
-                            <span className="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
                               style={{ color: 'var(--color-warning)', border: '1px solid var(--color-warning)' }}>
                               Tier 2 · heavy
                             </span>
                           )}
                           {d.installed && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
                               style={{ color: 'var(--color-success)', border: '1px solid var(--color-success)' }}>
                               Installed
                             </span>
                           )}
                           {d.legacy && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
                               title="Trained on older generators; kept for comparison only."
                               style={{ color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}>
                               Legacy
                             </span>
                           )}
                           {d.custom && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
                               title="Added by you from Hugging Face; not reviewed by RefChecker."
                               style={{ color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}>
                               User-added
                             </span>
                           )}
                           {d.installable !== false && d.calibrated === false && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
                               data-testid={`uncalibrated-${d.key}`}
                               title="No documented or user-calibrated low-false-positive threshold. Results are capped at “medium”. Calibrate with: refchecker-webui check --calibrate-detector KEY --human-text PATH"
                               style={{ color: 'var(--color-warning)', border: '1px solid var(--color-warning)' }}>
@@ -922,23 +922,23 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                           {[d.arch, sizeLabel, d.license].filter(Boolean).join(' · ')}
                         </div>
                         {d.repo && (
-                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
                             <a
                               href={`https://huggingface.co/${d.repo}`}
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(`https://huggingface.co/${d.repo}`) } }}
-                              style={{ color: 'var(--color-link, #3b82f6)', textDecoration: 'underline' }}
+                              style={{ color: 'var(--color-link)', textDecoration: 'underline' }}
                             >
                               {d.repo}
                             </a>
                           </div>
                         )}
                         {d.raid_note && (
-                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>{d.raid_note}</div>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>{d.raid_note}</div>
                         )}
                         {d.calibrated && d.threshold != null && (
-                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
                             “High” at score ≥ {Number(d.threshold).toFixed(3)} — {d.threshold_source}
                           </div>
                         )}
@@ -950,7 +950,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                         )}
                         {err && (
                           <div className="text-xs mt-1 rounded p-1.5 whitespace-pre-wrap"
-                            style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{err}</div>
+                            style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{err}</div>
                         )}
                       </div>
                       <div className="flex-shrink-0 flex items-center gap-2">
@@ -1125,9 +1125,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 </button>
               </div>
               <div>
-                <div className="text-[11px] mb-1" style={{ color: 'var(--color-text-muted)' }}>Install log</div>
+                <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>Install log</div>
                 <pre
-                  className="text-[11px] rounded p-2 overflow-auto m-0"
+                  className="text-xs rounded p-2 overflow-auto m-0"
                   style={{ maxHeight: 170, backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
                 >
                   {rs && rs.log && rs.log.length ? rs.log.join('\n') : 'No install log yet — click “Install runtime”.'}
@@ -1139,9 +1139,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   : ((aiDetection.diagnostics && aiDetection.diagnostics.model && aiDetection.diagnostics.model.log) || [])
                 return (
                   <div>
-                    <div className="text-[11px] mb-1" style={{ color: 'var(--color-text-muted)' }}>Model download log</div>
+                    <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>Model download log</div>
                     <pre
-                      className="text-[11px] rounded p-2 overflow-auto m-0"
+                      className="text-xs rounded p-2 overflow-auto m-0"
                       style={{ maxHeight: 140, backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
                     >
                       {mlog.length ? mlog.join('\n') : 'No model download log yet — click “Download model”.'}
@@ -1150,14 +1150,14 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 )
               })()}
               <div>
-                <div className="text-[11px] mb-1" style={{ color: 'var(--color-text-muted)' }}>Recent detection runs</div>
+                <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>Recent detection runs</div>
                 {(() => {
                   const evs = (aiDetection.diagnostics && aiDetection.diagnostics.events) || []
                   if (!evs.length) {
-                    return <div className="text-[11px]" style={{ color: 'var(--color-text-muted)' }}>No detection runs recorded yet (run a check with AI detection on).</div>
+                    return <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>No detection runs recorded yet (run a check with AI detection on).</div>
                   }
                   return (
-                    <div className="text-[11px] font-mono space-y-0.5 rounded p-2 overflow-auto" style={{ maxHeight: 170, backgroundColor: 'var(--color-bg-secondary)' }}>
+                    <div className="text-xs font-mono space-y-0.5 rounded p-2 overflow-auto" style={{ maxHeight: 170, backgroundColor: 'var(--color-bg-secondary)' }}>
                       {evs.map((e, i) => (
                         <div key={i} style={{ color: 'var(--color-text-secondary)' }}>
                           {e.ts} · {e.backend} · <strong>{e.outcome}</strong>
@@ -1194,7 +1194,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 type="button"
                 onClick={() => openExternal(url)}
                 className="underline"
-                style={{ color: 'var(--color-accent, #3b82f6)' }}
+                style={{ color: 'var(--color-accent)' }}
               >
                 {label}
               </button>
@@ -1210,7 +1210,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   // (OAuth login + Teams) is enabled server-side via REFCHECKER_MULTIUSER=true
   // plus OAuth client credentials; the frontend cannot flip that flag, so when
   // it is off we explain exactly how to turn it on instead of faking a session.
-  const accent = 'var(--color-accent, #3b82f6)'
+  const accent = 'var(--color-accent)'
 
   const PROVIDER_META = {
     google: { label: 'Continue with Google', login: loginWithGoogle },
@@ -1237,7 +1237,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <div className="min-w-0">
               {authUser.name && <div className="font-medium truncate" style={{ color: 'var(--color-text-primary)' }}>{authUser.name}</div>}
               {authUser.email && <div className="text-sm truncate" style={{ color: 'var(--color-text-secondary)' }}>{authUser.email}</div>}
-              {authUser.provider && <div className="text-xs mt-0.5 capitalize" style={{ color: 'var(--color-text-muted, #9ca3af)' }}>Signed in via {authUser.provider}</div>}
+              {authUser.provider && <div className="text-xs mt-0.5 capitalize" style={{ color: 'var(--color-text-muted)' }}>Signed in via {authUser.provider}</div>}
             </div>
           </div>
 
@@ -1254,7 +1254,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               type="button"
               onClick={() => { authLogout(); closeSettings() }}
               className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-              style={{ borderColor: 'var(--color-error, #ef4444)', color: 'var(--color-error, #ef4444)' }}
+              style={{ borderColor: 'var(--color-error)', color: 'var(--color-error)' }}
             >
               Sign out
             </button>
@@ -1291,7 +1291,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               )
             })}
           </div>
-          <div className="text-xs" style={{ color: 'var(--color-text-muted, #9ca3af)' }}>
+          <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
             After signing in, the <strong>Teams</strong> menu appears in the header for creating teams and managing members.
           </div>
         </div>
@@ -1370,8 +1370,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 disabled={updateChecking}
                 className="px-3 py-1.5 rounded-lg text-sm font-medium"
                 style={{
-                  backgroundColor: 'var(--color-accent, #3b82f6)',
-                  color: 'white',
+                  backgroundColor: 'var(--color-accent)',
+                  color: 'var(--color-on-accent)',
                   opacity: updateChecking ? 0.6 : 1,
                 }}
                 type="button"
@@ -1397,9 +1397,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               className="text-xs"
               style={{
                 color: updateStatus.kind === 'ok'
-                  ? 'var(--color-success, #22c55e)'
+                  ? 'var(--color-success)'
                   : updateStatus.kind === 'error'
-                    ? 'var(--color-error, #ef4444)'
+                    ? 'var(--color-error)'
                     : 'var(--color-text-secondary)',
               }}
             >
@@ -1552,7 +1552,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             Local lookups avoid the Semantic Scholar API and are far faster.
           </div>
           {dbStatusError && (
-            <div className="text-xs mt-2" style={{ color: 'var(--color-error, #ef4444)' }}>
+            <div className="text-xs mt-2" style={{ color: 'var(--color-error)' }}>
               Could not load database status: {dbStatusError}
             </div>
           )}
@@ -1576,7 +1576,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                       className="mt-0.5"
                       style={{
                         color: entry.snapshot_stale
-                          ? 'var(--color-error, #ef4444)'
+                          ? 'var(--color-error)'
                           : 'var(--color-text-secondary)',
                       }}
                     >
@@ -1587,12 +1587,12 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                     </div>
                   )}
                   {entry.exists && entry.ingest_complete === false && (
-                    <div className="mt-0.5" style={{ color: 'var(--color-warning, #f59e0b)' }}>
+                    <div className="mt-0.5" style={{ color: 'var(--color-warning)' }}>
                       Ingest incomplete — lookups still fall back to the API
                     </div>
                   )}
                   {entry.api_key_configured === false && (
-                    <div className="mt-0.5" style={{ color: 'var(--color-error, #ef4444)' }}>
+                    <div className="mt-0.5" style={{ color: 'var(--color-error)' }}>
                       SEMANTIC_SCHOLAR_API_KEY is not set — the datasets API
                       rejects every refresh without it
                     </div>
@@ -1602,7 +1602,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                       className="mt-0.5"
                       style={{
                         color: entry.last_refresh.status === 'failed'
-                          ? 'var(--color-error, #ef4444)'
+                          ? 'var(--color-error)'
                           : 'var(--color-text-secondary)',
                       }}
                     >
@@ -1622,7 +1622,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   className="text-xs"
                   style={{
                     color: dbStatus.disk.free_bytes < 5e9
-                      ? 'var(--color-error, #ef4444)'
+                      ? 'var(--color-error)'
                       : 'var(--color-text-secondary)',
                   }}
                 >
@@ -1659,7 +1659,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               className="flex-1 px-3 py-2 rounded-lg border text-sm"
               style={{
                 backgroundColor: 'var(--color-bg-primary)',
-                borderColor: dbPathError ? 'var(--color-error, #ef4444)' : 'var(--color-border)',
+                borderColor: dbPathError ? 'var(--color-error)' : 'var(--color-border)',
                 color: 'var(--color-text-primary)',
               }}
             />
@@ -1668,8 +1668,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               disabled={dbPathSaving}
               className="px-4 py-2 rounded-lg text-sm font-medium"
               style={{
-                backgroundColor: 'var(--color-accent, #3b82f6)',
-                color: 'white',
+                backgroundColor: 'var(--color-accent)',
+                color: 'var(--color-on-accent)',
                 opacity: dbPathSaving ? 0.6 : 1,
               }}
             >
@@ -1691,10 +1691,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </button>
           </div>
           {dbPathError && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-error, #ef4444)' }}>{dbPathError}</div>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-error)' }}>{dbPathError}</div>
           )}
           {dbPathSuccess && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-success, #22c55e)' }}>{dbPathSuccess}</div>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-success)' }}>{dbPathSuccess}</div>
           )}
           {settings.db_path?.value && settings.db_path?.current_snapshot && (
             <div className="text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
@@ -1708,7 +1708,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <button
               onClick={() => setDbBuildOpen((v) => !v)}
               className="text-xs underline"
-              style={{ color: 'var(--color-accent, #3b82f6)' }}
+              style={{ color: 'var(--color-accent)' }}
               type="button"
             >
               {dbBuildOpen ? 'Hide local database builder' : 'Build local databases (Semantic Scholar, DBLP, OpenAlex)'}
@@ -1750,11 +1750,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                           className="text-xs px-2 py-0.5 rounded"
                           style={{
                             backgroundColor:
-                              state.status === 'success' ? 'var(--color-success, #22c55e)' :
-                              state.status === 'failed' ? 'var(--color-error, #ef4444)' :
-                              state.status === 'cancelled' ? 'var(--color-warning, #f59e0b)' :
-                              'var(--color-accent, #3b82f6)',
-                            color: 'white',
+                              state.status === 'success' ? 'var(--color-success)' :
+                              state.status === 'failed' ? 'var(--color-error)' :
+                              state.status === 'cancelled' ? 'var(--color-warning)' :
+                              'var(--color-accent)',
+                            color: 'var(--color-on-accent)',
                           }}
                         >
                           {state.status}
@@ -1795,8 +1795,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   disabled={dbBuildStarting}
                   className="px-3 py-1.5 rounded-lg text-sm font-medium"
                   style={{
-                    backgroundColor: 'var(--color-accent, #3b82f6)',
-                    color: 'white',
+                    backgroundColor: 'var(--color-accent)',
+                    color: 'var(--color-on-accent)',
                     opacity: dbBuildStarting ? 0.6 : 1,
                   }}
                   type="button"
@@ -1814,7 +1814,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                           key={k}
                           onClick={() => handleDbBuildCancel(k)}
                           className="underline ml-1"
-                          style={{ color: 'var(--color-accent, #3b82f6)' }}
+                          style={{ color: 'var(--color-accent)' }}
                           type="button"
                         >
                           cancel {k}
@@ -1825,7 +1825,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               </div>
 
               {dbBuildError && (
-                <div className="text-xs mt-2" style={{ color: 'var(--color-error, #ef4444)' }}>
+                <div className="text-xs mt-2" style={{ color: 'var(--color-error)' }}>
                   {dbBuildError}
                 </div>
               )}
@@ -1880,7 +1880,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               className="flex-1 px-3 py-2 rounded-lg border text-sm"
               style={{
                 backgroundColor: 'var(--color-bg-primary)',
-                borderColor: cacheDirError ? 'var(--color-error, #ef4444)' : 'var(--color-border)',
+                borderColor: cacheDirError ? 'var(--color-error)' : 'var(--color-border)',
                 color: 'var(--color-text-primary)',
               }}
             />
@@ -1889,8 +1889,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               disabled={cacheDirSaving}
               className="px-4 py-2 rounded-lg text-sm font-medium"
               style={{
-                backgroundColor: 'var(--color-accent, #3b82f6)',
-                color: 'white',
+                backgroundColor: 'var(--color-accent)',
+                color: 'var(--color-on-accent)',
                 opacity: cacheDirSaving ? 0.6 : 1,
               }}
             >
@@ -1912,10 +1912,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </button>
           </div>
           {cacheDirError && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-error, #ef4444)' }}>{cacheDirError}</div>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-error)' }}>{cacheDirError}</div>
           )}
           {cacheDirSuccess && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-success, #22c55e)' }}>{cacheDirSuccess}</div>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-success)' }}>{cacheDirSuccess}</div>
           )}
         </div>
       )}
@@ -1935,7 +1935,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             onClick={handleBuildDiagnostics}
             disabled={diagBuilding}
             className="px-3 py-1.5 rounded-lg text-sm font-medium"
-            style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white', opacity: diagBuilding ? 0.6 : 1 }}
+            style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: diagBuilding ? 0.6 : 1 }}
             type="button"
           >
             {diagBuilding ? 'Collecting…' : 'Generate report'}
@@ -1975,7 +1975,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               Preview report (click to expand)
             </summary>
             <pre
-              className="text-[11px] p-2 mt-2 rounded overflow-auto"
+              className="text-xs p-2 mt-2 rounded overflow-auto"
               style={{
                 backgroundColor: 'var(--color-bg-primary)',
                 color: 'var(--color-text-secondary)',
@@ -2131,7 +2131,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 onClick={handleSsSave}
                 disabled={ssIsSaving || ssIsValidating || !ssApiKey.trim()}
                 className="px-3 py-1.5 text-xs rounded cursor-pointer"
-                style={{ backgroundColor: 'var(--color-accent)', color: 'white', opacity: ssIsSaving || ssIsValidating || !ssApiKey.trim() ? 0.5 : 1 }}
+                style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: ssIsSaving || ssIsValidating || !ssApiKey.trim() ? 0.5 : 1 }}
               >
                 {ssIsValidating ? '…' : ssIsSaving ? '…' : 'Save'}
               </button>
@@ -2171,7 +2171,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 href="https://paperclip.gxl.ai/keys"
                 target="_blank"
                 rel="noopener noreferrer"
-                style={{ color: 'var(--color-link, #3b82f6)' }}
+                style={{ color: 'var(--color-link)' }}
               >paperclip.gxl.ai/keys</a>.
               {' '}The next check picks it up automatically.
               {multiuser && (pcEnvKey
@@ -2229,7 +2229,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 className="px-3 py-1.5 text-xs rounded cursor-pointer"
                 style={{
                   backgroundColor: 'var(--color-accent)',
-                  color: 'white',
+                  color: 'var(--color-on-accent)',
                   opacity: pcIsSaving || !pcApiKey.trim() ? 0.5 : 1,
                 }}
               >

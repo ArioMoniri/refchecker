@@ -207,14 +207,14 @@ function CollapsibleText({ text }) {
           onClick={() => setExpanded(e => !e)}
           title={expanded ? 'Collapse' : 'Expand'}
           onMouseEnter={e => {
-            e.currentTarget.style.background = 'var(--color-bg-hover, #3a3a3a)'
-            e.currentTarget.style.borderColor = 'var(--color-text-secondary, #aaa)'
-            e.currentTarget.style.color = 'var(--color-text-primary, #eee)'
+            e.currentTarget.style.background = 'var(--color-bg-hover)'
+            e.currentTarget.style.borderColor = 'var(--color-text-secondary)'
+            e.currentTarget.style.color = 'var(--color-text-primary)'
           }}
           onMouseLeave={e => {
-            e.currentTarget.style.background = 'var(--color-bg-secondary, #2a2a2a)'
-            e.currentTarget.style.borderColor = 'var(--color-border, #555)'
-            e.currentTarget.style.color = 'var(--color-text-secondary, #aaa)'
+            e.currentTarget.style.background = 'var(--color-bg-secondary)'
+            e.currentTarget.style.borderColor = 'var(--color-border)'
+            e.currentTarget.style.color = 'var(--color-text-secondary)'
           }}
           style={{
             position: 'absolute',
@@ -225,10 +225,10 @@ function CollapsibleText({ text }) {
             justifyContent: 'center',
             width: '20px',
             height: '20px',
-            border: '1px solid var(--color-border, #555)',
+            border: '1px solid var(--color-border)',
             borderRadius: '4px',
-            background: 'var(--color-bg-secondary, #2a2a2a)',
-            color: 'var(--color-text-secondary, #aaa)',
+            background: 'var(--color-bg-secondary)',
+            color: 'var(--color-text-secondary)',
             cursor: 'pointer',
             padding: 0,
             fontSize: '12px',
@@ -775,7 +775,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                 <span
                   title={`Used ${inlineUses || 1}× in this paper — mentioned inline in this paper's body text`}
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium"
-                  style={{ color: 'var(--color-accent, #3b82f6)', background: 'rgba(59,130,246,0.14)' }}
+                  style={{ color: 'var(--color-accent)', background: 'var(--color-accent-muted)' }}
                 >
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-1.1 14.2l-3.6-3.6 1.4-1.4 2.2 2.2 4.9-4.9 1.4 1.4-6.3 6.3z" />
@@ -935,7 +935,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             (selectedCheckId > 0 && (originalText || reference.title))) && (
             <section aria-label="In this paper">
               <div className="my-3 flex items-center gap-3">
-                <span className="text-xs uppercase tracking-wide font-medium" style={{ color: 'var(--color-text-primary)' }}>
+                <span className="text-xs font-medium" style={{ color: 'var(--color-text-primary)' }}>
                   In this paper
                 </span>
                 <div className="flex-1 border-t" style={{ borderColor: 'var(--color-border)' }} />
@@ -1020,8 +1020,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                                 style={{
                                   color: 'var(--color-text-primary)',
                                   background: 'var(--color-bg-secondary)',
-                                  border: '1px solid var(--color-border, #d4d4d8)',
-                                  borderLeft: '3px solid var(--color-accent, #3b82f6)',
+                                  border: '1px solid var(--color-border)',
+                                  borderLeft: '3px solid var(--color-accent)',
                                   borderRadius: 6,
                                   padding: '8px 10px',
                                   boxShadow: '0 1px 0 rgba(0,0,0,0.03)',
@@ -1037,17 +1037,15 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                                     color: 'var(--color-text-muted)',
                                     fontSize: '0.72rem',
                                     fontStyle: 'normal',
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.04em',
                                   }}
                                 >
                                   <span>Excerpt {i + 1}</span>
                                   {marker && (
                                     <span
                                       style={{
-                                        color: 'var(--color-accent, #3b82f6)',
+                                        color: 'var(--color-accent)',
                                         background: 'var(--color-bg-tertiary)',
-                                        border: '1px solid var(--color-border, #d4d4d8)',
+                                        border: '1px solid var(--color-border)',
                                         borderRadius: 999,
                                         padding: '0 6px',
                                         textTransform: 'none',
@@ -1064,9 +1062,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                                     className="hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
                                     style={{
                                       marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4,
-                                      background: 'none', border: '1px solid var(--color-border, #d4d4d8)',
+                                      background: 'none', border: '1px solid var(--color-border)',
                                       borderRadius: 999, padding: '1px 8px', cursor: 'pointer',
-                                      color: 'var(--color-accent, #3b82f6)', textTransform: 'none', letterSpacing: 0,
+                                      color: 'var(--color-accent)', textTransform: 'none', letterSpacing: 0,
                                     }}
                                   >
                                     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3h7v7" /><path d="M10 14L21 3" /><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" /></svg>
@@ -1087,7 +1085,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                                       style={{
                                         fontStyle: 'normal',
                                         fontWeight: 700,
-                                        color: 'var(--color-accent, #3b82f6)',
+                                        color: 'var(--color-accent)',
                                       }}
                                     >
                                       {markerText}
@@ -1106,7 +1104,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                         </div>
                       ) : (
                         <span
-                          style={{ color: 'var(--color-text)', fontStyle: 'italic' }}
+                          style={{ color: 'var(--color-text-primary)', fontStyle: 'italic' }}
                           title="Sentence around the citation marker in the source paper"
                         >
                           {reference.citation_context}
@@ -1137,7 +1135,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             displayWarnings.length > 0 ||
             reference.status === 'unverified') && (
             <div className="my-3 flex items-center gap-3">
-              <span className="text-xs uppercase tracking-wide font-medium" style={{ color: 'var(--color-text-primary)' }}>
+              <span className="text-xs font-medium" style={{ color: 'var(--color-text-primary)' }}>
                 Verification
               </span>
               <div className="flex-1 border-t" style={{ borderColor: 'var(--color-border)' }} />
@@ -1152,7 +1150,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               >
                 Matched DB:
               </span>
-              <span style={{ color: 'var(--color-text)' }}>
+              <span style={{ color: 'var(--color-text-primary)' }}>
                 {matchedDatabase}
               </span>
             </div>
@@ -2079,7 +2077,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
           title={open ? undefined : (!e ? tooltipFallback : 'Hover for author details; click to open profile')}
           style={{
             color: 'var(--color-text-secondary)',
-            textDecorationColor: 'var(--color-link, #3b82f6)',
+            textDecorationColor: 'var(--color-link)',
             textDecorationStyle: 'dotted',
             textUnderlineOffset: '3px',
             textDecorationLine: 'underline',
@@ -2279,7 +2277,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
           {/* The complete recent-work list stays accessible in the scrollable card. */}
           {ep?.available && Array.isArray(ep.papers) && ep.papers.length > 0 && (
             <div className="px-3 pb-2.5">
-              <div style={{ color: 'var(--color-text-muted)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 4 }}>
+              <div style={{ color: 'var(--color-text-muted)', fontSize: 10, marginBottom: 4 }}>
                 Recent work{ep.papers.length > 1 ? ` (${ep.papers.length})` : ''}
               </div>
               <div className="space-y-1.5">
@@ -2343,7 +2341,7 @@ function ProfileRow({ label, value, href }) {
           openExternal(href)
         }}
         style={{
-          color: 'var(--color-link, #3b82f6)',
+          color: 'var(--color-link)',
           wordBreak: 'break-all',
         }}
       >
@@ -2464,7 +2462,7 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
           onClick={handle}
           style={{
             color: 'var(--color-text-secondary)',
-            textDecorationColor: 'var(--color-link, #3b82f6)',
+            textDecorationColor: 'var(--color-link)',
             textDecorationStyle: 'dotted',
             textUnderlineOffset: '3px',
             textDecorationLine: 'underline',
@@ -2488,8 +2486,8 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
           {(vp.issn_l || (vp.issn || []).length > 0) && <div style={{ color: 'var(--color-text-muted)' }}>ISSN: {vp.issn_l || (vp.issn || []).join(', ')}</div>}
           {(vp.is_in_doaj || vp.is_oa || typeof vp.apc_usd === 'number') && (
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              {vp.is_in_doaj && <span style={{ padding: '1px 7px', borderRadius: 9999, background: 'rgba(16,163,127,0.14)', color: 'var(--color-success)' }}>DOAJ</span>}
-              {vp.is_oa && <span style={{ padding: '1px 7px', borderRadius: 9999, background: 'rgba(16,163,127,0.14)', color: 'var(--color-success)' }}>Open access</span>}
+              {vp.is_in_doaj && <span style={{ padding: '1px 7px', borderRadius: 9999, background: 'var(--color-accent-muted)', color: 'var(--color-success)' }}>DOAJ</span>}
+              {vp.is_oa && <span style={{ padding: '1px 7px', borderRadius: 9999, background: 'var(--color-accent-muted)', color: 'var(--color-success)' }}>Open access</span>}
               {typeof vp.apc_usd === 'number' && <span style={{ color: 'var(--color-text-muted)' }}>APC ${vp.apc_usd.toLocaleString()}</span>}
             </div>
           )}

@@ -129,7 +129,7 @@ export function ProgressBar({ completed = 0, total = 0, label }) {
         aria-valuemax={total || 0}
         aria-valuenow={completed}
       >
-        <div className="h-full transition-all" style={{ width: `${pct}%`, backgroundColor: 'var(--color-accent)' }} />
+        <div className="h-full transition-colors" style={{ width: `${pct}%`, backgroundColor: 'var(--color-accent)' }} />
       </div>
     </div>
   )

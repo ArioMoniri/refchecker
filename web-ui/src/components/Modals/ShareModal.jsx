@@ -193,7 +193,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
 
   const pill = (active) => ({
     background: active ? 'var(--color-accent)' : 'var(--color-bg-secondary)',
-    color: active ? '#fff' : 'var(--color-text-primary)',
+    color: active ? 'var(--color-on-accent)' : 'var(--color-text-primary)',
     borderColor: active ? 'var(--color-accent)' : 'var(--color-border)',
   })
 
@@ -282,7 +282,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
           <div className="flex gap-2 flex-wrap">
             <button type="button" onClick={handleDownload} disabled={busy === 'download' || includeList.length === 0}
               className="px-3 py-2 rounded-md text-sm font-medium inline-flex items-center gap-1.5"
-              style={{ background: 'var(--color-accent)', color: '#fff', border: 'none', opacity: (busy === 'download' || includeList.length === 0) ? 0.6 : 1 }}>
+              style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none', opacity: (busy === 'download' || includeList.length === 0) ? 0.6 : 1 }}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
               {busy === 'download' ? 'Preparing…' : `Download ${FORMATS.find((f) => f.id === fmt)?.label}`}
             </button>
@@ -325,7 +325,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
               </label>
               <button type="button" onClick={handlePublish} disabled={!token || busy === 'publish'}
                 className="px-3 py-1.5 rounded-md text-sm font-medium"
-                style={{ background: 'var(--color-accent)', color: '#fff', border: 'none', opacity: (!token || busy === 'publish') ? 0.6 : 1 }}>
+                style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none', opacity: (!token || busy === 'publish') ? 0.6 : 1 }}>
                 {busy === 'publish' ? 'Publishing…' : 'Publish & get link'}
               </button>
             </div>

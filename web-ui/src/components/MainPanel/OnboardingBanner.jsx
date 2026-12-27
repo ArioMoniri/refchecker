@@ -110,22 +110,22 @@ export default function OnboardingBanner({ onOpenSettings }) {
                 className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
                 style={{
                   width: 22, height: 22, flexShrink: 0,
-                  backgroundColor: hasLlm ? 'var(--color-success, #22c55e)' : 'var(--color-accent, #3b82f6)',
-                  color: 'white',
+                  backgroundColor: hasLlm ? 'var(--color-success)' : 'var(--color-accent)',
+                  color: 'var(--color-on-accent)',
                 }}
               >
                 {hasLlm ? '✓' : '1'}
               </span>
               <div className="flex-1 min-w-0">
                 <div className="font-medium">
-                  Add an LLM API key {hasLlm && <span style={{ color: 'var(--color-success, #22c55e)' }}>— configured</span>}
+                  Add an LLM API key {hasLlm && <span style={{ color: 'var(--color-success)' }}>— configured</span>}
                 </div>
                 <div style={{ color: 'var(--color-text-secondary)' }}>
                   Needed for accurate bibliography parsing and for the hallucination check.
                   {multiuser
                     ? ' OpenAI, Anthropic, Google, or Azure are supported.'
                     : ' OpenAI, Anthropic, Google, Azure, or a local vLLM server are supported.'}
-                  Open <button type="button" onClick={() => onOpenSettings?.('LLM')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → LLM</button>{' '}
+                  Open <button type="button" onClick={() => onOpenSettings?.('LLM')} className="underline" style={{ color: 'var(--color-accent)' }}>Settings → LLM</button>{' '}
                   to paste your key — click <b>Test connection</b> first, then Save.
                 </div>
               </div>
@@ -137,19 +137,19 @@ export default function OnboardingBanner({ onOpenSettings }) {
                   className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
                   style={{
                     width: 22, height: 22, flexShrink: 0,
-                    backgroundColor: dbPathSet ? 'var(--color-success, #22c55e)' : 'var(--color-accent, #3b82f6)',
-                    color: 'white',
+                    backgroundColor: dbPathSet ? 'var(--color-success)' : 'var(--color-accent)',
+                    color: 'var(--color-on-accent)',
                   }}
                 >
                   {dbPathSet ? '✓' : '2'}
                 </span>
                 <div className="flex-1 min-w-0">
                   <div className="font-medium">
-                    (Optional) Download the offline database pack {dbPathSet && <span style={{ color: 'var(--color-success, #22c55e)' }}>— directory configured</span>}
+                    (Optional) Download the offline database pack {dbPathSet && <span style={{ color: 'var(--color-success)' }}>— directory configured</span>}
                   </div>
                   <div style={{ color: 'var(--color-text-secondary)' }}>
                     Speeds up verification 5–10× and lets you check papers without an internet round-trip.
-                    Open <button type="button" onClick={() => onOpenSettings?.('General')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → General</button>,
+                    Open <button type="button" onClick={() => onOpenSettings?.('General')} className="underline" style={{ color: 'var(--color-accent)' }}>Settings → General</button>,
                     click <b>Use default</b> next to <i>Local Database Directory</i>, then{' '}
                     <b>Build local databases</b> below it (Semantic Scholar, DBLP, OpenAlex).
                   </div>
@@ -162,7 +162,7 @@ export default function OnboardingBanner({ onOpenSettings }) {
                 className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
                 style={{
                   width: 22, height: 22, flexShrink: 0,
-                  backgroundColor: hasSemanticScholarKey ? 'var(--color-success, #22c55e)' : 'var(--color-text-muted, #94a3b8)',
+                  backgroundColor: hasSemanticScholarKey ? 'var(--color-success)' : 'var(--color-text-muted)',
                   color: 'white',
                 }}
               >
@@ -170,7 +170,7 @@ export default function OnboardingBanner({ onOpenSettings }) {
               </span>
               <div className="flex-1 min-w-0">
                 <div className="font-medium">
-                  Bonus: Semantic Scholar API key {hasSemanticScholarKey && <span style={{ color: 'var(--color-success, #22c55e)' }}>— configured</span>}
+                  Bonus: Semantic Scholar API key {hasSemanticScholarKey && <span style={{ color: 'var(--color-success)' }}>— configured</span>}
                 </div>
                 <div style={{ color: 'var(--color-text-secondary)' }}>
                   Cuts verification time from 5–10s to 1–2s per reference.
@@ -179,11 +179,11 @@ export default function OnboardingBanner({ onOpenSettings }) {
                     type="button"
                     onClick={() => openExternal('https://www.semanticscholar.org/product/api')}
                     className="underline"
-                    style={{ color: 'var(--color-accent, #3b82f6)' }}
+                    style={{ color: 'var(--color-accent)' }}
                   >
                     semanticscholar.org/product/api
                   </button>
-                  {' '}— paste it into <button type="button" onClick={() => onOpenSettings?.('API Keys')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → API Keys</button>.
+                  {' '}— paste it into <button type="button" onClick={() => onOpenSettings?.('API Keys')} className="underline" style={{ color: 'var(--color-accent)' }}>Settings → API Keys</button>.
                 </div>
               </div>
             </li>
@@ -193,7 +193,7 @@ export default function OnboardingBanner({ onOpenSettings }) {
                 className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
                 style={{
                   width: 22, height: 22, flexShrink: 0,
-                  backgroundColor: hasPaperclipKey ? 'var(--color-success, #22c55e)' : 'var(--color-text-muted, #94a3b8)',
+                  backgroundColor: hasPaperclipKey ? 'var(--color-success)' : 'var(--color-text-muted)',
                   color: 'white',
                 }}
               >
@@ -201,7 +201,7 @@ export default function OnboardingBanner({ onOpenSettings }) {
               </span>
               <div className="flex-1 min-w-0">
                 <div className="font-medium">
-                  Bonus: Paperclip key (biomedical / arXiv full-text) {hasPaperclipKey && <span style={{ color: 'var(--color-success, #22c55e)' }}>— configured</span>}
+                  Bonus: Paperclip key (biomedical / arXiv full-text) {hasPaperclipKey && <span style={{ color: 'var(--color-success)' }}>— configured</span>}
                 </div>
                 <div style={{ color: 'var(--color-text-secondary)' }}>
                   Activates a secondary verification tier over PMC, bioRxiv, medRxiv, and
@@ -211,11 +211,11 @@ export default function OnboardingBanner({ onOpenSettings }) {
                     type="button"
                     onClick={() => openExternal('https://paperclip.gxl.ai/keys')}
                     className="underline"
-                    style={{ color: 'var(--color-accent, #3b82f6)' }}
+                    style={{ color: 'var(--color-accent)' }}
                   >
                     paperclip.gxl.ai/keys
                   </button>
-                  {' '}— paste it into <button type="button" onClick={() => onOpenSettings?.('API Keys')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → API Keys</button>.
+                  {' '}— paste it into <button type="button" onClick={() => onOpenSettings?.('API Keys')} className="underline" style={{ color: 'var(--color-accent)' }}>Settings → API Keys</button>.
                   The SDK is already bundled, so the next check picks it up automatically.
                 </div>
               </div>
@@ -226,7 +226,7 @@ export default function OnboardingBanner({ onOpenSettings }) {
                 className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
                 style={{
                   width: 22, height: 22, flexShrink: 0,
-                  backgroundColor: hasAiDetection ? 'var(--color-success, #22c55e)' : 'var(--color-text-muted, #94a3b8)',
+                  backgroundColor: hasAiDetection ? 'var(--color-success)' : 'var(--color-text-muted)',
                   color: 'white',
                 }}
               >
@@ -234,12 +234,12 @@ export default function OnboardingBanner({ onOpenSettings }) {
               </span>
               <div className="flex-1 min-w-0">
                 <div className="font-medium">
-                  Bonus: AI-generated-text detection {hasAiDetection && <span style={{ color: 'var(--color-success, #22c55e)' }}>— enabled</span>}
+                  Bonus: AI-generated-text detection {hasAiDetection && <span style={{ color: 'var(--color-success)' }}>— enabled</span>}
                 </div>
                 <div style={{ color: 'var(--color-text-secondary)' }}>
                   Optionally flag whether each checked article's prose looks AI-generated, with a
                   low/medium/high likelihood band. Enable it under{' '}
-                  <button type="button" onClick={() => onOpenSettings?.('AI Detection')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → AI Detection</button>.
+                  <button type="button" onClick={() => onOpenSettings?.('AI Detection')} className="underline" style={{ color: 'var(--color-accent)' }}>Settings → AI Detection</button>.
                   {aiDetectionBackend === 'llm-judge' && ' LLM judge mode uses the same provider and model selected for hallucination checks.'}
                   Note: detection is unreliable on technical and non-native-English academic writing —
                   treat results as an advisory self-check, never as proof.
@@ -264,7 +264,7 @@ export default function OnboardingBanner({ onOpenSettings }) {
         </button>
       </div>
       {isTauri() && (
-        <div className="mt-3 text-[11px]" style={{ color: 'var(--color-text-muted)' }}>
+        <div className="mt-3 text-xs" style={{ color: 'var(--color-text-muted)' }}>
           Tip: keys live in the encrypted local DB, never on a server. Updates are checked on every launch (Settings → App updates).
         </div>
       )}

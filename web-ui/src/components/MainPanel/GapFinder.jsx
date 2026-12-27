@@ -340,16 +340,16 @@ export default function GapFinder({ checkId, references }) {
                               <div className="rounded" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', overflow: 'hidden' }}>
                                 <div className="grid" style={{ gridTemplateColumns: '1fr 16px 1fr' }}>
                                   <div className="px-2 py-1" style={{ borderRight: '1px solid var(--color-border)' }}>
-                                    <div style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Before</div>
+                                    <div style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', }}>Before</div>
                                     <div className="mt-0.5" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                                       {insertAt ? `…[${Math.max(1, insertAt - 1)}] (last reference)` : '(end of reference list)'}
                                     </div>
                                   </div>
                                   <div className="flex items-center justify-center" style={{ color: 'var(--color-accent)', fontWeight: 700 }}>→</div>
                                   <div className="px-2 py-1">
-                                    <div style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>After</div>
+                                    <div style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', }}>After</div>
                                     <div className="mt-0.5" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-                                      {insertAt ? <>…[{Math.max(1, insertAt - 1)}], <span style={{ color: 'var(--color-accent)', fontWeight: 700 }}>[{insertAt}] new reference</span></> : <span style={{ color: 'var(--color-success, #22c55e)', fontWeight: 700 }}>+ new reference appended</span>}
+                                      {insertAt ? <>…[{Math.max(1, insertAt - 1)}], <span style={{ color: 'var(--color-accent)', fontWeight: 700 }}>[{insertAt}] new reference</span></> : <span style={{ color: 'var(--color-success)', fontWeight: 700 }}>+ new reference appended</span>}
                                     </div>
                                   </div>
                                 </div>
@@ -365,9 +365,9 @@ export default function GapFinder({ checkId, references }) {
                                   {showDiff && (
                                     <div className="mt-1 rounded" style={{ border: '1px solid var(--color-border)', overflow: 'hidden' }}>
                                       <div className="grid" style={{ gridTemplateColumns: '1fr 16px 1fr', background: 'var(--color-bg-secondary)' }}>
-                                        <div className="px-2 py-0.5" style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.04em', borderRight: '1px solid var(--color-border)' }}>Before</div>
+                                        <div className="px-2 py-0.5" style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', borderRight: '1px solid var(--color-border)' }}>Before</div>
                                         <div />
-                                        <div className="px-2 py-0.5" style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>After</div>
+                                        <div className="px-2 py-0.5" style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', }}>After</div>
                                       </div>
                                       {markers.slice(0, 8).map((sm, mi) => {
                                         const changed = sm.numbers || []

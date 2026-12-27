@@ -123,7 +123,7 @@ function DetectorComparison({
                   {label}
                   {res.calibrated === false && res.band !== 'unavailable' && res.band !== 'inconclusive' && (
                     <span
-                      className="ml-1.5 text-[10px] font-semibold px-1 py-0.5 rounded"
+                      className="ml-1.5 text-xs font-semibold px-1 py-0.5 rounded"
                       data-testid={`uncalibrated-result-${k}`}
                       title="This detector has no documented or user-calibrated low-false-positive threshold, so its result is capped at “medium”."
                       style={{ color: 'var(--color-warning)', border: '1px solid var(--color-warning)' }}

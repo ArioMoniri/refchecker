@@ -45,7 +45,7 @@ export default function PresenceAvatars({ roomId }) {
         {shown.map((u) => (
           <div
             key={u.user_id}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-semibold text-white ring-2"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold text-white ring-2"
             style={{ backgroundColor: colorFor(u.user_id), '--tw-ring-color': 'var(--color-bg-secondary)' }}
             title={u.name || u.email || `User ${u.user_id}`}
           >
@@ -54,7 +54,7 @@ export default function PresenceAvatars({ roomId }) {
         ))}
         {overflow > 0 && (
           <div
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-semibold ring-2"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold ring-2"
             style={{
               backgroundColor: 'var(--color-bg-primary)',
               color: 'var(--color-text-secondary)',

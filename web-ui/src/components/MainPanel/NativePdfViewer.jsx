@@ -15,7 +15,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
 const AI_COLORS = { fill: 'rgba(239,68,68,0.24)', stroke: 'rgba(239,68,68,0.8)' }
 // R28: the located reference-list ENTRY (the in-PDF jump target of an inline
 // citation) gets a distinct blue so it never reads as a verification verdict.
-const REF_ENTRY_COLORS = { fill: 'rgba(59,130,246,0.26)', stroke: 'rgba(37,99,235,0.85)' }
+const REF_ENTRY_COLORS = { fill: 'var(--color-accent-muted)', stroke: 'rgba(37,99,235,0.85)' }
 // R42: find-in-PDF matches are YELLOW; the active match is the accent/blue.
 // Deliberately outside the R14 status palette (green/red/amber/violet/orange/
 // slate) so a search highlight never reads as a verification verdict, and the
@@ -475,7 +475,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
         const el = center(true)
         if (!el) return
         const prev = el.style.boxShadow
-        el.style.boxShadow = '0 0 0 3px var(--color-accent, #3b82f6)'
+        el.style.boxShadow = '0 0 0 3px var(--color-accent)'
         clearFlash = setTimeout(() => { el.style.boxShadow = prev }, 1500)
       })
     })
@@ -589,28 +589,28 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
                 top: hover.y * SCALE > 76 ? hover.y * SCALE - 8 : hover.y * SCALE + hover.h * SCALE + 8,
                 transform: hover.y * SCALE > 76 ? 'translateY(-100%)' : 'none',
                 maxWidth: 300, padding: '8px 11px', borderRadius: 8,
-                background: 'var(--color-bg-secondary, #1f2430)',
-                color: 'var(--color-text-primary, #f3f4f6)',
+                background: 'var(--color-bg-secondary)',
+                color: 'var(--color-text-primary)',
                 border: `1px solid ${hover.stroke}`,
                 boxShadow: '0 6px 20px rgba(0,0,0,0.35), 0 1px 3px rgba(0,0,0,0.25)',
                 fontSize: 12, lineHeight: 1.45, opacity: 1,
               }}
             >
               {hover.span.label && (
-                <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--color-text-primary, #f3f4f6)' }}>
+                <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--color-text-primary)' }}>
                   {hover.span.label}
                 </div>
               )}
               {hover.span.quote && (
                 <div style={{
-                  color: 'var(--color-text-primary, #f3f4f6)',
+                  color: 'var(--color-text-primary)',
                   display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden',
                 }}>
                   “{norm(hover.span.quote).slice(0, 240)}{norm(hover.span.quote).length > 240 ? '…' : ''}”
                 </div>
               )}
               {hover.clickable && (
-                <div style={{ marginTop: 5, fontSize: 11, fontWeight: 600, color: 'var(--color-accent, #10a37f)' }}>
+                <div style={{ marginTop: 5, fontSize: 11, fontWeight: 600, color: 'var(--color-accent)' }}>
                   {hover.canJumpInPdf
                     ? 'Click to jump to the reference-list entry in this PDF ↓'
                     : (hover.isAiRef ? 'Click to center this passage →' : 'Click to view this reference →')}

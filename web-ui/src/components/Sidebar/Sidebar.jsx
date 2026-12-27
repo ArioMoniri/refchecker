@@ -114,7 +114,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
         >
           <span
             className="w-6 h-6 rounded-full font-medium flex items-center justify-center flex-shrink-0"
-            style={{ backgroundColor: 'var(--color-accent)', color: '#ffffff' }}
+            style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
           >
             <svg
               xmlns="http://www.w3.org/2000/svg"
@@ -140,7 +140,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
       <div className="flex-1 flex flex-col overflow-hidden min-h-0">
         <div className="px-4 py-3">
           <h2 
-            className="text-xs font-semibold uppercase tracking-wide"
+            className="text-xs font-semibold"
             style={{ color: 'var(--color-text-muted)' }}
           >
             History

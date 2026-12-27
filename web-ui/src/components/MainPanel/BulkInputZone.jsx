@@ -183,8 +183,8 @@ export default function BulkInputZone({
                 disabled={disabled || orFetching}
                 className="px-3 py-1.5 rounded text-xs font-medium"
                 style={{
-                  backgroundColor: 'var(--color-accent, #3b82f6)',
-                  color: 'white',
+                  backgroundColor: 'var(--color-accent)',
+                  color: 'var(--color-on-accent)',
                   opacity: orFetching ? 0.6 : 1,
                 }}
               >
@@ -192,7 +192,7 @@ export default function BulkInputZone({
               </button>
             </div>
             {orError && (
-              <div className="text-xs mt-2" style={{ color: 'var(--color-error, #ef4444)' }}>{orError}</div>
+              <div className="text-xs mt-2" style={{ color: 'var(--color-error)' }}>{orError}</div>
             )}
             {orResult && (
               <div className="text-xs mt-2" style={{ color: 'var(--color-text-secondary)' }}>

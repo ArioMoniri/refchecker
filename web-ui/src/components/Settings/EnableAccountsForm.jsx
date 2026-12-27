@@ -72,7 +72,7 @@ export default function EnableAccountsForm({ accent, repoUrl }) {
         <input type="checkbox" checked={multiuser} onChange={(e) => setMultiuser(e.target.checked)} />
         <span className="font-medium">Enable accounts &amp; Teams (multi-user mode)</span>
       </label>
-      <div className="text-xs" style={{ color: 'var(--color-text-muted, #9ca3af)' }}>
+      <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
         Paste the OAuth credentials for each provider you want (you create the OAuth app in that provider’s
         console — <button type="button" onClick={() => openExternal(`${repoUrl}#multi-user--teams`)} className="underline" style={{ color: accent }}>setup guide</button>).
         Add at least one. Secrets are stored locally on this machine and never shown again.
@@ -82,7 +82,7 @@ export default function EnableAccountsForm({ accent, repoUrl }) {
         <div key={p.key} className="rounded-md p-2.5" style={{ border: '1px solid var(--color-border)', background: 'var(--color-bg-secondary)' }}>
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-sm font-medium" style={{ color: 'var(--color-text-primary)' }}>{p.label}</span>
-            {configured[p.key] && <span className="text-xs" style={{ color: 'var(--color-success, #10b981)' }}>✓ configured</span>}
+            {configured[p.key] && <span className="text-xs" style={{ color: 'var(--color-success)' }}>✓ configured</span>}
           </div>
           <div className="grid grid-cols-2 gap-2">
             <input className="text-sm rounded px-2 py-1.5 min-w-0" style={fld}
@@ -105,7 +105,7 @@ export default function EnableAccountsForm({ accent, repoUrl }) {
         </div>
       ))}
 
-      {error && <div className="text-xs" style={{ color: 'var(--color-error, #ef4444)' }}>{error}</div>}
+      {error && <div className="text-xs" style={{ color: 'var(--color-error)' }}>{error}</div>}
 
       <div className="flex items-center gap-2">
         <button type="button" onClick={apply} disabled={busy}
@@ -113,8 +113,8 @@ export default function EnableAccountsForm({ accent, repoUrl }) {
           style={{ background: accent, color: '#fff' }}>
           {busy ? 'Applying…' : multiuser ? 'Apply & restart' : 'Save (keep single-user)'}
         </button>
-        {cfg?.multiuser_active && <span className="text-xs" style={{ color: 'var(--color-success, #10b981)' }}>accounts currently ON</span>}
-        {cfg?.needs_restart && !cfg?.multiuser_active && <span className="text-xs" style={{ color: 'var(--color-warning, #f59e0b)' }}>restart pending</span>}
+        {cfg?.multiuser_active && <span className="text-xs" style={{ color: 'var(--color-success)' }}>accounts currently ON</span>}
+        {cfg?.needs_restart && !cfg?.multiuser_active && <span className="text-xs" style={{ color: 'var(--color-warning)' }}>restart pending</span>}
       </div>
     </div>
   )

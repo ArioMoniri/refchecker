@@ -161,7 +161,7 @@ export default function SeenReferencesView() {
         <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
           <strong style={{ color: 'var(--color-text-primary)' }}>{total}</strong> unique references seen
           {q ? ` (filtered: ${items.length} shown)` : items.length < total ? ` (showing ${items.length})` : ''}
-          {' · '}<span style={{ color: 'var(--color-success, #22c55e)' }}>{verifiedCount} verified on this page</span>
+          {' · '}<span style={{ color: 'var(--color-success)' }}>{verifiedCount} verified on this page</span>
           {/* v0.7.69: growth chip — answers "is this counter actually
               moving?" without digging through backend logs. If a user
               just ran a 100-paper batch and last_24h is 0, the upstream
@@ -171,7 +171,7 @@ export default function SeenReferencesView() {
               {' · '}
               <span
                 title={`${recentGrowth.last_24_hours} new in last 24h, ${recentGrowth.last_7_days} new in last 7 days`}
-                style={{ color: 'var(--color-accent, #3b82f6)' }}
+                style={{ color: 'var(--color-accent)' }}
               >
                 +{recentGrowth.last_24_hours} in 24h · +{recentGrowth.last_7_days} in 7d
               </span>
@@ -249,7 +249,7 @@ export default function SeenReferencesView() {
             style={{
               border: '1px solid var(--color-border)',
               background: 'transparent',
-              color: 'var(--color-error, #ef4444)',
+              color: 'var(--color-error)',
             }}
             title="Delete every cached entry"
           >
@@ -272,7 +272,7 @@ export default function SeenReferencesView() {
       )}
 
       {error && (
-        <div className="text-xs p-2 rounded" style={{ backgroundColor: 'rgba(239,68,68,0.08)', color: 'var(--color-error, #ef4444)' }}>
+        <div className="text-xs p-2 rounded" style={{ backgroundColor: 'rgba(239,68,68,0.08)', color: 'var(--color-error)' }}>
           {error}
         </div>
       )}
@@ -304,9 +304,9 @@ export default function SeenReferencesView() {
                 style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
               >
                 <span
-                  className="text-[10px] px-1.5 py-0.5 rounded-full flex-shrink-0"
+                  className="text-xs px-1.5 py-0.5 rounded-full flex-shrink-0"
                   style={{
-                    backgroundColor: it.status === 'verified' ? 'var(--color-success, #22c55e)' : 'var(--color-text-muted, #94a3b8)',
+                    backgroundColor: it.status === 'verified' ? 'var(--color-success)' : 'var(--color-text-muted)',
                     color: 'white',
                   }}
                 >
@@ -323,7 +323,7 @@ export default function SeenReferencesView() {
                     {it.matched_db ? ` · ${it.matched_db}` : ''}
                   </div>
                 </div>
-                <div className="text-[11px] flex-shrink-0 text-right" style={{ color: 'var(--color-text-muted)' }}>
+                <div className="text-xs flex-shrink-0 text-right" style={{ color: 'var(--color-text-muted)' }}>
                   seen <strong style={{ color: 'var(--color-text-primary)' }}>{it.times_seen}×</strong>
                   {it.last_seen_check_id && (
                     <div className="mt-0.5">
@@ -334,7 +334,7 @@ export default function SeenReferencesView() {
                           ? `Open the check this ref was last seen in: "${it.last_seen_paper_title}"`
                           : 'Open the check this ref was last seen in'}
                         className="underline hover:no-underline"
-                        style={{ color: 'var(--color-accent, #3b82f6)' }}
+                        style={{ color: 'var(--color-accent)' }}
                       >
                         in: {it.last_seen_paper_title
                           ? (it.last_seen_paper_title.length > 28 ? it.last_seen_paper_title.slice(0, 28) + '…' : it.last_seen_paper_title)
@@ -358,7 +358,7 @@ export default function SeenReferencesView() {
                   style={{
                     backgroundColor: 'var(--color-bg-primary)',
                     borderColor: 'var(--color-border)',
-                    color: url ? 'var(--color-accent, #3b82f6)' : 'var(--color-text-muted)',
+                    color: url ? 'var(--color-accent)' : 'var(--color-text-muted)',
                     cursor: url ? 'pointer' : 'not-allowed',
                     opacity: url ? 1 : 0.5,
                   }}

@@ -327,7 +327,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
                 onClick={() => { if (m.id !== mode) { setMode(m.id); setSelected(null) } }}
                 className="px-2.5 py-1 text-xs"
                 style={mode === m.id
-                  ? { background: 'var(--color-accent)', color: '#fff' }
+                  ? { background: 'var(--color-accent)', color: 'var(--color-on-accent)' }
                   : { background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}
               >
                 {m.label}
@@ -347,7 +347,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
             onClick={() => load(mode)}
             disabled={loading || !refsForRequest.length}
             className="px-3 py-1 rounded-md"
-            style={{ background: 'var(--color-accent)', color: '#fff', opacity: (loading || !refsForRequest.length) ? 0.5 : 1 }}
+            style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: (loading || !refsForRequest.length) ? 0.5 : 1 }}
           >
             {loading ? 'Building…' : 'Refresh'}
           </button>
@@ -489,11 +489,11 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
         {/* Legend */}
         {loaded && graphData.nodes.length > 1 && (
           <div
-            className="absolute bottom-4 right-4 z-20 p-2 rounded-lg text-[11px] flex flex-col gap-1"
+            className="absolute bottom-4 right-4 z-20 p-2 rounded-lg text-xs flex flex-col gap-1"
             style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}
           >
             <div className="flex items-center gap-1.5">
-              <span style={{ width: 9, height: 9, borderRadius: 9, background: 'var(--color-accent, #22c55e)', display: 'inline-block' }} />
+              <span style={{ width: 9, height: 9, borderRadius: 9, background: 'var(--color-accent)', display: 'inline-block' }} />
               <span>this paper</span>
             </div>
             <div className="flex items-center gap-1.5">

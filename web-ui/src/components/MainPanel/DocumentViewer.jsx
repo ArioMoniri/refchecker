@@ -60,7 +60,7 @@ function linkify(text, keyPrefix) {
         onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(href) } }}
         target="_blank"
         rel="noopener noreferrer"
-        style={{ color: 'var(--color-link, #3b82f6)', textDecoration: 'underline', wordBreak: 'break-all' }}
+        style={{ color: 'var(--color-link)', textDecoration: 'underline', wordBreak: 'break-all' }}
       >
         {raw}
       </a>
@@ -231,11 +231,11 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
       const isCurrentFind = isFind && fi === currentMatch
       const style = {
         color: 'inherit', borderRadius: 3, padding: '0 1px',
-        ...(isAi ? { backgroundColor: 'var(--color-mark-bg, rgba(239,68,68,0.22))', boxShadow: 'inset 0 -2px 0 rgba(239,68,68,0.5)' } : {}),
+        ...(isAi ? { backgroundColor: 'var(--color-mark-bg)', boxShadow: 'inset 0 -2px 0 rgba(239,68,68,0.5)' } : {}),
         ...(isFind ? {
-          backgroundColor: isCurrentFind ? 'var(--color-accent, #3b82f6)' : 'rgba(250, 204, 21, 0.55)',
-          color: isCurrentFind ? '#fff' : 'inherit',
-          boxShadow: isCurrentFind ? '0 0 0 1px var(--color-accent, #3b82f6)' : 'none',
+          backgroundColor: isCurrentFind ? 'var(--color-accent)' : 'rgba(250, 204, 21, 0.55)',
+          color: isCurrentFind ? 'var(--color-on-accent)' : 'inherit',
+          boxShadow: isCurrentFind ? '0 0 0 1px var(--color-accent)' : 'none',
         } : {}),
       }
       out.push(
@@ -261,7 +261,7 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
       if (!el) return
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
       const prev = el.style.boxShadow
-      el.style.boxShadow = '0 0 0 3px var(--color-accent, #3b82f6)'
+      el.style.boxShadow = '0 0 0 3px var(--color-accent)'
       setTimeout(() => { el.style.boxShadow = prev }, 1400)
     }, 120)
     return () => clearTimeout(t)
@@ -358,7 +358,7 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
             <strong style={{ fontSize: 14 }}>Flagged passages in document</strong>
             {((mode === 'pdf') || (!state.loading && state.available)) && spans.length > 0 && (
               <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
-                <mark style={{ backgroundColor: 'var(--color-mark-bg, rgba(239,68,68,0.22))', padding: '0 4px', borderRadius: 3 }}>highlighted</mark>
+                <mark style={{ backgroundColor: 'var(--color-mark-bg)', padding: '0 4px', borderRadius: 3 }}>highlighted</mark>
                 {' '}{mode === 'pdf' ? pdfLocated : located} of {spans.length} located
                 {mode === 'text' && missing > 0 ? ` · ${missing} not found` : ''}
                 {mode === 'text' && state.truncated ? ' · truncated' : ''}
@@ -446,7 +446,7 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
                             boxShadow: '0 1px 3px rgba(0,0,0,0.12), 0 8px 24px rgba(0,0,0,0.06)',
                             whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.75,
                             fontSize: 15.5 * zoom, color: 'var(--color-text-primary)',
-                            fontFamily: 'var(--font-serif, Georgia, "Times New Roman", ui-serif, serif)' }}>
+                            fontFamily: 'var(--font-serif)' }}>
                 {nodes}
               </div>
             </>

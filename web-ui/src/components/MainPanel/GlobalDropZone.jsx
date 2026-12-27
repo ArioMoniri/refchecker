@@ -322,9 +322,9 @@ export default function GlobalDropZone() {
         position: 'fixed',
         inset: 0,
         zIndex: 9999,
-        backgroundColor: 'rgba(59, 130, 246, 0.12)',
+        backgroundColor: 'var(--color-accent-muted)',
         backdropFilter: 'blur(2px)',
-        border: '3px dashed var(--color-accent, #3b82f6)',
+        border: '3px dashed var(--color-accent)',
         // In Tauri, click-through so the native NSWindow drag-drop
         // handler receives the drop, not the WebKit overlay. In web
         // mode keep pointer-events:auto so the overlay catches drops

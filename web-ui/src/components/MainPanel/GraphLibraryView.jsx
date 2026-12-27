@@ -65,7 +65,7 @@ function RadialChordGraph({ data, width, height, onNodeClick }) {
           const active = focus && (l.s === focus || l.t === focus)
           return (
             <path key={i} d={chord(a, b)} fill="none" pointerEvents="none"
-              stroke={active ? 'var(--color-accent, #3b82f6)' : 'rgba(140,140,160,0.18)'}
+              stroke={active ? 'var(--color-accent)' : 'rgba(140,140,160,0.18)'}
               strokeWidth={active ? 1.7 : Math.min(1.5, l.weight * 0.5)}
               opacity={focus && !active ? 0.05 : 1} />
           )
@@ -325,7 +325,7 @@ export default function GraphLibraryView({ onClose }) {
               <button key={mode} type="button" onClick={() => setViewMode(mode)}
                 className="px-2.5 py-1 text-xs"
                 style={viewMode === mode
-                  ? { background: 'var(--color-accent)', color: '#fff' }
+                  ? { background: 'var(--color-accent)', color: 'var(--color-on-accent)' }
                   : { background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}>
                 {mode === '3d' ? '3D' : 'Radial'}
               </button>
@@ -466,7 +466,7 @@ export default function GraphLibraryView({ onClose }) {
 
         {/* Legend */}
         <div
-          className="absolute bottom-4 right-4 z-20 p-2 rounded-lg text-[11px] flex flex-col gap-1"
+          className="absolute bottom-4 right-4 z-20 p-2 rounded-lg text-xs flex flex-col gap-1"
           style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}
         >
           {Object.entries(STATUS_COLOR).map(([k, c]) => (

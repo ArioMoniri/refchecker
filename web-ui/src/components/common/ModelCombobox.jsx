@@ -114,9 +114,9 @@ export default function ModelCombobox({
   const badge = loading
     ? { label: 'Loading…', color: 'var(--color-text-muted)' }
     : source === 'live'
-      ? { label: 'Live list', color: 'var(--color-success, #22c55e)' }
+      ? { label: 'Live list', color: 'var(--color-success)' }
       : source === 'fallback'
-        ? { label: 'Fallback list', color: 'var(--color-warning, #f59e0b)' }
+        ? { label: 'Fallback list', color: 'var(--color-warning)' }
         : null
 
   const status = loading
@@ -260,7 +260,7 @@ export default function ModelCombobox({
         <p className="mt-1 text-xs" style={{ color: 'var(--color-text-muted)' }}>{note}</p>
       )}
       {error && (
-        <p className="mt-1 text-xs" style={{ color: 'var(--color-error, #ef4444)', wordBreak: 'break-word' }}>
+        <p className="mt-1 text-xs" style={{ color: 'var(--color-error)', wordBreak: 'break-word' }}>
           Live lookup failed: {error}
         </p>
       )}

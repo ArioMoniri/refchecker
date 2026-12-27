@@ -486,14 +486,14 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
             <button
               onClick={() => isComplete && setShowExportMenu(!showExportMenu)}
               disabled={!isComplete}
-              className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium transition-all ${
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium transition-colors ${
                 isComplete 
                   ? 'cursor-pointer hover:opacity-80' 
                   : 'cursor-not-allowed opacity-40'
               }`}
               style={{ 
                 backgroundColor: isComplete ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                color: isComplete ? 'white' : 'var(--color-text-muted)',
+                color: isComplete ? 'var(--color-on-accent)' : 'var(--color-text-muted)',
                 // Reserve the same 1px top/bottom border box the bordered
                 // "Filtered:" chip occupies so the header row height is constant
                 // whether or not a filter is active — otherwise selecting a
@@ -525,7 +525,7 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
               >
                 <div className="px-3 py-1 border-b space-y-2" style={{ borderColor: 'var(--color-border)' }}>
                   <div>
-                    <div className="text-[10px] uppercase tracking-wide mb-1" style={{ color: 'var(--color-text-muted)' }}>
+                    <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>
                       What to export
                     </div>
                     <select
@@ -542,7 +542,7 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
                     </select>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase tracking-wide mb-1" style={{ color: 'var(--color-text-muted)' }}>
+                    <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>
                       Sort
                     </div>
                     <select

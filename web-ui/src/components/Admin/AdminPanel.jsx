@@ -225,7 +225,7 @@ function Breakdown({ title, rows }) {
   return (
     <div>
       <h4
-        className="text-xs font-semibold uppercase tracking-wide mb-2"
+        className="text-xs font-semibold mb-2"
         style={{ color: 'var(--color-text-secondary)' }}
       >
         {title}
@@ -284,7 +284,7 @@ function OverviewTab({ overview }) {
 
       <div>
         <h4
-          className="text-xs font-semibold uppercase tracking-wide mb-2"
+          className="text-xs font-semibold mb-2"
           style={{ color: 'var(--color-text-secondary)' }}
         >
           Checks per day

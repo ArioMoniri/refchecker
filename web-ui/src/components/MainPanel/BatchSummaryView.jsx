@@ -42,7 +42,7 @@ function Chip({ label, value, color, active, onClick, title }) {
       type="button"
       onClick={onClick}
       title={title}
-      className="px-3 py-1.5 rounded-md border text-xs transition-all"
+      className="px-3 py-1.5 rounded-md border text-xs transition-colors"
       style={{
         borderColor: active ? color : 'var(--color-border)',
         background: active ? `${color}22` : 'var(--color-bg-secondary)',
@@ -281,7 +281,7 @@ export default function BatchSummaryView() {
         <button
           type="button"
           onClick={() => selectedBatchId && selectBatch(selectedBatchId)}
-          className="px-3 py-1.5 rounded-md border text-xs transition-all"
+          className="px-3 py-1.5 rounded-md border text-xs transition-colors"
           style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', background: 'var(--color-bg-tertiary)' }}
         >
           Retry
@@ -339,7 +339,7 @@ export default function BatchSummaryView() {
             <button
               onClick={() => setShowShare(true)}
               className="px-3 py-1 rounded text-xs font-semibold inline-flex items-center gap-1.5"
-              style={{ background: 'var(--color-accent)', color: '#fff', border: 'none' }}
+              style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none' }}
               type="button"
               title="Export one report for this batch — overview plus each paper (HTML, PDF, Markdown or Word)"
             >
@@ -356,9 +356,9 @@ export default function BatchSummaryView() {
               disabled={isCancelling}
               className="px-3 py-1 rounded text-xs font-medium border"
               style={{
-                backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))',
-                color: 'var(--color-error, #ef4444)',
-                borderColor: 'var(--color-error, #ef4444)',
+                backgroundColor: 'var(--color-error-bg)',
+                color: 'var(--color-error)',
+                borderColor: 'var(--color-error)',
                 opacity: isCancelling ? 0.5 : 1,
               }}
               type="button"
@@ -373,8 +373,8 @@ export default function BatchSummaryView() {
             className="px-3 py-1 rounded text-xs font-medium border"
             style={{
               backgroundColor: 'var(--color-bg-primary)',
-              color: 'var(--color-error, #ef4444)',
-              borderColor: 'var(--color-error, #ef4444)',
+              color: 'var(--color-error)',
+              borderColor: 'var(--color-error)',
               opacity: isCancelling ? 0.5 : 1,
             }}
             type="button"
@@ -504,7 +504,7 @@ export default function BatchSummaryView() {
             <button
               onClick={() => setFilter('all')}
               className="underline"
-              style={{ color: 'var(--color-accent, #3b82f6)' }}
+              style={{ color: 'var(--color-accent)' }}
             >
               Clear filter
             </button>

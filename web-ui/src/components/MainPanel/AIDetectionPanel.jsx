@@ -497,7 +497,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(modelCitation.url) } }}
-              style={{ color: 'var(--color-link, #3b82f6)', textDecoration: 'underline' }}
+              style={{ color: 'var(--color-link)', textDecoration: 'underline' }}
             >
               {modelCitation.repo}
             </a>

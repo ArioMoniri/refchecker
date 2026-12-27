@@ -155,7 +155,7 @@ export default function ResearchPanel() {
               className="px-3 py-1.5 text-sm rounded-lg transition-colors"
               style={{
                 backgroundColor: tab === t.id ? 'var(--color-accent)' : 'transparent',
-                color: tab === t.id ? '#ffffff' : 'var(--color-text-secondary)',
+                color: tab === t.id ? 'var(--color-on-accent)' : 'var(--color-text-secondary)',
               }}
             >
               {t.label}
