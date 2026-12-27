@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { isTauri } from '../../utils/tauriBridge'
+import Icon from '../common/Icon'
 
 /**
  * Full-window drag-drop overlay.
@@ -343,13 +344,13 @@ export default function GlobalDropZone() {
           backgroundColor: 'var(--color-bg-primary)',
           color: 'var(--color-text-primary)',
           border: '1px solid var(--color-border)',
-          boxShadow: '0 20px 40px rgba(0,0,0,0.2)',
+          boxShadow: 'var(--shadow-float)',
           textAlign: 'center',
           pointerEvents: 'none',  // keep the card click-through, the wrapper owns the drop
         }}
       >
-        <div style={{ fontSize: 36, marginBottom: 8 }}>📎</div>
-        <div style={{ fontSize: 18, fontWeight: 600 }}>Drop a paper to verify</div>
+        <Icon name="upload" size={24} className="mx-auto mb-2" />
+        <div style={{ fontSize: 18, fontWeight: 500 }}>Drop a paper to verify</div>
         <div style={{ fontSize: 12, marginTop: 4, color: 'var(--color-text-secondary)' }}>
           PDF · DOCX · ODT · RTF · BibTeX (.bib / .bbl) · LaTeX (.tex) · Markdown · HTML · plain text
         </div>

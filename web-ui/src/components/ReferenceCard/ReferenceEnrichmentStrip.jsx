@@ -310,7 +310,7 @@ function CountValue({ value, href, linkTitle }) {
       target="_blank"
       rel="noopener noreferrer"
       title={linkTitle || ''}
-      className="ml-1 font-semibold hover:underline"
+      className="ml-1 font-medium hover:underline"
       style={{ color: 'var(--color-link)', textDecoration: 'none' }}
     >
       {value}

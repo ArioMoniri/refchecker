@@ -851,33 +851,33 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                             {d.label || d.key}
                           </span>
                           {heavy && (
-                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               style={{ color: 'var(--color-warning)', border: '1px solid var(--color-warning)' }}>
                               Tier 2 · heavy
                             </span>
                           )}
                           {d.installed && (
-                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               style={{ color: 'var(--color-success)', border: '1px solid var(--color-success)' }}>
                               Installed
                             </span>
                           )}
                           {d.legacy && (
-                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               title="Trained on older generators; kept for comparison only."
                               style={{ color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}>
                               Legacy
                             </span>
                           )}
                           {d.custom && (
-                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               title="Added by you from Hugging Face; not reviewed by RefChecker."
                               style={{ color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}>
                               User-added
                             </span>
                           )}
                           {d.installable !== false && d.calibrated === false && (
-                            <span className="text-xs font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               data-testid={`uncalibrated-${d.key}`}
                               title="No documented or user-calibrated low-false-positive threshold. Results are capped at “medium”. Calibrate with: refchecker-webui check --calibrate-detector KEY --human-text PATH"
                               style={{ color: 'var(--color-warning)', border: '1px solid var(--color-warning)' }}>
@@ -912,7 +912,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                         {heavy && (
                           <div className="text-xs mt-1 rounded p-1.5"
                             style={{ color: 'var(--color-text-secondary)', backgroundColor: 'var(--color-warning-bg)', border: '1px solid var(--color-warning)' }}>
-                            ⚠ Heavy detector — {sizeLabel ? `${sizeLabel} download, ` : ''}large RAM footprint. Opt-in only.
+                            Heavy detector: {sizeLabel ? `${sizeLabel} download, ` : ''}large RAM footprint. Opt-in only.
                           </div>
                         )}
                         {err && (
@@ -1070,7 +1070,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             className="flex items-center gap-1 text-xs font-medium"
             style={{ color: 'var(--color-text-secondary)' }}
           >
-            <span style={{ display: 'inline-block', width: 10 }}>{aiDebugOpen ? '▾' : '▸'}</span>
+            <Icon name={aiDebugOpen ? 'chevron-down' : 'chevron-right'} size={14} className="inline" />
             Diagnostics &amp; logs
           </button>
           {aiDebugOpen && (

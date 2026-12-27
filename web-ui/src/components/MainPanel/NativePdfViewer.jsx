@@ -597,7 +597,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
               }}
             >
               {hover.span.label && (
-                <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--color-text-primary)' }}>
+                <div style={{ fontWeight: 500, marginBottom: 4, color: 'var(--color-text-primary)' }}>
                   {hover.span.label}
                 </div>
               )}
@@ -610,10 +610,10 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
                 </div>
               )}
               {hover.clickable && (
-                <div style={{ marginTop: 5, fontSize: 11, fontWeight: 600, color: 'var(--color-accent)' }}>
+                <div style={{ marginTop: 5, fontSize: 11, fontWeight: 500, color: 'var(--color-accent)' }}>
                   {hover.canJumpInPdf
-                    ? 'Click to jump to the reference-list entry in this PDF ↓'
-                    : (hover.isAiRef ? 'Click to center this passage →' : 'Click to view this reference →')}
+                    ? 'Click to jump to the reference-list entry in this PDF'
+                    : (hover.isAiRef ? 'Click to center this passage' : 'Click to view this reference')}
                 </div>
               )}
             </div>

@@ -4,6 +4,11 @@ import { isTauri, openExternal } from '../../utils/tauriBridge'
 import { ZoomControls, FindBar } from '../common/ViewerControls'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import NativePdfViewer from './NativePdfViewer'
+import { createPortal } from 'react-dom'
+import GlassSurface from '../common/GlassSurface'
+import Icon from '../common/Icon'
+import Notice from '../common/Notice'
+import { useEscapeLayer, useFocusTrap } from '../common/layers'
 
 /**
  * In-document highlighter. Fetches the extracted body text of a check's source
@@ -231,7 +236,7 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
       const isCurrentFind = isFind && fi === currentMatch
       const style = {
         color: 'inherit', borderRadius: 3, padding: '0 1px',
-        ...(isAi ? { backgroundColor: 'var(--color-mark-bg)', boxShadow: 'inset 0 -2px 0 rgba(239,68,68,0.5)' } : {}),
+        ...(isAi ? { backgroundColor: 'var(--color-mark-bg)', boxShadow: 'inset 0 -2px 0 var(--color-error)' } : {}),
         ...(isFind ? {
           backgroundColor: isCurrentFind ? 'var(--color-accent)' : 'rgba(250, 204, 21, 0.55)',
           color: isCurrentFind ? 'var(--color-on-accent)' : 'inherit',
@@ -303,8 +308,6 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
         if (!findAvailable) return
         e.preventDefault(); setFindOpen(true)
         setTimeout(() => findInputRef.current?.focus(), 0)
-      } else if (e.key === 'Escape' && findOpen) {
-        e.preventDefault(); closeFind()
       } else if ((e.metaKey || e.ctrlKey) && (e.key === '=' || e.key === '+')) {
         e.preventDefault(); zoomIn()
       } else if ((e.metaKey || e.ctrlKey) && e.key === '-') {
@@ -313,7 +316,11 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [findOpen, findAvailable]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [findAvailable])
+
+  const cardRef = useRef(null)
+  useFocusTrap(cardRef, true)
+  useEscapeLayer(true, () => (findOpen ? closeFind() : onClose()))
 
   const markEls = () => Array.from(scrollRef.current?.querySelectorAll('mark') || [])
   const gotoMark = (dir) => {
@@ -327,37 +334,28 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
     els[idx]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
 
-  // Control-bar buttons. Primary surface on the (slightly darker) tertiary
-  // header bar so they read with clear contrast over the white PDF / the bar.
-  const btn = {
-    border: '1px solid var(--color-border)', borderRadius: 6, padding: '4px 11px',
-    background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)',
-    cursor: 'pointer', fontSize: 13, fontWeight: 500, lineHeight: 1.4,
-  }
-
-  return (
-    <div role="dialog" aria-modal="true" aria-label="Flagged passages in document" onClick={onClose}
-      style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center',
-               justifyContent: 'center', padding: 16, background: 'rgba(0,0,0,0.5)' }}>
-      <div onClick={(e) => e.stopPropagation()}
-        style={{ width: 'min(900px, 100%)', maxHeight: '90vh', display: 'flex', flexDirection: 'column',
-                 background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)',
-                 border: '1px solid var(--color-border)', borderRadius: 10, overflow: 'hidden',
-                 boxShadow: '0 20px 60px rgba(0,0,0,0.4)' }}>
-        {notice && <div role="status" style={{ padding: '8px 14px', fontSize: 13 }}>{notice}</div>}
-        {/* Solid, themed control bar. Sticky + above the scrolling pages so the
-            zoom / find / close controls never disappear over a white PDF page.
-            Uses the tertiary surface (a touch darker than the secondary "desk"
-            below) so the secondary-bg control buttons read with real contrast
-            instead of rendering near-white-on-white. */}
-        <div style={{ position: 'sticky', top: 0, zIndex: 5, flexShrink: 0,
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-                      padding: '10px 14px', borderBottom: '1px solid var(--color-border)',
-                      background: 'var(--color-bg-tertiary)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 14 }}>Flagged passages in document</strong>
+  return createPortal(
+    <div className="rc-dialog-scrim" style={{ zIndex: 'var(--z-viewer)' }} onClick={onClose}>
+      <div
+        ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Flagged passages in document"
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        className="rc-dialog"
+        style={{ maxWidth: 960, height: '90vh', flexDirection: 'column' }}
+      >
+        {notice && <Notice className="m-3">{notice}</Notice>}
+        {/* The toolbar sits inside the scroller, so pages pass beneath the
+            glass. Its tint is heavy enough for text over a white page. */}
+        <div ref={scrollRef} style={{ overflow: 'auto', flex: '1 1 auto', background: 'var(--color-bg-primary)' }}>
+        <div className="rc-dialog-header" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <GlassSurface kind="bar" />
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+            <h2 className="rc-section-title">Flagged passages in document</h2>
             {((mode === 'pdf') || (!state.loading && state.available)) && spans.length > 0 && (
-              <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
+              <span className="rc-hint">
                 <mark style={{ backgroundColor: 'var(--color-mark-bg)', padding: '0 4px', borderRadius: 3 }}>highlighted</mark>
                 {' '}{mode === 'pdf' ? pdfLocated : located} of {spans.length} located
                 {mode === 'text' && missing > 0 ? ` · ${missing} not found` : ''}
@@ -387,7 +385,7 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
                 />
               ) : (
                 <button type="button" onClick={() => { setFindOpen(true); setTimeout(() => findInputRef.current?.focus(), 0) }}
-                  style={btn} title="Find in document (⌘F)">⌕ Find</button>
+                  className="rc-btn rc-btn-outline rc-control" title="Find in document (⌘F)"><Icon name="search" size={14} /> Find</button>
               )
             )}
             {((mode === 'pdf') || (!state.loading && state.available)) && (
@@ -395,16 +393,15 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
             )}
             {mode === 'text' && !state.loading && state.available && located > 1 && (
               <>
-                <button type="button" onClick={() => gotoMark(-1)} style={btn} title="Previous passage">↑</button>
-                <button type="button" onClick={() => gotoMark(1)} style={btn} title="Next passage">↓</button>
+                <button type="button" onClick={() => gotoMark(-1)} className="rc-iconbtn rc-control" title="Previous passage" aria-label="Previous passage"><Icon name="chevron-up" /></button>
+                <button type="button" onClick={() => gotoMark(1)} className="rc-iconbtn rc-control" title="Next passage" aria-label="Next passage"><Icon name="chevron-down" /></button>
               </>
             )}
-            <button type="button" onClick={onClose} style={btn}>Close</button>
+            <button type="button" onClick={onClose} className="rc-btn rc-btn-outline rc-control">Close</button>
           </div>
         </div>
 
-        <div ref={scrollRef} style={{ overflow: 'auto', padding: '20px 18px',
-                                      background: 'var(--color-bg-secondary)' }}>
+        <div style={{ padding: '20px 18px' }}>
           {mode === 'pdf' && (
             <NativePdfViewer
               checkId={checkId} spans={spans} focusSpanIndex={focusSpanIndex} zoom={zoom}
@@ -441,9 +438,8 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
                   column, serif type, and comfortable leading. pre-wrap is
                   kept so the PDF's own line structure is preserved. */}
               <div style={{ maxWidth: 760 * zoom, margin: '0 auto', padding: '44px 52px',
-                            background: 'var(--color-bg-primary)',
+                            background: 'var(--color-surface)',
                             border: '1px solid var(--color-border)', borderRadius: 4,
-                            boxShadow: '0 1px 3px rgba(0,0,0,0.12), 0 8px 24px rgba(0,0,0,0.06)',
                             whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.75,
                             fontSize: 15.5 * zoom, color: 'var(--color-text-primary)',
                             fontFamily: 'var(--font-serif)' }}>
@@ -453,8 +449,10 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
           )}
           </>)}
         </div>
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 

@@ -7,6 +7,7 @@ import Button from '../common/Button'
 import IconButton from '../common/IconButton'
 import LabelSizer from '../common/LabelSizer'
 import { useActionGrid } from './ActionPanelGrid'
+import Icon from '../common/Icon'
 
 const GRID_ID = 'gapfinder'
 
@@ -219,7 +220,7 @@ export default function GapFinder({ checkId, references }) {
     return parts.map((part, idx) => {
       const isChanged = /^\d+$/.test(part) && nums.has(String(parseInt(part, 10)))
       if (isChanged && highlight) {
-        return <span key={idx} style={{ color: 'var(--color-accent)', fontWeight: 700 }}>{part}</span>
+        return <span key={idx} style={{ color: 'var(--color-accent)', fontWeight: 500 }}>{part}</span>
       }
       return <span key={idx}>{part}</span>
     })
@@ -248,13 +249,13 @@ export default function GapFinder({ checkId, references }) {
     <>
       {state.error && <div className="text-xs" style={{ color: 'var(--color-error)' }}>{state.error}</div>}
       {d && suggestions.length > 0 && (
-        <div className="rounded-lg p-3 text-sm" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+        <div className="rc-card p-3 text-[13px]">
           {/* Fixed-height (28px) header row: only the chevron rotates, the title
               text is constant — no ▸ show/▾ hide text reflow (BUTTON_DESIGN §3.3). */}
           <div className="flex items-center justify-between gap-2" style={{ height: 'var(--control-h)' }}>
             <button type="button" onClick={() => setCollapsed((c) => !c)}
               className="flex-1 flex items-center text-left rc-control"
-              style={{ fontWeight: 700, color: 'var(--color-text-primary)', background: 'transparent', border: 'none' }}
+              style={{ fontWeight: 500, color: 'var(--color-text-primary)', background: 'transparent', border: 'none' }}
               aria-expanded={!collapsed}>
               <span>{suggestions.length} work{suggestions.length === 1 ? '' : 's'} your references cite that you might add</span>
             </button>
@@ -282,12 +283,12 @@ export default function GapFinder({ checkId, references }) {
                 </span>
                 {s.doi && (
                   <a href={doiLink(s.doi)} onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(doiLink(s.doi)) } }}
-                    target="_blank" rel="noopener noreferrer" className="ml-1.5 underline text-xs" style={{ color: 'var(--color-accent)' }}>DOI ↗</a>
+                    target="_blank" rel="noopener noreferrer" className="ml-1.5 underline text-xs" style={{ color: 'var(--color-accent)' }}>DOI</a>
                 )}
                 {s.resolved && s.openalex_url && (
                   <a href={s.openalex_url} onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(s.openalex_url) } }}
                     target="_blank" rel="noopener noreferrer" className="ml-1.5 text-xs" style={{ color: 'var(--color-success)' }}
-                    title="Verified: a real OpenAlex record (not AI-generated)">✓ OpenAlex ↗</a>
+                    title="Verified: a real OpenAlex record (not AI-generated)">OpenAlex record</a>
                 )}
                 {(() => {
                   const k = keyOf(s, i)
@@ -295,7 +296,7 @@ export default function GapFinder({ checkId, references }) {
                   const pv = preview[k]
                   if (st === 'done') {
                     const n = info[k]?.insertedIndex
-                    return <span className="ml-1.5 text-xs font-medium" style={{ color: 'var(--color-success)' }}>✓ Added{n ? ` as [${n}]` : ''}</span>
+                    return <span className="ml-1.5 text-xs font-medium" style={{ color: 'var(--color-success)' }}><Icon name="check" size={12} className="inline" /> Added{n ? ` as [${n}]` : ''}</span>
                   }
                   // R17 (G3) — a suggestion whose DOI is already in the
                   // bibliography (or the backend rejected as a duplicate) is
@@ -319,9 +320,9 @@ export default function GapFinder({ checkId, references }) {
                     <>
                       {!(pv && pv.open) && (
                         <button type="button" onClick={() => openPreview(s, i)} disabled={st === 'adding'}
-                          className="ml-1.5 text-xs underline" style={{ color: 'var(--color-accent)', opacity: st === 'adding' ? 0.6 : 1 }}
+                          className="rc-text-btn ml-1.5 text-xs"
                           title="Preview the document changes, then add this work to the reference list">
-                          {st === 'adding' ? 'Adding…' : '+ Add to references'}
+                          {st === 'adding' ? 'Adding…' : 'Add to references'}
                         </button>
                       )}
                       {pv && pv.open && (
@@ -340,16 +341,16 @@ export default function GapFinder({ checkId, references }) {
                               <div className="rounded" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', overflow: 'hidden' }}>
                                 <div className="grid" style={{ gridTemplateColumns: '1fr 16px 1fr' }}>
                                   <div className="px-2 py-1" style={{ borderRight: '1px solid var(--color-border)' }}>
-                                    <div style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', }}>Before</div>
+                                    <div style={{ color: 'var(--color-text-muted)', fontWeight: 500, fontSize: '12px' }}>Before</div>
                                     <div className="mt-0.5" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                                       {insertAt ? `…[${Math.max(1, insertAt - 1)}] (last reference)` : '(end of reference list)'}
                                     </div>
                                   </div>
-                                  <div className="flex items-center justify-center" style={{ color: 'var(--color-accent)', fontWeight: 700 }}>→</div>
+                                  <div className="flex items-center justify-center" style={{ color: 'var(--color-accent)' }}><Icon name="arrow-right" size={14} /></div>
                                   <div className="px-2 py-1">
-                                    <div style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', }}>After</div>
+                                    <div style={{ color: 'var(--color-text-muted)', fontWeight: 500, fontSize: '12px' }}>After</div>
                                     <div className="mt-0.5" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-                                      {insertAt ? <>…[{Math.max(1, insertAt - 1)}], <span style={{ color: 'var(--color-accent)', fontWeight: 700 }}>[{insertAt}] new reference</span></> : <span style={{ color: 'var(--color-success)', fontWeight: 700 }}>+ new reference appended</span>}
+                                      {insertAt ? <>…[{Math.max(1, insertAt - 1)}], <span style={{ color: 'var(--color-accent)', fontWeight: 500 }}>[{insertAt}] new reference</span></> : <span style={{ color: 'var(--color-success)', fontWeight: 500 }}>+ new reference appended</span>}
                                     </div>
                                   </div>
                                 </div>
@@ -358,16 +359,16 @@ export default function GapFinder({ checkId, references }) {
                               {numericChanges ? (
                                 <div className="mt-1.5">
                                   <button type="button" onClick={() => setDiffOpen((o) => ({ ...o, [k]: !showDiff }))}
-                                    className="flex items-center gap-1 text-xs" style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>
-                                    <span style={{ color: 'var(--color-text-muted)' }}>{showDiff ? '▾' : '▸'}</span>
+                                    className="flex items-center gap-1 text-xs" style={{ color: 'var(--color-text-primary)', fontWeight: 500 }}>
+                                    <span style={{ color: 'var(--color-text-muted)' }}><Icon name={showDiff ? 'chevron-down' : 'chevron-right'} size={14} /></span>
                                     {shiftCount} inline marker{shiftCount === 1 ? '' : 's'} renumber
                                   </button>
                                   {showDiff && (
                                     <div className="mt-1 rounded" style={{ border: '1px solid var(--color-border)', overflow: 'hidden' }}>
                                       <div className="grid" style={{ gridTemplateColumns: '1fr 16px 1fr', background: 'var(--color-bg-secondary)' }}>
-                                        <div className="px-2 py-0.5" style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', borderRight: '1px solid var(--color-border)' }}>Before</div>
+                                        <div className="px-2 py-0.5" style={{ color: 'var(--color-text-muted)', fontWeight: 500, fontSize: '12px', borderRight: '1px solid var(--color-border)' }}>Before</div>
                                         <div />
-                                        <div className="px-2 py-0.5" style={{ color: 'var(--color-text-muted)', fontWeight: 700, fontSize: '10px', }}>After</div>
+                                        <div className="px-2 py-0.5" style={{ color: 'var(--color-text-muted)', fontWeight: 500, fontSize: '12px' }}>After</div>
                                       </div>
                                       {markers.slice(0, 8).map((sm, mi) => {
                                         const changed = sm.numbers || []
@@ -375,7 +376,7 @@ export default function GapFinder({ checkId, references }) {
                                         return (
                                           <div key={mi} className="grid" style={{ gridTemplateColumns: '1fr 16px 1fr', borderTop: '1px solid var(--color-border)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                                             <div className="px-2 py-0.5" style={{ borderRight: '1px solid var(--color-border)', color: 'var(--color-text-secondary)' }}>{renderMarker(sm.marker, changed, false)}</div>
-                                            <div className="flex items-center justify-center" style={{ color: 'var(--color-text-muted)' }}>→</div>
+                                            <div className="flex items-center justify-center" style={{ color: 'var(--color-text-muted)' }}><Icon name="arrow-right" size={14} /></div>
                                             <div className="px-2 py-0.5">{renderMarker(sm.new_marker, changedAfter, true)}</div>
                                           </div>
                                         )
@@ -389,7 +390,7 @@ export default function GapFinder({ checkId, references }) {
                                   Existing inline citation markers are unchanged{pv.data.scheme && pv.data.scheme !== 'numeric' ? ` (${pv.data.scheme} style — renumbering not applicable)` : ''}.
                                 </div>
                               )}
-                              <div className="mt-1.5" style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                              <div className="mt-1.5" style={{ color: 'var(--color-text-muted)' }}>
                                 Your document/PDF is not edited — only the reference list is updated. Add the inline citation in your manuscript yourself.
                               </div>
                               <div className="mt-1.5 flex items-center gap-2">
@@ -397,7 +398,7 @@ export default function GapFinder({ checkId, references }) {
                                   loading={st === 'adding'} disabled={st === 'adding'}>
                                   <LabelSizer candidates={['Confirm add', 'Adding…']}>{st === 'adding' ? 'Adding…' : 'Confirm add'}</LabelSizer>
                                 </Button>
-                                <button type="button" onClick={() => closePreview(k)} className="text-xs underline" style={{ color: 'var(--color-text-muted)' }}>Cancel</button>
+                                <button type="button" onClick={() => closePreview(k)} className="rc-btn rc-btn-ghost rc-control">Cancel</button>
                               </div>
                             </div>
                             )

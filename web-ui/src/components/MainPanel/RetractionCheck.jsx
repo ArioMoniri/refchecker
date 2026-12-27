@@ -92,7 +92,7 @@ export default function RetractionCheck({ checkId, references }) {
       {state.error && <div className="text-xs" style={{ color: 'var(--color-error)' }}>{state.error}</div>}
       {d && retracted.length > 0 && (
         <div className="rounded-lg p-3 text-sm" style={{ background: 'var(--status-error-fill)', border: '1px solid var(--color-error)' }}>
-          <div style={{ fontWeight: 700, color: 'var(--color-error)' }}>
+          <div style={{ fontWeight: 500, color: 'var(--color-error)' }}>
             {retracted.length} cited reference{retracted.length === 1 ? ' appears' : 's appear'} to be retracted
           </div>
           <ul className="mt-1.5 space-y-1">
@@ -101,7 +101,7 @@ export default function RetractionCheck({ checkId, references }) {
                 <span style={{ color: 'var(--color-text-muted)' }}>[{r.index}]</span> {r.title || r.openalex_title || r.doi}
                 {r.doi && (
                   <a href={doiLink(r.doi)} onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(doiLink(r.doi)) } }}
-                    target="_blank" rel="noopener noreferrer" className="ml-1.5 underline" style={{ color: 'var(--color-accent)' }}>DOI ↗</a>
+                    target="_blank" rel="noopener noreferrer" className="ml-1.5 underline" style={{ color: 'var(--color-accent)' }}>DOI</a>
                 )}
               </li>
             ))}

@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { findSimilarPapers } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
+import Icon, { Spinner } from '../common/Icon'
+import Notice from '../common/Notice'
+import SegmentedControl from '../common/SegmentedControl'
 
 /**
  * Module-level cache keyed by paperTitle. Survives tab unmount/remount
@@ -205,39 +208,16 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
           references (bibliography overlap); Citations = papers sharing its
           citations (co-cited); Both = the union. Switching re-runs the
           matching OpenAlex query. */}
-      <div className="flex" role="tablist" aria-label="Discovery mode"
-        style={{
-          border: '1px solid var(--color-border)',
-          borderRadius: 8,
-          overflow: 'hidden',
-          width: 'fit-content',
-          background: 'var(--color-bg-secondary)',
-        }}>
-        {MODES.map((m) => {
-          const active = mode === m.id
-          return (
-            <button
-              key={m.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => { if (m.id !== mode) { setMode(m.id); setExpandedShared(null) } }}
-              className="px-3 py-1 text-xs font-medium"
-              style={{
-                background: active ? 'var(--color-accent)' : 'transparent',
-                color: active ? 'var(--color-on-accent)' : 'var(--color-text-secondary)',
-                border: 'none',
-                cursor: 'pointer',
-              }}
-            >
-              {m.label}
-            </button>
-          )
-        })}
-      </div>
+      <SegmentedControl
+        semantics="tabs"
+        size="sm"
+        aria-label="Discovery mode"
+        value={mode}
+        onValueChange={(next) => { if (next !== mode) { setMode(next); setExpandedShared(null) } }}
+        items={MODES.map((m) => ({ value: m.id, label: m.label }))}
+      />
       <div
-        className="rounded-lg border p-3 flex items-center justify-between flex-wrap gap-2"
-        style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
+        className="rc-card p-3 flex items-center justify-between flex-wrap gap-2"
       >
         <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
           {mode === 'references'
@@ -264,51 +244,25 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
         </button>
       </div>
 
-      {/* In-flight progress bar — runs across tab changes because the
-          inflight Promise lives at module scope. Stages roughly match
-          the backend pipeline: S2 recs → OpenAlex co-cite → LLM →
-          per-candidate reference-overlap rescore. The bar is an
-          estimate, not a real percentage. */}
+      {/* The backend reports no stages, so only the elapsed time is shown. The
+          request lives at module scope and survives a tab change. */}
       {loading && (
-        <div className="rounded border p-2"
-          style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
-          <div className="text-xs mb-1.5 flex items-center justify-between"
-            style={{ color: 'var(--color-text-secondary)' }}>
-            <span>
-              {elapsedSec < 5 ? 'Querying Semantic Scholar…'
-                : elapsedSec < 12 ? 'Cross-checking OpenAlex co-citations…'
-                : elapsedSec < 22 ? 'Asking LLM for missed candidates…'
-                : 'Scoring reference overlap per candidate…'}
-            </span>
-            <span style={{ color: 'var(--color-text-muted)' }}>continues across tab changes</span>
-          </div>
-          <div className="h-1 rounded overflow-hidden" style={{ background: 'var(--color-bg-tertiary)' }}>
-            <div
-              className="h-full transition-colors"
-              style={{
-                width: `${Math.min(95, (elapsedSec / 30) * 100)}%`,
-                background: 'var(--color-accent)',
-              }}
-            />
-          </div>
+        <div className="rc-card p-3 flex items-center gap-2 text-[13px]" role="status" style={{ color: 'var(--color-text-secondary)' }}>
+          <Spinner size={14} />
+          Searching Semantic Scholar, OpenAlex and, when configured, the LLM. You can switch tabs meanwhile.
         </div>
       )}
 
-      {error && (
-        <div className="text-xs p-2 rounded" style={{ backgroundColor: 'rgba(239,68,68,0.08)', color: 'var(--color-error)' }}>
-          {error}
-        </div>
-      )}
+      {error && <Notice tone="error">{error}</Notice>}
 
       {loaded && candidates.length === 0 && !loading && (
-        <div className="text-xs p-3 rounded border"
-          style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)' }}>
+        <div className="rc-card p-4 text-[13px]" style={{ color: 'var(--color-text-secondary)' }}>
           <div className="mb-1">Nothing surfaced from any source.</div>
           {Object.keys(sourceCounts).length === 0 ? (
             <div style={{ color: 'var(--color-text-muted)' }}>
               All four sources returned empty. Common causes:
               <ul className="list-disc pl-5 mt-1 space-y-0.5">
-                <li>Semantic Scholar / OpenAlex rate-limited — set <code>SEMANTIC_SCHOLAR_API_KEY</code> in Settings → API Keys for faster, ungated calls</li>
+                <li>Semantic Scholar / OpenAlex rate-limited — set <code>SEMANTIC_SCHOLAR_API_KEY</code> in Settings, API Keys for faster, ungated calls</li>
                 <li>Your references don't carry DOIs / arXiv IDs that S2 or OpenAlex can resolve</li>
                 <li>The configured LLM provider doesn't have web-search enabled (Anthropic / OpenAI / Gemini only)</li>
               </ul>
@@ -343,11 +297,11 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
           const doiUrl = c.doi ? `https://doi.org/${c.doi}` : null
           // R20 — per-row provenance: a link to the real source record the
           // candidate was resolved from (OpenAlex Work or its DOI). Mirrors
-          // GapFinder's "✓ OpenAlex ↗". Real data only — no provenance link
+          // GapFinder's OpenAlex link. Real data only — no provenance link
           // is rendered when neither identifier is present.
           const openalexUrl = c.openalex_id ? `https://openalex.org/${c.openalex_id}` : null
           const provenanceHref = openalexUrl || doiUrl
-          const provenanceLabel = openalexUrl ? '✓ OpenAlex ↗' : 'DOI ↗'
+          const provenanceLabel = openalexUrl ? 'OpenAlex record' : 'DOI'
           // Cites/refs rows have no S2 paperId, so fall back to a stable
           // composite key (openalex id / doi / index) to avoid React key
           // collisions on the null paperId. (The shared-refs expand toggle
@@ -355,12 +309,11 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
           // paperId, so its state key stays c.paperId below.)
           const rowKey = c.paperId || c.openalex_id || c.doi || `row-${idx}`
           return (
-            <div key={rowKey} className="rounded-lg border p-3"
-              style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
+            <div key={rowKey} className="rc-card p-3">
               <div className="flex items-start justify-between gap-2 flex-wrap">
                 <div className="flex-1 min-w-0">
                   <div className="font-medium truncate" style={{ color: 'var(--color-text-primary)' }}>
-                    {c.title || '(no title)'}
+                    {c.title || 'No title on record'}
                   </div>
                   <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
                     {(c.authors || []).slice(0, 3).join(', ')}
@@ -380,7 +333,6 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                         style={{
                           background: 'var(--color-bg-tertiary)',
                           color: 'var(--color-text-secondary)',
-                          fontSize: '0.7rem',
                           border: '1px solid var(--color-border)',
                         }}
                       >
@@ -404,8 +356,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                         rel="noopener noreferrer"
                         className="px-1.5 py-0.5 rounded underline"
                         style={{
-                          color: openalexUrl ? 'var(--color-success)' : 'var(--color-accent)',
-                          fontSize: '0.7rem',
+                          color: 'var(--color-link)',
                           border: '1px solid var(--color-border)',
                           background: 'var(--color-bg-primary)',
                         }}
@@ -433,23 +384,15 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                           type="button"
                           onClick={() => setExpandedShared(expanded ? null : rowKey)}
                           className="px-1.5 py-0.5 rounded"
-                          style={{
-                            background: isRef
-                              ? 'rgba(139,92,246,0.12)' : 'rgba(234,179,8,0.14)',
-                            color: isRef
-                              ? 'var(--color-accent)' : '#a16207',
-                            fontSize: '0.7rem',
-                            border: isRef
-                              ? '1px solid rgba(139,92,246,0.35)' : '1px solid rgba(234,179,8,0.4)',
-                            cursor: 'pointer',
-                          }}
+                          aria-expanded={expanded}
+                          style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
                           title={isRef
                             ? `Shares references with this paper — their bibliographies overlap${sharedN ? ` (${sharedN} shared)` : ''}. Click to see which works.`
                             : `Shares citations with this paper — they are co-cited together${sharedN ? ` (×${sharedN})` : ''}. Click to see the co-citing works.`}
                         >
                           {isRef ? 'Shared refs' : 'Shared cites'}
                           {' '}
-                          <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+                          <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={12} className="inline" />
                         </button>
                       )
                     })()}
@@ -474,14 +417,14 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                         return (
                           <button
                             onClick={() => setExpandedShared(expandedShared === rowKey ? null : rowKey)}
-                            className="rc-btn rc-btn-form rc-btn-outline rc-control"
+                            className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                             title={`Click to see which references are shared. Cites ${sharedN} of the input paper's references` +
                               (candRefs ? ` (out of ${candRefs} total in this paper)` : '')}
                             type="button"
                           >
                             {Math.round((c.shared_refs_pct || 0) * 100)}% shared refs ({sharedN})
                             {' '}
-                            <span aria-hidden="true">{expandedShared === rowKey ? '▾' : '▸'}</span>
+                            <Icon name={expandedShared === rowKey ? 'chevron-up' : 'chevron-down'} size={12} />
                           </button>
                         )
                       }
@@ -492,7 +435,6 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                             style={{
                               background: 'var(--color-bg-tertiary)',
                               color: 'var(--color-text-muted)',
-                              fontSize: '0.7rem',
                               border: '1px solid var(--color-border)',
                             }}
                             title={`Overlap computed: 0 of the input paper's references appear in this candidate's ${candRefs} references.`}
@@ -507,9 +449,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                           style={{
                             background: 'var(--color-bg-tertiary)',
                             color: 'var(--color-text-muted)',
-                            fontSize: '0.7rem',
                             border: '1px solid var(--color-border)',
-                            fontStyle: 'italic',
                           }}
                           title="Couldn't fetch this candidate's reference list — overlap not computed."
                         >
@@ -521,32 +461,28 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                       <span
                         className="px-1.5 py-0.5 rounded"
                         style={{
-                          background: 'rgba(34,197,94,0.12)',
                           color: 'var(--color-success)',
-                          fontSize: '0.7rem',
-                          border: '1px solid rgba(34,197,94,0.35)',
+                          border: '1px solid var(--color-border)',
                         }}
                       >
-                        {c.pre_verified ? '✓ in cache' : '✓ just verified'}
+                        {c.pre_verified ? 'Verified, in cache' : 'Verified just now'}
                         {c.times_seen > 1 ? ` ×${c.times_seen}` : ''}
                       </span>
                     ) : c.verified_status === 'unverified' ? (
                       <span
                         className="px-1.5 py-0.5 rounded"
                         style={{
-                          background: 'rgba(239,68,68,0.1)',
-                          color: 'var(--color-error)',
-                          fontSize: '0.7rem',
-                          border: '1px solid rgba(239,68,68,0.35)',
+                          color: 'var(--color-text-muted)',
+                          border: '1px solid var(--color-border)',
                         }}
                         title="Couldn't confirm this paper against any database"
                       >
-                        ? unconfirmed
+                        Unconfirmed
                       </span>
                     ) : null}
                   </div>
                   {c.reason && (
-                    <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                    <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
                       {c.reason}
                     </div>
                   )}
@@ -578,7 +514,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                           const wHref = w.openalex_id ? `https://openalex.org/${w.openalex_id}` : (w.doi ? `https://doi.org/${w.doi}` : (w.url || null))
                           return (
                             <li key={w.openalex_id || w.doi || i} className="leading-snug">
-                              <span>{w.title || '(untitled work)'}</span>
+                              <span>{w.title || 'Untitled work'}</span>
                               {w.year ? <span style={{ color: 'var(--color-text-muted)' }}> · {w.year}</span> : null}
                               {wHref && (
                                 <a
@@ -593,13 +529,13 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                                   rel="noopener noreferrer"
                                   className="ml-1 underline"
                                   style={{ color: 'var(--color-accent)' }}
-                                >↗</a>
+                                >Open</a>
                               )}
                             </li>
                           )
                         })}
                         {(c.shared_overlap_count || 0) > c.shared_works.length && (
-                          <li style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                          <li style={{ color: 'var(--color-text-muted)' }}>
                             …and {c.shared_overlap_count - c.shared_works.length} more
                           </li>
                         )}
@@ -617,7 +553,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                           <li key={i} className="leading-snug">{t}</li>
                         ))}
                         {(c.shared_refs_count || 0) > c.shared_refs_titles.length && (
-                          <li style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                          <li style={{ color: 'var(--color-text-muted)' }}>
                             …and {c.shared_refs_count - c.shared_refs_titles.length} more
                           </li>
                         )}
@@ -637,8 +573,8 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                       </div>
                       <div className="leading-snug" style={{ color: 'var(--color-text-secondary)' }}>
                         {c.relation === 'reference'
-                          ? <>This paper appears in OpenAlex’s bibliography overlap: it cites {c.shared_with_source || 0} of the same work{(c.shared_with_source === 1) ? '' : 's'} that <span style={{ fontStyle: 'italic' }}>{paperTitle || 'this paper'}</span> cites. Open it to inspect its full reference list.</>
-                          : <>This work is referenced by {c.shared_with_source || 0} of the same paper{(c.shared_with_source === 1) ? '' : 's'} that cite <span style={{ fontStyle: 'italic' }}>{paperTitle || 'this paper'}</span> — i.e. it is co-cited alongside this paper that many times. Open it to inspect the work.</>}
+                          ? <>This paper appears in OpenAlex’s bibliography overlap: it cites {c.shared_with_source || 0} of the same work{(c.shared_with_source === 1) ? '' : 's'} that <span style={{  }}>{paperTitle || 'this paper'}</span> cites. Open it to inspect its full reference list.</>
+                          : <>This work is referenced by {c.shared_with_source || 0} of the same paper{(c.shared_with_source === 1) ? '' : 's'} that cite <span style={{  }}>{paperTitle || 'this paper'}</span> — i.e. it is co-cited alongside this paper that many times. Open it to inspect the work.</>}
                       </div>
                       {(c.openalex_id || c.doi) && (
                         <div className="mt-1" style={{ color: 'var(--color-text-muted)' }}>
@@ -666,7 +602,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                   {onCheckPaper && (c.arxiv_id || c.doi) && (
                     <button
                       onClick={() => onCheckPaper(c.arxiv_id ? c.arxiv_id : `https://doi.org/${c.doi}`)}
-                      className="rc-btn rc-btn-primary rc-control"
+                      className="rc-btn rc-btn-outline rc-control"
                       type="button"
                     >Check this too</button>
                   )}

@@ -244,7 +244,7 @@ export default function BenchmarkView({ runId, onDeleted }) {
       {confirmDialog}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 className="text-base font-semibold" style={{ color: 'var(--color-text-primary)' }}>
+          <h3 className="text-base font-medium" style={{ color: 'var(--color-text-primary)' }}>
             {run.label || 'Benchmark'}
           </h3>
           <div className="flex items-center gap-2 text-xs mt-1" style={{ color: 'var(--color-text-muted)' }}>

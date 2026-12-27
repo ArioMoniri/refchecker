@@ -2,6 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { findSimilarPapers } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
 import { logger } from '../../utils/logger'
+import FullscreenPanel from '../common/FullscreenPanel'
+import SegmentedControl from '../common/SegmentedControl'
 
 // Obsidian-style 3D force graph (three.js engine); lazy-load so three never
 // touches the initial bundle — only paid when the user opens the Explore graph.
@@ -220,13 +222,6 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
     return () => ro.disconnect()
   }, [])
 
-  // Esc closes.
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
   const load = useCallback(async (activeMode) => {
     const m = activeMode || mode
     if (!refsForRequest.length) return
@@ -263,7 +258,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
   }, [mode, refsForRequest, load])
 
   const graphData = useMemo(
-    () => buildGraph(candidates, paperTitle, dims.w, dims.h - 44),
+    () => buildGraph(candidates, paperTitle, dims.w, dims.h - 52),
     [candidates, paperTitle, dims.w, dims.h],
   )
   const meta = graphData.meta
@@ -311,29 +306,16 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
   }, [])
 
   return (
-    <div className="fixed inset-0 z-50" style={{ background: 'var(--color-bg-primary)' }}>
-      {/* Top bar */}
-      <div
-        className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-3 px-4 py-2"
-        style={{ background: 'var(--color-bg-secondary)', borderBottom: '1px solid var(--color-border)' }}
-      >
+    <FullscreenPanel
+      label="Explore graph"
+      onClose={onClose}
+      toolbar={(
+        <>
         <div className="flex items-center gap-3">
-          <strong style={{ color: 'var(--color-text-primary)' }}>Explore graph — 3D</strong>
-          <div className="inline-flex rounded-md overflow-hidden" style={{ border: '1px solid var(--color-border)' }}>
-            {MODES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => { if (m.id !== mode) { setMode(m.id); setSelected(null) } }}
-                className="rc-btn rc-btn-ghost rc-control"
-                style={mode === m.id
-                  ? { background: 'var(--color-accent)', color: 'var(--color-on-accent)' }
-                  : { background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
+          <h2 className="rc-section-title">Explore graph</h2>
+          <SegmentedControl size="sm" aria-label="Relation" value={mode}
+            onValueChange={(next) => { if (next !== mode) { setMode(next); setSelected(null) } }}
+            items={MODES.map((m) => ({ value: m.id, label: m.label }))} />
           {loaded && (
             <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
               {meta.count} paper{meta.count === 1 ? '' : 's'}
@@ -358,10 +340,11 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
             Close
           </button>
         </div>
-      </div>
-
+        </>
+      )}
+    >
       {/* Graph canvas */}
-      <div ref={containerRef} className="absolute inset-0" style={{ paddingTop: 44 }}>
+      <div ref={containerRef} className="absolute inset-0" style={{ paddingTop: 52 }}>
         {!refsForRequest.length && (
           <div className="w-full h-full flex items-center justify-center text-sm text-center px-6" style={{ color: 'var(--color-text-muted)' }}>
             Run a check first — Explore needs at least one reference to graph from.
@@ -385,7 +368,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
             <ForceGraph3D
               ref={fgRef}
               width={dims.w}
-              height={dims.h - 44}
+              height={dims.h - 52}
               graphData={graphData}
               backgroundColor="rgba(0,0,0,0)"
               nodeId="id"
@@ -449,9 +432,9 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
         {selected && (
           <div
             className="absolute bottom-4 left-4 z-20 p-3 rounded-lg text-xs"
-            style={{ maxWidth: 360, background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)' }}
+            style={{ maxWidth: 360, background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)' }}
           >
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>{selected.label}</div>
+            <div style={{ fontWeight: 500, marginBottom: 4 }}>{selected.label}</div>
             <div style={{ color: 'var(--color-text-muted)' }}>
               {(selected.authors || []).slice(0, 3).join(', ')}
               {(selected.authors || []).length > 3 ? ', et al.' : ''}
@@ -475,8 +458,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
                   if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__) openExternal(target)
                   else window.open(target, '_blank', 'noopener,noreferrer')
                 }}
-                className="mt-1.5 underline"
-                style={{ color: 'var(--color-accent)' }}
+                className="rc-text-btn mt-1.5"
               >
                 Open paper
               </button>
@@ -496,7 +478,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
             </div>
             <div className="flex items-center gap-1.5">
               <span style={{ width: 36, height: 8, borderRadius: 4, background: 'linear-gradient(90deg, rgb(59,130,246), rgb(245,158,11))', display: 'inline-block' }} />
-              <span>{meta.hasYearAxis ? 'older → newer (x = year)' : 'colour = year'}</span>
+              <span>{meta.hasYearAxis ? 'older to newer (x = year)' : 'colour = year'}</span>
             </div>
             {/* Edge legend — links are coloured by relation. */}
             <div className="flex items-center gap-1.5">
@@ -513,7 +495,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
           </div>
         )}
       </div>
-    </div>
+    </FullscreenPanel>
   )
 }
 

@@ -2,20 +2,14 @@ import { useMemo, useRef, useEffect, useState, lazy, Suspense } from 'react'
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
 import { fetchCitationGraph, expandPaper } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
+import Icon from '../common/Icon'
+import SegmentedControl from '../common/SegmentedControl'
+import { useVerdictPaint } from '../../hooks/useVerdictPaint'
+import { VERDICTS, getVerdict, verdictKey } from '../../utils/verdicts'
 
 // Lazy-load the heavy graph lib so the rest of the app stays light when
 // the user never opens the Graph tab.
 const ForceGraph2D = lazy(() => import('react-force-graph-2d'))
-
-const STATUS_COLOR = {
-  verified: '#22c55e',
-  warning: '#f59e0b',
-  error: '#ef4444',
-  unverified: '#94a3b8',
-  hallucinated: '#a855f7',
-  suggestion: '#3b82f6',
-  pending: '#64748b',
-}
 
 const GRAPH_LABEL_MAX_WIDTH = 280
 const GRAPH_LABEL_MAX_LINES = 3
@@ -89,7 +83,7 @@ export default function GraphView({ references, paperTitle }) {
   // controls) so the citation-graph fetch effect can re-run when it toggles,
   // letting first-degree nodes pick up their AI ring too.
   const [aiGenMode, setAiGenMode] = useState(false)
-  const [hoveredAiGenMode, setHoveredAiGenMode] = useState(null)
+  const paint = useVerdictPaint()
   const [graphTheme, setGraphTheme] = useState(() => ({
     background: '#f7f7f8',
     text: '#0d0d0d',
@@ -218,7 +212,7 @@ export default function GraphView({ references, paperTitle }) {
         : r
       const node = {
         id,
-        label: (r.title || '(no title)').slice(0, 80),
+        label: (r.title || 'No title on record').slice(0, 80),
         type: 'reference',
         status,
         ref: refWithAi,
@@ -228,7 +222,7 @@ export default function GraphView({ references, paperTitle }) {
         outDegree,
         isOrphan,
         val,
-        color: STATUS_COLOR[status] || STATUS_COLOR.pending,
+        verdict: verdictKey(status),
         aiBand,
       }
       nodes.push(node)
@@ -257,22 +251,18 @@ export default function GraphView({ references, paperTitle }) {
     // "shows the references status of the references in the article"
     // 2nd-degree analysis. Unknown / un-probed nodes fall back to cyan
     // so they're still distinguishable from the in-paper nodes.
-    const EXPANDED_FALLBACK = '#0ea5e9'
     for (const ex of expandedNodes) {
       const expStatus = ex.verified_status
-      const expColor = expStatus && expStatus !== 'unknown'
-        ? (STATUS_COLOR[expStatus] || EXPANDED_FALLBACK)
-        : EXPANDED_FALLBACK
       nodes.push({
         id: ex.id,
-        label: (ex.title || '(no title)').slice(0, 80),
+        label: (ex.title || 'No title on record').slice(0, 80),
         type: 'expanded',
         ref: ex,
         paperId: ex.paperId,
         status: expStatus || 'unknown',
         citationCount: ex.citationCount,
         val: Math.max(4, Math.log10((ex.citationCount || 0) + 1) * 4.5 + 4),
-        color: expColor,
+        verdict: expStatus ? verdictKey(expStatus) : 'unknown',
         aiBand: ex.ai_detection_band || null,
       })
       if (ex.parent) edges.push({ source: ex.parent, target: ex.id, expanded: true })
@@ -492,6 +482,8 @@ export default function GraphView({ references, paperTitle }) {
     }
   }
 
+  const colorOf = (node) => (node.verdict ? paint[node.verdict] : node.color)
+
   const graphHint = loadingGraph
     ? 'Fetching S2 citation graph…'
     : hovered
@@ -522,62 +514,34 @@ export default function GraphView({ references, paperTitle }) {
             user doesn't think the feature is hidden — they just see
             "needs refs with DOI / arXiv to expand". */}
         <button
+          type="button"
           onClick={runAutoExpand}
           disabled={autoExpanding || eligibleNodes.length === 0}
-          className="ml-1 px-2 py-0.5 rounded"
-          style={{
-            border: '1px solid var(--color-border)',
-            background: 'var(--color-bg-secondary)',
-            color: autoExpanded
-              ? 'var(--color-success)'
-              : eligibleNodes.length === 0
-                ? 'var(--color-text-muted)'
-                : 'var(--color-text-secondary)',
-            opacity: (autoExpanding || eligibleNodes.length === 0) ? 0.6 : 1,
-            cursor: eligibleNodes.length === 0 ? 'not-allowed' : 'pointer',
-          }}
+          className="rc-btn rc-btn-sm rc-btn-outline rc-control"
           title={eligibleNodes.length === 0
             ? '2nd-degree expansion needs refs with a DOI, arXiv ID, or Semantic Scholar paperId. None of the refs in this paper carry one.'
             : `Pull each ref's own bibliography (2nd-degree). ${eligibleNodes.length} refs eligible. Each new node is coloured by its check status (verified / unverified / hallucinated).`}
         >
-          {autoExpanding ? 'Expanding…' : autoExpanded ? '✓ Showing 2nd-degree refs' : '⊕ Show 2nd-degree refs + status'}
+          {autoExpanding ? 'Expanding…' : autoExpanded ? 'Showing 2nd-degree refs' : 'Show 2nd-degree refs + status'}
         </button>
         {/* 2nd-degree mode: reference check only vs also AI-gen status. AI-gen
             on expanded refs is computed locally from each article's abstract
             (free, offline, advisory) — most come back inconclusive. */}
-        <span className="inline-flex items-center rounded overflow-hidden" style={{ border: '1px solid var(--color-border)' }}>
-          {[['refs', 'Refs only'], ['ai', '+ AI-gen']].map(([val, label]) => {
-            const active = (val === 'ai') === aiGenMode
-            return (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setAiGenMode(val === 'ai')}
-                onMouseEnter={() => setHoveredAiGenMode(val)}
-                onMouseLeave={() => setHoveredAiGenMode(prev => (prev === val ? null : prev))}
-                className="px-2 py-0.5 transition-colors"
-                style={{
-                  background: active
-                    ? 'var(--color-bg-tertiary)'
-                    : hoveredAiGenMode === val
-                      ? 'var(--color-bg-hover)'
-                      : 'transparent',
-                  color: active ? 'var(--color-text-primary)' : 'var(--color-text-muted)',
-                }}
-                title={val === 'ai'
-                  ? 'Also estimate an AI-generated-text band for each expanded article, from its abstract via the free offline local model. Advisory only (most abstracts are too short → inconclusive); needs the local model downloaded in Settings → AI Detection.'
-                  : 'Only check the reference/verification status of expanded articles.'}
-              >
-                {label}
-              </button>
-            )
-          })}
-        </span>
+        <SegmentedControl
+          size="sm"
+          aria-label="Second-degree detail"
+          value={aiGenMode ? 'ai' : 'refs'}
+          onValueChange={(next) => setAiGenMode(next === 'ai')}
+          items={[
+            { value: 'refs', label: 'Refs only', title: 'Only check the reference/verification status of expanded articles.' },
+            { value: 'ai', label: '+ AI-gen', title: 'Also estimate an AI-generated-text band for each expanded article, from its abstract via the free offline local model. Advisory only (most abstracts are too short, so inconclusive); needs the local model downloaded in Settings, AI Detection.' },
+          ]}
+        />
         {expandedNodes.length > 0 && (
           <button
             onClick={() => setExpandedNodes([])}
-            className="underline"
-            style={{ color: 'var(--color-accent)' }}
+            type="button"
+            className="rc-text-btn"
           >
             Clear expanded ({expandedNodes.length})
           </button>
@@ -595,15 +559,13 @@ export default function GraphView({ references, paperTitle }) {
           border: '1px solid var(--color-border)',
           maxWidth: 320,
         }}
-        title="Node colours map to verification status. Expanded 2nd-degree refs inherit their status from your Seen References cache when present; otherwise S2's index decides — items with a paperId + DOI/arXiv read as verified, items with only a paperId read as unverified, and only nodes that resolved to neither stay cyan."
+        title="Node colours map to verification status. Expanded 2nd-degree refs inherit their status from your Seen References cache when present; otherwise S2's index decides — items with a paperId + DOI/arXiv read as verified, items with only a paperId read as unverified, and nodes that resolved to neither stay neutral."
       >
-        <LegendDot color={STATUS_COLOR.verified} label="verified" />
-        <LegendDot color={STATUS_COLOR.warning} label="warning" />
-        <LegendDot color={STATUS_COLOR.error} label="error" />
-        <LegendDot color={STATUS_COLOR.unverified} label="unverified" />
-        <LegendDot color={STATUS_COLOR.hallucinated} label="hallucinated" />
-        <LegendDot color="#0ea5e9" label="expanded · no S2 metadata" />
-        {aiGenMode && <LegendDot color="#ef4444" label="◯ AI-gen ring (high/amber=med)" />}
+        {['verified', 'warning', 'error', 'unverified', 'hallucination'].map((key) => (
+          <LegendDot key={key} color={VERDICTS[key].color} label={VERDICTS[key].label} />
+        ))}
+        <LegendDot color={VERDICTS.unknown.color} label="Expanded, status unknown" ring />
+        {aiGenMode && <span>Outer ring: AI-likelihood, solid for high, dashed for medium</span>}
       </div>
       <Suspense fallback={
         <div className="p-6 text-center text-sm" style={{ color: 'var(--color-text-secondary)' }}>
@@ -617,7 +579,7 @@ export default function GraphView({ references, paperTitle }) {
           height={dims.h}
           backgroundColor="transparent"
           nodeRelSize={4}
-          nodeColor={(n) => n.color}
+          nodeColor={colorOf}
           // Co-citation edges (inter-ref) are the load-bearing signal,
           // so they get the loudest stroke. Expanded one-hop edges are
           // cyan to match their nodes. Source-spoke edges (when shown)
@@ -712,7 +674,7 @@ export default function GraphView({ references, paperTitle }) {
               ctx.fill()
             }
             // Filled disc — primary node visual.
-            ctx.fillStyle = node.color || '#888'
+            ctx.fillStyle = colorOf(node)
             ctx.beginPath()
             ctx.arc(node.x, node.y, radius, 0, 2 * Math.PI, false)
             ctx.fill()
@@ -727,7 +689,7 @@ export default function GraphView({ references, paperTitle }) {
             // them as 2nd-degree.
             const problemStatuses = new Set(['hallucinated', 'error', 'unverified'])
             if (node.isOrphan && node.type === 'reference' && problemStatuses.has(node.status)) {
-              ctx.strokeStyle = node.color || 'rgba(168, 85, 247, 0.8)'
+              ctx.strokeStyle = colorOf(node)
               ctx.lineWidth = Math.max(1.4, 1.8 / globalScale)
               ctx.beginPath()
               ctx.arc(node.x, node.y, radius + 2.5, 0, 2 * Math.PI, false)
@@ -739,15 +701,17 @@ export default function GraphView({ references, paperTitle }) {
               ctx.arc(node.x, node.y, radius + 1.5, 0, 2 * Math.PI, false)
               ctx.stroke()
             }
-            // AI-generated-text ring (2nd-degree AI-gen mode). High = red,
-            // medium = amber — an outer ring layered over the status disc so
+            // AI-generated-text ring (2nd-degree AI-gen mode). Solid = high,
+            // dashed = medium: an outer ring layered over the status disc so
             // it never hides the verification colour. Advisory only.
             if (node.aiBand === 'high' || node.aiBand === 'medium') {
-              ctx.strokeStyle = node.aiBand === 'high' ? '#ef4444' : '#f59e0b'
+              ctx.strokeStyle = graphTheme.text
               ctx.lineWidth = Math.max(1.4, 2 / globalScale)
+              ctx.setLineDash(node.aiBand === 'high' ? [] : [3, 2])
               ctx.beginPath()
               ctx.arc(node.x, node.y, radius + 3.5, 0, 2 * Math.PI, false)
               ctx.stroke()
+              ctx.setLineDash([])
             }
           }}
         />
@@ -756,15 +720,15 @@ export default function GraphView({ references, paperTitle }) {
         <div
           className="absolute bottom-2 left-2 right-2 max-w-md rounded-lg border p-3 text-xs"
           style={{
-            backgroundColor: 'var(--color-bg-primary)',
+            backgroundColor: 'var(--color-surface)',
             borderColor: 'var(--color-border)',
             color: 'var(--color-text-primary)',
-            boxShadow: '0 8px 24px rgba(0,0,0,0.25)',
+            boxShadow: 'var(--shadow-float)',
           }}
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="font-semibold mb-1">{selected.label}</div>
-            <button onClick={() => setSelected(null)} className="rc-btn rc-btn-outline rc-control">×</button>
+            <div className="font-medium mb-1">{selected.label}</div>
+            <button onClick={() => setSelected(null)} className="rc-iconbtn rc-control" aria-label="Close details"><Icon name="close" size={14} /></button>
           </div>
           {selected.ref && (
             <div style={{ color: 'var(--color-text-secondary)' }}>
@@ -777,8 +741,8 @@ export default function GraphView({ references, paperTitle }) {
                 <div style={{ opacity: 0.7 }}>{selected.citationCount.toLocaleString()} total citations on Semantic Scholar</div>
               )}
               {selected.status && (
-                <div className="mt-1" style={{ color: STATUS_COLOR[selected.status] || STATUS_COLOR.pending }}>
-                  Status: {selected.status}
+                <div className="mt-1" style={{ color: getVerdict(selected.status).color }}>
+                  Status: {getVerdict(selected.status).label}
                 </div>
               )}
               {(selected.aiBand === 'high' || selected.aiBand === 'medium') && (

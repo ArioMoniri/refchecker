@@ -54,15 +54,8 @@ export default class ErrorBoundary extends Component {
   render() {
     if (!this.state.error) return this.props.children
     const card = {
-      maxWidth: 460, textAlign: 'center', padding: 24, borderRadius: 12,
-      background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)',
-    }
-    const btn = {
-      padding: '8px 14px', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer',
-    }
-    const secondaryBtn = {
-      ...btn, background: 'transparent', color: 'var(--color-text-secondary)',
-      border: '1px solid var(--color-border)',
+      maxWidth: 460, padding: 24, borderRadius: 12,
+      background: 'var(--color-surface)', border: '1px solid var(--color-border)',
     }
     return (
       <div style={{
@@ -70,9 +63,9 @@ export default class ErrorBoundary extends Component {
         background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)',
       }}>
         <div style={card}>
-          <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 8 }}>Something went wrong</div>
+          <h1 className="rc-paper-title" style={{ marginBottom: 8 }}>Something went wrong</h1>
           <p style={{ fontSize: 13, color: 'var(--color-text-muted)', lineHeight: 1.5, marginBottom: 16 }}>
-            A part of the app hit an unexpected error. Your checks are saved — try again, or reload the window.
+            A part of the app hit an unexpected error. Your checks are saved. Try again, or reload the window.
           </p>
           <pre style={{
             fontSize: 11, textAlign: 'left', overflow: 'auto', maxHeight: 120, padding: 8, borderRadius: 8,
@@ -81,21 +74,20 @@ export default class ErrorBoundary extends Component {
           }}>{String(this.state.error?.message || this.state.error)}</pre>
           {this.state.crashSaved && (
             <p data-testid="crash-saved" style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
-              A crash report was saved on this computer (Settings → Crash reports). Nothing was sent anywhere.
+              A crash report was saved on this computer (Settings, General, Crash reports). Nothing was sent anywhere.
             </p>
           )}
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button type="button" onClick={this.handleReset}
-              style={{ ...btn, background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none' }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" onClick={this.handleReset} className="rc-btn rc-btn-form rc-btn-primary rc-control">
               Try again
             </button>
-            <button type="button" onClick={() => window.location.reload()} style={secondaryBtn}>
+            <button type="button" onClick={() => window.location.reload()} className="rc-btn rc-btn-form rc-btn-outline rc-control">
               Reload
             </button>
             {this.state.crashReport && (
-              <button type="button" onClick={this.handleCopy} style={secondaryBtn}
+              <button type="button" onClick={this.handleCopy} className="rc-btn rc-btn-form rc-btn-outline rc-control"
                 title="Copy the redacted crash report to paste into a bug report">
-                {this.state.copied ? '✓ Copied' : 'Copy report'}
+                {this.state.copied ? 'Copied' : 'Copy report'}
               </button>
             )}
           </div>

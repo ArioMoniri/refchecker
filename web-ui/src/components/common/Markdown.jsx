@@ -109,7 +109,7 @@ function parseBlocks(src) {
       const level = h[1].length
       const size = [null, '1.25em', '1.15em', '1.05em', '1em', '0.95em', '0.9em'][level]
       blocks.push(
-        <div key={`b${k++}`} style={{ fontWeight: 700, fontSize: size, margin: '8px 0 4px' }}>
+        <div key={`b${k++}`} style={{ fontWeight: 600, fontSize: size, margin: '8px 0 4px' }}>
           {renderInline(h[2], `b${k}`)}
         </div>
       )

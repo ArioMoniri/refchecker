@@ -83,7 +83,7 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
       >
         {file ? (
           <div
-            className="flex items-center justify-between rounded-lg px-3 py-2 text-sm"
+            className="rc-card flex items-center justify-between px-3 py-2 text-[13px]"
            
           >
             <span>{file.name}</span>
@@ -99,7 +99,7 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
             rows={5}
             disabled={disabled || submitting}
             placeholder={'2401.12345\ndoi:10.5555/example.1\nPMID:12345678\nhttps://example.org/paper.pdf'}
-            className={`${inputClass} resize-y font-mono`}
+            className="rc-textarea resize-y font-mono"
            
           />
         )}

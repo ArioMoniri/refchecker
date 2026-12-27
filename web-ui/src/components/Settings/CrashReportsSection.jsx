@@ -81,7 +81,7 @@ export default function CrashReportsSection() {
     try {
       const report = await fetchReport(id)
       await navigator.clipboard.writeText(crashReportToText(report))
-      show(id, '✓ Copied')
+      show(id, 'Copied')
     } catch { show(id, 'Copy failed') }
   }
 

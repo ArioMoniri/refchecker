@@ -597,7 +597,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                                   {markerRange && (
                                     <span
                                       style={{
-                                        fontWeight: 700,
+                                        fontWeight: 600,
                                         color: 'var(--color-accent)',
                                       }}
                                     >
@@ -1448,7 +1448,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-start gap-2">
-                <div style={{ fontWeight: 600, lineHeight: 1.25, flex: 1, minWidth: 0 }}>{dispName}</div>
+                <div style={{ fontWeight: 500, lineHeight: 1.25, flex: 1, minWidth: 0 }}>{dispName}</div>
                   <button type="button" onClick={closeCard} aria-label="Close author card"
                     title="Close"
                     className="rc-iconbtn rc-iconbtn-sm rc-control">

@@ -258,7 +258,7 @@ describe('ReferenceCard', () => {
 
     const marker = screen.getAllByText('(Black et al., 2022)')[1]
     expect(marker).toBeInTheDocument()
-    expect(marker.style.fontWeight).toBe('700')
+    expect(marker.style.fontWeight).toBe('600')
     expect(container.textContent).toContain('groups (Black et al., 2022).')
   })
 })

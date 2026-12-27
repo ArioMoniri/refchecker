@@ -552,7 +552,8 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
             error={modelError}
             note={modelNote}
             onRefresh={() => fetchModels({ refresh: true })}
-            placeholder={selectedProvider?.defaultModel || 'Default model'}
+            defaultModel={serverDefaultModel?.provider === formData.provider ? serverDefaultModel.model : null}
+            placeholder={selectedProvider?.defaultModel || 'Provider default'}
           />
         </div>
 
@@ -663,13 +664,13 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
           <div
             className="p-3 rounded-lg border text-sm"
             style={{
-              backgroundColor: testResult.ok ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)',
+              backgroundColor: testResult.ok ? 'var(--color-success-bg)' : 'var(--color-error-bg)',
               borderColor: testResult.ok ? 'var(--color-success)' : 'var(--color-error)',
               color: testResult.ok ? 'var(--color-success)' : 'var(--color-error)',
               wordBreak: 'break-word',
             }}
           >
-            {testResult.ok ? '✓ ' : '✗ '}{testResult.message}
+            {testResult.message}
           </div>
         )}
 

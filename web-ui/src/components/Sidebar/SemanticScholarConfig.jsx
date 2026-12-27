@@ -76,7 +76,7 @@ export default function SemanticScholarConfig() {
   return (
     <div>
       <h2 
-        className="text-sm font-semibold mb-2"
+        className="text-sm font-medium mb-2"
         style={{ color: 'var(--color-text-secondary)' }}
       >
         Semantic Scholar
@@ -100,7 +100,7 @@ export default function SemanticScholarConfig() {
                   color: 'var(--color-success)'
                 }}
               >
-                ✓ Set
+                Set
               </span>
             ) : (
               <span 

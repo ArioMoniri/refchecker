@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import Icon from '../common/Icon'
 
 /**
  * GPTZero-style visualizations for the AI-detection result. Everything here is
@@ -39,7 +40,7 @@ function DetectorChip({ result }) {
       <span style={{ width: 8, height: 8, borderRadius: 8, background: color, flex: 'none' }} />
       <span style={{ color }}>{BAND_LABEL[band] || band}</span>
       <span className="tabular-nums" style={{ color: 'var(--color-text-muted)' }}>
-        {pct != null ? pct : '—'}
+        {pct != null ? pct : 'no score'}
       </span>
     </span>
   )
@@ -86,13 +87,7 @@ function DetectorComparison({
               type="button"
               onClick={() => onExport(Array.from(selected))}
               disabled={selected.size === 0}
-              className="text-xs px-2.5 py-1 rounded-lg border font-medium"
-              style={{
-                borderColor: 'var(--color-border)',
-                color: selected.size === 0 ? 'var(--color-text-muted)' : 'var(--color-text-primary)',
-                opacity: selected.size === 0 ? 0.6 : 1,
-                cursor: selected.size === 0 ? 'not-allowed' : 'pointer',
-              }}
+              className="rc-btn rc-btn-outline rc-control"
               title="Export only the checked detectors' results (MD / CSV / JSON)"
             >
               Export selected ({selected.size})
@@ -122,7 +117,7 @@ function DetectorComparison({
                   {label}
                   {res.calibrated === false && res.band !== 'unavailable' && res.band !== 'inconclusive' && (
                     <span
-                      className="ml-1.5 text-xs font-semibold px-1 py-0.5 rounded"
+                      className="ml-1.5 text-xs font-medium px-1 py-0.5 rounded"
                       data-testid={`uncalibrated-result-${k}`}
                       title="This detector has no documented or user-calibrated low-false-positive threshold, so its result is capped at “medium”."
                       style={{ color: 'var(--color-warning)', border: '1px solid var(--color-warning)' }}
@@ -162,10 +157,10 @@ function DetectorComparison({
               const aColor = count === 0 ? 'var(--color-text-muted)' : (frac >= 1 ? SEG.AI : SEG.Mixed)
               return (
                 <li key={i} data-testid="agreement-row"
-                  className="flex items-start gap-2 text-sm rounded px-2 py-1.5 border-l-2"
+                  className="flex items-start gap-2 text-sm rounded px-2 py-1.5"
                   style={{ borderColor: aColor, backgroundColor: 'var(--color-bg-tertiary)' }}>
                   <span
-                    className="text-xs font-semibold tabular-nums flex-shrink-0 px-1.5 rounded-full"
+                    className="text-xs font-medium tabular-nums flex-shrink-0 px-1.5 rounded-full"
                     style={{ color: aColor, border: `1px solid ${aColor}` }}
                     title={flaggedBy.length ? `Flagged by: ${flaggedBy.join(', ')}` : 'Not flagged by any detector'}
                   >
@@ -204,8 +199,8 @@ function ConfidenceDonut({ dist, scorePct }) {
           transform="rotate(-90 46 46)" strokeLinecap="butt"
         />
       ))}
-      <text x="46" y="44" textAnchor="middle" fontSize="17" fontWeight="700" fill="var(--color-text-primary)">
-        {scorePct != null ? scorePct : '—'}
+      <text x="46" y="44" textAnchor="middle" fontSize="17" fontWeight="600" fill="var(--color-text-primary)">
+        {scorePct != null ? scorePct : 'n/a'}
       </text>
       <text x="46" y="58" textAnchor="middle" fontSize="9" fill="var(--color-text-muted)">score</text>
     </svg>
@@ -260,10 +255,7 @@ function ViewSentenceButton({ text, onViewSentence, canViewSentence, color }) {
       className="text-xs inline-flex items-center gap-1 flex-shrink-0 font-medium rounded px-1.5 py-0.5 transition-colors focus:outline-none focus:ring-2 hover:bg-[var(--color-bg-secondary)]"
       style={{ color: color || 'var(--color-accent)', background: 'transparent', border: 'none', cursor: 'pointer', '--tw-ring-color': 'var(--color-accent)' }}
     >
-      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-        <polyline points="14 2 14 8 20 8" />
-      </svg>
+      <Icon name="file" size={12} />
       View in document
     </button>
   )
@@ -282,7 +274,7 @@ function PageRow({ p, onViewSentence, canViewSentence }) {
         style={{ cursor: sentences.length ? 'pointer' : 'default' }}>
         <span className="inline-flex items-center" style={{ width: 12, color: 'var(--color-text-muted)' }}>
           {sentences.length > 0 && (
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"
               style={{ transform: open ? 'none' : 'rotate(-90deg)', transition: 'transform 150ms ease' }}><polyline points="6 9 12 15 18 9" /></svg>
           )}
         </span>
@@ -322,7 +314,7 @@ function SentenceList({ sentences, accent, onViewSentence, canViewSentence }) {
       {sentences.map((s, i) => {
         const pct = typeof s.score === 'number' ? Math.round(s.score * 100) : null
         return (
-          <li key={i} className="text-sm rounded px-2 py-1.5 flex items-start justify-between gap-2 border-l-2"
+          <li key={i} className="text-sm rounded px-2 py-1.5 flex items-start justify-between gap-2"
             style={{ borderColor: accent, backgroundColor: 'var(--color-bg-tertiary)' }}>
             <span className="flex-1" style={{ color: 'var(--color-text-primary)' }}>{s.text}</span>
             <div className="flex items-center gap-2 flex-shrink-0">
@@ -333,7 +325,7 @@ function SentenceList({ sentences, accent, onViewSentence, canViewSentence }) {
                 color={accent}
               />
               {pct != null && (
-                <span className="text-xs font-semibold px-1.5 rounded"
+                <span className="text-xs font-medium px-1.5 rounded"
                   style={{ color: accent }} title="This sentence's own model score — not a probability a human wrote it">
                   {pct}
                 </span>

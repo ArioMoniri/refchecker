@@ -82,7 +82,7 @@ export default function EnableAccountsForm({ accent, repoUrl }) {
         <div key={p.key} className="rounded-md p-2.5" style={{ border: '1px solid var(--color-border)', background: 'var(--color-bg-secondary)' }}>
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-sm font-medium" style={{ color: 'var(--color-text-primary)' }}>{p.label}</span>
-            {configured[p.key] && <span className="text-xs" style={{ color: 'var(--color-success)' }}>✓ configured</span>}
+            {configured[p.key] && <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>Configured</span>}
           </div>
           <div className="grid grid-cols-2 gap-2">
             <input className="rc-input min-w-0" style={fld}
