@@ -671,6 +671,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
 
     config = _BulkCheckerConfig.from_checker(root_checker)
     research_run = getattr(root_checker, 'research_run', None)
+    claim_check = getattr(root_checker, 'claim_check', None)
 
     # Suppress INFO and WARNING logging in bulk mode to keep output clean.
     # Only errors and paper-level progress lines are printed. A run embedded
@@ -748,6 +749,9 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
     if remaining == 0:
         _safe_print('All papers already completed in checkpoint. Generating final report.')
 
+    if claim_check is not None:
+        claim_check.start_files(resume=bool(result_map))
+
     if remaining > 0:
         # Process up to 3 papers concurrently. Higher values cause API rate-limit
         # contention that negates the parallelism benefit. 3 workers provide good
@@ -761,6 +765,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         def worker() -> None:
             checker = config.create_worker_checker()
             checker.research_run = research_run
+            checker.claim_check = claim_check
             if research_run is not None:
                 research_run.register_worker(checker)
                 # Per-run NCBI contact details for the PubMed source (the web
@@ -813,7 +818,10 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             # Finalize hallucination assessments (waits for pending LLM
             # futures) before reporting.  While we wait here, worker
             # threads are already verifying the next paper.
+            reference_entries = list(result.errors)
             _finalize_hallucination_on_result(result, pending_halluc)
+            if claim_check is not None:
+                claim_check.complete(result.index, reference_entries)
             result_map[result.index] = result
             reporter.report(result)
             if research_run is not None and research_run.export is not None:
@@ -840,6 +848,9 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             thread.join(timeout=30.0)
     extraction_batcher.close()
     hallucination_pool.shutdown(wait=True)
+    if claim_check is not None:
+        claim_check.finish_files()
+        claim_check.close()
 
     # Cache stats (use raw attributes to avoid lock contention with daemon threads)
     if verification_cache.hits > 0 or len(verification_cache._cache) > 0:
@@ -1141,6 +1152,11 @@ def _process_bulk_paper_job(
             checker.total_papers_processed = 1
             return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url), []
 
+        if getattr(checker, 'claim_check', None) is not None:
+            # Citation numbers refer to the list before duplicates are merged.
+            for list_position, reference in enumerate(bibliography, 1):
+                reference['_list_position'] = list_position
+
         if len(bibliography) > 1:
             before_dedup = len(bibliography)
             bibliography = checker._deduplicate_bibliography_entries(bibliography)
@@ -1170,6 +1186,7 @@ def _process_bulk_paper_job(
         # Hallucination LLM calls run concurrently in the pool.  The
         # main loop will wait for and apply results before reporting.
         _stage_research_rows(checker, job, paper, research_run, verification_cache)
+        _stage_claim_check(checker, job, paper)
 
         # Print phase timing and API stats for this paper
         total_elapsed = time.perf_counter() - start_time
@@ -1414,6 +1431,7 @@ def _process_structured_paper(
     ]
     pending_halluc = _submit_hallucination_assessments_async(checker, hallucination_pool)
     _stage_research_rows(checker, job, paper, research_run, verification_cache)
+    _stage_claim_check(checker, job, paper)
 
     checker.papers_with_errors = 1 if checker.total_errors_found else 0
     checker.papers_with_warnings = 1 if checker.total_warnings_found else 0
@@ -1532,6 +1550,21 @@ def _research_fallback_paper(result: BulkPaperResult, research_run: Any) -> Dict
     for key, value in strata.items():
         row[f'stratum_{key}'] = value
     return row
+
+
+def _stage_claim_check(checker: Any, job: BulkPaperJob, paper: Any) -> None:
+    """Hand a verified paper to the citation check (``--check-claims``), if one was asked for.
+
+    The main loop runs it once the hallucination review has settled the references.
+    """
+    claim_check = getattr(checker, 'claim_check', None)
+    if claim_check is None:
+        return
+    claim_check.stage(
+        job.index, checker, paper,
+        [(reference, result) for reference, result, _cached in getattr(checker, '_last_reference_results', []) or []],
+        {'id': paper.get_short_id(), 'title': getattr(paper, 'title', '') or '', 'input': job.input_spec},
+    )
 
 
 def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: str, start_time: float, source_url: str = '') -> BulkPaperResult:
