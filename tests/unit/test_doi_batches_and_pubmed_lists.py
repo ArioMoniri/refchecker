@@ -320,3 +320,21 @@ def test_a_rejected_pubmed_request_is_a_failure(monkeypatch):
 
 def test_openalex_chunk_is_within_the_documented_limit():
     assert doi_batch.OPENALEX_CHUNK <= 50
+
+
+@pytest.mark.parametrize('header,wait', [('Wed, 21 Oct 2099 07:28:00 GMT', 61), ('5', 6), ('soon', None), (None, None)])
+def test_a_crossref_retry_after_in_any_form_is_a_rate_limit(monkeypatch, header, wait):
+    from refchecker.checkers.crossref import CrossRefReferenceChecker
+    checker, waits = CrossRefReferenceChecker(), []
+
+    class Limited:
+        status_code = 429
+        headers = {'Retry-After': header} if header else {}
+    monkeypatch.setattr(checker, '_get', lambda *args, **kwargs: Limited())
+    monkeypatch.setattr('refchecker.checkers.crossref.time.sleep', waits.append)
+    assert checker._get_work_by_doi_uncached('10.5555/a') is None
+    assert checker._search_works_uncached('imaginary shunts') == []
+    assert checker._search_works_bibliographic_uncached('imaginary shunts') == []
+    assert len(waits) == 3 * checker.max_retries
+    if wait:
+        assert set(waits) == {wait}

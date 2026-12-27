@@ -32,7 +32,7 @@ import re
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import quote_plus
 from refchecker.utils.doi_utils import compare_dois, extract_doi_from_url, normalize_doi
-from refchecker.utils.http_throttle import crossref_slot, retry_delay
+from refchecker.utils.http_throttle import crossref_slot, parse_retry_after, retry_delay
 from refchecker.utils.source_trace import logs_query
 from refchecker.utils.text_utils import (
     normalize_author_name, normalize_text, clean_title_basic, find_best_match,
@@ -109,6 +109,12 @@ class CrossRefReferenceChecker:
         self._lookup_state = threading.local()
         self._memo: Dict[str, Dict[str, Any]] = {}
         self._memo_lock = threading.Lock()
+
+    def _rate_limit_wait(self, attempt: int, retry_after: Any) -> float:
+        """Seconds to wait after a 429: ``Retry-After`` (seconds or a date), else back-off."""
+        if parse_retry_after(retry_after) is not None:
+            return retry_delay(attempt, retry_after) + 1
+        return self.request_delay * (self.backoff_factor ** attempt) + 1
 
     def _get(self, endpoint: str, params: Dict[str, Any], single_doi: bool = False) -> Any:
         """One request within Crossref's rate and concurrency limits."""
@@ -223,10 +229,7 @@ class CrossRefReferenceChecker:
                 if response.status_code == 429:
                     # Check if rate limit info is in headers
                     retry_after = response.headers.get('Retry-After')
-                    if retry_after:
-                        wait_time = int(retry_after) + 1
-                    else:
-                        wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
+                    wait_time = self._rate_limit_wait(attempt, retry_after)
                     
                     logger.debug(f"CrossRef rate limit exceeded. Retrying in {wait_time} seconds...")
                     time.sleep(wait_time)
@@ -311,7 +314,7 @@ class CrossRefReferenceChecker:
                 response = self._get(endpoint, params)
                 if response.status_code == 429:
                     retry_after = response.headers.get('Retry-After')
-                    wait_time = int(retry_after) + 1 if retry_after else self.request_delay * (self.backoff_factor ** attempt) + 1
+                    wait_time = self._rate_limit_wait(attempt, retry_after)
                     logger.debug(f"CrossRef rate limit exceeded (bib). Retrying in {wait_time}s")
                     time.sleep(wait_time)
                     continue
@@ -388,10 +391,7 @@ class CrossRefReferenceChecker:
                 # Check for rate limiting
                 if response.status_code == 429:
                     retry_after = response.headers.get('Retry-After')
-                    if retry_after:
-                        wait_time = int(retry_after) + 1
-                    else:
-                        wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
+                    wait_time = self._rate_limit_wait(attempt, retry_after)
                     
                     logger.debug(f"CrossRef rate limit exceeded. Retrying in {wait_time} seconds...")
                     time.sleep(wait_time)
