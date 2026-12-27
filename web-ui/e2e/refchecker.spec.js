@@ -316,7 +316,7 @@ test.describe('RefChecker Web UI', () => {
     await expect(page.getByText('Summary')).toBeVisible();
     
     // Find the summary section container and measure its height
-    const summarySection = page.locator('.rounded-lg.border.p-3').first();
+    const summarySection = page.locator('.rc-summary').first();
     await expect(summarySection).toBeVisible();
     
     const initialBoundingBox = await summarySection.boundingBox();

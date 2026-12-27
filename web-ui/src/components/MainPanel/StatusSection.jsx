@@ -1240,7 +1240,7 @@ export default function StatusSection() {
       <div className="flex items-start gap-4">
         {/* One polite announcement at the start, each quarter and the end. */}
         <span className="sr-only" aria-live="polite">
-          {isInProgress ? `Check in progress, ${Math.floor(displayProgress / 25) * 25}% complete` : displayMessage}
+          {isInProgress ? `Check in progress, ${Math.floor(displayProgress / 25) * 25} percent done` : displayMessage}
         </span>
         {renderThumbnail()}
         <div className="flex-1 min-w-0">

@@ -306,7 +306,7 @@ test.describe('UI responsiveness during active scans', () => {
 
     // Ref 1 should show checkmark (verified)
     const ref1Card = page.locator('.divide-y > div').nth(0);
-    await expect(ref1Card.locator('svg circle[fill="var(--color-success)"]')).toBeVisible({ timeout: 2000 });
+    await expect(ref1Card.locator('.rc-ref-mark[data-status="verified"]')).toBeVisible({ timeout: 2000 });
 
     // Ref 2: error
     await emit(SESSION, refResult(2, 'error'));
@@ -315,10 +315,10 @@ test.describe('UI responsiveness during active scans', () => {
 
     // Ref 2 should show error icon (circle with error color)
     const ref2Card = page.locator('.divide-y > div').nth(1);
-    await expect(ref2Card.locator('svg circle[fill="var(--color-error)"]')).toBeVisible({ timeout: 2000 });
+    await expect(ref2Card.locator('.rc-ref-mark[data-status="error"]')).toBeVisible({ timeout: 2000 });
 
     // Ref 1 should STILL show verified (not regressed)
-    await expect(ref1Card.locator('svg circle[fill="var(--color-success)"]')).toBeVisible();
+    await expect(ref1Card.locator('.rc-ref-mark[data-status="verified"]')).toBeVisible();
 
     // Ref 3: warning
     await emit(SESSION, refResult(3, 'warning'));
@@ -327,12 +327,12 @@ test.describe('UI responsiveness during active scans', () => {
 
     // Warning icon uses a triangle path, not a circle
     const ref3Card = page.locator('.divide-y > div').nth(2);
-    await expect(ref3Card.locator('svg path[fill="var(--color-warning)"]')).toBeVisible({ timeout: 2000 });
+    await expect(ref3Card.locator('.rc-ref-mark[data-status="warning"]')).toBeVisible({ timeout: 2000 });
 
     // Refs 4-6 should still show pending/checking (not yet processed)
     const ref4Card = page.locator('.divide-y > div').nth(3);
     const ref4HasSpinner = await ref4Card.locator('svg.animate-spin').count();
-    const ref4HasClock = await ref4Card.locator('svg path[d*="M12 7v5l3 2"]').count();
+    const ref4HasClock = await ref4Card.locator('.rc-ref-mark[data-status="pending"]').count();
     // Should have either spinner or clock (pending state)
     expect(ref4HasSpinner + ref4HasClock).toBeGreaterThan(0);
 

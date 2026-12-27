@@ -90,13 +90,13 @@ test.describe('Semantic Scholar API Key Validation', () => {
     await expect(input).toBeVisible();
     await input.fill('test_api_key_12345');
 
-    // Click Save — button text changes from "Save" to the ellipsis while validating
+    // Click Save — its label says what it is doing
     const saveButton = page.locator('button:has-text("Save")').first();
     await expect(saveButton).toBeVisible();
     await saveButton.click();
 
-    // The Save button should change to the ellipsis indicator
-    await expect(page.locator('button').filter({ hasText: '\u2026' })).toBeVisible({ timeout: 3000 });
+    // The Save button names the running step
+    await expect(page.locator('button').filter({ hasText: /^(Validating|Checking|Saving)/ })).toBeVisible({ timeout: 3000 });
 
     // After validation + save complete, editing closes and SS shows "Edit"
     await expect(page.locator('button:has-text("Edit")')).toBeVisible({ timeout: 10000 });
