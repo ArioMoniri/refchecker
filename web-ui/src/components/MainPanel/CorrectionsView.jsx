@@ -861,7 +861,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                 }}>
                 <div className="flex items-center gap-2 min-w-0">
                   <strong style={{ color: 'var(--color-text-primary)' }} className="truncate">
-                    [{ref.index ?? '?'}] {titleOrLabel(ref)}
+                    [{typeof ref.index === 'number' ? ref.index + 1 : '?'}] {titleOrLabel(ref)}
                   </strong>
                   <div className="flex gap-1 flex-shrink-0">
                     {tagBadges.map(t => (

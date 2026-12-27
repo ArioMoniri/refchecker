@@ -51,7 +51,7 @@ import CorrectionsView from './CorrectionsView'
 // One flagged reference so `categorized` is non-empty and the toolbar (which
 // hosts the "+ Add reference" toggle) renders instead of the empty state.
 const FLAGGED_REFS = [{
-  id: 'ref-1', index: 1, title: 'A Flagged Reference', status: 'error',
+  id: 'ref-1', index: 0, title: 'A Flagged Reference', status: 'error',
   errors: [{ error_type: 'doi', error_details: 'DOI mismatch' }],
   warnings: [], suggestions: [],
 }]
@@ -83,6 +83,12 @@ describe('CorrectionsView — references without a correction', () => {
     ]} />)
     expect(screen.getByText(/of 1 flagged shown/)).toBeInTheDocument()
     expect(screen.queryByText(/Imaginary ref-2/)).toBeNull()
+  })
+
+  it('numbers references as the reference cards do, from 1', () => {
+    render(<CorrectionsView isCheckComplete references={[...FLAGGED_REFS, unverified('ref-4')]} />)
+    expect(screen.getByText(/A Flagged Reference/, { selector: 'strong' })).toHaveTextContent('[1] A Flagged Reference')
+    expect(screen.getByText(/Imaginary ref-4/, { selector: 'strong' })).toHaveTextContent('[5] Imaginary ref-4')
   })
 
   it('offers no fix when nothing would change, and says why a work may be missing', () => {
