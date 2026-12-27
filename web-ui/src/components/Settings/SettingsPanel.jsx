@@ -731,7 +731,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </div>
             {ms && ms.installed && modelUpdate?.update_available && !aiDetection.modelBusy && (
               <div className="mt-2 flex items-center justify-between flex-wrap gap-2 rounded-lg p-2"
-                style={{ backgroundColor: 'var(--color-accent-bg)', border: '1px solid var(--color-accent)' }}>
+                style={{ backgroundColor: 'var(--color-accent-muted)', border: '1px solid var(--color-accent)' }}>
                 <div className="text-sm" style={{ color: 'var(--color-text-primary)' }}>
                   A newer version of the detection model is available.
                 </div>

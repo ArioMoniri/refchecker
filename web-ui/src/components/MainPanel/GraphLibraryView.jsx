@@ -6,6 +6,8 @@ import FullscreenPanel from '../common/FullscreenPanel'
 import SegmentedControl from '../common/SegmentedControl'
 import { useVerdictPaint } from '../../hooks/useVerdictPaint'
 import { VERDICTS, getVerdict, verdictKey } from '../../utils/verdicts'
+import GraphLegend from '../common/GraphLegend'
+import { isHollowMark, nodePath } from '../../utils/graphMarks'
 
 // 3D force graph is heavy (three.js); lazy-load so it never touches the
 // initial bundle — only paid when the user opens the library graph.
@@ -78,17 +80,17 @@ function RadialChordGraph({ data, width, height, onNodeClick }) {
           const dim = focus && focus !== node.id && !connected
           const isPinned = pinned === node.id
           return (
-            <circle key={node.id} cx={p.x} cy={p.y} r={isPinned ? r + 1.5 : r}
-              fill={getVerdict(node.status).color}
+            <path key={node.id} data-node={verdictKey(node.status)} d={nodePath(node.status, p.x, p.y, isPinned ? r + 1.5 : r)}
+              fill={isHollowMark(node.status) ? 'var(--color-bg-primary)' : getVerdict(node.status).color}
               opacity={dim ? 0.2 : 1}
-              stroke={focus === node.id ? 'var(--color-text-primary)' : 'rgba(0,0,0,0.25)'}
-              strokeWidth={focus === node.id ? 1.8 : 0.5}
+              stroke={focus === node.id ? 'var(--color-text-primary)' : getVerdict(node.status).color}
+              strokeWidth={focus === node.id ? 2 : 1.5}
               style={{ cursor: 'pointer' }}
               onMouseEnter={() => setHover(node.id)}
               onMouseLeave={() => setHover((hh) => (hh === node.id ? null : hh))}
               onClick={(e) => { e.stopPropagation(); setPinned((pp) => (pp === node.id ? null : node.id)); onNodeClick(node) }}>
-              <title>{`${node.label}${node.year ? ` (${node.year})` : ''} — seen ${node.times_seen}×`}</title>
-            </circle>
+              <title>{`${node.label}${node.year ? ` (${node.year})` : ''} — seen ${node.times_seen}×, ${getVerdict(node.status).label}`}</title>
+            </path>
           )
         })}
       </g>
@@ -383,7 +385,7 @@ export default function GraphLibraryView({ onClose }) {
               nodeId="id"
               nodeVal={nodeVal}
               nodeColor={(n) => (!hl.id || hl.nodes.has(n.id)) ? paint[verdictKey(n.status)] : 'rgba(120,124,150,0.16)'}
-              nodeLabel={(n) => `${n.label}${n.year ? ` (${n.year})` : ''} — seen ${n.times_seen}×`}
+              nodeLabel={(n) => `${n.label}${n.year ? ` (${n.year})` : ''} — seen ${n.times_seen}×, ${getVerdict(n.status).label}`}
               nodeOpacity={0.95}
               nodeResolution={16}
               linkColor={(l) => hl.links.has(l) ? 'rgba(16,163,127,0.95)' : (hl.id ? 'rgba(140,144,170,0.05)' : 'rgba(140,144,170,0.22)')}
@@ -451,7 +453,7 @@ export default function GraphLibraryView({ onClose }) {
           className="absolute bottom-4 right-4 z-20 p-2 rounded-lg text-xs flex flex-col gap-1"
           style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}
         >
-          {LEGEND.map((k) => (
+          {viewMode === 'radial' ? <GraphLegend /> : LEGEND.map((k) => (
             <div key={k} className="flex items-center gap-1.5">
               <span style={{ width: 9, height: 9, borderRadius: 9, background: VERDICTS[k].color, display: 'inline-block' }} />
               <span>{VERDICTS[k].label}</span>

@@ -5,7 +5,9 @@ import { openExternal } from '../../utils/tauriBridge'
 import Icon from '../common/Icon'
 import SegmentedControl from '../common/SegmentedControl'
 import { useVerdictPaint } from '../../hooks/useVerdictPaint'
-import { VERDICTS, getVerdict, verdictKey } from '../../utils/verdicts'
+import { getVerdict, verdictKey } from '../../utils/verdicts'
+import GraphLegend from '../common/GraphLegend'
+import { isHollowMark, nodePath } from '../../utils/graphMarks'
 
 // Lazy-load the heavy graph lib so the rest of the app stays light when
 // the user never opens the Graph tab.
@@ -157,7 +159,6 @@ export default function GraphView({ references, paperTitle }) {
       label: paperTitle || '(source paper)',
       type: 'source',
       val: 30,
-      color: 'var(--color-text-primary)',
     }]
     const edges = []
     const localById = {}
@@ -482,7 +483,7 @@ export default function GraphView({ references, paperTitle }) {
     }
   }
 
-  const colorOf = (node) => (node.verdict ? paint[node.verdict] : node.color)
+  const colorOf = (node) => (node.verdict ? paint[node.verdict] : graphTheme.text)
 
   const graphHint = loadingGraph
     ? 'Fetching S2 citation graph…'
@@ -499,7 +500,7 @@ export default function GraphView({ references, paperTitle }) {
       style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)', minHeight: 420 }}>
       <div
         className="absolute top-2 left-2 z-10 text-xs px-2 py-1 rounded flex items-center gap-2 flex-wrap"
-        style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}
+        style={{ background: 'var(--color-surface)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}
       >
         <span>
           {graphHint}
@@ -554,17 +555,15 @@ export default function GraphView({ references, paperTitle }) {
       <div
         className="absolute bottom-2 right-2 z-10 text-xs px-2 py-1 rounded flex items-center gap-2 flex-wrap"
         style={{
-          background: 'var(--color-bg-tertiary)',
+          background: 'var(--color-surface)',
           color: 'var(--color-text-secondary)',
           border: '1px solid var(--color-border)',
           maxWidth: 320,
         }}
         title="Node colours map to verification status. Expanded 2nd-degree refs inherit their status from your Seen References cache when present; otherwise S2's index decides — items with a paperId + DOI/arXiv read as verified, items with only a paperId read as unverified, and nodes that resolved to neither stay neutral."
       >
-        {['verified', 'warning', 'error', 'unverified', 'hallucination'].map((key) => (
-          <LegendDot key={key} color={VERDICTS[key].color} label={VERDICTS[key].label} />
-        ))}
-        <LegendDot color={VERDICTS.unknown.color} label="Expanded, status unknown" ring />
+        <GraphLegend />
+        <span className="inline-flex items-center gap-1.5">Faint ring: expanded reference</span>
         {aiGenMode && <span>Outer ring: AI-likelihood, solid for high, dashed for medium</span>}
       </div>
       <Suspense fallback={
@@ -586,9 +585,9 @@ export default function GraphView({ references, paperTitle }) {
           // are subdued so they fade behind the co-citation structure.
           linkColor={(l) =>
             l.citation
-              ? 'rgba(59,130,246,0.7)'
+              ? 'rgba(16,163,127,0.7)'
               : l.expanded
-                ? 'rgba(14,165,233,0.75)'
+                ? 'rgba(100,116,110,0.6)'
                 : 'rgba(148,163,184,0.22)'
           }
           linkWidth={(l) => (l.citation ? 1.8 : l.expanded ? 1.5 : 0.6)}
@@ -668,16 +667,23 @@ export default function GraphView({ references, paperTitle }) {
             // Soft halo on hover / selection so the user knows which
             // node they're targeting.
             if (isHovered || isSelected) {
-              ctx.fillStyle = isHovered ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.12)'
+              ctx.fillStyle = 'rgba(16,163,127,0.25)'
               ctx.beginPath()
               ctx.arc(node.x, node.y, radius + 4, 0, 2 * Math.PI, false)
               ctx.fill()
             }
-            // Filled disc — primary node visual.
-            ctx.fillStyle = colorOf(node)
-            ctx.beginPath()
-            ctx.arc(node.x, node.y, radius, 0, 2 * Math.PI, false)
-            ctx.fill()
+            // The outline says the verdict too, so it reads without colour.
+            const mark = new Path2D(nodePath(node.verdict || 'verified', node.x, node.y, radius))
+            if (node.verdict && isHollowMark(node.verdict)) {
+              ctx.fillStyle = graphTheme.background
+              ctx.fill(mark)
+              ctx.strokeStyle = colorOf(node)
+              ctx.lineWidth = 1.6
+              ctx.stroke(mark)
+            } else {
+              ctx.fillStyle = colorOf(node)
+              ctx.fill(mark)
+            }
             // Status-aware emphasis rings. Orphan refs that also carry a
             // problem status (hallucinated, error, unverified) get a
             // ring in the node's own status colour — the rim position
@@ -687,7 +693,7 @@ export default function GraphView({ references, paperTitle }) {
             // don't visually conflate them with hallucinated colour.
             // Expanded (one-hop) nodes get a faint white ring to mark
             // them as 2nd-degree.
-            const problemStatuses = new Set(['hallucinated', 'error', 'unverified'])
+            const problemStatuses = new Set(['hallucination', 'hallucinated', 'error', 'unverified'])
             if (node.isOrphan && node.type === 'reference' && problemStatuses.has(node.status)) {
               ctx.strokeStyle = colorOf(node)
               ctx.lineWidth = Math.max(1.4, 1.8 / globalScale)
@@ -695,7 +701,7 @@ export default function GraphView({ references, paperTitle }) {
               ctx.arc(node.x, node.y, radius + 2.5, 0, 2 * Math.PI, false)
               ctx.stroke()
             } else if (node.type === 'expanded') {
-              ctx.strokeStyle = 'rgba(255,255,255,0.6)'
+              ctx.strokeStyle = graphTheme.border
               ctx.lineWidth = Math.max(1, 1.2 / globalScale)
               ctx.beginPath()
               ctx.arc(node.x, node.y, radius + 1.5, 0, 2 * Math.PI, false)
@@ -784,14 +790,5 @@ export default function GraphView({ references, paperTitle }) {
         </div>
       )}
     </div>
-  )
-}
-
-function LegendDot({ color, label }) {
-  return (
-    <span className="inline-flex items-center gap-1">
-      <span style={{ width: 7, height: 7, borderRadius: '50%', background: color, display: 'inline-block' }} />
-      <span>{label}</span>
-    </span>
   )
 }

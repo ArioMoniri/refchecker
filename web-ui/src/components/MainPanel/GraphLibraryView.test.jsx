@@ -107,7 +107,7 @@ describe('GraphLibraryView — R32 clickable radial DOIs', () => {
 
     // Hover the first node to surface the info panel with its identifier line.
     const circles = await waitFor(() => {
-      const c = document.querySelectorAll('svg circle')
+      const c = document.querySelectorAll('svg [data-node]')
       if (!c.length) throw new Error('no nodes yet')
       return c
     })
@@ -125,7 +125,7 @@ describe('GraphLibraryView — R32 clickable radial DOIs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Radial' }))
 
     const circles = await waitFor(() => {
-      const c = document.querySelectorAll('svg circle')
+      const c = document.querySelectorAll('svg [data-node]')
       if (!c.length) throw new Error('no nodes yet')
       return c
     })

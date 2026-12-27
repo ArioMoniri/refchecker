@@ -47,6 +47,8 @@
   --color-hallucination: #a8480b;
   --color-hallucination-bg: rgba(168, 72, 11, 0.1);
   --color-on-status: #ffffff;
+  /* Marker over a passage of the document. */
+  --color-mark-bg: #ffe9a8;
   /* Destructive buttons keep one fill in both themes: white on it is 5.6:1. */
   --color-destructive: #c02b30;
   --color-destructive-hover: #a32227;
@@ -54,6 +56,8 @@
   /* Type */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  /* The extracted text of a paper, never the interface. */
+  --font-serif: Georgia, "Times New Roman", serif;
 
   /* Shape and depth */
   --radius-sm: 6px;
@@ -168,6 +172,7 @@
   --color-hallucination: #ff9e5e;
   --color-hallucination-bg: rgba(255, 158, 94, 0.14);
   --color-on-status: #141716;
+  --color-mark-bg: #5a4a12;
 
   --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
   --scrim: rgba(0, 0, 0, 0.6);
@@ -205,6 +210,7 @@
   }
   #root { min-height: 100vh; }
   input[type="checkbox"], input[type="radio"], progress { accent-color: var(--color-accent); }
+  mark { color: inherit; background-color: var(--color-mark-bg); }
   ::selection { background: var(--color-accent-muted); }
 }
 

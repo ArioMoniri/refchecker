@@ -47,7 +47,7 @@ function normalizeMode(mode) {
 // Literal value of the app's --color-accent green. Used for anything painted
 // into the 3D scene (the distinct source node, the selected highlight), which
 // cannot resolve CSS custom properties. HTML chrome still uses the CSS var.
-const SOURCE_GREEN = '#22c55e'
+const SOURCE_GREEN = '#10a37f'
 
 // react-force-graph mutates link endpoints from id strings into node objects
 // once the simulation runs. Resolve either shape back to the node id so the
