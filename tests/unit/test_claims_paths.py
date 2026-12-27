@@ -73,7 +73,7 @@ def run_cli(monkeypatch, *argv):
     return refchecker_module.main()
 
 
-VOLATILE = ('run_id', 'started_at', 'finished_at', 'judged_at', 'retrieved_at', 'paper', 'from_cache')
+VOLATILE = ('run_id', 'started_at', 'finished_at', 'judged_at', 'second_reading_at', 'retrieved_at', 'paper', 'from_cache')
 
 
 def stable(value):
@@ -306,6 +306,50 @@ def test_an_upload_is_checked_stored_used_and_removed(stubbed, web, tmp_path, mo
     assert not (web['data'] / 'claim_checks' / str(check_id)).exists()
 
 
+def test_results_from_a_removed_or_replaced_file_are_reported(stubbed, web, tmp_path, monkeypatch):
+    (tmp_path / 'one.pdf').write_bytes(manuscript_pdf())
+    check_id = web['add'](str(tmp_path / 'one.pdf'), rows_like_the_cli())
+    base = f'/api/check/{check_id}/citation-check'
+    ref_id = runner.scan(runner.document_from_text(''), rows_like_the_cli()).references[0]['ref_id']
+    url = f'{base}/references/{ref_id}/fulltext'
+    lines = [piece for line in cs.SOURCES[1].split('\n') for piece in textwrap.wrap(line, 85)]
+    data = cs.make_pdf([lines[i:i + 40] for i in range(0, len(lines), 40)])
+    send = ('POST', url, {'files': {'file': ('a.pdf', data)}})
+    _, _, before = web['call'](('POST', f'{base}/start', {'json': START}), send, ('GET', base, {}))
+    assert before.json()['changed_uploads'] == {ref_id: 'added'}
+    # The text kept at upload time is used; the PDF is not read again.
+    monkeypatch.setattr(web['api'], 'source_from_upload', lambda *_a, **_k: pytest.fail('the file was read again'))
+    _, used = web['call'](('POST', f'{base}/start', {'json': START}), ('GET', base, {}))
+    assert used.json()['changed_uploads'] == {} and used.json()['run']['claims'][0]['source']['kind'] == 'user_upload'
+    _, after = web['call'](('DELETE', url, {}), ('GET', base, {}))
+    assert after.json()['changed_uploads'] == {ref_id: 'removed'} and after.json()['run']['claims'][0]['verdict'] == 'supported'
+
+
+def test_an_endless_spending_limit_is_refused(stubbed, web, tmp_path):
+    (tmp_path / 'one.pdf').write_bytes(manuscript_pdf())
+    check_id = web['add'](str(tmp_path / 'one.pdf'), rows_like_the_cli())
+    base = f'/api/check/{check_id}/citation-check'
+    body = json.dumps({**START, 'max_usd': float('inf')})
+    refused, state = web['call'](('POST', f'{base}/start', {'content': body, 'headers': {'Content-Type': 'application/json'}}), ('GET', base, {}))
+    assert refused.status_code in (400, 422) and state.status_code == 200
+
+
+def test_a_paper_with_too_many_pages_is_named_as_the_reason(stubbed, web, tmp_path, monkeypatch):
+    from refchecker.claims import document
+    (tmp_path / 'one.pdf').write_bytes(cs.make_pdf([['One line']] * 3))
+    monkeypatch.setattr(document, 'MAX_PDF_PAGES', 2)
+    check_id = web['add'](str(tmp_path / 'one.pdf'), rows_like_the_cli())
+    (answer,) = web['call'](('GET', f'/api/check/{check_id}/citation-check/scan', {}))
+    assert answer.status_code == 400 and '3 pages' in answer.json()['detail']
+
+
+def test_the_command_line_names_the_missing_pdf_reader(stubbed, monkeypatch, capsys, tmp_path):
+    (tmp_path / 'one.pdf').write_bytes(manuscript_pdf())
+    monkeypatch.setattr(runner, 'pdf_reader_available', lambda: False)
+    assert run_cli(monkeypatch, '--paper', str(tmp_path / 'one.pdf'), '--check-claims', '--llm-provider', 'openai') == 1
+    assert 'academic-refchecker[claims]' in capsys.readouterr().out
+
+
 def test_a_run_cut_off_by_a_restart_is_marked_and_can_continue(stubbed, web, tmp_path):
     (tmp_path / 'one.pdf').write_bytes(manuscript_pdf())
     check_id = web['add'](str(tmp_path / 'one.pdf'), rows_like_the_cli())
@@ -398,6 +442,46 @@ def test_missing_and_extra_predictions_are_listed(tmp_path):
     result = evaluate(labels, predictions)
     assert result['missing_predictions'] == ['b'] and result['unlabelled_predictions'] == ['z']
     assert result['classes']['supported']['recall']['value'] == 0.5 and result['undecided_reasons'] == {'no_prediction': 1}
+
+
+def test_f1_has_an_interval_only_when_every_claim_names_its_paper(tmp_path):
+    rows = [{'id': f'c{i}', 'label': 'supported' if i % 2 else 'contradicted', 'prediction': 'supported' if i % 3 else 'contradicted',
+             'paper_id': f'p{i % 4}'} for i in range(20)]
+    for named, interval in ((20, True), (19, False), (0, False)):
+        given = [{**row, 'paper_id': row['paper_id'] if index < named else ''} for index, row in enumerate(rows)]
+        result = evaluate(write_rows(tmp_path / 'labels.csv', given))
+        assert (result['classes']['supported']['f1']['ci95_low'] is not None) is interval
+        assert any('F1 has no interval' in warning for warning in result['warnings']) is not interval
+
+
+def test_a_bulk_audit_is_scored_like_a_single_one_and_keeps_its_provenance(tmp_path):
+    from refchecker.claims import export
+    from refchecker.claims.document import document_from_text
+    from refchecker.claims.pipeline import Options, run_citation_check
+    model, _ = cs.claim_model()
+    run = run_citation_check(document_from_text(cs.MANUSCRIPT.replace('long ago [4]', 'long ago [4] [9]')), cs.references(), model, Options(), fetch=cs.fetcher())
+    run['versions'] = {**run['versions'], 'judge_prompt': 'judge-0'}
+    labels = write_rows(tmp_path / 'labels.csv', [{'id': claim['id'], 'label': 'supported', 'paper_id': 'p'} for claim in run['claims']])
+    (tmp_path / 'one.json').write_text(export.to_json(run))
+    earlier = {**export.audit(run, paper={'input': 'a'}), 'claims': []}
+    (tmp_path / 'many.jsonl').write_text(json.dumps(earlier) + '\n' + json.dumps(export.audit(run, paper={'input': 'a'})) + '\n')
+    (tmp_path / 'one.csv').write_text(export.to_csv(run))
+    results = [evaluate(labels, str(tmp_path / name)) for name in ('one.json', 'many.jsonl', 'one.csv')]
+    for result in results:
+        assert result['coverage']['n'] == 3 and result['classes'] == results[0]['classes']
+        assert (result['provider'], result['model'], result['versions']['judge_prompt']) == ('openai', 'gpt-4o', 'judge-0')
+        assert result['prediction_runs'] == [run['run_id']] and result['scorer']['judge_prompt'] != 'judge-0' and result['predictions_file_sha256']
+    plain = write_rows(tmp_path / 'plain.csv', [{'id': claim['id'], 'verdict': claim['verdict']} for claim in run['claims']])
+    result = evaluate(labels, plain)
+    assert result['model'] is None and any('do not say which model' in warning for warning in result['warnings'])
+
+
+@pytest.mark.parametrize('rows, message', [
+    ([{'claim_id': '', 'verdict': 'supported'}], 'id is empty'), ([{'claim_id': 'other', 'verdict': 'supported'}], 'No id in the label file')])
+def test_predictions_that_cannot_be_matched_are_errors(tmp_path, rows, message):
+    labels = write_rows(tmp_path / 'labels.csv', [{'id': 'a', 'label': 'supported'}])
+    with pytest.raises(EvaluationError, match=message):
+        evaluate(labels, write_rows(tmp_path / 'p.csv', rows))
 
 
 def test_labelled_claims_can_be_judged_first(tmp_path, monkeypatch, capsys, stubbed):

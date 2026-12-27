@@ -14,6 +14,7 @@ import unicodedata
 from typing import List, Optional, Tuple
 
 MIN_QUOTE_WORDS = 5
+LONE_SURROGATE = re.compile('[\ud800-\udfff]')
 
 _SINGLE_QUOTES = '\u2018\u2019\u201a\u201b\u2032\u02bc\u0060\u00b4'
 _DOUBLE_QUOTES = '\u201c\u201d\u201e\u201f\u2033\u00ab\u00bb'
@@ -89,6 +90,11 @@ def normalise(text: str) -> Tuple[str, List[int]]:
     return ''.join(joined), positions
 
 
+_JOINS = '/:\u00d7'                     # 1/2, 3:1, 5\u00d710^6
+_GROUP_BEFORE = re.compile(r'(?<![\d.,])\d{1,3} $')
+_GROUP_AFTER = re.compile(r' \d{3}(?!\d)')
+
+
 def _is_cut(haystack: str, start: int, end: int) -> bool:
     """True when the match begins or ends inside a word or a number."""
     first, last = haystack[start], haystack[end - 1]
@@ -103,8 +109,17 @@ def _is_cut(haystack: str, start: int, end: int) -> bool:
             return True
         if before == ' ' and start >= 2 and haystack[start - 2] in '<>=\u2264\u2265\u00b1\u2248':
             return True
+        if before in _JOINS and start >= 2 and haystack[start - 2].isdigit():
+            return True
+        # "1 500": digits grouped by a space are one number.
+        if re.match(r'\d{3}(?!\d)', haystack[start:start + 4]) and _GROUP_BEFORE.search(haystack[max(0, start - 5):start]):
+            return True
     if last.isdigit():
         following = haystack[end + 1] if end + 1 < len(haystack) else ' '
+        if after == '\u00b1' or (after == ' ' and following == '\u00b1') or (after in _JOINS and following.isdigit()):
+            return True
+        if re.search(r'(?<!\d)\d{1,3}$', haystack[max(0, end - 4):end]) and _GROUP_AFTER.match(haystack, end):
+            return True
         if after in '%^\u2030' or (after in '.,' and following.isdigit()):
             return True
         if after == ' ' and following == '%':

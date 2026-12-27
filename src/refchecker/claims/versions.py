@@ -6,12 +6,12 @@ same change that alters the behaviour it names.
 """
 
 EXPORT_SCHEMA_VERSION = 1
-SEGMENT_VERSION = 'segment-1'
+SEGMENT_VERSION = 'segment-2'
 SPLIT_PROMPT_VERSION = 'split-1'
 JUDGE_PROMPT_VERSION = 'judge-1'
 RETRIEVAL_VERSION = 'bm25-1'
-NORMALISER_VERSION = 'quote-1'
-RULES_VERSION = 'rules-1'
+NORMALISER_VERSION = 'quote-2'
+RULES_VERSION = 'rules-2'
 
 
 def versions() -> dict:

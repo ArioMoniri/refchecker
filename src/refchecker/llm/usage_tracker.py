@@ -108,6 +108,11 @@ def get_current_check() -> Optional[str]:
     return getattr(_current, "check_id", None)
 
 
+def recorded_on_this_thread() -> int:
+    """How many calls this thread has recorded; lets a caller see whether its call reported usage."""
+    return getattr(_current, "recorded", 0)
+
+
 def _key(check_id: Optional[str]) -> str:
     return str(check_id) if check_id is not None else "default"
 
@@ -144,6 +149,7 @@ def record(
         return
     cost = cost_usd if cost_usd is not None else estimate_cost_usd(model, input_tokens, output_tokens)
     k = _key(check_id if check_id is not None else get_current_check())
+    _current.recorded = recorded_on_this_thread() + 1
     with _lock:
         bucket = _state.setdefault(k, {
             "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,

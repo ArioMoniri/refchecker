@@ -14,17 +14,21 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .document import Document, document_from_pdf, document_from_text
+from .document import MAX_PDF_PAGES, Document, PdfReaderMissing, TooManyPages, document_from_pdf, document_from_text
 from .labels import (BASIS_ABSTRACT, BASIS_FULL, BASIS_TRUNCATED, BASIS_UPLOAD, R_NO_SOURCE_TEXT,
                      R_SOURCE_IDENTITY, R_SOURCE_PAYWALLED, R_SOURCE_REFUSED, R_SOURCE_TOO_SHORT,
                      R_SOURCE_UNAVAILABLE, R_SOURCE_UNREADABLE)
 from .markers import cited_fields, fold
 from .passages import PassageIndex, content_words
+from .versions import SEGMENT_VERSION
 
 logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-MAX_UPLOAD_PAGES = 500
+MAX_UPLOAD_PAGES = MAX_PDF_PAGES
+#: PDFs read at the same time, and how long a further one waits for its turn.
+_READERS = threading.BoundedSemaphore(2)
+_READER_WAIT = 60
 MIN_FULLTEXT_CHARS = 1500
 MIN_ABSTRACT_CHARS = 80
 #: Stored abstracts are cut at this length by utils/enrichment.py.
@@ -104,29 +108,123 @@ def _identifiers(reference: Dict[str, Any]) -> List[str]:
     return found
 
 
+_PRINTED_ID = re.compile(r'10\.\d{4,9}/[^\s"<>]+|(?<=arxiv:)\s?\d{4}\.\d{4,5}', re.I)
+_FRONT_HEADING = re.compile(r'^\W*(?:\d{1,2}\.?\s+)?(?:abstract|summary|introduction|background|references)\b', re.I | re.M)
+#: A word right before an identifier or a title that makes it part of a sentence about another work.
+_PROSE = frozenset('a an the of on in to for from by with and or that this these see as at our we is are was were be been using used '
+                   'extend extends extending reported report reports corrects correct to about regarding cf'.split())
+_NOTICE = re.compile(r'^\W*(?:(?:author|publisher)\W?s?\s+)?(?:erratum|errata|corrigend(?:um|a)|corrections?|addendum|expression\s+of\s+concern|'
+                     r'retraction(?:\s+(?:note|notice|of)|\s*:|\W*$)|re\s*:|(?:comments?|commentary)\s+(?:on|to)\b|'
+                     r'(?:(?:authors?|a)\W*s?\W*)?(?:reply|response|rebuttal)\b(?:\s+(?:to|from|by)\b|\W*$|\s*:)|letter\s*:)', re.I)
+_NOTICE_AFTER = re.compile(r'^\W*(?:(?:an?|the|authors?)\W*s?\s+)?(?:erratum|corrigendum|correction|reply|response|comment|commentary|rebuttal)\b', re.I)
+_ROMAN = re.compile(r'^(?:i{1,3}|iv|vi{0,3}|ix|x)$')
+FRONT_CHARS = 2500
+
+
+def _plain_id(value: str) -> str:
+    """An identifier without its version suffix; arXiv DOIs as arXiv ids."""
+    value = re.sub(r'(?:\.pdf|\.full)$', '', re.sub(r'\s+', '', value).lower().rstrip('.,;:)]}'))
+    value = re.sub(r'^10\.48550/arxiv\.', '', value)
+    return re.sub(r'(?:/?v\d+)$', '', value)
+
+
+def _own_identifiers(front: str) -> List[str]:
+    """Identifiers the document prints about itself: the first DOI and the first arXiv id not inside running text."""
+    own: Dict[bool, str] = {}
+    for match in _PRINTED_ID.finditer(front):
+        line = re.split(r'\n|(?<=[.;])\s', front[max(0, match.start() - 160):match.start()])[-1]
+        words = re.findall(r'[a-z]+', re.sub(r'https?://\S*$|(?:doi|arxiv)\W*$', '', line, flags=re.I).lower())
+        if words and (words[-1] in _PROSE or words[-1] == 'article' or len(words) > 12):
+            continue
+        rest = re.findall(r'[a-z]+', front[match.end():match.end() + 40].split('\n')[0].lower())
+        if rest and rest[0] in _PROSE:
+            continue
+        own.setdefault(match.group(0).startswith('10.'), _plain_id(match.group(0)))
+    return list(own.values())
+
+
+def _is_notice(front: str, cited_title: str) -> bool:
+    """The document is an erratum, a comment or a reply, and the cited work is not."""
+    if _NOTICE.match(cited_title or ''):
+        return False
+    lines = [line.strip() for line in front[:1200].split('\n') if line.strip()]
+    return any(_NOTICE.match(line) for line in lines[:12])
+
+
+def _find_title(title: str, front: str) -> Optional[str]:
+    """``exact`` or ``words`` when *title* stands where a title stands, else None."""
+    wanted = fold(title)
+    compact = wanted.replace(' ', '')
+    words = [word for word in dict.fromkeys(wanted.split()) if len(word) > 2 or word.isdigit() or _ROMAN.match(word)]
+    if not compact:
+        return None
+    if len(compact) < 12:
+        # A one-word title proves something only as a line of its own.
+        return 'exact' if any(fold(line) == wanted for line in front.split('\n')) else None
+
+    def stands_alone(start: int, end: int) -> bool:
+        before = re.split(r'\n\s*\n|(?<=[.:;!?])\s', front[max(0, start - 200):start])[-1]
+        last = re.findall(r'[^\W\d_]+', before.lower())
+        if last and last[-1] in _PROSE or re.search(r'["\u201c\u2018\u00ab]\s*$', before):
+            return False
+        rest = front[end:end + 80]
+        if _NOTICE_AFTER.match(rest):
+            return False
+        # "... in adults | with diabetes" is a longer title, so another work.
+        following = re.match(r'\s+([a-z]{2,})\b', rest)
+        return not following or following.group(1) in ('by', 'et', 'and', 'doi', 'http', 'https', 'www', 'arxiv', 'received', 'published')
+
+    # Offsets of the comparison form back to the text.
+    plain, offsets = [], []
+    for position, char in enumerate(front):
+        for piece in fold(char).replace(' ', ''):
+            plain.append(piece)
+            offsets.append(position)
+    joined = ''.join(plain)
+    position = joined.find(compact)
+    while position >= 0:
+        if stands_alone(offsets[position], offsets[position + len(compact) - 1] + 1):
+            return 'exact'
+        position = joined.find(compact, position + 1)
+    if len(words) < 3:
+        return None
+    # The same words with other punctuation, order or small words. One missing word is another title.
+    found = [(match.start(), match.end(), fold(match.group(0))) for match in re.finditer(r'\w+', front)]
+    size = len(wanted.split()) + 2
+    for index in range(len(found)):
+        if found[index][2] not in words:
+            continue
+        part = found[index:index + size]
+        if set(words) <= {word for _, _, word in part}:
+            last = max(i for i, (_, _, word) in enumerate(part) if word in words)
+            if stands_alone(part[0][0], part[last][1]):
+                return 'words'
+    return None
+
+
 def check_identity(reference: Dict[str, Any], text: str) -> Tuple[bool, str, List[str]]:
-    """``(matches, how, flags)`` for the opening of *text* against the cited work."""
-    opening = text[:6000]
-    compact = re.sub(r'\s+', '', opening.lower())
-    identifiers = _identifiers(reference)
-    flags: List[str] = []
-    printed = [doi.rstrip('.,;)').lower() for doi in re.findall(r'10\.\d{4,9}/[^\s"<>]+', opening[:3000], re.I)]
-    cited_dois = [value for value in identifiers if value.startswith('10.')]
-    if printed and cited_dois and not any(p.startswith(c) or c.startswith(p) for p in printed for c in cited_dois):
-        flags.append('different_version')
-    if any(value.replace(' ', '') in compact for value in identifiers):
-        return True, 'identifier', [flag for flag in flags if flag != 'different_version']
-    title = fold(cited_fields(reference).get('title') or reference.get('title'))
-    if title.replace(' ', '') and len(title) >= 12 and title.replace(' ', '') in fold(text[:4000]).replace(' ', ''):
+    """``(matches, how, flags)`` for the opening of *text* against the cited work.
+
+    The document has to say what it is: its own identifier, or the title where
+    a title stands. A mention of the cited work in running text, an erratum, a
+    comment, and a title that differs by a word are other works.
+    """
+    title = str(cited_fields(reference).get('title') or reference.get('title') or '')
+    heading = next((match for match in _FRONT_HEADING.finditer(text[:6000]) if match.start() > 40), None)
+    front = text[:min(FRONT_CHARS, heading.start())] if heading else text[:FRONT_CHARS]
+    identifiers = {_plain_id(value) for value in _identifiers(reference)}
+    # A DOI in the first page's footer follows the abstract; the reference list comes later still.
+    listed = re.search(r'^\W*references\b', text[:6000], re.I | re.M)
+    own = _own_identifiers(text[:min(6000, listed.start() if listed and listed.start() > 40 else 6000)])
+    if _is_notice(front, title):
+        return False, 'mismatch', []
+    if identifiers & set(own):
+        return True, 'identifier', []
+    same_kind = {value.startswith('10.') for value in identifiers} & {value.startswith('10.') for value in own}
+    flags = ['different_version'] if same_kind else []
+    how = _find_title(title, front)
+    if how == 'exact' or (how and not flags):
         return True, 'title', flags
-    words = [word for word in dict.fromkeys(title.split()) if len(word) > 2]
-    if len(words) >= 3:
-        head = fold(text[:4000])
-        window = max(80, 2 * len(title))
-        for start in range(0, max(1, len(head) - window // 2), max(20, window // 4)):
-            part = set(head[start:start + window].split())
-            if sum(1 for word in words if word in part) >= 0.8 * len(words):
-                return True, 'title', flags
     return False, 'mismatch', flags
 
 
@@ -159,12 +257,18 @@ def source_from_upload(reference: Dict[str, Any], data: bytes, *, confirmed: boo
     """Read a PDF the user supplied for *reference*. Raises :class:`UploadError`."""
     if len(data) > MAX_UPLOAD_BYTES or not data[:1024].lstrip().startswith(b'%PDF-'):
         raise UploadError(f'Choose a PDF under {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.')
+    if not _READERS.acquire(timeout=_READER_WAIT):
+        raise UploadError('Other files are being read. Try again in a minute.')
     try:
-        document = document_from_pdf(data)
+        document = document_from_pdf(data)       # refuses a file with too many pages before it reads any
+    except TooManyPages as exc:
+        raise UploadError(f'{exc} Choose a PDF with at most {MAX_UPLOAD_PAGES} pages.') from exc
+    except PdfReaderMissing as exc:
+        raise UploadError(str(exc)) from exc
     except ValueError as exc:
         raise UploadError('The PDF could not be read. It may be damaged or password protected.') from exc
-    if (document.pages or 0) > MAX_UPLOAD_PAGES:
-        raise UploadError(f'Choose a PDF with at most {MAX_UPLOAD_PAGES} pages.')
+    finally:
+        _READERS.release()
     if len(document.text) < MIN_FULLTEXT_CHARS:
         raise UploadError('No text could be read from this PDF. It may be a scan.')
     source = Source(basis=BASIS_UPLOAD, origin='upload', retrieved_at=retrieved_at or utc_now())
@@ -179,6 +283,24 @@ def source_from_upload(reference: Dict[str, Any], data: bytes, *, confirmed: boo
         source.identity = 'mismatch'
         source.reason = R_SOURCE_IDENTITY
     return _finish(source, reference, document)
+
+
+def upload_record(source: Source) -> Dict[str, Any]:
+    """What to keep of an accepted upload, so that the PDF is not read again for every run."""
+    assert source.document is not None
+    return {'reader': SEGMENT_VERSION, 'text': source.document.text, 'pages': source.pages, 'sections': source.document.sections,
+            'identity': source.identity, 'flags': source.flags, 'retrieved_at': source.retrieved_at}
+
+
+def source_from_record(record: Any) -> Optional[Source]:
+    """The source kept by :func:`upload_record`, or None when it was made by another version of the reader."""
+    if not isinstance(record, dict) or record.get('reader') != SEGMENT_VERSION or not record.get('text'):
+        return None
+    document = Document(text=record['text'], kind='pdf', pages=record.get('pages'),
+                        sections=[(int(start), str(name)) for start, name in record.get('sections') or []])
+    return Source(basis=BASIS_UPLOAD, origin='upload', document=document, sha256=document.sha256, chars=len(document.text),
+                  pages=document.pages, retrieved_at=record.get('retrieved_at'), identity=record.get('identity'),
+                  flags=list(record.get('flags') or []))
 
 
 def _fetch_record(reference: Dict[str, Any]) -> Dict[str, Any]:
@@ -249,4 +371,5 @@ def upload_sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-__all__ = ['Source', 'UploadError', 'check_identity', 'content_words', 'fetch_source', 'source_from_upload', 'upload_sha', 'utc_now']
+__all__ = ['Source', 'UploadError', 'check_identity', 'content_words', 'fetch_source', 'source_from_record', 'source_from_upload',
+           'upload_record', 'upload_sha', 'utc_now']

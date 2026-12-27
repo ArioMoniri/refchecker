@@ -11,19 +11,20 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import threading
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Sequence, Tuple
 
 from . import labels as L
 from .budget import Budget, BudgetReached, price_basis
 from .cache import SHARED, AnswerCache, make_key
 from .document import Document, Sentence, SentenceLocator, build_sentences
-from .judge import decide, verify_quotes
-from .llm_json import AnswerError, UnfaithfulClaim, dropped_hedge, read_judgement, read_split
+from .judge import cuts_negation, decide, verify_quotes
+from .llm_json import AnswerError, UnfaithfulClaim, dropped_hedge, dropped_negation, negation_outside, read_judgement, read_split
 from .markers import CitationScan, Mention, cited_fields, find_mentions, fold
 from .model import CallFailed, ClaimModel, RunFailed, Stopped
 from .passages import PARAMETERS, content_words
@@ -68,8 +69,8 @@ class Options:
             if value is not None and int(value) < 1:
                 raise ValueError(f'The {name} limit must be at least 1.')
         if self.max_usd is not None:
-            if not float(self.max_usd) > 0:
-                raise ValueError('The spending limit must be greater than 0.')
+            if not (math.isfinite(float(self.max_usd)) and float(self.max_usd) > 0):
+                raise ValueError('The spending limit must be a number greater than 0.')
             if basis == 'unknown':
                 raise ValueError('The price of this model is not known, so a spending limit cannot be kept. '
                                  'Set a limit on calls or tokens instead.')
@@ -208,18 +209,27 @@ def _pairs(unit: _Unit) -> List[Tuple[int, int]]:
     return [(index, ref) for index, mention in enumerate(unit.mentions) for ref in mention.refs]
 
 
-def scan_summary(result: ScanResult, options: Optional[Options] = None) -> Dict[str, Any]:
-    """Counts for the start form, and an upper bound on calls. Costs nothing."""
+def needs_file(row: Dict[str, Any], uploads: Collection[str] = ()) -> bool:
+    """Nothing is fetched for this reference, because the text could be from another work."""
+    return row['tier'] in (L.TIER_MAJOR, L.TIER_COULD_NOT_CHECK) and row['ref_id'] not in uploads
+
+
+def scan_summary(result: ScanResult, options: Optional[Options] = None, uploads: Collection[str] = ()) -> Dict[str, Any]:
+    """Counts for the start form, and an upper bound on calls. Costs nothing. *uploads*: ids of references with a file."""
     options = options or Options()
     citations = result.citations
     minimum = sum(len(_pairs(unit)) for unit in result.units)
-    split_calls = sum(1 for unit in result.units if unit.mentions and _needs_model_split(unit))
-    claims = min(minimum, options.max_claims)
+    blocked = {row['position'] for row in result.references if needs_file(row, uploads)}
+    open_units = [unit for unit in result.units if any(ref not in blocked for _, ref in _pairs(unit))]
+    split_calls = sum(1 for unit in open_units if _needs_model_split(unit))
+    claims = min(sum(1 for unit in open_units for _, ref in _pairs(unit) if ref not in blocked), options.max_claims)
+    cited = {ref for unit in result.units for _, ref in _pairs(unit)}
     return {
         'style': citations.style, 'confidence': citations.confidence, 'abstained': citations.abstained,
         'reason': citations.reason, 'reason_text': L.ABSTAIN_TEXT.get(citations.reason or ''),
         'sentences': len(result.units), 'claims_at_least': minimum,
-        'references_cited': len({ref for unit in result.units for _, ref in _pairs(unit)}),
+        'references_cited': len(cited), 'references_need_file': len(cited & blocked), 'sentences_open': len(open_units),
+        'numbering': citations.numbering, 'numbering_text': L.NUMBERING_NOTICE if citations.numbering == 'position' else None,
         'references': len(result.references), 'unresolved': len(result.unresolved),
         'calls_at_most': min(options.call_limit(), 2 * split_calls + CALLS_PER_CLAIM * claims),
     }
@@ -259,8 +269,29 @@ def _without_markers(document: Document, unit: _Unit, start: int, end: int) -> s
         position = max(position, min(mention.end, end))
     pieces.append(document.text[position:end])
     text = re.sub(r'\s+', ' ', ' '.join(piece.strip() for piece in pieces if piece.strip()))
-    text = re.sub(r'\(\s*\)|\[\s*\]', '', text)
-    return re.sub(r'\s+([.,;:)])', r'\1', text).strip(' ,;')
+    return _tidy(text)
+
+
+_LEFT_OPEN = re.compile(r'[(\[]\s*(?:(?:please\s+)?(?:see|cf\.?|e\.\s?g\.?|i\.\s?e\.?|reviewed\s+(?:in|by)|for\s+(?:a\s+)?reviews?|also|refs?\.?|'
+                        r'references?|and)\b\.?[\s,;]*)*[\s,;]*(?:[)\]]|$)', re.I)
+
+
+def _tidy(text: str) -> str:
+    """Remove what a citation leaves behind: "()", "(e.g.,)", "(see" and a bracket without its other half."""
+    text = _LEFT_OPEN.sub(' ', text)
+    open_at: List[int] = []
+    single = set()
+    for index, char in enumerate(text):
+        if char in '([':
+            open_at.append(index)
+        elif char in ')]':
+            if open_at:
+                open_at.pop()
+            else:
+                single.add(index)
+    single.update(open_at)
+    text = ''.join(' ' if index in single else char for index, char in enumerate(text))
+    return re.sub(r'\s+([.,;:)\]])', r'\1', re.sub(r'\s+', ' ', text)).strip(' ,;')
 
 
 def _segment(document: Document, unit: _Unit, index: int) -> Tuple[int, int, bool]:
@@ -293,14 +324,24 @@ def _fallback_claims(document: Document, unit: _Unit, indexes: Sequence[int]) ->
     for index in indexes:
         mention = unit.mentions[index]
         start, end, _whole = _segment(document, unit, index)
-        out.append({'mention': index, 'kind': 'pointer' if _is_pointer(document, unit, mention) else 'finding',
-                    'text': _without_markers(document, unit, start, end), 'start': start, 'end': end, 'split': 'whole_sentence'})
+        pointer = _is_pointer(document, unit, mention)
+        text = _without_markers(document, unit, start, end)
+        if pointer or not content_words(text):
+            # Nothing to check, or no words of its own: the sentence is shown as it is.
+            start, end = unit.sentence.start, unit.sentence.end
+            text = _without_markers(document, unit, start, end) or unit.sentence.text
+        out.append({'mention': index, 'kind': 'pointer' if pointer else 'finding', 'text': text, 'start': start, 'end': end,
+                    'split': 'whole_sentence'})
     return out
 
 
 # ---------------------------------------------------------------------------
 # Run
 # ---------------------------------------------------------------------------
+
+#: Claims that need no call, so they do not use up the claim limit.
+_NOT_COUNTED = (L.R_NO_CHECKABLE_CLAIM, L.R_REFERENCE_NOT_CONFIRMED)
+
 
 class _NoAnswer(Exception):
     pass
@@ -320,6 +361,7 @@ class CitationCheck:
         self.options = options
         self.uploads = uploads or {}
         self.previous = {row['id']: row for row in (previous or {}).get('claims') or []}
+        self._previous_run = previous or {}
         self.on_update = on_update
         self.should_stop = should_stop or (lambda: False)
         self.fetch = fetch
@@ -330,7 +372,9 @@ class CitationCheck:
         self._lock = threading.RLock()
         self._sources: Dict[int, 'Future[Source]'] = {}
         self._claims: List[_Claim] = []
-        self._split_requests: Dict[str, str] = {}
+        self._blocked = {row['position'] for row in self.scan.references if needs_file(row, self.uploads)}
+        self._unsplit = 0          # sentences the model has not split, each counted once per cited reference
+        self._update_failed = False
         run_id = run_id or uuid.uuid4().hex
         basis = price_basis(model.provider, model.model) if model else 'unknown'
         options.validate(basis)
@@ -352,7 +396,8 @@ class CitationCheck:
             'references_hash': _sha([[row['ref_id'], row['tier']] for row in self.scan.references])[:16],
             'style': {'name': citations.style, 'confidence': citations.confidence, 'abstained': citations.abstained,
                       'reason': citations.reason, 'reason_text': L.ABSTAIN_TEXT.get(citations.reason or ''),
-                      'numbering': citations.numbering},
+                      'numbering': citations.numbering,
+                      'numbering_text': L.NUMBERING_NOTICE if citations.numbering == 'position' and not citations.abstained else None},
             'references': self.scan.references, 'sentences': self._sentence_rows(), 'claims': [],
             'unresolved': self.scan.unresolved, 'counts': {}, 'usage': self.budget.usage(),
             'notice': L.NOTICE_MODEL, 'limits_text': L.LIMITS,
@@ -395,6 +440,9 @@ class CitationCheck:
         return {**counts, 'pending': pending, 'unresolved': len(self.scan.unresolved),
                 'claims': total, 'total': total + len(self.scan.unresolved),
                 'checked': total - pending - counts[L.NOT_CHECKED], 'reasons': reasons,
+                # More claims can appear when the remaining sentences are split.
+                'total_is_lower_bound': self._unsplit > 0, 'sentences_not_split': self._unsplit,
+                'earlier_kept': sum(1 for claim in self._claims if 'earlier_result_kept' in claim.row['flags']),
                 'tiers': tier_counts(self.scan.references)}
 
     def _publish(self) -> None:
@@ -404,8 +452,16 @@ class CitationCheck:
             self.run['usage'] = self.budget.usage()
             if self.model:
                 self.run['temperature'] = self.model.temperature_record()
-            if self.on_update:
+            if not self.on_update:
+                return
+            try:
                 self.on_update(self.run)
+            except Exception as error:  # noqa: BLE001 - showing progress must not cost a paid result
+                if self.run['state'] != RUNNING:
+                    raise
+                if not self._update_failed:
+                    self._update_failed = True
+                    logger.error('citation check: progress could not be saved (%s)', type(error).__name__)
 
     def _set(self, claim: _Claim, verdict: str, reason: Optional[str] = None, **values: Any) -> None:
         with self._lock:
@@ -418,7 +474,30 @@ class CitationCheck:
         self._publish()
 
     def _skip(self, claim: _Claim, reason: str) -> None:
-        self._set(claim, L.NOT_CHECKED, reason)
+        if not self._keep_earlier(claim):
+            self._set(claim, L.NOT_CHECKED, reason)
+
+    def _same_setup(self) -> bool:
+        """The previous run asked the same model the same way about the same text."""
+        before, now = self._previous_run.get('versions') or {}, self.run['versions']
+        names = ('segment', 'split_prompt', 'judge_prompt', 'retrieval', 'normaliser', 'rules')
+        return (all(self._previous_run.get(name) == self.run[name] for name in ('provider', 'model'))
+                and all(before.get(name) == now[name] for name in names)
+                and (self._previous_run.get('document') or {}).get('sha256') == self.document.sha256)
+
+    def _keep_earlier(self, claim: _Claim) -> bool:
+        """A call that failed does not erase the result it was meant to renew."""
+        earlier = self.previous.get(claim.row['id'])
+        if not earlier or earlier.get('verdict') in (None, L.NOT_CHECKED) or not self._same_setup():
+            return False
+        source, upload = earlier.get('source') or {}, self.uploads.get(claim.row['ref_id'])
+        if (upload.sha256 != source.get('sha256')) if upload else (source.get('kind') == L.BASIS_UPLOAD or claim.ref in self._blocked):
+            return False
+        keep = {name: earlier.get(name) for name in ('evidence', 'missing', 'model_note', 'dropped_quotes', 'judge_key', 'judged_at', 'rules',
+                                                     'second_reading_at', 'source', 'passages_read', 'passages_total')}
+        flags = [*[flag for flag in earlier.get('flags') or [] if flag != 'earlier_result_kept'], 'earlier_result_kept']
+        self._set(claim, earlier['verdict'], earlier.get('reason'), from_cache=True, flags=flags, **keep)
+        return True
 
     # -- step 1: claims ------------------------------------------------------
 
@@ -438,16 +517,15 @@ class CitationCheck:
 
     def _split_unit(self, unit: _Unit) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         """``(claims, failure)`` of one sentence; *failure* is a not-checked reason."""
-        indexes = [index for index, mention in enumerate(unit.mentions) if mention.refs]
-        if not indexes:
-            return [], None
-        if not _needs_model_split(unit):
-            return _fallback_claims(self.document, unit, indexes), None
+        indexes = self._linked(unit)
+        if not _needs_model_split(unit) or self._nothing_to_read(unit):
+            # Without a text to compare, a split would cost a call and lead nowhere.
+            return self._whole(unit), None
         sentence = unit.sentence
         pointers = [index for index in indexes if _says_see(self.document, unit, unit.mentions[index])]
         cites = {f'C{index + 1}': index for index in indexes if index not in pointers}
         if not cites:
-            return _fallback_claims(self.document, unit, indexes), None
+            return self._whole(unit), None
         context = f'{sentence.before} {sentence.after}'
         key = make_key('split', {**self._model_key(), 'prompt': SPLIT_PROMPT_VERSION, 'input': SEGMENT_VERSION,
                                  'sentence': normalise(sentence.text)[0], 'context': _sha(context),
@@ -461,21 +539,50 @@ class CitationCheck:
             try:
                 answer = self._ask('split', prompt, lambda text: read_split(text, sentence.text, context, list(cites)))
             except UnfaithfulClaim:
-                return _fallback_claims(self.document, unit, indexes), L.R_CLAIM_NOT_FAITHFUL
+                return self._whole(unit), L.R_CLAIM_NOT_FAITHFUL
             except AnswerError:
-                return _fallback_claims(self.document, unit, indexes), L.R_INVALID_OUTPUT
+                return self._whole(unit), L.R_INVALID_OUTPUT
             except _NoAnswer:
-                return _fallback_claims(self.document, unit, indexes), L.R_MODEL_NO_ANSWER
+                return self._whole(unit), L.R_MODEL_NO_ANSWER
             except CallFailed:
-                return _fallback_claims(self.document, unit, indexes), L.R_MODEL_ERROR
+                return self._whole(unit), L.R_MODEL_ERROR
             self.cache.put(key, {'answer': answer, 'at': utc_now()})
         claims = [{'mention': cites[item['cite']], 'kind': item['kind'], 'text': item['text'], 'start': sentence.start + item['start'],
                    'end': sentence.start + item['end'], 'split': 'model'} for item in answer]
         covered = {claim['mention'] for claim in claims}
-        # A citation the model left out keeps its part of the sentence.
-        claims += _fallback_claims(self.document, unit, [index for index in indexes if index not in covered])
+        # A citation the model left out keeps its part of the sentence, unless that part loses a "not".
+        for part in _fallback_claims(self.document, unit, [index for index in indexes if index not in covered]):
+            if part['kind'] != 'pointer' and dropped_negation(part['text'], sentence.text, part['start'] - sentence.start, part['end'] - sentence.start):
+                part['failure'] = L.R_CLAIM_NOT_FAITHFUL
+            claims.append(part)
         claims.sort(key=lambda claim: (claim['mention'], claim['start']))
         return claims, None
+
+    @staticmethod
+    def _linked(unit: _Unit) -> List[int]:
+        return [index for index, mention in enumerate(unit.mentions) if mention.refs]
+
+    def _nothing_to_read(self, unit: _Unit) -> bool:
+        return all(ref in self._blocked for _, ref in _pairs(unit))
+
+    def _whole(self, unit: _Unit) -> List[Dict[str, Any]]:
+        return _fallback_claims(self.document, unit, self._linked(unit))
+
+    def _earlier_parts(self, unit: _Unit) -> List[Dict[str, Any]]:
+        """The split of this sentence in the previous run, for when it cannot be asked for now."""
+        if not self._same_setup():
+            return []
+        parts: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+        for row in self._previous_run.get('claims') or []:
+            if row.get('sentence_id') != unit.sentence.id:
+                continue
+            mention = int(str(row['group_id']).rsplit(':', 1)[-1])
+            if mention >= len(unit.mentions) or row['ref_id'] not in {self.scan.references[ref]['ref_id'] for ref in unit.mentions[mention].refs}:
+                return []
+            parts[(mention, row['text'], row['start'], row['end'])] = {
+                'mention': mention, 'kind': row['kind'], 'text': row['text'], 'start': row['start'], 'end': row['end'], 'split': row['split']}
+        found = list(parts.values())
+        return found if any(part['split'] == 'model' for part in found) else []
 
     def _add_claims(self, unit: _Unit, parts: Sequence[Dict[str, Any]], failure: Optional[str], occurrences: Dict[str, int]) -> None:
         sentence_key = normalise(unit.sentence.text)[0]
@@ -488,11 +595,14 @@ class CitationCheck:
                 flags = []
                 if len(mention.refs) > 1:
                     flags.append('grouped_citation')
-                if part['split'] == 'whole_sentence' and len(unit.mentions) > 1:
-                    flags.append('not_split')
-                span = self.document.text[part['start']:part['end']]
-                if part['split'] == 'model' and part['kind'] not in ('pointer', 'credit') and dropped_hedge(part['text'], span):
-                    flags.append('hedge_dropped')
+                if part['kind'] not in ('pointer', 'credit'):
+                    if part['split'] == 'whole_sentence' and len(unit.mentions) > 1:
+                        flags.append('not_split')
+                    place = (part['text'], unit.sentence.text, part['start'] - unit.sentence.start, part['end'] - unit.sentence.start)
+                    if part['split'] == 'model' and dropped_hedge(*place):
+                        flags.append('hedge_dropped')
+                    if negation_outside(*place):
+                        flags.append('negation_outside_claim')
                 row = {
                     'id': _sha([base, occurrences[base]])[:16], 'sentence_id': unit.sentence.id, 'ref_id': reference['ref_id'],
                     'ref_position': ref, 'ref_number': reference['number'],
@@ -500,14 +610,20 @@ class CitationCheck:
                     'text': part['text'], 'start': part['start'], 'end': part['end'], 'kind': part['kind'], 'split': part['split'],
                     'verdict': None, 'label': None, 'reason': None, 'reason_text': None, 'evidence': [], 'missing': None,
                     'model_note': None, 'dropped_quotes': 0, 'flags': flags, 'source': None, 'passages_read': None,
-                    'passages_total': None, 'judge_key': None, 'from_cache': False, 'judged_at': None, 'result_hash': None, 'rules': None,
+                    'passages_total': None, 'judge_key': None, 'from_cache': False, 'judged_at': None, 'second_reading_at': None,
+                    'result_hash': None, 'rules': None,
                 }
                 claim = _Claim(row, ref, unit)
                 self._claims.append(claim)
                 if part['kind'] in ('pointer', 'credit'):
                     self._mark(claim, L.R_NO_CHECKABLE_CLAIM)
-                elif failure:
-                    self._mark(claim, failure)
+                elif ref in self._blocked:
+                    row['source'] = Source(basis=None, reason=L.R_REFERENCE_NOT_CONFIRMED).public()
+                    self._mark(claim, L.R_REFERENCE_NOT_CONFIRMED)
+                elif part.get('failure') or failure:
+                    reason = part.get('failure') or failure
+                    if reason in (L.R_OVER_LIMIT, L.R_CLAIM_NOT_FAITHFUL) or not self._keep_earlier(claim):
+                        self._mark(claim, reason)
 
     def _mark(self, claim: _Claim, reason: str) -> None:
         row = claim.row
@@ -516,18 +632,18 @@ class CitationCheck:
 
     def _collect_claims(self) -> Optional[str]:
         """Split sentences in document order until the claim limit. Returns a stop reason, if any."""
-        units = [unit for unit in self.scan.units if any(mention.refs for mention in unit.mentions)]
+        units = [unit for unit in self.scan.units if self._linked(unit)]
         occurrences: Dict[str, int] = {}
         cursor, stop = 0, None
         with ThreadPoolExecutor(max_workers=max(1, self.options.workers), thread_name_prefix='claims-split') as pool:
             while cursor < len(units) and stop is None:
-                used = sum(1 for claim in self._claims if claim.row['reason'] != L.R_NO_CHECKABLE_CLAIM)
+                used = sum(1 for claim in self._claims if claim.row['reason'] not in _NOT_COUNTED)
                 if used >= self.options.max_claims:
                     break
                 batch, expected = [], used
                 while cursor < len(units) and expected < self.options.max_claims:
                     batch.append(units[cursor])
-                    expected += len(_pairs(units[cursor]))
+                    expected += sum(1 for _, ref in _pairs(units[cursor]) if ref not in self._blocked)
                     cursor += 1
                 futures = [pool.submit(self._split_unit, unit) for unit in batch]
                 for unit, future in zip(batch, futures):
@@ -535,21 +651,32 @@ class CitationCheck:
                         parts, failure = future.result()
                     except (Stopped, BudgetReached, RunFailed) as error:
                         stop = stop or self._stop_reason(error)
-                        indexes = [index for index, mention in enumerate(unit.mentions) if mention.refs]
-                        parts, failure = _fallback_claims(self.document, unit, indexes), stop
-                    self._add_claims(unit, parts, failure, occurrences)
+                        parts, failure = self._whole(unit), stop
+                    except Exception as error:  # noqa: BLE001 - one sentence must not end the run
+                        logger.error('citation check: a sentence could not be split (%s)', type(error).__name__, exc_info=True)
+                        parts, failure = self._whole(unit), L.R_MODEL_ERROR
+                    self._add_unit(unit, parts, failure, occurrences)
                 self._publish()
         for unit in units[cursor:]:
-            indexes = [index for index, mention in enumerate(unit.mentions) if mention.refs]
-            self._add_claims(unit, _fallback_claims(self.document, unit, indexes), stop or L.R_OVER_LIMIT, occurrences)
+            self._add_unit(unit, self._whole(unit), stop or L.R_OVER_LIMIT, occurrences)
         kept = 0
         for claim in self._claims:
-            if claim.row['reason'] == L.R_NO_CHECKABLE_CLAIM:
+            if claim.row['reason'] in _NOT_COUNTED:
                 continue
             kept += 1
             if kept > self.options.max_claims and claim.row['verdict'] is None:
                 self._mark(claim, L.R_OVER_LIMIT)
         return stop
+
+    def _add_unit(self, unit: _Unit, parts: List[Dict[str, Any]], failure: Optional[str], occurrences: Dict[str, int]) -> None:
+        if failure and failure not in (L.R_OVER_LIMIT, L.R_CLAIM_NOT_FAITHFUL) and _needs_model_split(unit):
+            earlier = self._earlier_parts(unit)
+            if earlier:
+                self._add_claims(unit, earlier, failure, occurrences)
+                return
+        if _needs_model_split(unit) and (failure or self._nothing_to_read(unit)):
+            self._unsplit += 1
+        self._add_claims(unit, parts, failure, occurrences)
 
     def _stop_reason(self, error: BaseException) -> str:
         if isinstance(error, Stopped):
@@ -575,14 +702,10 @@ class CitationCheck:
             ref = claim.ref
             if ref in self._sources:
                 continue
-            row = self.scan.references[ref]
-            upload = self.uploads.get(row['ref_id'])
+            upload = self.uploads.get(self.scan.references[ref]['ref_id'])
             if upload is not None:
                 future: 'Future[Source]' = Future()
                 future.set_result(upload)
-            elif row['tier'] in (L.TIER_MAJOR, L.TIER_COULD_NOT_CHECK):
-                future = Future()
-                future.set_result(Source(basis=None, reason=L.R_REFERENCE_NOT_CONFIRMED))
             else:
                 future = pool.submit(self._read_source, ref)
             self._sources[ref] = future
@@ -611,9 +734,15 @@ class CitationCheck:
 
         def read(text: str) -> Dict[str, Any]:
             answer = read_judgement(text, ids)
-            if not kept and verify_quotes(answer['evidence'], passages)[1]:
+            if kept:
+                return answer
+            found, dropped = verify_quotes(answer['evidence'], passages)
+            if dropped:
                 kept.append(answer)
                 raise AnswerError('a quote was not found word for word in the passage, or was shorter than 5 words.')
+            if answer['verdict'] != L.INCONCLUSIVE and cuts_negation(found, source.document):
+                kept.append(answer)
+                raise AnswerError('a quote left out a "not" that stands before it in the sentence. Copy the whole sentence.')
             return answer
 
         try:
@@ -641,26 +770,31 @@ class CitationCheck:
         earlier = self.previous.get(claim.row['id'])
         if self.options.use_cache and earlier and earlier.get('judge_key') == key and earlier.get('verdict') not in (None, L.NOT_CHECKED) \
                 and earlier.get('rules') == versions()['rules']:
-            keep = {name: earlier.get(name) for name in ('evidence', 'missing', 'model_note', 'dropped_quotes', 'flags', 'judged_at', 'rules')}
-            self._set(claim, earlier['verdict'], earlier.get('reason'), judge_key=key, from_cache=True, **common, **keep)
+            keep = {name: earlier.get(name) for name in ('evidence', 'missing', 'model_note', 'dropped_quotes', 'judged_at', 'second_reading_at', 'rules')}
+            flags = [flag for flag in earlier.get('flags') or [] if flag != 'earlier_result_kept']
+            self._set(claim, earlier['verdict'], earlier.get('reason'), judge_key=key, from_cache=True, flags=flags, **common, **keep)
             return
         cached = self.cache.get(key) if self.options.use_cache else None
-        if cached:
-            answer, judged_at = cached['answer'], cached.get('at')
-        else:
-            answer, judged_at = self._ask_judgement(claim, source, passages), utc_now()
-            if not verify_quotes(answer['evidence'], passages)[1]:
-                self.cache.put(key, {'answer': answer, 'at': judged_at})
+        entry = cached or {'answer': self._ask_judgement(claim, source, passages), 'at': utc_now()}
+        answer = entry['answer']
+        keep_answer = not verify_quotes(answer['evidence'], passages)[1]
+        if not cached and keep_answer:
+            self.cache.put(key, entry)
         result = decide(answer, claim.row['text'], passages, source.document, source.basis, source.truncated)
+        second_at = None
         if result['verdict'] == L.CONTRADICTED:
-            second = decide(self._ask_judgement(claim, source, passages), claim.row['text'], passages, source.document,
-                            source.basis, source.truncated)
+            if not entry.get('second'):
+                entry = {**entry, 'second': self._ask_judgement(claim, source, passages), 'second_at': utc_now()}
+                if keep_answer:
+                    self.cache.put(key, entry)
+            second_at = entry.get('second_at')
+            second = decide(entry['second'], claim.row['text'], passages, source.document, source.basis, source.truncated)
             if second['verdict'] != L.CONTRADICTED:
                 result['verdict'], result['reason'] = L.INCONCLUSIVE, L.R_CONTRADICTION_NOT_CONFIRMED
         flags = [*base_flags, *[flag for flag in result['flags'] if flag not in base_flags]]
         self._set(claim, result['verdict'], result['reason'], evidence=result['evidence'], missing=result['missing'],
                   model_note=result['model_note'], dropped_quotes=result['dropped_quotes'], flags=flags, judge_key=key,
-                  from_cache=bool(cached), judged_at=judged_at, rules=versions()['rules'], **common)
+                  from_cache=bool(cached), judged_at=entry.get('at'), second_reading_at=second_at, rules=versions()['rules'], **common)
 
     def _judge_safely(self, claim: _Claim) -> Optional[str]:
         """Judge one claim; returns the stop reason when the run should end."""
@@ -704,11 +838,30 @@ class CitationCheck:
             state = CANCELLED
         elif stop == L.R_RUN_STOPPED:
             state = FAILED
-        elif stop == L.R_BUDGET or any(claim.row['reason'] == L.R_OVER_LIMIT for claim in self._claims):
+        elif self._incomplete() or stop == L.R_BUDGET or any(claim.row['reason'] == L.R_OVER_LIMIT for claim in self._claims):
             state = PARTIAL
         else:
             state = COMPLETE
         return self._finish(state)
+
+    def _incomplete(self) -> bool:
+        """Whether claims failed for a reason a second attempt can put right; says so in the stop reason."""
+        reasons = [claim.row['reason'] for claim in self._claims]
+        model = sum(1 for reason in reasons if reason in L.MODEL_FAILURES)
+        source = sum(1 for reason in reasons if reason == L.R_SOURCE_UNAVAILABLE)
+        kept = sum(1 for claim in self._claims if 'earlier_result_kept' in claim.row['flags'])
+        name = self.model.provider if self.model else 'the model'
+        parts = []
+        if model:
+            parts.append(f"{model} {'claim' if model == 1 else 'claims'} could not be checked because {name} gave no usable answer.")
+        if source:
+            parts.append(f"{source} {'claim' if source == 1 else 'claims'} could not be checked because the source did not respond.")
+        if kept:
+            parts.append(f"{kept} {'claim keeps its' if kept == 1 else 'claims keep their'} earlier result, which could not be renewed.")
+        if parts and self.run['stop_reason'] is None:
+            self.run['stop_reason'] = {'code': 'incomplete', 'message': ' '.join(parts) + ' Try again.', 'model': model, 'source': source,
+                                       'kept': kept}
+        return bool(parts)
 
     def _finish(self, state: str) -> Dict[str, Any]:
         with self._lock:

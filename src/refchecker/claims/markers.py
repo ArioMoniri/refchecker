@@ -30,7 +30,9 @@ _CROSSREF = re.compile(
 _INTERVAL = re.compile(r'(?:\bCI|\binterval|\brange|\bIQR|\bmedian|\bbetween|%|=)\s*[:,]?\s*$', re.I)
 
 _PARTICLE = r"(?:(?:van|von|de|der|den|del|della|di|da|dos|du|la|le|ten|ter|al|el|bin|ibn)[\s-]+){0,3}"
-_SURNAME = r"%s[A-Z\u00c0-\u00d6\u00d8-\u00de][\w\u00c0-\u024f'\u2019\-]*[a-z\u00c0-\u024f][\w\u00c0-\u024f'\u2019\-]*" % _PARTICLE
+# At most 40 characters, so that a long run of letters or hyphens costs no more than a name.
+_SURNAME = (r"%s[A-Z\u00c0-\u00d6\u00d8-\u00de](?=[\w\u00c0-\u024f'\u2019\-]{0,39}[a-z\u00c0-\u024f])"
+            r"[\w\u00c0-\u024f'\u2019\-]{1,40}") % _PARTICLE
 _YEARS = r"(?:1[89]|20)\d{2}[a-z]?(?:\s*(?:,|and|&)\s*(?:(?:1[89]|20)\d{2}[a-z]?|[a-z]\b))*"
 _NAMES = r"(?P<first>%s)(?P<rest>(?:\s*,\s*%s)*(?:\s*,?\s*(?:and|&|und|et|y)\s+(?!al\b)%s)?)(?P<etal>,?\s+(?:et\s+al\.?|and\s+(?:colleagues|others)))?" % (
     _SURNAME, _SURNAME, _SURNAME)
@@ -114,6 +116,21 @@ def _surnames(reference: Dict[str, Any]) -> List[str]:
     return out
 
 
+def _last_name(name: str) -> str:
+    """Folded last word of a cited name, without a possessive "s"."""
+    return (fold(re.sub(r"['\u2019]s$", '', name.strip())).split() or [''])[-1]
+
+
+def _authors_complete(reference: Dict[str, Any]) -> bool:
+    """The entry lists every author, as far as the entry shows."""
+    fields = cited_fields(reference)
+    authors = fields.get('authors')
+    if not isinstance(authors, (list, tuple)) or not authors:
+        return False
+    names = ' '.join(str(author.get('name') if isinstance(author, dict) else author) for author in authors)
+    return not re.search(r'\bet\.?\s*al\b|\bothers\b', f"{names} {fields.get('raw_text') or ''}", re.I)
+
+
 def _year(reference: Dict[str, Any]) -> Tuple[str, str]:
     """``(year, suffix)`` as cited."""
     fields = cited_fields(reference)
@@ -129,7 +146,7 @@ def _year(reference: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def printed_numbers(document: Document, references: Sequence[Dict[str, Any]]) -> Optional[Dict[int, List[int]]]:
-    """``number -> reference positions`` read from the printed list, or None.
+    """``number -> reference positions`` read from the printed list, or None when positions have to do.
 
     The list the checker holds can be shorter than the printed one (duplicates
     are merged, an entry may not have been read), which shifts every later
@@ -150,7 +167,12 @@ def printed_numbers(document: Document, references: Sequence[Dict[str, Any]]) ->
             mapping.setdefault(number, []).append(position)
         matched += bool(numbers)
     if matched < 0.6 * len(references):
-        return None
+        own = {position: _n._ref_index(reference, position + 1) for position, reference in enumerate(references)}
+        agrees = all(own[position] == number for number, positions in mapping.items() for position in positions)
+        if agrees and (len(entries) == len(references) or matched >= 3 or len(entries) < 0.5 * len(references)):
+            return None
+        # The printed list is another length or in another order: only entries that were recognised are linked.
+        return mapping
     # A reference without a usable title keeps its place between its neighbours.
     placed = {position for positions in mapping.values() for position in positions}
     for position in range(len(references)):
@@ -301,33 +323,40 @@ def _numeric_mentions(document: Document, references: Sequence[Dict[str, Any]], 
 
 class _AuthorYear:
     def __init__(self, references: Sequence[Dict[str, Any]]):
-        self._rows = [(position, _surnames(ref), *_year(ref)) for position, ref in enumerate(references)]
+        self._rows = [(position, _surnames(ref), *_year(ref), _authors_complete(ref)) for position, ref in enumerate(references)]
 
     def knows(self, name: str) -> bool:
-        last = (fold(name).split() or [''])[-1]
-        return any(names and names[0] == last for _, names, _, _ in self._rows)
+        last = _last_name(name)
+        return any(row[1] and row[1][0] == last for row in self._rows)
 
     def resolve(self, first: str, others: Sequence[str], et_al: bool, year: str, suffix: str) -> Tuple[Optional[int], str]:
-        last = (fold(first).split() or [''])[-1]
+        last = _last_name(first)
         rows = [row for row in self._rows if row[1] and row[1][0] == last and row[2] == year]
         if not rows:
             return None, 'no_entry'
         if others:
-            second = (fold(others[0]).split() or [''])[-1]
+            second = _last_name(others[0])
             exact = [row for row in rows if len(row[1]) > 1 and row[1][1] == second]
             if not exact:
                 # A second author that no entry has is a different work.
-                rows = [row for row in rows if len(row[1]) < 2]
+                rows = [row for row in rows if len(row[1]) < 2 and not row[4]]
                 if not rows:
                     return None, 'no_entry'
             else:
                 rows = exact
-        if len(rows) > 1 and suffix:
-            rows = [row for row in rows if row[3] == suffix] or rows
+        elif et_al:
+            # "Roe et al." is not the paper Roe wrote alone.
+            rows = [row for row in rows if len(row[1]) > 1 or not row[4]]
+        if suffix:
+            # "2020b" is not the entry "2020a".
+            rows = [row for row in rows if row[3] == suffix] or [row for row in rows if not row[3]]
+        if not rows:
+            return None, 'no_entry'
         if len(rows) > 1:
             several = [row for row in rows if (len(row[1]) > 2 if et_al else len(row[1]) == 1 + len(others))]
             rows = several or rows
-        if len(rows) == 1:
+        # "2020" with only "2020a" in the list: there is a 2020b that was not read.
+        if len(rows) == 1 and (suffix or not rows[0][3]):
             return rows[0][0], ''
         return None, 'ambiguous'
 
@@ -377,10 +406,13 @@ def _author_year_mentions(document: Document, references: Sequence[Dict[str, Any
             add(mention, first, _other_names(found.group('rest')), bool(found.group('etal')), found.group('years'))
         if mention.refs or mention.unresolved:
             mentions.append(mention)
-    taken = [(mention.start, mention.end) for mention in mentions]
+    taken = [(mention.start, mention.end) for mention in mentions]      # in text order, apart from each other
+    pointer = 0
     for match in _NARRATIVE.finditer(text):
         first = match.group('first')
-        if any(low < match.end() and match.start() < high for low, high in taken):
+        while pointer < len(taken) and taken[pointer][1] <= match.start():
+            pointer += 1
+        if pointer < len(taken) and taken[pointer][0] < match.end():
             continue
         if fold(first) in _NOT_NAMES or (not index.knows(first) and not match.group('etal') and not match.group('other')):
             continue
@@ -413,6 +445,7 @@ def _alpha_mentions(document: Document, references: Sequence[Dict[str, Any]]) ->
     positions = {position: position + 1 for position in range(len(references))}
     loose, _ = _n._build_alpha_key_map([cited_fields(ref) for ref in references], positions)
     keys = [_alpha_style_key(ref) for ref in references]
+    suffixes = [key[1][2:] if key else _year(ref)[1] for key, ref in zip(keys, references)]
     mentions = []
     for match in _n._ALPHAKEY_PAT.finditer(document.text):
         mention = Mention(match.start(), match.end(), match.group(0), 'alpha-key')
@@ -423,7 +456,9 @@ def _alpha_mentions(document: Document, references: Sequence[Dict[str, Any]]) ->
                 found = [i for i, key in enumerate(keys) if key and key[0] == stem and key[1][:2] == year]
             if not found:
                 found = sorted(loose.get(_n._norm_alpha_key(token.group(1), year), ()))
-            if len(found) == 1:
+            if suffix:
+                found = [i for i in found if suffixes[i] in ('', suffix)]
+            if len(found) == 1 and (suffix or not suffixes[found[0]]):
                 if found[0] not in mention.refs:
                     mention.refs.append(found[0])
             else:

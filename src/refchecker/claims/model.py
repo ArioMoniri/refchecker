@@ -25,6 +25,8 @@ MAX_OUTPUT_TOKENS_GOOGLE = 8192      # thinking tokens count against the limit
 MAX_CONSECUTIVE_FAILURES = 5
 #: Providers whose client does not retry by itself.
 _NO_OWN_RETRY = ('chatgpt', 'litellm')
+#: Answer length assumed when a call is counted before it is made.
+_EXPECTED_OUTPUT = 600
 
 
 class Stopped(Exception):
@@ -141,12 +143,14 @@ class ClaimModel:
                 raise self._fatal
             if should_stop():
                 raise Stopped()
-            estimate = budget.reserve(len(prompt) + 2000, 600)
+            estimate = budget.reserve(len(prompt) + 2000, _EXPECTED_OUTPUT)
+            recorded = usage_tracker.recorded_on_this_thread()
             try:
                 with self._attributed(budget.tracker_id):
                     answer = self._steps[step]._call_llm(prompt)
             except Exception as error:  # noqa: BLE001 - classified below
-                budget.settle(estimate)
+                # A request the provider refused costs nothing; one that got no reply may have been billed.
+                budget.settle(estimate, _EXPECTED_OUTPUT, _status(error) is not None or usage_tracker.recorded_on_this_thread() > recorded)
                 fatal = fatal_reason(error)
                 logger.info('citation check: %s call failed (%s)', step, type(error).__name__)
                 if fatal is None and _is_transient(error) and attempt + 1 < attempts:
@@ -162,7 +166,7 @@ class ClaimModel:
                 if fatal:
                     raise fatal from error
                 raise CallFailed(type(error).__name__) from error
-            budget.settle(estimate)
+            budget.settle(estimate, _EXPECTED_OUTPUT, usage_tracker.recorded_on_this_thread() > recorded)
             with self._lock:
                 self._failures = 0
             return answer or ''

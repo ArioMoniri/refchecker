@@ -8,6 +8,8 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import uuid
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import labels as L
@@ -15,9 +17,9 @@ from . import labels as L
 CSV_COLUMNS = (
     'run_id', 'run_state', 'claim_id', 'verdict', 'verdict_label', 'reason', 'reason_text', 'claim', 'sentence', 'marker', 'page',
     'sentence_start', 'sentence_end', 'claim_start', 'claim_end', 'group_size', 'reference_number', 'reference_id', 'cited_text', 'reference_tier',
-    'reference_tier_reason', 'quotes', 'quote_offsets', 'dropped_quotes', 'missing_part', 'flags', 'source_kind', 'source_origin', 'source_url',
+    'reference_tier_reason', 'quotes', 'quote_roles', 'quote_offsets', 'dropped_quotes', 'missing_part', 'flags', 'source_kind', 'source_origin', 'source_url',
     'source_version', 'source_sha256', 'source_retrieved_at', 'source_identity', 'passages_read', 'passages_total',
-    'model_note', 'from_cache', 'judged_at', 'reviewed', 'reviewed_by', 'reviewed_at', 'provider', 'model', 'judge_prompt_version',
+    'model_note', 'from_cache', 'judged_at', 'second_reading_at', 'reviewed', 'reviewed_by', 'reviewed_at', 'provider', 'model', 'judge_prompt_version',
 )
 
 
@@ -88,6 +90,7 @@ def csv_rows(run: Dict[str, Any], reviews: Optional[Dict[str, Dict[str, Any]]] =
             'reference_number': claim['ref_number'], 'reference_id': claim['ref_id'], 'cited_text': claim['cited_text'],
             'reference_tier': claim['reference_tier'], 'reference_tier_reason': claim['reference_tier_reason'],
             'quotes': ' | '.join(item['quote'] for item in claim['evidence']),
+            'quote_roles': ' | '.join(item.get('role') or '' for item in claim['evidence']),
             'quote_offsets': ' | '.join(f"{item['start']}-{item['end']}" for item in claim['evidence']),
             'dropped_quotes': claim['dropped_quotes'], 'missing_part': claim['missing'], 'flags': '; '.join(claim['flags']),
             'source_kind': source.get('kind'), 'source_origin': source.get('origin'), 'source_url': source.get('url'),
@@ -95,6 +98,7 @@ def csv_rows(run: Dict[str, Any], reviews: Optional[Dict[str, Dict[str, Any]]] =
             'source_retrieved_at': source.get('retrieved_at'), 'source_identity': source.get('identity'),
             'passages_read': claim['passages_read'], 'passages_total': claim['passages_total'], 'model_note': claim['model_note'],
             'from_cache': claim['from_cache'], 'judged_at': claim['judged_at'],
+            'second_reading_at': claim.get('second_reading_at'),
             'reviewed': claim['reviewed'], 'reviewed_by': claim['reviewed_by'], 'reviewed_at': claim['reviewed_at'],
             'provider': run.get('provider'), 'model': run.get('model'),
             'judge_prompt_version': (run.get('versions') or {}).get('judge_prompt'),
@@ -122,6 +126,18 @@ def rows_to_csv(rows: Sequence[Dict[str, Any]], columns: Sequence[str]) -> str:
     return buffer.getvalue()
 
 
+def write_file(path: str, text: str) -> None:
+    """Write all of *text* or leave the earlier file as it was."""
+    temporary = f'{path}.{uuid.uuid4().hex[:6]}.tmp'
+    try:
+        with open(temporary, 'w', encoding='utf-8', errors='replace', newline='') as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+
 # ---------------------------------------------------------------------------
 # Terminal summary (CLI and bulk)
 # ---------------------------------------------------------------------------
@@ -138,7 +154,8 @@ def headline(run: Dict[str, Any]) -> str:
         return (run.get('style') or {}).get('reason_text') or 'No claims were checked.'
     parts = [f"{counts.get(verdict, 0)} {L.VERDICT_LABELS[verdict].split(' by ')[0].lower()}" for verdict in L.VERDICTS]
     parts.append(f"{counts.get('unresolved', 0)} citations not matched")
-    return f"Checked {counts.get('checked', 0)} of {counts.get('claims', 0)} claims: " + ', '.join(parts)
+    least = 'at least ' if counts.get('total_is_lower_bound') else ''
+    return f"Checked {counts.get('checked', 0)} of {least}{counts.get('claims', 0)} claims: " + ', '.join(parts)
 
 
 def text_report(run: Dict[str, Any], limit: int = 0) -> List[str]:
@@ -146,6 +163,13 @@ def text_report(run: Dict[str, Any], limit: int = 0) -> List[str]:
     tiers = (run.get('counts') or {}).get('tiers') or tier_counts_of(run)
     lines = ['Citation check', '  References: ' + ', '.join(f"{tiers.get(tier, 0)} {L.TIER_LABELS[tier].lower()}" for tier in L.TIERS)]
     lines.append('  ' + headline(run))
+    if (run.get('counts') or {}).get('total_is_lower_bound'):
+        lines.append(f'  {L.LOWER_BOUND_NOTICE}')
+    if (run.get('style') or {}).get('numbering_text'):
+        lines.append(f"  {run['style']['numbering_text']}")
+    for warning in (run.get('document') or {}).get('warnings') or []:
+        if warning.startswith('unreadable: '):
+            lines.append(f"  {warning.partition(': ')[2]}")
     if run.get('state') not in ('complete', 'abstained'):
         stop = (run.get('stop_reason') or {}).get('message')
         lines.append(f"  This run is {_completeness(run)}." + (f' {stop}' if stop else ''))
@@ -164,11 +188,11 @@ def text_report(run: Dict[str, Any], limit: int = 0) -> List[str]:
         lines.append(f"    Reference {claim['ref_number']}: {_clip(reference.get('title'), 100)} "
                      f"({L.BASIS_LABELS.get((claim['source'] or {}).get('kind'), 'no text')})")
         for item in claim['evidence']:
-            lines.append(f"    Quote: \"{_clip(item['quote'], 240)}\"")
+            lines.append(f"    {L.ROLE_LABELS.get(item.get('role'), 'Quote')}: \"{_clip(item['quote'], 240)}\"")
         if claim['reason_text']:
             lines.append(f"    {claim['reason_text']}")
         for flag in claim['flags']:
-            if flag in ('number_not_in_quote', 'secondary_citation', 'hedge_dropped', 'different_version'):
+            if flag in L.LISTED_FLAGS:
                 lines.append(f'    Note: {L.FLAG_TEXT[flag]}')
     reasons = (run.get('counts') or {}).get('reasons') or {}
     skipped = [(reason, count) for reason, count in sorted(reasons.items()) if reason in L.NOT_CHECKED_REASONS]
@@ -184,7 +208,11 @@ def text_report(run: Dict[str, Any], limit: int = 0) -> List[str]:
         tokens = 'unknown' if usage.get('input_tokens') is None else f"{usage['input_tokens']} in, {usage['output_tokens']} out"
         cost = 'unknown' if usage.get('cost_usd') is None else f"${usage['cost_usd']:.4f} (estimate)"
         lines += ['', f"  Model: {run.get('provider')} {run.get('model')}. Calls: {usage['calls']}. Tokens: {tokens}. Cost: {cost}."]
-    lines += ['', f'  {L.NOTICE_MODEL}', f'  {L.HELP_SUPPORT}']
+        limits = run.get('limits') or {}
+        if usage.get('estimated_calls') and (limits.get('max_tokens') or limits.get('max_usd')):
+            lines.append(f"  The provider did not report the use of {usage['estimated_calls']} calls. They counted against the limit with an estimate.")
+    if (run.get('counts') or {}).get('checked'):
+        lines += ['', f'  {L.NOTICE_MODEL}', f'  {L.HELP_SUPPORT}']
     return lines
 
 

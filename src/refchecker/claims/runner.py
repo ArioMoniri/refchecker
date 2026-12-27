@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import export
-from .document import Document, document_from_file, document_from_pdf, document_from_text
+from .document import Document, PdfReaderMissing, document_from_file, document_from_pdf, document_from_text, pdf_reader_available
 from .model import ClaimModel
 from .pipeline import DEFAULT_MAX_CLAIMS, MAX_CLAIMS_LIMIT, Options, run_citation_check, scan, scan_summary
 from .sources import Source, UploadError, source_from_upload
@@ -237,11 +237,14 @@ class ClaimCheckJob:
               ) -> Dict[str, Any]:
         """Run one paper, print the report and write the audit."""
         planned = scan(document, references)
-        summary = scan_summary(planned, self.options)
+        uploads = self._uploads(planned.references, planned.raw_references)
+        summary = scan_summary(planned, self.options, uploads)
         if not summary['abstained']:
             self.printer(f"Citation check: {summary['sentences']} sentences cite {summary['references_cited']} references. "
                          f"At most {self.options.max_claims} claims and {summary['calls_at_most']} model calls.")
-        uploads = self._uploads(planned.references, planned.raw_references)
+            if summary['references_need_file']:
+                self.printer(f"  {summary['references_need_file']} of the cited references were not matched to a record, so no text is fetched "
+                             'for them. Use --claims-fulltext REF=FILE to supply it.')
         stop = threading.Event()
         box: Dict[str, Any] = {}
 
@@ -281,6 +284,10 @@ class ClaimCheckJob:
         except (ValueError, OSError) as exc:
             self.printer(f'Citation check: {exc}')
             return None
+        except Exception as exc:  # noqa: BLE001 - the reference results must not be lost with it
+            logger.error('citation check failed (%s)', type(exc).__name__, exc_info=True)
+            self.printer(f'Citation check: it stopped because of an unexpected error ({type(exc).__name__}).')
+            return None
 
     # -- bulk ----------------------------------------------------------------
 
@@ -291,6 +298,8 @@ class ClaimCheckJob:
         except (ValueError, OSError) as exc:
             logger.info('citation check: the paper could not be read (%s)', type(exc).__name__)
             document = document_from_text('')
+            document.warnings.append(f'unreadable: {exc}')
+            self.printer(f"Citation check for {info.get('id')}: {exc}")
         with self._lock:
             self._staged[index] = (document, list(results), info)
 
@@ -308,6 +317,9 @@ class ClaimCheckJob:
             raise
         except (ValueError, OSError) as exc:
             self.printer(f"Citation check for {info.get('id')}: {exc}")
+        except Exception as exc:  # noqa: BLE001 - the other papers go on
+            logger.error('citation check failed (%s)', type(exc).__name__, exc_info=True)
+            self.printer(f"Citation check for {info.get('id')}: it stopped because of an unexpected error ({type(exc).__name__}).")
 
     # -- output --------------------------------------------------------------
 
@@ -332,13 +344,12 @@ class ClaimCheckJob:
         folder = os.path.dirname(os.path.abspath(self.output))
         os.makedirs(folder, exist_ok=True)
         if self.several:
-            with open(self._path('jsonl'), 'a', encoding='utf-8') as handle:
-                handle.write(json.dumps(export.audit(run, paper=paper), ensure_ascii=False) + '\n')
+            line = (json.dumps(export.audit(run, paper=paper), ensure_ascii=False) + '\n').encode('utf-8', 'replace')
+            with open(self._path('jsonl'), 'ab') as handle:
+                handle.write(line)
             return
-        with open(self._path('json'), 'w', encoding='utf-8') as handle:
-            handle.write(export.to_json(run, paper=paper))
-        with open(self._path('csv'), 'w', encoding='utf-8', newline='') as handle:
-            handle.write(export.to_csv(run))
+        export.write_file(self._path('json'), export.to_json(run, paper=paper))
+        export.write_file(self._path('csv'), export.to_csv(run))
         self.printer(f"Citation check written to {self._path('json')} and {self._path('csv')}")
 
     def finish_files(self) -> None:
@@ -359,8 +370,7 @@ class ClaimCheckJob:
                                                 'end': claim['sentence_end'], 'page': claim['page']} for claim in record['claims']}
             for row in export.csv_rows({**record, 'sentences': list(sentences.values())}):
                 rows.append({'paper_id': paper.get('id'), 'paper_title': paper.get('title'), 'paper_input': paper.get('input'), **row})
-        with open(self._path('csv'), 'w', encoding='utf-8', newline='') as handle:
-            handle.write(export.rows_to_csv(rows, ('paper_id', 'paper_title', 'paper_input', *export.CSV_COLUMNS)))
+        export.write_file(self._path('csv'), export.rows_to_csv(rows, ('paper_id', 'paper_title', 'paper_input', *export.CSV_COLUMNS)))
         self.printer(f"Citation check written to {self._path('jsonl')} and {self._path('csv')}")
 
     def close(self) -> None:
@@ -380,6 +390,8 @@ def job_from_args(args: Any, *, provider: Optional[str], model: Optional[str], a
         return None
     if getattr(args, 'no_llm', False) or not provider:
         raise ClaimCheckError('--check-claims needs a language model. Add --llm-provider.')
+    if not pdf_reader_available():
+        raise ClaimCheckError(str(PdfReaderMissing()))
     options = options_from_args(args, cache_dir)
     factory = lambda: ClaimModel(provider, model, api_key=api_key, endpoint=endpoint)  # noqa: E731
     from refchecker.config.settings import DEFAULT_EXTRACTION_MODELS

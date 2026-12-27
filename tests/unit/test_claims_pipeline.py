@@ -126,7 +126,8 @@ def test_a_repaired_quote_is_accepted():
 @pytest.mark.parametrize('answer, expected', [
     (cs.judgement('supported', GOOD, not_covered='the dose'), ('partly_supported', None)),
     (cs.judgement('supported', GOOD, 'contradicts'), ('inconclusive', 'mixed_evidence')),
-    (cs.judgement('supported', GOOD, 'qualifies'), ('inconclusive', 'no_quote_given')),
+    (cs.judgement('supported', GOOD, 'qualifies'), ('inconclusive', 'quote_of_other_kind')),
+    (cs.judgement('contradicted', GOOD, 'qualifies'), ('inconclusive', 'quote_of_other_kind')),
     (cs.judgement('partly_supported', GOOD, 'contradicts'), ('inconclusive', 'mixed_evidence')),
     (cs.judgement('contradicted', GOOD, 'supports'), ('inconclusive', 'mixed_evidence')),
     ('not json', ('not_checked', 'invalid_model_output')),
@@ -250,6 +251,46 @@ def test_uploads_are_checked_for_text_type_and_identity():
         source_from_upload(cs.references()[0], b'plain text')
 
 
+def test_a_quote_cut_after_its_negation_supports_nothing():
+    cut = 'reduce hospital admissions in any age group'
+
+    def judge(prompt):
+        return cs.judgement('supported', cut) if cs.part(prompt, 'claim').startswith('Gamma') else cs.scripted_judge(prompt)
+
+    claim = only(check(judge), 3)
+    assert (claim['verdict'], claim['reason'], len(claim['evidence'])) == ('inconclusive', 'quote_leaves_out_negation', 1)
+    # The model is told once, and a whole sentence is then accepted.
+    answers = [cs.judgement('supported', cut)]
+    claim = only(check(lambda prompt: answers.pop() if answers and cs.part(prompt, 'claim').startswith('Gamma') else cs.scripted_judge(prompt)), 3)
+    assert claim['verdict'] == 'contradicted'
+
+
+def test_notes_on_weak_evidence_are_shown_with_the_verdict():
+    both = json.dumps({'verdict': 'partly_supported', 'not_covered': 'x', 'note': '', 'evidence': [
+        {'passage': 'P1', 'role': 'contradicts', 'quote': 'Mortality at 30 days was 12% with alpha'}, {'passage': 'P1', 'role': 'qualifies', 'quote': GOOD}]})
+    run = check(lambda prompt: both if cs.part(prompt, 'claim').startswith('Alpha') else cs.judgement('inconclusive'))
+    assert 'contradicting_evidence' in only(run, 1)['flags']
+    assert 'Points against the claim' in '\n'.join(export.text_report(run))
+    assert next(csv.DictReader(io.StringIO(export.to_csv(run))))['quote_roles'] == 'contradicts | qualifies'
+    claim = one_claim(cs.judgement('supported', 'Participants attended visits as planned and staff recorded the outcomes on paper forms.'),
+                      text=cs.MANUSCRIPT.replace('Alpha lowered 30-day mortality in adults with sepsis', 'Alpha helped synthetic adults'),
+                      fetch=cs.fetcher({**cs.SOURCES, 1: cs.SOURCES[1].replace('general terms', 'general terms for synthetic adults')}))
+    assert claim['verdict'] == 'supported' and 'no_shared_words' in claim['flags']
+
+
+def test_a_reference_without_a_source_costs_no_call_and_no_place_in_the_limit():
+    unknown = {'status': 'unverified', 'errors': [{'error_type': 'unverified'}]}
+    model, made = cs.claim_model()
+    refs = cs.references(r1=unknown, r2=unknown)
+    run = check(model=model, refs=refs, text=NOT_LOWER, options=Options(max_claims=2))
+    assert not made['split'].prompts and [claim['reason'] for claim in run['claims'][:2]] == ['reference_not_confirmed'] * 2
+    assert run['state'] == 'complete' and run['counts']['total_is_lower_bound'] is True
+    summary = scan_summary(scan(document_from_text(NOT_LOWER), refs))
+    assert (summary['references_cited'], summary['references_need_file'], summary['sentences_open'], summary['calls_at_most']) == (4, 2, 2, 8)
+    ref_id = run['references'][0]['ref_id']
+    assert scan_summary(scan(document_from_text(NOT_LOWER), refs), uploads=[ref_id])['references_need_file'] == 1
+
+
 def test_no_shared_word_makes_no_call():
     model, made = cs.claim_model()
     run = check(model=model, fetch=cs.fetcher({**cs.SOURCES, 1: cs.source_text(1).replace('alpha', 'zeta').replace('adults', 'cats')
@@ -322,6 +363,85 @@ def test_pointers_and_credits_are_counted_but_not_judged():
     assert only(split_run(credit), 1)['reason'] == 'no_checkable_claim'
 
 
+NOT_LOWER = ('Introduction\nAlpha did not lower 30-day mortality in adults with sepsis [1], but costs were lower with alpha [2]. Delta cells grew [3]. '
+             'Gamma fell [4].\n' + cs.MANUSCRIPT[cs.MANUSCRIPT.index('References'):])
+
+
+def test_a_negation_outside_the_chosen_words_cannot_be_dropped():
+    good = ('C2', 'Costs were lower with alpha.', 'costs were lower with alpha', 'finding')
+    flipped = split_answer(('C1', 'Alpha lowered 30-day mortality in adults with sepsis.', 'lower 30-day mortality in adults with sepsis', 'finding'), good)
+    run = check(split=lambda _p: flipped, text=NOT_LOWER)
+    assert only(run, 1)['reason'] == 'claim_not_faithful' and not run['counts']['supported']
+    kept = split_answer(('C1', 'Alpha did not lower 30-day mortality.', 'lower 30-day mortality in adults with sepsis', 'finding'), good)
+    run = check(lambda _p: cs.judgement('inconclusive'), lambda _p: kept, text=NOT_LOWER)
+    assert only(run, 1)['reason'] != 'claim_not_faithful'
+    # The other half of the sentence is not negated, and says that it was cut from one that is.
+    assert only(run, 2)['reason'] != 'claim_not_faithful' and 'negation_outside_claim' in only(run, 2)['flags']
+
+
+@pytest.mark.parametrize('sentence, words, claim, accepted', [
+    ('Alpha did not lower mortality or length of stay [1].', 'length of stay', 'Alpha lowered length of stay', False),
+    ('Alpha did not lower mortality and improved sleep [1].', 'improved sleep', 'Alpha improved sleep', True),
+    ('Although alpha did not lower mortality, beta shortened sleep [1].', 'beta shortened sleep', 'Beta shortened sleep', True),
+    ('Alpha not only lowered mortality but also cut costs [1].', 'cut costs', 'Alpha cut costs', True),
+    ('Alpha (not approved in 2001) lowered mortality [1].', 'lowered mortality', 'Alpha lowered mortality', True),
+    ('Alpha lowered mortality, whereas beta did not [1].', 'Alpha lowered mortality', 'Alpha did not lower mortality', False),
+])
+def test_the_reach_of_a_negation(sentence, words, claim, accepted):
+    from refchecker.claims.llm_json import unfaithful_part
+    start = sentence.index(words)
+    assert (unfaithful_part(claim, sentence, '', start, start + len(words)) is None) is accepted
+
+
+def test_a_hedge_outside_the_chosen_words_is_flagged():
+    text = TWO.replace('beta exposure may shorten sleep', 'beta exposure may in mice shorten sleep')
+    answer = split_answer(('C1', 'Alpha did not lower mortality.', 'Alpha did not lower mortality', 'finding'), ('C2', 'Beta exposure shortens sleep.', 'shorten sleep', 'finding'))
+    assert 'hedge_dropped' in only(check(split=lambda _p: answer, text=text), 2)['flags']
+
+
+@pytest.mark.parametrize('sentence, claims', [
+    ('Methods vary in the field (see [4]).', ['Methods vary in the field.']),
+    ('Alpha lowered mortality [1] (see [4]).', ['Alpha lowered mortality', 'Alpha lowered mortality.']),
+    ('Methods followed published guidance for all groups (e.g., [3-4]).', ['Methods followed published guidance for all groups.'] * 2),
+])
+def test_a_citation_leaves_no_broken_words_behind(sentence, claims):
+    text = 'Introduction\n' + sentence + ' Beta shortened sleep [2]. Gamma fell [3]. Delta grew [4].\n' + cs.MANUSCRIPT[cs.MANUSCRIPT.index('References'):]
+    run = check(lambda _p: cs.judgement('inconclusive'), lambda _p: 'not json', text=text)
+    own = [claim for claim in run['claims'] if claim['sentence_id'] == run['claims'][0]['sentence_id']]
+    assert [claim['text'] for claim in own] == claims
+    assert not any('not_split' in claim['flags'] for claim in own if claim['kind'] == 'pointer')
+
+
+@pytest.mark.parametrize('broken', ['{"claims":' + '[' * 100000, '{"claims":[{"cite":["C1"],"kind":{},"text":"x y","span":"z"}]}'])
+def test_a_malformed_split_ends_neither_the_run_nor_a_bulk_run(broken, tmp_path):
+    from refchecker.claims.runner import ClaimCheckJob
+    run = check(split=lambda _p: broken, text=NOT_LOWER)
+    assert run['state'] == 'partial' and only(run, 1)['reason'] == 'invalid_model_output'
+    lines = []
+    job = ClaimCheckJob(Options(), lambda: (_ for _ in ()).throw(RecursionError()), printer=lines.append, several=True, backfill=False, fetch=cs.fetcher())
+    job._staged[0] = (DOCUMENT, [(ref, (None, None, {'title': ref['title']})) for ref in cs.references()], {'id': 'p'})
+    job.complete(0, [])
+    assert any('RecursionError' in line for line in lines)
+
+
+def test_a_cut_emoji_in_an_answer_can_be_saved(tmp_path):
+    from refchecker.claims.runner import ClaimCheckJob
+    answer = '{"evidence":[],"not_covered":"","verdict":"inconclusive","note":"cut \\ud83d"}'
+    job = ClaimCheckJob(Options(cache_dir=str(tmp_path)), lambda: cs.claim_model(lambda _p: answer)[0], output=str(tmp_path / 'a'), fetch=cs.fetcher(),
+                        printer=lambda _line: None)
+    run = job.check(DOCUMENT, cs.references())
+    assert run['counts']['inconclusive'] == 4
+    assert json.loads((tmp_path / 'a.claims.json').read_text(encoding='utf-8'))['claims'][0]['model_note'] == 'cut \ufffd'
+
+
+def test_an_update_that_cannot_be_saved_costs_no_result():
+    def broken(run):
+        if run['state'] == 'running':
+            raise OSError('disk full')
+
+    assert check(on_update=broken)['counts']['checked'] == 4
+
+
 # --- limits, stopping, failures --------------------------------------------
 
 def test_the_claim_limit_keeps_document_order():
@@ -338,6 +458,50 @@ def test_call_token_and_cost_limits_stop_the_run(options):
     run = check(options=options)
     assert run['state'] == 'partial' and run['stop_reason']['code'] == 'limit'
     assert any(claim['reason'] == 'budget_reached' for claim in run['claims'])
+
+
+@pytest.mark.parametrize('options', [Options(max_tokens=3000), Options(max_usd=0.02)])
+def test_limits_hold_when_the_provider_reports_no_usage(options):
+    options.workers = 1
+    model, _ = cs.claim_model(tokens=None)
+    run = check(model=model, options=options)
+    assert run['state'] == 'partial' and run['stop_reason']['code'] == 'limit'
+    assert run['usage']['input_tokens'] is None and run['usage']['estimated_calls'] == run['usage']['calls'] < 5
+    assert 'with an estimate' in '\n'.join(export.text_report(run))
+
+
+@pytest.mark.parametrize('value', [float('inf'), float('nan'), 0, -1])
+def test_a_spending_limit_is_a_real_number(value):
+    with pytest.raises(ValueError, match='spending limit'):
+        Options(max_usd=value).validate()
+
+
+def test_a_total_that_can_grow_is_called_at_least():
+    run = check(options=Options(max_claims=1), split=lambda _p: FAITHFUL, text='Introduction\nDelta cells grew [4]. ' + TWO.split('\n', 1)[1])
+    assert run['counts']['total_is_lower_bound'] is True and 'of at least' in export.headline(run)
+    assert L.LOWER_BOUND_NOTICE in '\n'.join(export.text_report(run))
+    assert check()['counts']['total_is_lower_bound'] is False
+
+
+def test_a_source_that_did_not_respond_leaves_the_run_partial():
+    run = check(fetch=cs.fetcher({**cs.SOURCES, 2: {'text': None, 'reason': 'timeout'}}))
+    assert run['state'] == 'partial' and run['stop_reason']['source'] == 1
+
+
+def test_a_failed_renewal_keeps_the_earlier_result():
+    split = lambda _p: FAITHFUL                                                             # noqa: E731
+    first = check(split=split, text=TWO)
+    again = Options(use_cache=False)
+    down = check(lambda _p: ProviderError(503), lambda _p: ProviderError(503), text=TWO, options=again, previous=first)
+    assert [claim['id'] for claim in down['claims']] == [claim['id'] for claim in first['claims']]
+    assert [claim['verdict'] for claim in down['claims']] == [claim['verdict'] for claim in first['claims']]
+    assert all('earlier_result_kept' in claim['flags'] for claim in down['claims'])
+    assert down['state'] == 'partial' and 'keep their earlier result' in down['stop_reason']['message']
+    renewed = check(split=split, text=TWO, options=again, previous=down)
+    assert renewed['state'] == 'complete' and not any('earlier_result_kept' in claim['flags'] for claim in renewed['claims'])
+    # Another model's result is not passed off as this one's.
+    model, _ = cs.claim_model(lambda _p: ProviderError(503), lambda _p: ProviderError(503), model='gpt-4o-mini')
+    assert check(model=model, text=TWO, options=again, previous=first)['counts']['checked'] == 0
 
 
 def test_a_cost_limit_needs_a_known_price():
@@ -399,7 +563,9 @@ def test_a_rejected_key_stops_after_one_call():
 
 def test_five_errors_in_a_row_stop_the_run_and_fewer_do_not():
     run = check(lambda _p: ProviderError(500))
-    assert {claim['reason'] for claim in run['claims']} == {'model_error'} and run['state'] == 'complete'
+    assert {claim['reason'] for claim in run['claims']} == {'model_error'} and run['state'] == 'partial'
+    assert run['stop_reason']['message'] == '4 claims could not be checked because openai gave no usable answer. Try again.'
+    assert json.loads(export.to_json(run))['completeness'] == 'partial' and 'This run is partial. 4 claims' in '\n'.join(export.text_report(run))
     text = cs.MANUSCRIPT.replace('\n\nReferences', ' ' + ' '.join(f'Alpha number {word} lowered mortality [1].' for word in ('a', 'b', 'c', 'd')) + '\n\nReferences')
     run = check(lambda _p: ProviderError(500), text=text, options=Options(workers=1))
     assert run['state'] == 'failed' and run['stop_reason']['code'] == 'repeated_errors'
@@ -431,6 +597,15 @@ def test_cached_answers_make_no_call_and_rules_run_again(tmp_path):
     model, made = cs.claim_model()
     check(model=model, options=Options(cache_dir=str(tmp_path), use_cache=False))
     assert len(made['judge'].prompts) == 5
+
+
+def test_a_contradiction_is_cached_with_its_second_reading(tmp_path):
+    options = Options(cache_dir=str(tmp_path))
+    first = only(check(options=options), 3)
+    model, made = cs.claim_model(lambda _p: cs.judgement('inconclusive'))
+    second = only(check(model=model, options=options), 3)
+    assert first['verdict'] == second['verdict'] == 'contradicted' and not made['judge'].prompts
+    assert first['second_reading_at'] == second['second_reading_at'] is not None
 
 
 def test_failures_are_not_cached(tmp_path):

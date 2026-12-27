@@ -13,11 +13,15 @@ paragraphs are separated by a blank line.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import logging
 import re
 import statistics
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .quotes import LONE_SURROGATE
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +53,26 @@ _CAPTION_START = re.compile(r'^\s*(?:supplementary\s+|extended\s+data\s+|online\
 _ENTRY_START = re.compile(r'^\s*(?:\[(\d{1,3})\]|\((\d{1,3})\)|(\d{1,3})[.)])\s*(?=\S)')
 _REFERENCE_LIKE = re.compile(r'(?:\b(?:19|20)\d{2}[a-z]?\b.*[,.;:])|\bdoi\b|\bet al\b|arxiv', re.I)
 _MARKERS = re.compile(r'\[[\d,;\s\u2013-]+\]')
+
+
+MAX_PDF_PAGES = 500
+MAX_PDF_SECONDS = 120
+PDF_INSTALL = 'pip install "academic-refchecker[claims]"'
+
+
+class TooManyPages(ValueError):
+    pass
+
+
+class PdfReaderMissing(ValueError):
+    """PyMuPDF is an optional dependency; its absence says nothing about the file."""
+
+    def __init__(self) -> None:
+        super().__init__(f'Reading PDFs for the citation check needs PyMuPDF, which is not installed. Run: {PDF_INSTALL}')
+
+
+def pdf_reader_available() -> bool:
+    return any(importlib.util.find_spec(name) is not None for name in ('pymupdf', 'fitz'))
 
 
 @dataclass
@@ -86,6 +110,14 @@ class Document:
     after_references: str = ''
     excluded: List[str] = field(default_factory=list)              # captions and table rows
     warnings: List[str] = field(default_factory=list)
+    _spans: Optional[List[Tuple[int, int, int]]] = field(default=None, repr=False, compare=False)
+
+    @property
+    def spans(self) -> List[Tuple[int, int, int]]:
+        """``sentence_spans`` of the text, read once."""
+        if self._spans is None:
+            self._spans = sentence_spans(self.text)
+        return self._spans
 
     @property
     def sha256(self) -> str:
@@ -125,13 +157,21 @@ class Document:
 def _pdf_lines(data: bytes) -> Tuple[List[_Line], int]:
     try:
         import pymupdf as fitz
-    except ImportError:  # older PyMuPDF
-        import fitz
+    except ImportError:
+        try:
+            import fitz  # older PyMuPDF
+        except ImportError:
+            raise PdfReaderMissing() from None
     lines: List[_Line] = []
     block_id = 0
     with fitz.open(stream=data, filetype='pdf') as pdf:
         pages = pdf.page_count
+        if pages > MAX_PDF_PAGES:
+            raise TooManyPages(f'The PDF has {pages} pages. The citation check reads at most {MAX_PDF_PAGES}.')
+        deadline = time.monotonic() + MAX_PDF_SECONDS
         for number, page in enumerate(pdf, 1):
+            if time.monotonic() > deadline:
+                raise TooManyPages(f'Reading the PDF took longer than {MAX_PDF_SECONDS} seconds, so it was stopped.')
             width, height = page.rect.width or 1.0, page.rect.height or 1.0
             matrix = page.rotation_matrix
             rows: List[Dict[str, Any]] = []
@@ -263,11 +303,23 @@ def _text_lines(text: str) -> List[_Line]:
 _LATEX_ENVIRONMENTS = ('figure', 'table', 'equation', 'align', 'gather', 'multline', 'eqnarray', 'displaymath',
                        'tabular', 'lstlisting', 'verbatim', 'algorithm', 'tikzpicture', 'thebibliography')
 _CITE = re.compile(r'\\(?:[Cc]ite(?:p|t|alp|alt|author|year|num|yearpar)?|parencite|textcite|autocite|supercite|footcite)\*?'
-                   r'(?:\s*\[[^\]]*\]){0,2}\s*\{([^}]*)\}')
+                   r'(?:\s{0,9}\[[^\]]{0,300}\]){0,2}\s{0,9}\{([^}]{0,2000})\}')
 
 
 def is_latex(text: str) -> bool:
     return bool(re.search(r'\\(?:documentclass|begin\{document\}|section\*?\{)', text or ''))
+
+
+def _cut_blocks(text: str, opening: str, closing: str, filler: str) -> str:
+    """Replace every ``opening ... closing`` (plain strings). One pass, whatever the text holds."""
+    pieces, position = [], 0
+    while True:
+        start = text.find(opening, position)
+        end = text.find(closing, start + len(opening)) if start >= 0 else -1
+        if end < 0:
+            return ''.join(pieces) + text[position:]
+        pieces += [text[position:start], filler]
+        position = end + len(closing)
 
 
 def _latex_to_text(source: str) -> str:
@@ -278,10 +330,11 @@ def _latex_to_text(source: str) -> str:
         text = text[match.end():]
     text = re.split(r'\\end\{document\}', text)[0]
     for name in _LATEX_ENVIRONMENTS:
-        text = re.sub(r'\\begin\{%s\*?\}.*?\\end\{%s\*?\}' % (name, name), '\n\n', text, flags=re.S)
-    text = re.sub(r'\\\[.*?\\\]|\$\$.*?\$\$', ' ', text, flags=re.S)
+        for form in (name, name + '*'):
+            text = _cut_blocks(text, '\\begin{%s}' % form, '\\end{%s}' % form, '\n\n')
+    text = _cut_blocks(_cut_blocks(text, '\\[', '\\]', ' '), '$$', '$$', ' ')
     text = _CITE.sub(lambda m: '[' + '; '.join('@' + key.strip() for key in m.group(1).split(',') if key.strip()) + ']', text)
-    text = re.sub(r'\\(?:sub)*section\*?\{([^}]*)\}|\\paragraph\*?\{([^}]*)\}',
+    text = re.sub(r'\\(?:sub)*section\*?\{([^}]{0,500})\}|\\paragraph\*?\{([^}]{0,500})\}',
                   lambda m: '\n\n%s\n\n' % (m.group(1) or m.group(2) or ''), text)
     text = re.sub(r'\\(?:label|ref|eqref|autoref|cref|Cref|vspace|hspace|includegraphics|bibliography|bibliographystyle|'
                   r'footnote|thanks|input|include|usepackage)\*?(?:\[[^\]]*\])?\{[^{}]*\}', ' ', text)
@@ -457,7 +510,7 @@ def _assemble(lines: List[_Line], kind: str, pages: Optional[int], has_boxes: bo
             written += len(pieces)
         previous_open = not is_heading and not re.search(r'[.!?:;]["\')\]\u201d\u2019]*[\s\d\u00b9\u00b2\u00b3\u2070-\u2079,\u2013\[\]-]*$', out[-1])
 
-    text = ''.join(out)
+    text = LONE_SURROGATE.sub('\ufffd', ''.join(out))
     document = Document(
         text=text, kind=kind, boxes=boxes if has_boxes else None, pages=pages, sections=sections, excluded=excluded,
         body_start=body_start if body_start is not None and body_start < 0.35 * max(1, len(text)) else 0,
@@ -474,6 +527,8 @@ def document_from_pdf(data: bytes) -> Document:
     """Read a PDF. Raises ``ValueError`` when the file cannot be opened."""
     try:
         lines, pages = _pdf_lines(data)
+    except (TooManyPages, PdfReaderMissing):
+        raise
     except Exception as exc:
         raise ValueError(f'The PDF could not be read ({type(exc).__name__}).') from exc
     return _assemble(_drop_furniture(lines), 'pdf', pages, True)
@@ -539,12 +594,15 @@ def sentence_spans(text: str, protected: Sequence[Tuple[int, int]] = ()) -> List
     """
     spans: List[Tuple[int, int, int]] = []
     protected = sorted(protected)
+    pointer = 0
     offset = 0
     for paragraph, part in enumerate(text.split('\n\n')):
         start = 0
         for match in _TERMINATOR.finditer(part):
             position = offset + match.start()
-            if any(low <= position < high - 1 for low, high in protected):
+            while pointer < len(protected) and protected[pointer][1] - 1 <= position:
+                pointer += 1
+            if pointer < len(protected) and protected[pointer][0] <= position:
                 continue
             if not _is_boundary(part, match):
                 continue

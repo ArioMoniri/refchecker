@@ -104,6 +104,18 @@ def effective_status(reference: Dict[str, Any], is_complete: bool = True) -> str
     return 'verified'
 
 
+def _incomplete(reference: Dict[str, Any], status: str) -> bool:
+    """The stored row says there is a problem, or says nothing, and lists no finding.
+
+    The icon shows such a row as verified, because the web app also empties the
+    findings that the chosen citation style hides. Here the row is as stored,
+    so nothing shows that the details match.
+    """
+    if status != 'verified' or llm_match(reference):
+        return False
+    return str(reference.get('status') or '').strip().lower() != 'verified'
+
+
 def tier_for_status(status: str) -> str:
     """Tier of an effective status."""
     return _TIER_BY_STATUS.get(status, TIER_COULD_NOT_CHECK)
@@ -130,6 +142,8 @@ def _issues(reference: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _could_not_check_reason(reference: Dict[str, Any], status: str) -> str:
+    if status == 'verified':
+        return 'incomplete_result'
     if status in ('pending', 'checking', 'unchecked'):
         return 'not_finished'
     if any(kind in LOOKUP_FAILURES for kind in _error_types(reference)):
@@ -144,7 +158,7 @@ def _could_not_check_reason(reference: Dict[str, Any], status: str) -> str:
 def existence_row(reference: Dict[str, Any], is_complete: bool = True) -> Dict[str, Any]:
     """The existing verification result of one reference, as a tier."""
     status = effective_status(reference, is_complete)
-    tier = tier_for_status(status)
+    tier = TIER_COULD_NOT_CHECK if _incomplete(reference, status) else tier_for_status(status)
     reason = _could_not_check_reason(reference, status) if tier == TIER_COULD_NOT_CHECK else None
     assessment = reference.get('hallucination_assessment') or {}
     retraction = reference.get('retraction') if isinstance(reference.get('retraction'), dict) else None

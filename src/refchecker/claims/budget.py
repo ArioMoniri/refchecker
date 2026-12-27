@@ -2,7 +2,8 @@
 
 Token counts come from the provider's responses through the shared usage
 tracker. A call whose usage was not reported makes the total "unknown"; it is
-never counted as zero.
+never counted as zero. For the limits it counts with the size estimated before
+the call.
 """
 
 from __future__ import annotations
@@ -64,7 +65,11 @@ class Budget:
         self._start = self._flow()
         self._lock = threading.Lock()
         self._calls = 0
-        self._reserved = 0
+        self._reserved = 0                 # estimated tokens of calls in progress
+        self._reserved_usd = 0.0
+        self._unreported = 0               # estimated tokens of calls that ended without a count
+        self._unreported_usd = 0.0
+        self._unreported_calls = 0
 
     def _flow(self) -> Dict[str, Any]:
         return usage_tracker.snapshot(self.tracker_id)['by_flow'].get(
@@ -86,26 +91,37 @@ class Budget:
             used = self._used()
             if self.max_calls is not None and self._calls >= self.max_calls:
                 raise BudgetReached('calls')
-            tokens = used['input_tokens'] + used['output_tokens'] + self._reserved
+            tokens = used['input_tokens'] + used['output_tokens'] + self._reserved + self._unreported
             if self.max_tokens is not None and tokens + estimate > self.max_tokens:
                 raise BudgetReached('tokens')
             if self.max_usd is not None:
-                pending = usage_tracker.estimate_cost_usd(self._model, prompt_chars // 4, output_tokens) or 0.0
-                if used['cost_usd'] is None or used['cost_usd'] + pending > self.max_usd:
+                known = used['cost_usd']
+                if known is None or known + self._reserved_usd + self._unreported_usd + self._usd(estimate, output_tokens) > self.max_usd:
                     raise BudgetReached('cost')
             self._calls += 1
             self._reserved += estimate
+            self._reserved_usd += self._usd(estimate, output_tokens)
         return estimate
 
-    def settle(self, estimate: int) -> None:
+    def _usd(self, estimate: int, output_tokens: int) -> float:
+        return usage_tracker.estimate_cost_usd(self._model, estimate - output_tokens, output_tokens) or 0.0
+
+    def settle(self, estimate: int, output_tokens: int, reported: bool = True) -> None:
+        """End a call. Without reported usage its estimate stays counted against the limits."""
         with self._lock:
+            cost = self._usd(estimate, output_tokens)
             self._reserved = max(0, self._reserved - estimate)
+            self._reserved_usd = max(0.0, self._reserved_usd - cost)
+            if not reported:
+                self._unreported += estimate
+                self._unreported_usd += cost
+                self._unreported_calls += 1
 
     def usage(self) -> Dict[str, Any]:
         """Usage so far; None means "unknown"."""
         used = self._used()
         with self._lock:
-            calls = self._calls
+            calls, unreported = self._calls, self._unreported_calls
         reported = used['calls'] >= calls
         cost = used['cost_usd'] if self.basis != 'unknown' and reported else None
         return {
@@ -114,4 +130,6 @@ class Budget:
             'output_tokens': used['output_tokens'] if reported else None,
             'cost_usd': round(cost, 6) if cost is not None else None,
             'price_basis': self.basis,
+            # Calls that count against a token or cost limit with an estimate.
+            'estimated_calls': unreported,
         }

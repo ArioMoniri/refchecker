@@ -109,6 +109,93 @@ def test_numbers_follow_the_printed_list_when_an_entry_is_missing():
     assert by_marker['[2]'].refs == [] and by_marker['[2]'].unresolved[0]['reason'] == 'no_entry'
 
 
+def test_a_shorter_printed_list_with_other_titles_links_nothing():
+    refs = [{**ref, 'title': title, 'index': index} for index, (ref, title) in enumerate(
+        zip((r for i, r in enumerate(references()) if i != 1), ('Alpha trial, altered', 'Gamma altered text', 'Delta altered text')), 1)]
+    scan = find_mentions(document_from_text(MANUSCRIPT), refs)
+    assert (scan.abstained, scan.reason, scan.mentions) == (True, 'list_mismatch', [])
+
+
+def test_numbering_by_position_is_said():
+    from refchecker.claims import export, labels
+    from refchecker.claims.pipeline import scan as scan_paper, scan_summary
+    unlisted = MANUSCRIPT[:MANUSCRIPT.index('References')]
+    assert scan_summary(scan_paper(document_from_text(unlisted), references()))['numbering_text'] == labels.NUMBERING_NOTICE
+    assert scan_summary(scan_paper(document_from_text(MANUSCRIPT), references()))['numbering_text'] is None
+    run = {'state': 'complete', 'counts': {'tiers': {}}, 'style': {'numbering_text': labels.NUMBERING_NOTICE}}
+    assert labels.NUMBERING_NOTICE in '\n'.join(export.text_report(run))
+
+
+@pytest.mark.parametrize('cited, entry, reason', [
+    ('(Roe, 2020b)', {'authors': ['Jane Roe'], 'year': '2020a'}, 'no_entry'),
+    ('(Roe et al., 2020b)', {'authors': ['Jane Roe', 'Max Doe', 'Ann Poe'], 'year': '2020a'}, 'no_entry'),
+    ('(Roe, 2020)', {'authors': ['Jane Roe'], 'year': '2020a'}, 'ambiguous'),
+    ('(Roe et al., 2020)', {'authors': ['Jane Roe'], 'year': 2020}, 'no_entry'),
+    ('(Roe & Doe, 2020)', {'authors': ['Jane Roe'], 'year': 2020}, 'no_entry'),
+    ('(Roe et al., 2020)', {'authors': ['Jane Roe', 'et al.'], 'year': 2020}, None),
+    ("Roe's (2020)", {'authors': ['Jane Roe'], 'year': 2020}, None),
+])
+def test_a_citation_that_differs_from_the_entry_is_not_linked(cited, entry, reason):
+    refs = [{'title': 'Synthetic study of outcomes', **entry}, *REFS[1:2], REFS[3]]
+    scan, found = linked(f'Mortality fell {cited}. It rose (Doe, 2021). It stopped (van der Berg & Doe, 2019). Later it rose (Doe, 2021).', refs)
+    assert scan.style == 'author-year'
+    assert found[0][1:] == (([], [reason]) if reason else ([0], []))
+
+
+def test_alpha_suffixes_have_to_agree():
+    refs = [{**REFS[0], 'year': '2020a'}, REFS[1], REFS[3]]
+    _scan, found = linked('Fell [RDP20b] and [RDP20a]. Later [Doe21] and [BD19]. More [RDP20].', refs)
+    assert [(row[1], row[2]) for row in found] == [([], ['no_entry']), ([0], []), ([1], []), ([2], []), ([], ['ambiguous'])]
+
+
+def test_hostile_text_is_read_in_linear_time():
+    import time
+    cited = 'Mortality fell (Roe et al., 2020). It rose (Doe, 2021). It stopped (van der Berg & Doe, 2019). '
+    started = time.monotonic()
+    for text in (cited + 'A' + 'a-' * 40000, cited + 'A' + 'a' * 80000, cited + 'Ab' * 20000, cited + 'Aa and ' * 20000, cited * 3000,
+                 '\\documentclass{a}\\begin{document}' + '\\begin{figure}' * 20000, '\\documentclass{a}\\begin{document}' + '\\cite[ ' * 20000,
+                 '\\documentclass{a}\\begin{document}' + '\\section{' * 20000, 'Mortality fell strongly [1]. ' * 10000):
+        document = document_from_text(text)
+        build_sentences(document, [(m.start, m.end) for m in find_mentions(document, REFS).mentions])
+    assert time.monotonic() - started < 20       # each took more than 10 seconds before, some minutes
+
+
+# --- the cited work --------------------------------------------------------
+
+WORK = {'title': 'Synthetic trial of alpha treatment in adults', 'authors': ['Jane Roe'], 'doi': '10.5555/example.1'}
+BODY = '\nMax Doe\n\nAbstract\nWe describe a synthetic study.\n\nIntroduction\n' + 'Filler text about nothing. ' * 40
+
+
+@pytest.mark.parametrize('opening, expected', [
+    ('Synthetic trial of alpha treatment in adults', (True, 'title')),
+    ('J EXAMPLE STUD 2020\nResearch article\nSynthetic trial of alpha treat-\nment in adults', (True, 'title')),
+    ('Synthetic Trial of Alpha Treatment: in Adults', (True, 'title')),
+    ('A title that was changed in print\nJ Example Stud. doi:10.5555/example.1', (True, 'identifier')),
+    ('A title that was changed in print\nhttps://doi.org/10.5555/EXAMPLE.1', (True, 'identifier')),
+    ('Synthetic trial of alpha treatment in adults\ndoi:10.5555/preprint.9', (True, 'title')),
+    ('A title that was changed in print\ndoi:10.5555/example.12', (False, 'mismatch')),
+    ('Synthetic trial of beta treatment in adults\ndoi:10.5555/other.9', (False, 'mismatch')),
+    ('Synthetic trial of beta treatment in adults', (False, 'mismatch')),
+    ('Synthetic trial of alpha treatment in adults with diabetes', (False, 'mismatch')),
+    ('Erratum: Synthetic trial of alpha treatment in adults', (False, 'mismatch')),
+    ('Correction\nSynthetic trial of alpha treatment in adults\nThis corrects the article DOI: 10.5555/example.1', (False, 'mismatch')),
+    ('Comment on "Synthetic trial of alpha treatment in adults"', (False, 'mismatch')),
+    ('Synthetic trial of alpha treatment in adults: authors\u2019 reply', (False, 'mismatch')),
+    ('Another paper altogether\nWe build on Synthetic trial of alpha treatment in adults', (False, 'mismatch')),
+])
+def test_a_text_has_to_be_the_cited_work(opening, expected):
+    from refchecker.claims.sources import check_identity
+    assert check_identity(WORK, opening + BODY)[:2] == expected
+
+
+def test_the_cited_work_mentioned_in_an_abstract_is_not_the_document():
+    from refchecker.claims.sources import check_identity
+    for mention in ('We extend doi:10.5555/example.1 to a new population.', 'We build on Synthetic trial of alpha treatment in adults [1].'):
+        text = f'Unrelated synthetic paper on epsilon\nMax Doe\n\nAbstract\n{mention}\n' + BODY
+        assert check_identity(WORK, text)[0] is False
+    assert 'different_version' in check_identity(WORK, 'Synthetic trial of alpha treatment in adults\ndoi:10.5555/preprint.9' + BODY)[2]
+
+
 # --- sentences and geometry ------------------------------------------------
 
 def test_sentence_boundaries():
@@ -165,6 +252,25 @@ def test_locator_accepts_exact_matches_only():
     assert page == 1 and rects
     assert locator.locate('Mortality fell in adults with sepsis after treatment.') == (None, [])
     assert locator.locate('It rose in children.') == (None, [])   # there is no second occurrence
+
+
+def test_a_pdf_with_too_many_pages_is_refused_before_it_is_read(monkeypatch):
+    from refchecker.claims import document as module
+    from refchecker.claims.sources import UploadError, source_from_upload
+    data = make_pdf([['One line']] * 3)
+    monkeypatch.setattr(module, 'MAX_PDF_PAGES', 2)
+    monkeypatch.setattr(module, '_render_row', lambda *_a: pytest.fail('a page was read'))
+    with pytest.raises(ValueError, match='3 pages'):
+        document_from_pdf(data)
+    with pytest.raises(UploadError, match='at most'):
+        source_from_upload(references()[0], data)
+
+
+def test_a_missing_pdf_reader_is_not_blamed_on_the_file(monkeypatch):
+    for name in ('pymupdf', 'fitz'):
+        monkeypatch.setitem(sys.modules, name, None)
+    with pytest.raises(ValueError, match=r'pip install "academic-refchecker\[claims\]"'):
+        document_from_pdf(b'%PDF-1.4')
 
 
 # --- passages --------------------------------------------------------------
@@ -226,6 +332,20 @@ def test_quotes_found_despite_typography(quote):
 ])
 def test_quotes_that_must_not_match(quote):
     assert find_quote(quote, SOURCE) is None
+
+
+@pytest.mark.parametrize('quote, text', [
+    ('There was a change of 5', 'There was a change of 5\u00b12 points.'), ('There was a change of 5', 'There was a change of 5 \u00b1 2 points.'),
+    ('500 in the alpha group here', 'Values were 1 500 in the alpha group here.'), ('The total in all was 1', 'The total in all was 1 500 cells.'),
+    ('2 in the alpha arm overall', 'Odds were 1/2 in the alpha arm overall.'), ('The dose of cells was 5', 'The dose of cells was 5\u00d710\u2076.'),
+])
+def test_a_quote_cannot_cut_a_number(quote, text):
+    assert find_quote(quote, text) is None
+
+
+def test_neighbouring_numbers_are_not_one_number():
+    assert find_quote('In the year of 2019', 'In the year of 2019 500 patients came.')
+    assert find_quote('500 patients came to us', 'In 2019 500 patients came to us.')
 
 
 # --- tiers -----------------------------------------------------------------

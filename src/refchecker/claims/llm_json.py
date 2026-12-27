@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .labels import CONTRADICTED, MODEL_VERDICTS, PARTLY_SUPPORTED, SUPPORTED
 from .prompts import EVIDENCE_ROLES, SPLIT_KINDS
-from .quotes import normalise, word_count
+from .quotes import LONE_SURROGATE, normalise, word_count
 
 MAX_CLAIMS_PER_SENTENCE = 6
 MAX_CLAIM_CHARS = 400
@@ -37,6 +37,8 @@ def first_object(text: str) -> Dict[str, Any]:
         except json.JSONDecodeError:
             position = text.find('{', position + 1)
             continue
+        except RecursionError:
+            raise AnswerError('it was nested too deeply.') from None
         if isinstance(value, dict):
             return value
         position = text.find('{', position + 1)
@@ -53,7 +55,7 @@ _UNIT_WORDS = ('mg', 'g', 'kg', '\u00b5g', '\u03bcg', 'mcg', 'ng', 'ml', 'l', 'd
                'nm', 'hz', 'khz', 'mhz', 'ghz', 's', 'ms', 'min', 'h', 'hours', 'hour', 'days', 'day', 'weeks', 'week', 'months',
                'month', 'years', 'year', 'percent', 'points', 'fold', '\u00b0c', 'mmhg', 'kcal', 'kj', 'iu')
 _UNIT = re.compile(r'\d\s*(%%|%s)(?![\w])' % '|'.join(sorted((re.escape(u) for u in _UNIT_WORDS), key=len, reverse=True)), re.I)
-_NEGATION = re.compile(r"\b(?:no|not|never|neither|nor|none|without|cannot|unable|failed|fails|fail|lack(?:s|ed|ing)?|absence)\b|n['\u2019]t\b|\bnon-", re.I)
+_NEGATION = re.compile(r"\b(?:no|not(?!\s+only\b)|never|neither|nor|none|without|cannot|unable|failed|fails|fail|lack(?:s|ed|ing)?|absence)\b|n['\u2019]t\b|\bnon-", re.I)
 HEDGES = ('may', 'might', 'could', 'can', 'suggest', 'suggests', 'suggested', 'appear', 'appears', 'appeared', 'seem', 'seems',
           'seemed', 'possible', 'possibly', 'potential', 'potentially', 'probably', 'likely', 'perhaps', 'preliminary', 'some',
           'associated', 'association', 'correlated', 'correlation', 'in mice', 'in rats', 'in vitro', 'in animals',
@@ -85,8 +87,47 @@ def _negations(text: str) -> int:
     return len(_NEGATION.findall(text or ''))
 
 
-def unfaithful_part(claim: str, sentence: str, context: str, span: str) -> Optional[str]:
-    """What *claim* has that its sentence and context do not, or None."""
+def has_negation(text: str) -> bool:
+    return bool(_NEGATION.search(text or ''))
+
+
+#: Where the reach of a "not" ends: a semicolon, a contrast, an opening subordinate clause, or "and" before a new verb.
+_FINITE = r'(?:is|are|was|were|has|have|had|may|might|could|can|will|did|does|do|shows?|rose|fell|grew|led|\w{2,}ed)'
+_CLAUSE_EDGE = re.compile(
+    r'^\W*(?:although|though|even\s+though|while|whereas|unlike)\b[^,;]*,|[;:](?=\s)|'
+    r'\b(?:but(?!\s+(?:not|also)\b)|whereas|while|although|though|however|yet)\b|'
+    r'\b(?:and|or)\b(?=(?:\s+[^\s,;]+){0,4}?\s+%s\b)' % _FINITE, re.I)
+_ASIDE = re.compile(r',\s*(?:which|who|whose)\b[^,;]*,|\([^()]*\)', re.I)
+
+
+def around(sentence: str, start: int, end: int) -> Tuple[str, str]:
+    """The words of the clause before and after ``sentence[start:end]``, without asides.
+
+    A quote or span can leave out the "not" that governs it. The clause says
+    whether it did.
+    """
+    low, high = 0, len(sentence)
+    for match in _CLAUSE_EDGE.finditer(sentence):
+        if match.end() <= start:
+            low = match.end()
+        elif match.start() >= end:
+            high = match.start()
+            break
+    return _ASIDE.sub(' ', sentence[low:start]), _ASIDE.sub(' ', sentence[end:high])
+
+
+def dropped_negation(claim: str, sentence: str, start: int, end: int) -> bool:
+    """*claim* states without a "not" what the clause of ``sentence[start:end]`` negates."""
+    return bool(_negations(around(sentence, start, end)[0] + ' ' + sentence[start:end])) and not _negations(claim)
+
+
+def negation_outside(claim: str, sentence: str, start: int, end: int) -> bool:
+    """The sentence has a "not" elsewhere, which the claim leaves out. Worth reading, not an error."""
+    return bool(_negations(sentence[:start] + ' ' + sentence[end:])) and not _negations(claim)
+
+
+def unfaithful_part(claim: str, sentence: str, context: str, start: int, end: int) -> Optional[str]:
+    """What *claim* has that its sentence and context do not, or None. The claim is about ``sentence[start:end]``."""
     allowed = f'{sentence} {context}'
     allowed_numbers = numbers_in(allowed) | {_WORD_NUMBERS[word] for word in re.findall(r'[a-z]+', allowed.lower())
                                              if word in _WORD_NUMBERS}
@@ -99,16 +140,18 @@ def unfaithful_part(claim: str, sentence: str, context: str, span: str) -> Optio
     for symbol in _COMPARATOR.findall(claim):
         if symbol.replace('<=', '\u2264').replace('>=', '\u2265') not in normalised:
             return 'the statement has a comparison sign that is not in the sentence.'
-    if _negations(claim) and not _negations(allowed):
-        return 'the statement has a negation that is not in the sentence.'
-    if _negations(span) and not _negations(claim):
-        return 'the statement dropped a negation.'
+    before, after = around(sentence, start, end)
+    if _negations(claim) and not _negations(f'{before} {sentence[start:end]} {after}'):
+        return 'the statement has a negation that is not in this part of the sentence.'
+    if dropped_negation(claim, sentence, start, end):
+        return 'the statement dropped a negation. Keep every "not" of the sentence part it comes from.'
     return None
 
 
-def dropped_hedge(claim: str, span: str) -> Optional[str]:
-    """First hedge of the fixed list that is in the span and not in the claim."""
-    claim_text, span_text = f' {normalise(claim)[0]} ', f' {normalise(span)[0]} '
+def dropped_hedge(claim: str, sentence: str, start: int, end: int) -> Optional[str]:
+    """First hedge of the fixed list that is in the clause and not in the claim."""
+    before, after = around(sentence, start, end)
+    claim_text, span_text = f' {normalise(claim)[0]} ', f' {normalise(f"{before} {sentence[start:end]} {after}")[0]} '
     for hedge in HEDGES:
         pattern = r'(?<!\w)%s(?!\w)' % re.escape(hedge)
         if re.search(pattern, span_text) and not re.search(pattern, claim_text):
@@ -125,7 +168,8 @@ def _text(value: Any, name: str, limit: int, required: bool = True) -> str:
         return ''
     if not isinstance(value, str):
         raise AnswerError(f'"{name}" must be a string.')
-    value = value.strip()
+    # Half of a surrogate pair (a cut emoji) is valid JSON but cannot be written to a file.
+    value = LONE_SURROGATE.sub('\ufffd', value).strip()
     if required and not value:
         raise AnswerError(f'"{name}" is empty.')
     if len(value) > limit:
@@ -162,7 +206,7 @@ def read_split(answer: str, sentence: str, context: str, cites: Sequence[str]) -
             raise AnswerError('"span" was not copied word for word from the sentence.')
         start, end = offsets[position], offsets[position + len(needle) - 1] + 1
         if kind not in ('pointer', 'credit'):
-            problem = unfaithful_part(text, sentence, context, sentence[start:end])
+            problem = unfaithful_part(text, sentence, context, start, end)
             if problem:
                 raise UnfaithfulClaim(problem)
         out.append({'cite': cite, 'kind': kind, 'text': text, 'start': start, 'end': end})

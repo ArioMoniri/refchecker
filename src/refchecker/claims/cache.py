@@ -1,8 +1,9 @@
 """Cache of validated model answers.
 
 An entry holds the model's validated answer, never the final verdict: the
-rules in :mod:`refchecker.claims.judge` run again on every hit. Errors, empty
-answers, invalid output and the confirming second call are never stored.
+rules in :mod:`refchecker.claims.judge` run again on every hit. A contradiction
+is stored with its second reading. Errors, empty answers and invalid output are
+never stored.
 """
 
 from __future__ import annotations
@@ -67,5 +68,5 @@ class AnswerCache:
             with open(temporary, 'w', encoding='utf-8') as handle:
                 json.dump(value, handle, ensure_ascii=False)
             os.replace(temporary, path)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             logger.warning('citation check: could not write the cache (%s)', type(exc).__name__)

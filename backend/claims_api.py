@@ -34,7 +34,8 @@ from refchecker.claims.document import Document, document_from_pdf, document_fro
 from refchecker.claims.model import ClaimModel
 from refchecker.claims.pipeline import (DEFAULT_MAX_CLAIMS, MAX_CLAIMS_LIMIT, RUNNING, Options, reference_rows, references_hash,
                                         run_citation_check, scan, scan_summary)
-from refchecker.claims.sources import MAX_UPLOAD_BYTES, Source, UploadError, source_from_upload, upload_sha, utc_now
+from refchecker.claims.sources import (MAX_UPLOAD_BYTES, Source, UploadError, source_from_record, source_from_upload, upload_record,
+                                       upload_sha, utc_now)
 from refchecker.claims.tiers import tier_counts
 
 from .auth import UserInfo, get_user_id_filter, require_user
@@ -94,7 +95,7 @@ def _read(path: Path) -> Any:
 def _write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f'{path.name}.{uuid.uuid4().hex[:6]}.tmp')
-    with open(temporary, 'w', encoding='utf-8') as handle:
+    with open(temporary, 'w', encoding='utf-8', errors='replace') as handle:
         handle.write(text)
     os.replace(temporary, path)
 
@@ -194,6 +195,8 @@ async def _document(check_id: int, check: Dict[str, Any], user: UserInfo) -> Tup
                     shown = document_from_pdf(handle.read())
             except ValueError as exc:
                 logger.info('citation check: %s', exc)
+                if not text:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
         if text:
             return document_from_text(text), shown
         return shown or document_from_text(''), None
@@ -212,15 +215,38 @@ async def _document(check_id: int, check: Dict[str, Any], user: UserInfo) -> Tup
 def _load_uploads(check_id: int, references: List[Dict[str, Any]]) -> Dict[str, Source]:
     by_id = {row['ref_id']: references[row['position']] for row in reference_rows(references)}
     sources = {}
+    folder = _folder(check_id) / 'uploads'
     for ref_id, meta in _uploads_meta(check_id).items():
         if ref_id not in by_id:
             continue
+        kept = source_from_record(_read(folder / f'{ref_id}.json'))
+        if kept is not None:
+            sources[ref_id] = kept
+            continue
         try:
-            data = (_folder(check_id) / 'uploads' / f'{ref_id}.pdf').read_bytes()
+            data = (folder / f'{ref_id}.pdf').read_bytes()
             sources[ref_id] = source_from_upload(by_id[ref_id], data, confirmed=bool(meta.get('confirmed')), retrieved_at=meta.get('at'))
+            _write(folder / f'{ref_id}.json', upload_record(sources[ref_id]))
         except (OSError, UploadError) as exc:
             logger.info('citation check: an uploaded file could not be read (%s)', type(exc).__name__)
     return sources
+
+
+def _changed_uploads(run: Optional[Dict[str, Any]], uploads: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
+    """Reference id -> ``removed``, ``replaced`` or ``added``: files that changed after the run read them."""
+    changed: Dict[str, str] = {}
+    for claim in (run or {}).get('claims') or []:
+        source, held = claim.get('source'), uploads.get(claim['ref_id'])
+        if not source:
+            continue
+        if source.get('kind') == labels.BASIS_UPLOAD:
+            if held is None:
+                changed[claim['ref_id']] = 'removed'
+            elif held.get('text_sha256', source.get('sha256')) != source.get('sha256') or held.get('at') != source.get('retrieved_at'):
+                changed[claim['ref_id']] = 'replaced'
+        elif held is not None:
+            changed[claim['ref_id']] = 'added'
+    return changed
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +278,7 @@ async def get_citation_check(check_id: int, since: Optional[str] = None, current
     user_id = get_user_id_filter(current_user)
     marks = _reviews(check_id, current_user)
     current = export.current_reviews(run or {}, marks)
+    uploads = _uploads_meta(check_id)
     return {
         'version': version, 'active': active is not None, 'stopping': bool(active and active.stop.is_set()),
         'can_edit': user_id is None or check.get('user_id') == user_id, 'finished': _finished(check),
@@ -259,7 +286,8 @@ async def get_citation_check(check_id: int, since: Optional[str] = None, current
         'stale': bool(run and not active and run.get('references_hash') != references_hash(references)),
         'reviews': {claim_id: {'at': mark.get('at'), 'current': claim_id in current} for claim_id, mark in marks.items()},
         'uploads': {ref_id: {key: meta.get(key) for key in ('filename', 'pages', 'identity', 'confirmed', 'at')}
-                    for ref_id, meta in _uploads_meta(check_id).items()},
+                    for ref_id, meta in uploads.items()},
+        'changed_uploads': {} if active else _changed_uploads(run, uploads),
         'vocabulary': labels.vocabulary(),
         'defaults': {'max_claims': DEFAULT_MAX_CLAIMS, 'max_claims_limit': MAX_CLAIMS_LIMIT, 'max_upload_mb': MAX_UPLOAD_BYTES // (1024 * 1024)},
     }
@@ -275,7 +303,7 @@ async def scan_citations(check_id: int, max_claims: int = DEFAULT_MAX_CLAIMS, pr
     document, _viewer = await _document(check_id, check, current_user)
     options = Options(max_claims=max(1, min(max_claims, MAX_CLAIMS_LIMIT)))
     result = await asyncio.to_thread(scan, document, _references(check), _finished(check))
-    return {**scan_summary(result, options), 'price_known': price_basis(provider, model) != 'unknown' if provider else False}
+    return {**scan_summary(result, options, _uploads_meta(check_id)), 'price_known': price_basis(provider, model) != 'unknown' if provider else False}
 
 
 @router.get('/export')
@@ -486,14 +514,15 @@ async def upload_fulltext(check_id: int, ref_id: str, file: UploadFile = File(..
         (folder / 'uploads' / f'{ref_id}.pdf').write_bytes(data)
         uploads = _uploads_meta(check_id)
         uploads[ref_id] = {'filename': os.path.basename(file.filename or 'file.pdf')[:200], 'pages': source.pages, 'sha256': upload_sha(data),
-                           'identity': source.identity, 'confirmed': accept, 'at': source.retrieved_at}
+                           'identity': source.identity, 'confirmed': accept, 'at': source.retrieved_at, 'text_sha256': source.sha256}
         _write(folder / 'uploads.json', uploads)
+        _write(folder / 'uploads' / f'{ref_id}.json', upload_record(source))
     return {'stored': True, 'needs_confirmation': False, 'pages': source.pages}
 
 
 @router.delete('/references/{ref_id}/fulltext')
 async def remove_fulltext(check_id: int, ref_id: str, current_user: UserInfo = Depends(require_user)):
-    """Remove a supplied file. Results based on it stay until the next run."""
+    """Remove a supplied file. Results based on it stay until the next run, and are reported in ``changed_uploads``."""
     await _check(check_id, current_user, owned=True)
     if not _REF_ID.match(ref_id):
         raise HTTPException(status_code=404, detail='This reference is not in the check.')
@@ -504,5 +533,6 @@ async def remove_fulltext(check_id: int, ref_id: str, current_user: UserInfo = D
         removed = uploads.pop(ref_id, None) is not None
         if removed:
             _write(_folder(check_id) / 'uploads.json', uploads)
-        (_folder(check_id) / 'uploads' / f'{ref_id}.pdf').unlink(missing_ok=True)
+        for suffix in ('pdf', 'json'):
+            (_folder(check_id) / 'uploads' / f'{ref_id}.{suffix}').unlink(missing_ok=True)
     return {'removed': removed}

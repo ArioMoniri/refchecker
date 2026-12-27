@@ -60,6 +60,8 @@ R_QUOTE_NOT_VERIFIED = 'quote_not_verified'
 R_NO_QUOTE_GIVEN = 'no_quote_given'
 R_CONTRADICTION_NOT_CONFIRMED = 'contradiction_not_confirmed'
 R_MIXED_EVIDENCE = 'mixed_evidence'
+R_QUOTE_CUTS_NEGATION = 'quote_leaves_out_negation'
+R_QUOTE_OTHER_KIND = 'quote_of_other_kind'
 
 # not_checked: no judgement was made
 R_NO_SOURCE_TEXT = 'no_source_text'
@@ -90,6 +92,9 @@ INCONCLUSIVE_REASONS: Dict[str, str] = {
     R_NO_QUOTE_GIVEN: 'The model gave no quote for its verdict, so the verdict was discarded.',
     R_CONTRADICTION_NOT_CONFIRMED: 'A second reading did not confirm the first answer.',
     R_MIXED_EVIDENCE: 'The passages that were read point in different directions.',
+    R_QUOTE_CUTS_NEGATION: 'The sentence in the source has a "not" that the quote leaves out, so the verdict was discarded. '
+                           'Read the whole sentence.',
+    R_QUOTE_OTHER_KIND: 'The quote does not fit the verdict the model gave, so the verdict was discarded.',
 }
 
 NOT_CHECKED_REASONS: Dict[str, str] = {
@@ -115,6 +120,43 @@ NOT_CHECKED_REASONS: Dict[str, str] = {
 
 REASON_TEXT: Dict[str, str] = {**INCONCLUSIVE_REASONS, **NOT_CHECKED_REASONS}
 
+#: A few words for a list row.
+REASON_SHORT: Dict[str, str] = {
+    R_NO_RELEVANT_PASSAGE: 'No passage about this found',
+    R_NOT_ADDRESSED: 'Not settled by the passages read',
+    R_ABSTRACT_ONLY: 'Only the abstract was read',
+    R_TEXT_TRUNCATED: 'Only the first part was read',
+    R_QUOTE_NOT_VERIFIED: 'Quote not found in the source',
+    R_NO_QUOTE_GIVEN: 'No quote given',
+    R_CONTRADICTION_NOT_CONFIRMED: 'Not confirmed by a second reading',
+    R_MIXED_EVIDENCE: 'Passages point in different directions',
+    R_QUOTE_CUTS_NEGATION: 'Quote leaves out a "not"',
+    R_QUOTE_OTHER_KIND: 'Quote does not fit the verdict',
+    R_NO_SOURCE_TEXT: 'No open text found. Upload the full text',
+    R_SOURCE_PAYWALLED: 'Behind a paywall. Upload the full text',
+    R_SOURCE_REFUSED: 'Access not allowed. Upload the full text',
+    R_SOURCE_UNREADABLE: 'File has no readable text',
+    R_SOURCE_TOO_SHORT: 'Text too short. Upload the full text',
+    R_SOURCE_UNAVAILABLE: 'Source did not respond',
+    R_SOURCE_IDENTITY: 'Text found may be another work',
+    R_REFERENCE_NOT_CONFIRMED: 'Reference not matched. Upload the full text',
+    R_CLAIM_NOT_FAITHFUL: 'Sentence could not be split safely',
+    R_NO_CHECKABLE_CLAIM: 'No statement to check',
+    R_OVER_LIMIT: 'Outside the claim limit',
+    R_BUDGET: 'Limit reached first',
+    R_CANCELLED: 'Stopped first',
+    R_MODEL_ERROR: 'The model call failed',
+    R_MODEL_NO_ANSWER: 'The model gave no answer',
+    R_INVALID_OUTPUT: 'The model answer was not usable',
+    R_RUN_STOPPED: 'The run stopped first',
+}
+
+#: Failures that a second attempt can put right. A run that has any is not complete.
+MODEL_FAILURES = (R_MODEL_ERROR, R_MODEL_NO_ANSWER, R_INVALID_OUTPUT)
+#: Reasons that end when the user supplies the text.
+NEEDS_TEXT = (R_REFERENCE_NOT_CONFIRMED, R_NO_SOURCE_TEXT, R_SOURCE_PAYWALLED, R_SOURCE_REFUSED, R_SOURCE_UNREADABLE,
+              R_SOURCE_TOO_SHORT, R_SOURCE_IDENTITY)
+
 # --- flags -----------------------------------------------------------------
 
 FLAG_TEXT: Dict[str, str] = {
@@ -128,6 +170,31 @@ FLAG_TEXT: Dict[str, str] = {
     'missing_part_not_named': 'The model did not say which part is missing.',
     'identity_confirmed_by_user': 'You confirmed that the uploaded file is the cited work.',
     'language_mismatch': 'The source may be in another language.',
+    'contradicting_evidence': 'One of the quotes points against the claim.',
+    'no_shared_words': 'The quote shares no words with the claim. Check that it is about the same thing.',
+    'negation_outside_quote': 'The sentence in the source has a "not" outside the quote. Read the whole sentence.',
+    'negation_outside_claim': 'The sentence in the paper has a "not" that this claim leaves out. Read both.',
+    'earlier_result_kept': 'This result could not be renewed in the last run. It is the earlier one.',
+}
+
+#: Notes that belong next to the verdict in a list or a terminal.
+LISTED_FLAGS: Dict[str, str] = {
+    'number_not_in_quote': 'Number not in the quote',
+    'contradicting_evidence': 'One quote points against the claim',
+    'no_shared_words': 'Quote shares no words with the claim',
+    'negation_outside_quote': 'A "not" outside the quote',
+    'negation_outside_claim': 'A "not" left out of the claim',
+    'different_version': 'Different identifier',
+    'secondary_citation': 'Source cites another work',
+    'hedge_dropped': 'Less cautious than the sentence',
+    'earlier_result_kept': 'Earlier result',
+}
+
+#: What the model said a quote does.
+ROLE_LABELS: Dict[str, str] = {
+    'supports': 'Supports the claim',
+    'contradicts': 'Points against the claim',
+    'qualifies': 'Adds a condition or limit',
 }
 
 # --- reference tiers -------------------------------------------------------
@@ -150,6 +217,7 @@ TIER_REASONS: Dict[str, str] = {
     'no_match_some_failed': 'Not found in the sources that answered. At least one source did not answer, so this is not settled.',
     'source_failed': 'A source did not respond, so this is not settled. Try again later.',
     'not_finished': 'The check stopped before this reference.',
+    'incomplete_result': 'The stored result is incomplete. Check the reference again.',
 }
 
 # --- sources ---------------------------------------------------------------
@@ -171,6 +239,10 @@ BASIS_LABELS: Dict[str, str] = {
 HELP_SUPPORT = 'Supported means the cited text states the claim. It does not settle whether the claim holds.'
 NOTICE_MODEL = ('A language model made these judgements and can err in both directions. '
                 'Read the quoted passage before you act on one.')
+NOTICE_SHORT = 'Judged by a language model, which can err. Read the quote first.'
+NUMBERING_NOTICE = ('Citation numbers were matched by position, because they could not be compared with the printed reference list. '
+                    'Check that the first few claims point to the right reference.')
+LOWER_BOUND_NOTICE = ('Some sentences were not split into claims. Each is counted once per cited reference, so the real number of claims can be higher.')
 LIMITS = (
     'Only selected passages of the text that could be read were judged. Figures, tables, supplements and scanned '
     'pages may not have been read, and an open-access copy can differ from the published version. A quote proves that '
@@ -199,7 +271,12 @@ def vocabulary() -> Dict[str, Any]:
     return {
         'verdicts': [{'key': key, 'label': VERDICT_LABELS[key], 'text': VERDICT_TEXT[key]} for key in VERDICTS],
         'reasons': dict(REASON_TEXT),
+        'reasons_short': dict(REASON_SHORT),
+        'needs_text': list(NEEDS_TEXT),
+        'model_failures': list(MODEL_FAILURES),
         'flags': dict(FLAG_TEXT),
+        'listed_flags': dict(LISTED_FLAGS),
+        'roles': dict(ROLE_LABELS),
         'tiers': [{'key': key, 'label': TIER_LABELS[key]} for key in TIERS],
         'tier_reasons': dict(TIER_REASONS),
         'bases': dict(BASIS_LABELS),
@@ -207,5 +284,7 @@ def vocabulary() -> Dict[str, Any]:
         'abstain': dict(ABSTAIN_TEXT),
         'help_support': HELP_SUPPORT,
         'notice': NOTICE_MODEL,
+        'notice_short': NOTICE_SHORT,
+        'lower_bound': LOWER_BOUND_NOTICE,
         'limits': LIMITS,
     }
