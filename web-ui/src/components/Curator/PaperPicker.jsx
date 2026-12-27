@@ -7,8 +7,10 @@ import FilePicker from './FilePicker'
 import { parseIdentifiers, plural, sortFiles } from './model'
 
 /** Step 2: identifiers and files. A file is its own paper until it is attached to another one. */
-export default function PaperPicker({ papers, setPapers, uploads, setUploads }) {
-  const [text, setText] = useState('')
+export default function PaperPicker({ draft, update }) {
+  const { papers, uploads, identifiers: text } = draft
+  const setUploads = (next) => update({ uploads: next })
+  const setText = (next) => update({ identifiers: next })
   const [notes, setNotes] = useState([])
 
   const addIdentifiers = () => {
@@ -16,8 +18,7 @@ export default function PaperPicker({ papers, setPapers, uploads, setUploads }) 
     const known = new Set(papers.map((paper) => paper.spec.toLowerCase()))
     const fresh = unique.filter((spec) => !known.has(spec.toLowerCase()))
     const dropped = duplicates + unique.length - fresh.length
-    setPapers([...papers, ...fresh.map((spec) => ({ spec }))])
-    setText('')
+    update({ papers: [...papers, ...fresh.map((spec) => ({ spec }))], identifiers: '' })
     setNotes(dropped ? [`${plural(dropped, 'duplicate')} removed`] : [])
   }
   const addFiles = (files) => {
@@ -26,8 +27,16 @@ export default function PaperPicker({ papers, setPapers, uploads, setUploads }) 
     setNotes(rejected)
   }
 
+  const added = new Set(uploads.map((item) => item.file.name))
+  const missing = draft.missingFiles.filter((name) => !added.has(name))
+
   return (
     <Card>
+      {missing.length > 0 && (
+        <p className="text-sm" role="note">
+          {missing.length === 1 ? 'This file was not copied. Add it again: ' : `These ${missing.length} files were not copied. Add them again: `}{missing.join(', ')}.
+        </p>
+      )}
       <Field label="Identifiers" htmlFor="dataset-identifiers">
         <textarea id="dataset-identifiers" rows={4} className={inputClass} style={inputStyle} value={text}
           aria-describedby="dataset-identifiers-hint" onChange={(e) => setText(e.target.value)} />
@@ -41,27 +50,27 @@ export default function PaperPicker({ papers, setPapers, uploads, setUploads }) 
       </div>
       <div role="status">{notes.map((note) => <ErrorText key={note}>{note}</ErrorText>)}</div>
       {papers.length + uploads.length === 0 && <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>No papers added yet.</p>}
-      <ul className="divide-y text-sm" style={{ borderColor: 'var(--color-border)' }}>
+      <ul className="text-sm">
         {papers.map((paper, index) => (
-          <li key={paper.spec} className="flex items-center gap-3 py-2">
+          <li key={paper.spec} className="flex items-center gap-3 py-2 border-b" style={{ borderColor: 'var(--color-border)' }}>
             <span className="flex-1 min-w-0">
               {paper.title && <span className="block truncate">{paper.title}</span>}
               <span className={paper.title ? 'text-xs' : ''} style={paper.title ? { color: 'var(--color-text-secondary)' } : undefined}>{paper.spec}</span>
             </span>
             <Button type="button" variant="ghost" size="sm" aria-label={`Remove ${paper.spec}`} onClick={() => {
-              setPapers(papers.filter((_, i) => i !== index))
-              setUploads(uploads.map((item) => (item.belongsTo === paper.spec ? { ...item, belongsTo: '' } : item)))
+              update({ papers: papers.filter((_, i) => i !== index),
+                uploads: uploads.map((item) => (item.belongsTo === paper.spec ? { ...item, belongsTo: '' } : item)) })
             }}>Remove</Button>
           </li>
         ))}
         {uploads.map((item, index) => {
           const others = uploads.filter((other, i) => i !== index && !other.belongsTo)
           return (
-            <li key={`${item.file.name}${item.file.size}`} className="flex flex-wrap items-center gap-3 py-2">
+            <li key={`${item.file.name}${item.file.size}`} className="flex flex-wrap items-center gap-3 py-2 border-b" style={{ borderColor: 'var(--color-border)' }}>
               <span className="flex-1 min-w-0 truncate">{item.file.name} <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>{formatBytes(item.file.size)}</span></span>
               <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
                 Belongs to
-                <select className="px-2 py-1 rounded-lg" style={{ ...inputStyle, maxWidth: 240 }} value={item.belongsTo}
+                <select className="px-2 py-1 rounded-lg" style={{ ...inputStyle, maxWidth: 240 }} value={item.belongsTo} aria-label={`Belongs to, ${item.file.name}`}
                   onChange={(e) => setUploads(uploads.map((other, i) => {
                     if (i === index) return { ...other, belongsTo: e.target.value }
                     // A file that others were attached to cannot itself move away under them.

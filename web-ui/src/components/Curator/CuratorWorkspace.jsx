@@ -39,6 +39,18 @@ function Workspace() {
     }
   }, [])
 
+  // Settings opens on top and does not take the focus itself.
+  const settingsOpen = useSettingsStore((s) => s.isSettingsOpen)
+  useEffect(() => {
+    if (!settingsOpen) return undefined
+    const before = document.activeElement
+    const frame = requestAnimationFrame(() => {
+      const others = Array.from(root.current?.parentElement?.children || []).filter((item) => item !== root.current && !item.inert)
+      others.map((item) => item.querySelector(FOCUSABLE)).find(Boolean)?.focus()
+    })
+    return () => { cancelAnimationFrame(frame); if (before?.isConnected) before.focus() }
+  }, [settingsOpen])
+
   const onKeyDown = (e) => {
     if (e.key !== 'Tab' || useSettingsStore.getState().isSettingsOpen) return
     const scope = root.current.querySelector('[role="dialog"]') || root.current

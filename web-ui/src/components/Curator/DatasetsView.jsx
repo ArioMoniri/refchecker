@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Button from '../common/Button'
 import { ErrorText } from '../Research/ui'
-import { STATUS_LABELS, apiError, formatTimestamp } from '../Research/format'
+import { apiError, formatTimestamp } from '../Research/format'
 import { listCurationRuns } from '../../utils/api'
 import { useCuratorStore } from '../../stores/useCuratorStore'
 import DatasetRun from './DatasetRun'
 import DatasetSetup from './DatasetSetup'
-import { plural } from './model'
+import { plural, runLabel } from './model'
 
-function RunList({ runs, selected, onSelect, onNew }) {
+function RunList({ runs, selected, onSelect, onNew, hasDraft }) {
   return (
     <div className="p-2 space-y-2">
-      <Button type="button" variant="outline" size="sm" className="w-full" onClick={onNew}>New dataset</Button>
+      <Button type="button" variant="outline" size="sm" className="w-full" onClick={onNew}>{hasDraft ? 'Continue setup' : 'New dataset'}</Button>
       <ul className="space-y-1">
         {runs.map((run) => (
           <li key={run.run_id}>
@@ -20,7 +20,7 @@ function RunList({ runs, selected, onSelect, onNew }) {
               style={{ backgroundColor: selected === run.run_id ? 'var(--color-bg-tertiary)' : 'transparent', color: 'var(--color-text-primary)' }}>
               <span className="block truncate">{run.label}</span>
               <span className="block text-xs truncate" style={{ color: 'var(--color-text-secondary)' }}>
-                {STATUS_LABELS[run.status] || run.status}, {plural(run.papers_total || 0, 'paper')}, {formatTimestamp(run.created_at)}
+                {runLabel(run, run.outcome)}, {plural(run.papers_total || 0, 'paper')}, {formatTimestamp(run.created_at)}
               </span>
             </button>
           </li>
@@ -32,7 +32,10 @@ function RunList({ runs, selected, onSelect, onNew }) {
 
 /** Fields, papers and results of the user's datasets. */
 export default function DatasetsView({ wide }) {
-  const { datasetRunId, draft, openDataset, startDraft } = useCuratorStore()
+  const { datasetRunId, draft, draftOpen, openDataset, startDraft, resumeDraft } = useCuratorStore()
+  const showsDraft = !!draft && draftOpen
+  const newDataset = () => (draft ? resumeDraft() : startDraft())
+  const menu = useRef(null)
   const [runs, setRuns] = useState(null)
   const [error, setError] = useState(null)
   const [popover, setPopover] = useState(false)
@@ -48,12 +51,19 @@ export default function DatasetsView({ wide }) {
   }, [])
   useEffect(() => { load() }, [load, datasetRunId])
 
+  useEffect(() => {
+    if (!popover) return undefined
+    const outside = (e) => { if (!menu.current?.contains(e.target)) setPopover(false) }
+    document.addEventListener('pointerdown', outside)
+    return () => document.removeEventListener('pointerdown', outside)
+  }, [popover])
+
   const list = (
-    <RunList runs={runs || []} selected={draft ? null : datasetRunId}
-      onSelect={(id) => { setPopover(false); openDataset(id) }} onNew={() => { setPopover(false); startDraft() }} />
+    <RunList runs={runs || []} selected={showsDraft ? null : datasetRunId} hasDraft={!!draft && !showsDraft}
+      onSelect={(id) => { setPopover(false); openDataset(id) }} onNew={() => { setPopover(false); newDataset() }} />
   )
   const runsButton = !wide && (
-    <span className="relative" onKeyDown={(e) => { if (e.key === 'Escape' && popover) { e.stopPropagation(); setPopover(false) } }}>
+    <span ref={menu} className="relative" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setPopover(false) }} onKeyDown={(e) => { if (e.key === 'Escape' && popover) { e.stopPropagation(); setPopover(false) } }}>
       <Button type="button" size="sm" variant="outline" aria-expanded={popover} onClick={() => setPopover(!popover)}>Runs</Button>
       {popover && (
         <span className="absolute left-0 mt-1 rounded-lg shadow-xl overflow-y-auto block curator-reveal" style={{ width: 280, maxHeight: '60vh', zIndex: 10, backgroundColor: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>{list}</span>
@@ -69,7 +79,7 @@ export default function DatasetsView({ wide }) {
         </nav>
       )}
       <div className="flex-1 min-w-0">
-        {draft ? <DatasetSetup /> : datasetRunId ? (
+        {showsDraft ? <DatasetSetup /> : datasetRunId ? (
           <DatasetRun runId={datasetRunId} wide={wide} runsButton={runsButton} onStatusChange={load} onDeleted={() => { useCuratorStore.setState({ datasetRunId: null }); load() }} />
         ) : (
           <div className="p-6 space-y-3">
@@ -81,7 +91,7 @@ export default function DatasetsView({ wide }) {
               </p>
             )}
             {runs?.length > 0 && <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>Choose a dataset, or start a new one.</p>}
-            {(!wide || runs?.length === 0) && <Button type="button" onClick={() => startDraft()}>New dataset</Button>}
+            {(!wide || runs?.length === 0) && <Button type="button" onClick={newDataset}>{draft ? 'Continue setup' : 'New dataset'}</Button>}
           </div>
         )}
       </div>

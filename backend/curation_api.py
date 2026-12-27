@@ -396,12 +396,13 @@ def _dataset_payload(directory: Path, meta: Dict[str, Any]) -> Dict[str, Any]:
     folder = _folder(directory)
     config = folder.config
     papers = []
+    attached = {entry['paper_id']: [item['name'] for item in entry['files']] for entry in config['papers']}
     for paper in export.papers_of(folder):
         main = next((item for item in paper['files'] if item['role'] == 'main'), None)
         papers.append({
             **{key: paper.get(key) for key in ('paper_id', 'spec', 'label', 'title', 'status', 'reason', 'warnings', 'notice',
                                                'trace', 'supplements', 'candidates', 'parts')},
-            'rows': len(paper['rows']), 'source': (main or {}).get('source', ''), 'license': (main or {}).get('license', ''),
+            'upload_names': attached[paper['paper_id']], 'rows': len(paper['rows']), 'source': (main or {}).get('source', ''), 'license': (main or {}).get('license', ''),
             'version_note': (main or {}).get('version_note', '')})
     return {
         **_public(meta), 'schema': config['schema'], 'schema_version': config['schema_version'], 'options': config['options'],

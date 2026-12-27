@@ -11,7 +11,7 @@ const cellStyle = { height: ROW_HEIGHT, borderBottom: '1px solid var(--color-bor
  * Read-only grid with one tab stop. Arrow keys move the active cell; Enter or
  * Space opens its source. `lines` come from tableLines().
  */
-export default function DatasetTable({ fields, lines, offset, total, active, onActive, onOpen, onShowSteps, paperWidth }) {
+export default function DatasetTable({ fields, lines, offset, total, active, onActive, onOpen, onShowSteps, onChoose, paperWidth }) {
   const grid = useRef(null)
   const wantsFocus = useRef(false)
   const rowLines = lines.filter((line) => line.kind === 'row')
@@ -71,11 +71,16 @@ export default function DatasetTable({ fields, lines, offset, total, active, onA
               {line.paper.title || line.paper.label}
             </div>
             {line.kind === 'message' ? (
-              // Spans the remaining columns by overflowing the first of them.
-              <div role="gridcell" aria-colindex={2} aria-colspan={fields.length + 1} style={{ ...cellStyle, display: 'table-cell', borderRight: 'none', maxWidth: 48, overflow: 'visible', whiteSpace: 'nowrap', color: 'var(--color-text-secondary)' }} className="px-2 align-middle">
-                {line.paper.step ? `Working: ${line.paper.step}` : PAPER_STATUS[line.paper.status]}{!line.paper.step && line.paper.reason ? `: ${line.paper.reason}` : ''}{' '}
-                {line.paper.trace?.length > 0 && <Button type="button" size="sm" variant="ghost" onClick={() => onShowSteps(line.paper)}>Show steps</Button>}
+              // Spans the remaining columns by overflowing the first of them; the empty ones carry the line.
+              <>
+              <div role="gridcell" aria-colindex={2} aria-colspan={fields.length + 1} style={{ ...cellStyle, display: 'table-cell', borderRight: 'none', maxWidth: 48, overflow: 'visible', whiteSpace: 'nowrap', position: 'relative', color: 'var(--color-text-secondary)' }} className="px-2 align-middle">
+                {/* The buttons come first: a long message can run past the edge. */}
+                {onChoose && line.paper.candidates?.length > 0 && <Button type="button" size="sm" variant="outline" onClick={() => onChoose(line.paper)}>Choose the paper</Button>}
+                {line.paper.trace?.length > 0 && <Button type="button" size="sm" variant="ghost" onClick={() => onShowSteps(line.paper)}>Show steps</Button>}{' '}
+                <span>{line.paper.step ? `Working: ${line.paper.step}` : PAPER_STATUS[line.paper.status]}{!line.paper.step && line.paper.reason ? `: ${line.paper.reason}` : ''}</span>
               </div>
+              {fields.map((field) => <div key={field.name} aria-hidden="true" style={{ ...cellStyle, display: 'table-cell', borderRight: 'none' }} />)}
+              </>
             ) : (
               <>
                 <div role="gridcell" aria-colindex={2} className="px-2 tabular-nums align-middle" title={line.row.warnings.join('\n') || undefined}

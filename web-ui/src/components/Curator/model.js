@@ -2,6 +2,8 @@
 // messages come from the server (the shared core), so every path words them
 // the same way.
 
+import { STATUS_LABELS, isActive } from '../Research/format'
+
 export const FIELD_TYPES = [
   { value: 'text', label: 'Text' },
   { value: 'number', label: 'Number' },
@@ -26,6 +28,10 @@ export const PAPER_STATUS = {
   no_text: 'No full text',
   cancelled: 'Stopped',
 }
+
+/** How a finished dataset run ended; the core decides, so the command line says the same. */
+const OUTCOMES = { finished: 'Finished', finished_with_gaps: 'Finished with gaps', no_rows: 'No rows', budget_reached: 'Limit reached' }
+export const runLabel = (run, outcome) => (isActive(run) ? STATUS_LABELS[run.status] : OUTCOMES[outcome] || STATUS_LABELS[run.status] || run.status)
 
 export const FULLTEXT_STATUS = {
   found: 'Found',
@@ -65,6 +71,26 @@ export const fieldsFromSchema = (schema) => (schema?.fields || []).map((item) =>
   name: item.name, type: item.type, unit: item.unit || '', description: item.description || '',
   allowedText: formatAllowed(item.allowed_values), is_key: !!item.is_key, origin: item.origin || 'user',
 }))
+
+const EMPTY_LIMITS = { max_tokens_per_run: '', max_usd_per_run: '', max_calls_per_paper: '', max_input_chars: '' }
+
+/** The setup of a new dataset. `missingFiles` names files of a copied dataset that must be added again. */
+export const createDraft = ({ title = '', schema, papers = [], missingFiles = [] } = {}) => ({
+  step: 0,
+  table: { title, rowDefinition: schema?.row_definition || '', notes: schema?.notes || '', fields: schema ? fieldsFromSchema(schema) : [newField()] },
+  papers, missingFiles, uploads: [], identifiers: '', supplements: true, email: '', limits: EMPTY_LIMITS,
+})
+
+export const draftIsEmpty = ({ table, papers, uploads, identifiers }) => !(
+  table.title || table.rowDefinition || papers.length || uploads.length || identifiers.trim()
+  || table.fields.some((item) => item.name || item.description))
+
+/** "CC BY 4.0" for a licence address, short names as they are, and '' for a long statement. */
+export function licenceName(text) {
+  const found = /creativecommons\.org\/(licenses|publicdomain)\/([a-z-]+)(?:\/(\d\.\d))?/i.exec(text || '')
+  if (found) return `${found[1].toLowerCase() === 'licenses' ? 'CC ' : ''}${found[2] === 'zero' ? 'CC0' : found[2].toUpperCase()}${found[3] ? ` ${found[3]}` : ''}`
+  return (text || '').length <= 30 ? text || '' : ''
+}
 
 /** The table definition sent to the server and saved as the CLI's schema file. */
 export function buildSchema({ title, rowDefinition, notes, fields }, confirmed) {
@@ -126,9 +152,10 @@ export function tableLines(papers, rowsByPaper, { filter = 'all', paperId = '' }
   return lines
 }
 
-export function countCells(rowsByPaper) {
+export function countCells(rowsByPaper, paperId = '') {
   const counts = { all: 0, verified: 0, unverified: 0, not_found: 0 }
-  for (const rows of Object.values(rowsByPaper)) {
+  for (const [id, rows] of Object.entries(rowsByPaper)) {
+    if (paperId && id !== paperId) continue
     for (const row of rows) {
       for (const cell of Object.values(row.cells)) {
         counts.all += 1

@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Button from '../common/Button'
+import Modal from '../common/Modal'
 import { Card, Checkbox, ErrorText, Field } from '../Research/ui'
 import { inputClass, inputStyle } from '../Research/requests'
 import { apiError } from '../Research/format'
@@ -10,7 +11,7 @@ import { useCuratorStore } from '../../stores/useCuratorStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import SchemaEditor from './SchemaEditor'
 import PaperPicker, { buildPaperList } from './PaperPicker'
-import { buildSchema, fieldsFromSchema, newField, plural } from './model'
+import { buildSchema, draftIsEmpty, plural } from './model'
 
 const STEPS = ['Fields', 'Papers', 'Extract']
 // The same limits as --curate-max-tokens, -max-usd, -max-calls and -part-chars.
@@ -22,27 +23,30 @@ const LIMITS = [
 ]
 
 export default function DatasetSetup() {
-  const { draft, openDataset, clearDraft } = useCuratorStore()
+  const { draft, updateDraft, openDataset, clearDraft, moveFocus, focusMoved } = useCuratorStore()
   // Subscribe, so a model chosen in Settings meanwhile shows up here.
   useConfigStore()
-  const [step, setStep] = useState(0)
-  const [table, setTable] = useState(() => ({
-    title: draft?.title || '', rowDefinition: draft?.schema?.row_definition || '', notes: draft?.schema?.notes || '',
-    fields: draft?.schema ? fieldsFromSchema(draft.schema) : [newField()],
-  }))
-  const [papers, setPapers] = useState(draft?.papers || [])
-  const [uploads, setUploads] = useState([])
-  const [supplements, setSupplements] = useState(true)
-  const [email, setEmail] = useState('')
-  const [limits, setLimits] = useState({ max_tokens_per_run: '', max_usd_per_run: '', max_calls_per_paper: '', max_input_chars: '' })
+  const { step, table, papers, uploads, supplements, email, limits } = draft
+  const setTable = (next) => updateDraft({ table: next })
+  const setStep = (next) => { updateDraft({ step: next }); useCuratorStore.setState({ moveFocus: true }) }
+  const [asking, setAsking] = useState(false)
   const [errors, setErrors] = useState([])
   const [unknownUnits, setUnknownUnits] = useState([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const body = useRef(null)
+  const heading = useRef(null)
   const { config } = collectLlmRequestFields()
   const { list, files } = buildPaperList(papers, uploads)
   const proposed = table.fields.filter((item) => item.origin === 'proposed').length
+
+  // A new step or a new setup starts at its heading, for the keyboard and for screen readers.
+  useEffect(() => {
+    if (!moveFocus) return
+    body.current?.scrollTo?.({ top: 0 })
+    heading.current?.focus()
+    focusMoved()
+  }, [moveFocus, step, focusMoved])
 
   const next = async () => {
     setError(null)
@@ -50,14 +54,19 @@ export default function DatasetSetup() {
     setBusy(true)
     try {
       const { data } = await validateSchema(buildSchema(table, true))
-      setErrors(data.errors)
+      // Tied to the field, not to its position: fields can be moved and deleted.
+      setErrors(data.errors.map((e) => ({ ...e, fieldId: table.fields[e.field]?.id })))
       setUnknownUnits(data.unknown_units)
       if (data.valid) {
         // Going on is the user's acceptance of the fields, proposed ones included.
         setTable({ ...table, fields: table.fields.map((item) => ({ ...item, origin: 'user' })) })
         setStep(1)
       } else {
-        requestAnimationFrame(() => body.current?.querySelector('[aria-invalid="true"]')?.focus())
+        requestAnimationFrame(() => {
+          const target = body.current?.querySelector('[aria-invalid="true"], [data-general-error]')
+          target?.focus()
+          target?.scrollIntoView?.({ block: 'center' })
+        })
       }
     } catch (e) {
       setError(apiError(e))
@@ -79,6 +88,7 @@ export default function DatasetSetup() {
       files.forEach((file) => form.append('files', file))
       const res = await startDataset(form)
       openDataset(res.data.run_id)
+      clearDraft()
     } catch (e) {
       setError(`Extraction did not start: ${apiError(e)}`)
     } finally {
@@ -98,8 +108,9 @@ export default function DatasetSetup() {
               </li>
             ))}
           </ol>
-          {step === 0 && <SchemaEditor table={table} setTable={setTable} errors={errors} />}
-          {step === 1 && <PaperPicker papers={papers} setPapers={setPapers} uploads={uploads} setUploads={setUploads} />}
+          <h2 ref={heading} tabIndex={-1} className="text-base font-semibold focus:outline-none">Step {step + 1}: {STEPS[step]}</h2>
+          {step === 0 && <SchemaEditor table={table} setTable={setTable} errors={errors} setErrors={setErrors} />}
+          {step === 1 && <PaperPicker draft={draft} update={updateDraft} />}
           {step === 2 && (
             <Card>
               <dl className="grid gap-2 text-sm" style={{ gridTemplateColumns: '140px 1fr' }}>
@@ -111,10 +122,10 @@ export default function DatasetSetup() {
               {unknownUnits.map((unit) => (
                 <p key={unit} className="text-sm">&quot;{unit}&quot; is not a unit this tool can convert. Values will be kept only when the paper uses the same unit.</p>
               ))}
-              <Checkbox id="dataset-supplements" checked={supplements} onChange={setSupplements} label="Include supplementary files" />
+              <Checkbox id="dataset-supplements" checked={supplements} onChange={(value) => updateDraft({ supplements: value })} label="Include supplementary files" />
               <div className="grid gap-3 md:grid-cols-2">
                 <Field label="Contact e-mail for Unpaywall (optional, not stored)" htmlFor="dataset-email">
-                  <input id="dataset-email" type="email" autoComplete="email" className={inputClass} style={inputStyle} value={email} onChange={(e) => setEmail(e.target.value)} />
+                  <input id="dataset-email" type="email" autoComplete="email" className={inputClass} style={inputStyle} value={email} onChange={(e) => updateDraft({ email: e.target.value })} />
                 </Field>
               </div>
               <details>
@@ -123,7 +134,7 @@ export default function DatasetSetup() {
                   {LIMITS.map(([name, label, attributes]) => (
                     <Field key={name} label={label} htmlFor={`limit-${name}`}>
                       <input id={`limit-${name}`} type="number" className={inputClass} style={inputStyle} value={limits[name]} {...attributes}
-                        onChange={(e) => setLimits({ ...limits, [name]: e.target.value })} />
+                        onChange={(e) => updateDraft({ limits: { ...limits, [name]: e.target.value } })} />
                     </Field>
                   ))}
                 </div>
@@ -145,7 +156,7 @@ export default function DatasetSetup() {
       </div>
       {/* Room on the right for the floating debug button. */}
       <div className="flex justify-between pl-6 py-3 border-t" style={{ paddingRight: 80, borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
-        <Button type="button" variant="ghost" onClick={() => (step ? setStep(step - 1) : clearDraft())}>{step ? 'Back' : 'Cancel'}</Button>
+        <Button type="button" variant="ghost" onClick={() => { if (step) setStep(step - 1); else if (draftIsEmpty(draft)) clearDraft(); else setAsking(true) }}>{step ? 'Back' : 'Cancel'}</Button>
         {step < 2 ? (
           <Button type="button" loading={busy} disabled={step === 1 && !list.length} onClick={next}>
             {step === 0 && proposed ? 'Keep proposed fields and continue' : 'Next'}
@@ -154,6 +165,13 @@ export default function DatasetSetup() {
           <Button type="button" loading={busy} disabled={!config || !list.length} onClick={start}>Extract from {plural(list.length, 'paper')}</Button>
         )}
       </div>
+      <Modal isOpen={asking} onClose={() => setAsking(false)} title="Discard this setup?">
+        <p className="text-sm mb-4">The fields and papers you entered are removed. You can also leave this page and come back to them until you close the app.</p>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={() => setAsking(false)}>Keep editing</Button>
+          <Button type="button" variant="danger" onClick={clearDraft}>Discard</Button>
+        </div>
+      </Modal>
     </div>
   )
 }

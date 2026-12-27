@@ -80,7 +80,7 @@ function TableExcerpt({ excerpt }) {
 }
 
 /** The evidence for one cell, and the file it was read from with the quote marked. */
-export default function SourcePane({ runId, cellRef, paper, onStep, onClose, width }) {
+export default function SourcePane({ runId, cellRef, paper, rowNotes = [], onStep, onClose, width }) {
   const [evidence, setEvidence] = useState(null)
   const [error, setError] = useState(null)
   const [zoom, setZoom] = useState(1)
@@ -98,7 +98,7 @@ export default function SourcePane({ runId, cellRef, paper, onStep, onClose, wid
     const timer = setTimeout(async () => {
       try {
         const res = await getCellEvidence(runId, paperId, rowId, field)
-        if (!cancelled) { setEvidence(res.data); setError(null) }
+        if (!cancelled) { setEvidence({ ...res.data, paperId, rowId }); setError(null) }
       } catch (e) {
         if (!cancelled) { setEvidence(null); setError(apiError(e, 'The source could not be loaded')) }
       }
@@ -108,14 +108,18 @@ export default function SourcePane({ runId, cellRef, paper, onStep, onClose, wid
 
   const cell = evidence?.cell
   const file = evidence?.file
-  const stale = cell && cell.field !== field
+  const stale = cell && (cell.field !== field || evidence.rowId !== rowId || evidence.paperId !== paperId)
   const fileId = file?.file_id
   const spans = useMemo(() => (evidence ? [
     { kind: 'value', page: evidence.page, rects: evidence.value_rects, quote: evidence.cell.printed },
     { kind: 'quote', page: evidence.page, rects: evidence.rects, quote: evidence.cell.source_string },
   ] : []), [evidence])
-  const loadPdf = useCallback(() => getDatasetSource(runId, paperId, fileId), [runId, paperId, fileId])
-  const closeFind = () => { setFindOpen(false); setQuery(''); find?.clear?.() }
+  // The file belongs to the paper of the evidence shown, which arrives after the selection has moved on.
+  const filePaper = evidence?.paperId
+  const sourceKey = `${filePaper}:${fileId}`
+  const loadPdf = useCallback(() => getDatasetSource(runId, filePaper, fileId), [runId, filePaper, fileId])
+  useEffect(() => { setPdfFailed('') }, [sourceKey])
+  const closeFind = () => { setFindOpen(false); setQuery(''); find?.clear?.(); requestAnimationFrame(() => pane.current?.focus()) }
   const openFind = () => { setFindOpen(true); setTimeout(() => findInput.current?.focus(), 0) }
 
   const onKeyDown = (e) => {
@@ -126,7 +130,7 @@ export default function SourcePane({ runId, cellRef, paper, onStep, onClose, wid
     else if (!command && e.target.tagName !== 'INPUT' && (e.key === '+' || e.key === '=')) setZoom((z) => clampZoom(z + 0.25))
     else if (!command && e.target.tagName !== 'INPUT' && e.key === '-') setZoom((z) => clampZoom(z - 0.25))
   }
-  const showsPdf = evidence?.can_show_pdf && pdfFailed !== fileId
+  const showsPdf = evidence?.can_show_pdf && pdfFailed !== sourceKey
   const reasons = cell && [cell.reason_text, conversionText(cell)].filter(Boolean)
 
   return (
@@ -152,6 +156,7 @@ export default function SourcePane({ runId, cellRef, paper, onStep, onClose, wid
             {cell.source_string && <blockquote className="font-mono text-xs p-2 rounded whitespace-pre-wrap" style={{ backgroundColor: 'var(--color-bg-secondary)' }}>&ldquo;{cell.source_string}&rdquo;</blockquote>}
             {cell.context && cell.context !== cell.source_string && <p className="text-xs" style={secondary}>Context: {cell.context}</p>}
             {[cell.spread, ...cell.notes].filter(Boolean).map((note) => <p key={note} className="text-xs" style={secondary}>Note: {note}</p>)}
+            {rowNotes.map((note) => <p key={note} className="text-xs" style={secondary}>Note on this row: {note.replace(/\.$/, '')}</p>)}
             {cell.block_id && <p className="text-xs" style={secondary}>{locationText(cell, file)}</p>}
             {file && (
               <p className="text-xs" style={secondary}>
@@ -175,10 +180,10 @@ export default function SourcePane({ runId, cellRef, paper, onStep, onClose, wid
       )}
       <div className="flex-1 overflow-auto" style={{ backgroundColor: showsPdf ? 'var(--color-bg-secondary)' : 'var(--color-bg-primary)', padding: showsPdf ? 12 : 0 }}>
         {showsPdf && (
-          <NativePdfViewer sourceKey={`${paperId}:${fileId}`} loadPdf={loadPdf} spans={spans} focusSpanIndex={0} focusPage={evidence.page || 1}
-            zoom={zoom} onFindController={setFind} onUnavailable={() => setPdfFailed(fileId)} />
+          <NativePdfViewer sourceKey={sourceKey} loadPdf={loadPdf} spans={spans} focusSpanIndex={0} focusPage={evidence.page || 1}
+            zoom={zoom} onFindController={setFind} onUnavailable={() => setPdfFailed(sourceKey)} />
         )}
-        {pdfFailed && pdfFailed === fileId && <p className="p-4 text-sm" style={secondary}>The PDF could not be shown. The quoted text and location are above.</p>}
+        {evidence?.can_show_pdf && !showsPdf && <p className="p-4 text-sm" style={secondary}>The PDF could not be shown. The quoted text and location are above.</p>}
         {evidence?.excerpt?.kind === 'text' && <TextExcerpt excerpt={evidence.excerpt} />}
         {evidence?.excerpt?.kind === 'table' && <TableExcerpt excerpt={evidence.excerpt} />}
       </div>

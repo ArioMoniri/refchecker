@@ -2,12 +2,12 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import CuratorWorkspace from './CuratorWorkspace'
 import { useCuratorStore } from '../../stores/useCuratorStore'
-import { buildSchema, columnName, countCells, newField, parseAllowed, parseIdentifiers, sortFiles, tableLines, usageText } from './model'
+import { buildSchema, columnName, countCells, licenceName, newField, parseAllowed, parseIdentifiers, sortFiles, tableLines, usageText } from './model'
 import { buildPaperList } from './PaperPicker'
 import { computeHighlights } from '../MainPanel/NativePdfViewer'
 
 const mocks = vi.hoisted(() => Object.fromEntries([
-  'listCurationRuns', 'cancelCurationRun', 'deleteCurationRun', 'startFullText', 'getFullText', 'downloadFullText',
+  'listCurationRuns', 'cancelCurationRun', 'deleteCurationRun', 'startFullText', 'searchFullTextAgain', 'getFullText', 'downloadFullText',
   'downloadFullTextFile', 'validateSchema', 'proposeSchema', 'startDataset', 'resumeDataset', 'getDataset', 'getDatasetRows',
   'getCellEvidence', 'getDatasetSource', 'exportDataset', 'getPaperPdf',
 ].map((name) => [name, vi.fn()])))
@@ -33,7 +33,8 @@ const RUN = {
   run_id: 'a'.repeat(32), kind: 'dataset', label: 'Doses', status: 'completed', progress: {}, meaning: 'Found in source means the quoted text is in the file.',
   schema: { title: 'Doses', row_definition: 'arm', fields: [{ name: 'arm', type: 'text', unit: '' }, { name: 'dose', type: 'number', unit: 'mg' }] },
   papers: [paper('p0001', 'done', { rows: 2 }), paper('p0002', 'no_text', { reason: 'No open copy found by the sources tried (7).', trace: [{ step: 'openalex', source: 'OpenAlex', message: 'Listed, but not open access' }] })],
-  summary: { status: 'completed', reason: '', papers: 2, rows: 2, paper_states: { done: 1, partly_read: 0, failed: 0, no_text: 1, cancelled: 0, queued: 0 },
+  options: { max_tokens_per_run: null, max_usd_per_run: null },
+  summary: { status: 'completed', outcome: 'finished_with_gaps', retryable: 1, papers_with_rows: 1, reason: '', papers: 2, rows: 2, paper_states: { done: 1, partly_read: 0, failed: 0, no_text: 1, cancelled: 0, queued: 0 },
     cells: { verified: 3, unverified: 1, conflict: 0, not_found: 0, not_processed: 0 }, usage: { calls: 1, input_tokens: 100, output_tokens: 20, cost_usd: null, calls_without_tokens: 0 } },
 }
 const evidence = (overrides = {}) => ({ data: {
@@ -42,14 +43,15 @@ const evidence = (overrides = {}) => ({ data: {
   excerpt: { kind: 'table', sheet: 'S', columns: ['A', 'B'], rows_total: 2, rows: [{ label: '2', cells: [{ text: 'A' }, { text: '<1.5', target: true }] }] }, ...overrides,
 } })
 
-const open = async (state) => {
+const open = async ({ draft, ...state }) => {
   render(<><button id="curator-open">entry</button><CuratorWorkspace /></>)
-  act(() => useCuratorStore.setState({ isOpen: true, draft: null, datasetRunId: null, fullTextRunId: null, tab: 'datasets', ...state }))
+  act(() => useCuratorStore.setState({ isOpen: true, draft: null, draftOpen: false, moveFocus: false, datasetRunId: null, fullTextRunId: null, tab: 'datasets', ...state }))
+  if (draft) act(() => useCuratorStore.getState().startDraft(draft))
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  act(() => useCuratorStore.setState({ isOpen: false, tab: 'fulltext', draft: null, datasetRunId: null, fullTextRunId: null }))
+  act(() => useCuratorStore.setState({ isOpen: false, tab: 'fulltext', draft: null, datasetRunId: null, fullTextRunId: null, draftOpen: false }))
   mocks.listCurationRuns.mockResolvedValue({ data: { runs: [] } })
   mocks.getDataset.mockResolvedValue({ data: RUN })
   mocks.getDatasetRows.mockResolvedValue({ data: { papers: [{ paper_id: 'p0001', rows: ROWS }, { paper_id: 'p0002', rows: [] }] } })
@@ -135,9 +137,15 @@ describe('CuratorWorkspace', () => {
     expect(screen.getByText('Could not check')).toBeInTheDocument()
     fireEvent.click(screen.getAllByRole('button', { name: 'Show steps' })[0])
     expect(screen.getByText(/no arXiv ID for this paper/)).toBeInTheDocument()
+    // The list stays: only this paper is searched again.
     fireEvent.click(screen.getByRole('button', { name: 'Use this paper' }))
-    await waitFor(() => expect(mocks.startFullText).toHaveBeenCalledTimes(2))
-    expect(mocks.startFullText.mock.calls[1][0].get('identifiers')).toBe('doi:10.5555/c')
+    await waitFor(() => expect(mocks.searchFullTextAgain).toHaveBeenCalledWith('b'.repeat(32), 3, expect.objectContaining({ spec: 'doi:10.5555/c' })))
+    expect(mocks.startFullText).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('No open copy found')).toBeInTheDocument()
+    expect(screen.getByText(/You entered: 10.5555\/1/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Papers')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'New search' }))
+    expect(screen.getByLabelText('Papers')).toHaveValue('10.5555/1\n10.5555/1')
   })
 
   it('marks proposed fields, shows field errors and starts with a confirmed table', async () => {
@@ -202,6 +210,125 @@ describe('CuratorWorkspace', () => {
     fireEvent.keyDown(pane, { key: 'Escape' })
     expect(screen.queryByRole('region', { name: 'Source' })).toBeNull()
     expect(screen.getByRole('dialog', { name: 'Full text and datasets' })).toBeInTheDocument()
+  })
+
+  it('keeps the setup while the user looks elsewhere and asks before discarding it', async () => {
+    await open({ draft: {} })
+    expect(screen.getByRole('heading', { name: 'Step 1: Fields' })).toHaveFocus()
+    fireEvent.change(screen.getByLabelText('Name of the dataset'), { target: { value: 'My doses' } })
+    fireEvent.click(screen.getByRole('tab', { name: 'Full text' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Datasets' }))
+    expect(screen.getByLabelText('Name of the dataset')).toHaveValue('My doses')
+    act(() => useCuratorStore.getState().openDataset(RUN.run_id))
+    await screen.findByRole('grid')
+    fireEvent.click(screen.getByRole('button', { name: 'Runs' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue setup' }))
+    expect(screen.getByLabelText('Name of the dataset')).toHaveValue('My doses')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('Name of the dataset')).toHaveValue('My doses')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.queryByLabelText('Name of the dataset')).toBeNull()
+  })
+
+  it('shows and focuses the message when no field identifies the row, and clears messages as they are dealt with', async () => {
+    const message = 'Mark at least one field as identifying the row, or use one row per paper.'
+    mocks.validateSchema.mockResolvedValueOnce({ data: { valid: false, unknown_units: [], errors: [{ field: null, input: 'is_key', message }] } })
+    await open({ draft: { schema: RUN.schema } })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(message))
+    const box = screen.getAllByRole('checkbox', { name: 'Identifies the row' })[0]
+    expect(box).toHaveAccessibleDescription(message)
+    fireEvent.click(box)
+    expect(screen.queryByText(message)).toBeNull()
+
+    mocks.validateSchema.mockResolvedValueOnce({ data: { valid: false, unknown_units: [], errors: [{ field: 0, input: 'name', message: 'Bad name.' }] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText('Bad name.')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('Move field 1 down'))
+    expect(screen.getByLabelText('Field 2: name')).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(screen.getByLabelText('Field 2: name'), { target: { value: 'group' } })
+    expect(screen.queryByText('Bad name.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Add field' }))
+    await waitFor(() => expect(screen.getByLabelText('Field 3: name')).toHaveFocus())
+  })
+
+  it('names the files a copy leaves out', async () => {
+    mocks.getDataset.mockResolvedValue({ data: { ...RUN, papers: [{ ...RUN.papers[0], spec: '', upload_names: ['mine.pdf'] }, RUN.papers[1]] } })
+    mocks.validateSchema.mockResolvedValue({ data: { valid: true, unknown_units: [], errors: [] } })
+    await open({ datasetRunId: RUN.run_id })
+    fireEvent.click(await screen.findByRole('button', { name: 'Duplicate and edit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(/This file was not copied. Add it again: mine.pdf/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Step 2: Papers' })).toHaveFocus()
+  })
+
+  it('asks for new limits before a run at its limit goes on', async () => {
+    mocks.getDataset.mockResolvedValue({ data: { ...RUN, status: 'failed', options: { max_tokens_per_run: 100, max_usd_per_run: null },
+      summary: { ...RUN.summary, status: 'budget_reached', outcome: 'budget_reached', reason: 'This run has used 120 tokens and its limit is 100 tokens.',
+        paper_states: { ...RUN.summary.paper_states, no_text: 0, cancelled: 1 } } } })
+    mocks.resumeDataset.mockResolvedValue({ data: {} })
+    await open({ datasetRunId: RUN.run_id })
+    expect(await screen.findByText('Limit reached')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+    expect(mocks.resumeDataset).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('Stop after this many tokens'), { target: { value: '5000' } })
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Resume with new limits' })).getByRole('button', { name: 'Resume' }))
+    await waitFor(() => expect(mocks.resumeDataset).toHaveBeenCalledWith(RUN.run_id, expect.objectContaining({ max_tokens_per_run: 5000, max_usd_per_run: 0 })))
+  })
+
+  it('lets the user choose between the candidates of a title', async () => {
+    const unsure = paper('p0002', 'no_text', { candidates: [{ spec: 'doi:10.5555/c', title: 'A title', authors: ['Roe J'], year: 2021 }], reason: 'Candidates found, not confirmed.' })
+    mocks.getDataset.mockResolvedValue({ data: { ...RUN, papers: [RUN.papers[0], unsure] } })
+    mocks.resumeDataset.mockResolvedValue({ data: {} })
+    await open({ datasetRunId: RUN.run_id })
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose the paper' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use this paper: A title' }))
+    await waitFor(() => expect(mocks.resumeDataset).toHaveBeenCalledWith(RUN.run_id, expect.objectContaining({ choose: { paper_id: 'p0002', spec: 'doi:10.5555/c' } })))
+  })
+
+  it('shows papers of a resumed run as waiting or working, never as stopped', async () => {
+    mocks.getDataset.mockResolvedValue({ data: { ...RUN, status: 'running', progress: { completed: 0, total: 2, working: [{ paper_id: 'p0002', step: 'extracting' }] },
+      papers: [paper('p0002', 'cancelled', { reason: 'Stopped before this paper was finished.' }), paper('p0003', 'cancelled', { reason: 'Stopped before this paper was finished.' })] } })
+    mocks.getDatasetRows.mockResolvedValue({ data: { papers: [] } })
+    await open({ datasetRunId: RUN.run_id })
+    expect(await screen.findByText('Working: extracting')).toBeInTheDocument()
+    expect(screen.getByText('Waiting')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/Stopped/)
+  })
+
+  it('loads the PDF of the paper the evidence belongs to', async () => {
+    const other = { ...ROWS[0], row_id: 'p0002-r0001' }
+    mocks.getDataset.mockResolvedValue({ data: { ...RUN, papers: [paper('p0001', 'done', { rows: 2 }), paper('p0002', 'done', { rows: 1 })] } })
+    mocks.getDatasetRows.mockResolvedValue({ data: { papers: [{ paper_id: 'p0001', rows: ROWS }, { paper_id: 'p0002', rows: [other] }] } })
+    mocks.getCellEvidence.mockImplementation(async (_run, id) => evidence({ can_show_pdf: true, excerpt: null, page: 1, file: { file_id: `file-${id}`, name: `${id}.pdf`, source: 'x' } }))
+    mocks.getDatasetSource.mockResolvedValue({ data: new ArrayBuffer(4) })
+    await open({ datasetRunId: RUN.run_id })
+    const cells = await screen.findAllByRole('gridcell', { name: 'arm, A, Found in source' })
+    fireEvent.click(cells[0])
+    await waitFor(() => expect(mocks.getDatasetSource).toHaveBeenCalledWith(RUN.run_id, 'p0001', 'file-p0001'))
+    fireEvent.click(cells[1])
+    await waitFor(() => expect(mocks.getDatasetSource).toHaveBeenCalledWith(RUN.run_id, 'p0002', 'file-p0002'))
+    mocks.getDatasetSource.mock.calls.forEach(([, id, file]) => expect(file).toBe(`file-${id}`))
+  })
+
+  it('counts cells within the chosen paper and closes the runs menu on a click elsewhere', async () => {
+    await open({ datasetRunId: RUN.run_id })
+    expect(await screen.findByRole('button', { name: 'All 4' })).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'p0002' } })
+    expect(screen.getByRole('button', { name: 'All 0' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Runs' }))
+    expect(screen.getByRole('button', { name: 'New dataset' })).toBeInTheDocument()
+    fireEvent.pointerDown(screen.getByRole('grid'))
+    expect(screen.queryByRole('button', { name: 'New dataset' })).toBeNull()
+  })
+
+  it('shortens licences without hiding a statement', () => {
+    expect(licenceName('https://creativecommons.org/licenses/by-nc/4.0/')).toBe('CC BY-NC 4.0')
+    expect(licenceName('cc-by')).toBe('cc-by')
+    expect(licenceName('The copyright holder hereby grants permission to make copies.')).toBe('')
   })
 
   it('says how many cells an export leaves blank', async () => {

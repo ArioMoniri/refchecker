@@ -24,6 +24,8 @@ A title is written as `title | first author | year`. It is matched only when one
 | `--ncbi-api-key` | Higher rate limit at NCBI |
 | `--cache DIR` | Keep answers for seven days. Failures are never kept |
 
+In the web UI, "Use this paper" and "Try again" repeat one paper and leave the other results in place, and earlier searches can be opened again. Two files of the same name in one list are kept apart. A file or answer that cannot be read is reported for its paper, and the list goes on.
+
 In the web UI the contact address is asked for each search and is not stored.
 
 ## Order of sources
@@ -53,7 +55,7 @@ Statuses:
 | Status | Meaning |
 |---|---|
 | `found` | A copy was downloaded, read and checked against the request |
-| `not_found` | Every source that was asked gave a real answer, and none had an open copy |
+| `not_found` | Every source that was asked gave a real answer, and none had an open copy. The message says when no source knows the identifier at all |
 | `could_not_check` | At least one source refused, timed out or was rate limited. An open copy may exist |
 | `needs_confirmation` | Candidates for a title; nothing was downloaded |
 | `identifier_conflict` | The identifiers given belong to different works |
@@ -62,11 +64,11 @@ Each file records whether it is the published version, an accepted manuscript or
 
 ## Checks on every download
 
-- Only `http` and `https`, and only public addresses. The host is checked before the first request, after each redirect and, without a proxy, again on the address the connection opens. When an HTTP proxy is configured, the proxy opens the connection and that last check is not possible.
+- Only `http` and `https` on web ports (80, 443, 8080, 8443), and only public addresses. The host is checked before the first request, after each redirect and, without a proxy, again on the address the connection opens. When an HTTP proxy is configured, the proxy opens the connection and that last check is not possible.
 - Size limits: PDF 60 MB, XML 30 MB, one supplement 50 MB, one paper 200 MB. Time limit: 180 seconds of work per paper, without the pauses that rate limits require.
 - The tool names itself in its requests. A login, payment, refusal or bot check is reported after one attempt. Only rate limits, server errors and timeouts are tried again.
 - The type is read from the content, so a login page served as a PDF is not accepted.
-- The title or an identifier must be in the document. When neither can be compared, the file says `identity_check: not_possible`.
+- The title or an identifier must be in the document. A longer DOI that begins like the one asked for is another work. In article XML every identifier that can be compared must agree. When the first page prints another DOI too, the title decides and the paper gets a warning; a comment, reply, correction or retraction notice with the title in its heading is refused. When nothing can be compared, the file says `identity_check: not_possible`.
 
 ## Limits
 

@@ -161,6 +161,8 @@ export const cancelCurationRun = (runId) => api.post(`${curation('runs', runId)}
 export const deleteCurationRun = (runId) => api.delete(curation('runs', runId))
 export const startFullText = (formData) => api.post('/curation/fulltext', formData, multipart)
 export const getFullText = (runId) => api.get(curation('fulltext', runId))
+export const searchFullTextAgain = (runId, index, payload) =>
+  api.post(`${curation('fulltext', runId)}/papers/${index}/search`, payload)
 export const downloadFullText = (runId) => api.get(`${curation('fulltext', runId)}/download`, blob)
 export const downloadFullTextFile = (runId, index, name) =>
   api.get(`${curation('fulltext', runId)}/papers/${index}/files/${encodeURIComponent(name)}`, blob)

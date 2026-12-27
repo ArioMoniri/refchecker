@@ -1,16 +1,16 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import Button from '../common/Button'
 import { Card, Checkbox, ErrorText, Field, ProgressBar } from '../Research/ui'
 import { inputClass, inputStyle } from '../Research/requests'
-import { apiError, formatBytes } from '../Research/format'
-import { cancelCurationRun, downloadFullText, downloadFullTextFile, startFullText } from '../../utils/api'
-import { appendFields } from '../../utils/llmRequestFields'
+import { apiError, formatBytes, formatTimestamp } from '../Research/format'
+import { cancelCurationRun, downloadFullText, downloadFullTextFile, listCurationRuns, searchFullTextAgain, startFullText } from '../../utils/api'
+import { appendFields, compactFields } from '../../utils/llmRequestFields'
 import { downloadBlob, filenameFromDisposition } from '../../utils/download'
 import { useCuratorStore } from '../../stores/useCuratorStore'
 import FilePicker from './FilePicker'
 import RetrievalTrace from './RetrievalTrace'
 import { StatusText } from './CellStatus'
-import { FULLTEXT_STATUS, parseIdentifiers, plural, sortFiles } from './model'
+import { FULLTEXT_STATUS, licenceName, parseIdentifiers, plural, sortFiles } from './model'
 import { useCurationRun } from './useCurationRun'
 
 const VERSIONS = { published: 'Published version', accepted: 'Accepted manuscript', preprint: 'Preprint', unknown: 'Version not stated' }
@@ -21,8 +21,19 @@ const specOf = (paper) => {
   return (doi && `doi:${doi}`) || pmcid || (pmid && `pmid:${pmid}`) || (arxiv && `arxiv:${arxiv}`) || ''
 }
 
+function Licence({ text }) {
+  const name = licenceName(text)
+  if (!text || name) return <span title={text || undefined}>{name || 'Licence not stated'}</span>
+  return (
+    <details>
+      <summary className="cursor-pointer">Statement</summary>
+      <p className="text-xs" style={{ minWidth: 200 }}>{text}</p>
+    </details>
+  )
+}
+
 export default function FullTextFinder() {
-  const { fullTextRunId, setFullTextRun, startDraft } = useCuratorStore()
+  const { fullTextRunId, setFullTextRun, addToDraft } = useCuratorStore()
   const { run, error: loadError, active, offline, reload } = useCurationRun('fulltext', fullTextRunId)
   const [text, setText] = useState('')
   const [files, setFiles] = useState([])
@@ -33,6 +44,25 @@ export default function FullTextFinder() {
   const [error, setError] = useState(null)
   const [openIndex, setOpenIndex] = useState(null)
   const [selected, setSelected] = useState(() => new Set())
+
+  // The form folds away once there are results to look at.
+  const [formOpen, setFormOpen] = useState(!fullTextRunId)
+  const [earlier, setEarlier] = useState([])
+  const results = useRef(null)
+  const status = run?.status
+  useEffect(() => {
+    let cancelled = false
+    listCurationRuns('fulltext').then((res) => { if (!cancelled) setEarlier(res.data.runs) }, () => {})
+    return () => { cancelled = true }
+  }, [fullTextRunId, status])
+
+  const show = (runId) => {
+    setOpenIndex(null)
+    setSelected(new Set())
+    setFullTextRun(runId)
+    setFormOpen(false)
+    requestAnimationFrame(() => results.current?.focus())
+  }
 
   const papers = run?.manifest?.papers || []
   const found = papers.filter((paper) => paper.status === 'found')
@@ -45,18 +75,30 @@ export default function FullTextFinder() {
     setRejected(sorted.rejected)
   }
 
-  const search = async (identifiers = unique, uploads = files) => {
+  const search = async () => {
     setBusy(true)
     setError(null)
     try {
-      const form = appendFields(new FormData(), { identifiers: identifiers.join('\n'), supplements, contact_email: email.trim() })
-      uploads.forEach((file) => form.append('files', file))
+      const form = appendFields(new FormData(), { identifiers: unique.join('\n'), supplements, contact_email: email.trim() })
+      files.forEach((file) => form.append('files', file))
       const res = await startFullText(form)
-      setOpenIndex(null)
-      setSelected(new Set())
-      setFullTextRun(res.data.run_id)
+      show(res.data.run_id)
     } catch (e) {
       setError(`The search did not start: ${apiError(e)}. Your list is unchanged; try again.`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Search one paper of the list again; the other results stay. */
+  const searchAgain = async (paper, spec) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await searchFullTextAgain(run.run_id, paper.index, compactFields({ spec, supplements, contact_email: email.trim() }))
+      await reload()
+    } catch (e) {
+      setError(`The search did not start: ${apiError(e)}`)
     } finally {
       setBusy(false)
     }
@@ -84,7 +126,27 @@ export default function FullTextFinder() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto space-y-4 p-6" style={{ maxWidth: 1180 }}>
-        <Card>
+        {(!formOpen || earlier.length > 0) && (
+          <div className="flex flex-wrap items-center gap-3">
+            {!formOpen && (
+              <Button type="button" variant="outline" size="sm" onClick={() => {
+                setFormOpen(true)
+                requestAnimationFrame(() => document.getElementById('fulltext-identifiers')?.focus())
+              }}>New search</Button>
+            )}
+            {earlier.length > 0 && (
+              <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                Earlier searches
+                <select className="px-2 py-1 rounded-lg" style={{ ...inputStyle, maxWidth: 340 }} value={fullTextRunId || ''} disabled={busy}
+                  onChange={(e) => e.target.value && show(e.target.value)}>
+                  <option value="">Choose a search</option>
+                  {earlier.map((item) => <option key={item.run_id} value={item.run_id}>{item.label}, {formatTimestamp(item.created_at)}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+        {formOpen && <Card>
           <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
             Finds open-access copies only. It does not get past paywalls, logins or bot checks.
           </p>
@@ -123,16 +185,20 @@ export default function FullTextFinder() {
           </div>
           <div className="flex items-center gap-2">
             <Button type="button" loading={busy} disabled={active || (!unique.length && !files.length)} onClick={() => search()}>Find full text</Button>
-            {active && <Button type="button" variant="outline" onClick={() => act(() => cancelCurationRun(run.run_id))}>Stop</Button>}
           </div>
-          <ErrorText>{error || loadError}</ErrorText>
-        </Card>
+        </Card>}
+        <ErrorText>{error || loadError}</ErrorText>
 
         {run && (
-          <div style={{ minHeight: 44 }} aria-live="polite">
+          <div ref={results} tabIndex={-1} className="focus:outline-none" style={{ minHeight: 44 }} aria-live="polite">
             {active ? (
-              <ProgressBar completed={progress.completed || 0} total={progress.total || run.papers_total || 0}
-                label={progress.step ? `Trying ${progress.step}` : 'Searching'} />
+              <div className="flex items-center gap-3">
+                <div className="flex-1">
+                  <ProgressBar completed={progress.completed || 0} total={progress.total || run.papers_total || 0}
+                    label={progress.step ? `Trying ${progress.step}` : 'Searching'} />
+                </div>
+                <Button type="button" size="sm" variant="outline" onClick={() => act(() => cancelCurationRun(run.run_id))}>Stop</Button>
+              </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span>
@@ -141,7 +207,7 @@ export default function FullTextFinder() {
                 </span>
                 <Button type="button" size="sm" variant="outline" disabled={!papers.length} onClick={() => act(() => downloadFullText(run.run_id))}>Download all</Button>
                 <Button type="button" size="sm" variant="outline" disabled={!usable.length}
-                  onClick={() => startDraft({ papers: (chosen.length ? chosen : usable).map((paper) => ({ spec: specOf(paper), title: paper.ids.title })) })}>
+                  onClick={() => addToDraft((chosen.length ? chosen : usable).map((paper) => ({ spec: specOf(paper), title: paper.ids.title })))}>
                   Use {chosen.length ? plural(chosen.length, 'paper') : 'all found papers'} in a dataset
                 </Button>
               </div>
@@ -151,7 +217,7 @@ export default function FullTextFinder() {
         )}
 
         {papers.length === 0 ? (
-          !active && <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>No papers searched yet.</p>
+          !active && !run && <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>No papers searched yet.</p>
         ) : (
           <div className="overflow-x-auto rounded-xl" style={{ border: '1px solid var(--color-border)' }}>
             <table className="w-full text-sm" style={{ color: 'var(--color-text-primary)' }}>
@@ -181,14 +247,15 @@ export default function FullTextFinder() {
                         <td className="p-2" style={{ minWidth: 180 }}>
                           <div>{paper.ids.title || paper.requested}</div>
                           <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                            {paper.status === 'found' ? paper.requested : paper.message}
-                            {paper.ids.resolved_by?.startsWith('title') && ' Matched by title. Check that this is the right paper.'}
+                            {paper.status !== 'found' && <span className="block" style={{ color: 'var(--color-text-primary)' }}>{paper.message}</span>}
+                            You entered: {paper.requested}{paper.searched_as && paper.searched_as !== paper.requested ? `. Searched as ${paper.searched_as}` : ''}
+                            {paper.ids.resolved_by?.startsWith('title') && '. Matched by title: check that this is the right paper.'}
                           </div>
                           {paper.candidates.length > 0 && (
                             <ul className="mt-2 space-y-1 text-xs">
                               {paper.candidates.map((item) => (
                                 <li key={item.spec} className="flex items-start gap-2">
-                                  <Button type="button" size="sm" variant="outline" disabled={active || busy} onClick={() => search([item.spec], [])}>Use this paper</Button>
+                                  <Button type="button" size="sm" variant="outline" className="whitespace-nowrap flex-shrink-0" disabled={active || busy} onClick={() => searchAgain(paper, item.spec)}>Use this paper</Button>
                                   <span>{item.title} ({[item.authors[0], item.year].filter(Boolean).join(', ')}) {item.spec}</span>
                                 </li>
                               ))}
@@ -198,7 +265,7 @@ export default function FullTextFinder() {
                         <td className="p-2" style={{ minWidth: 130 }}>
                           {main ? <>{main.source}<div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>{VERSIONS[main.version]}{main.version_note ? `. ${main.version_note}` : ''}</div></> : null}
                         </td>
-                        <td className="p-2" style={{ minWidth: 90 }}>{main ? (main.license || 'Licence not stated') : null}</td>
+                        <td className="p-2" style={{ minWidth: 90 }}>{main ? <Licence text={main.license} /> : null}</td>
                         <td className="p-2">
                           {paper.files.map((file) => (
                             <button key={file.file_id} type="button" className="block text-left underline text-xs py-1 truncate" style={{ maxWidth: 150 }} title={file.name}
@@ -221,7 +288,7 @@ export default function FullTextFinder() {
                             {open ? 'Hide steps' : 'Show steps'}
                           </Button>
                           {paper.status === 'could_not_check' && (
-                            <Button type="button" size="sm" variant="ghost" disabled={active || busy} onClick={() => search([paper.requested], [])}>Try again</Button>
+                            <Button type="button" size="sm" variant="ghost" disabled={active || busy} onClick={() => searchAgain(paper, paper.searched_as || paper.requested)}>Try again</Button>
                           )}
                         </td>
                       </tr>
