@@ -10,6 +10,7 @@ from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceC
 from refchecker.checkers.locator_match import find_by_locator
 from refchecker.core import not_found_kind as nfk
 from refchecker.core import research_export as rx
+from refchecker.core.locator_check import LocatorChecker
 from refchecker.core.hallucination_policy import (
     build_hallucination_error_entry, count_raw_errors, pre_screen_hallucination,
 )
@@ -78,10 +79,32 @@ def test_not_a_public_work(raw, code, words):
     f'Alder B. Personal communication. 2015. doi:{DOI}',
     'Alder B. Data on file. https://example.org/data, 2015.',
     'Alder B. Imaginary shunts. In press, 2015.',
+    'Alder B, Birch C. Barriers to care, personal communication, and trust. J Example Stud. 2015.',
+    'Alder B. Publication bias: effect of unpublished data, unpublished data, and results. J Example Stud. In press 2015',
 ])
 def test_a_marker_in_the_topic_or_with_a_locator_is_searched(raw):
     reference = parse_citation_string(raw)
     assert nfk.not_public_cue(reference) is None
+
+
+@pytest.mark.parametrize('raw', [
+    'Alder B, Birch C. Invented outcomes of a randomised trial (unpublished data). J Example Stud. 2015.',
+    'Alder B, Birch C. Invented outcomes of a randomised trial. J Example Stud. 2015. Unpublished data.',
+])
+def test_a_marker_does_not_take_a_journal_citation_out_of_the_check(raw):
+    s2 = _NoMatch()
+    _reference, _data, errors, row = _verify(raw, _hybrid(semantic_scholar=s2))
+    assert s2.calls == 1 and (row['outcome'], row['flagged']) == ('not_found', True)
+    assert row['outcome_reason'] == 'unpublished_data'  # recorded, but it excuses nothing
+    assert 'unverified_kind' not in errors[0]
+
+
+@pytest.mark.parametrize('field', ['note', 'howpublished'])
+def test_the_marker_in_a_bibtex_note(field):
+    from refchecker.utils.bibtex_parser import parse_bibtex_references
+    reference = parse_bibtex_references(
+        '@misc{c, title={Lunar shunts}, author={Alder, B}, %s={Personal communication}, year={2015}}' % field)[0]
+    assert nfk.not_public_cue(reference).code == 'personal_communication'
 
 
 def test_the_marker_in_a_structured_reference():
@@ -120,6 +143,7 @@ def test_not_indexed_expected(raw, code, text):
     'Alder B, Birch C. Japanese encephalitis in a fictional cohort. J Example Radiol. 2015;10(2):100-5.',
     'Alder B, Birch C. Teaching imaginary shunts in Spanish. J Example Radiol. 2015;10(2):100-5.',
     'Alder B, Birch C. Imaginary Shunts: Outcomes in a fictional cohort. J Example Radiol. 2015;10(2):100-5.',
+    'Alder B, Birch C. Outcomes in women (Japanese) and men. J Example Radiol. 2015;10(2):100-5.',
 ])
 def test_plain_not_found(raw):
     _reference, _data, errors, row = _verify(raw)
@@ -130,6 +154,32 @@ def test_a_failed_source_stays_indeterminate():
     raw = 'Alder B, Birch C. Principles of imaginary shunts. Berlin: Springer; 2014.'
     _reference, _data, errors, row = _verify(raw, _hybrid(semantic_scholar=_Fails(), openalex=_NoMatch()))
     assert row['outcome'] == 'indeterminate' and not row['flagged'] and 'unverified_kind' not in errors[0]
+
+
+#: conftest.py turns the place lookup off; these tests give it a stub PubMed.
+PLACE_LOOKUP = LocatorChecker._pubmed_records
+
+
+class _Occupied(_NoMatch):
+    """PubMed that holds another article at the cited place."""
+
+    def records_at_locator(self, *_place):
+        return []
+
+    def _get(self, _url, _params):
+        return {'esearchresult': {'count': '1', 'idlist': ['9']}}
+
+    def _esummary(self, _pmids):
+        return [{'title': 'Thickness of invented barriers', 'volume': '10', 'pages': '100-5', 'doi': ''}]
+
+
+def test_an_occupied_place_takes_the_excuse_away_on_every_path(monkeypatch):
+    monkeypatch.setattr(LocatorChecker, '_pubmed_records', PLACE_LOOKUP)
+    raw = 'Alder B, Birch C. Imaginary shunts in a fictional cohort. J Example Radiol. 2015;10(2):100-5. Japanese.'
+    _reference, _data, errors, row = _verify(raw, _hybrid(semantic_scholar=_NoMatch(), pubmed=_Occupied()))
+    assert 'unverified_kind' not in errors[0]
+    assert 'Another article stands at the cited journal, volume and page: \u201cThickness of' in errors[0]['error_details']
+    assert (row['outcome'], row['outcome_reason'], row['flagged']) == ('not_found', '', True)
 
 
 def test_an_occupied_place_is_plain_not_found():
@@ -293,6 +343,9 @@ def test_possible_deposit_merge():
     (_deposit(), [_other(DOI=DOI)]),                                                       # one work
     (_deposit(), [_other(title=['Some other invented work'])]),                            # the title is nowhere
     (_deposit(year=2010), [_other()]),
+    (_deposit(authors=['Alder Z', 'Quill Q', 'Rook R']), [_other()]),                      # only a common surname agrees
+    (_deposit(authors=['Alder B', 'Birch C']), [_other(author=[                            # a cited author wrote the titled work
+        {'given': 'E.', 'family': 'Elm'}, {'given': 'B.', 'family': 'Alder'}, {'given': 'C.', 'family': 'Birch'}])]),
     (_deposit(), []),
 ])
 def test_no_merge(reference, search):

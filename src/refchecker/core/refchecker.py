@@ -3999,7 +3999,7 @@ class ArxivReferenceChecker:
     def _add_findings_to_dataset(self, source_paper, reference, errors, reference_url=None, verified_data=None):
         """
         Add an error entry to the consolidated dataset
-        "
+
         Args:
             source_paper: The source paper object
             reference: The reference object
@@ -5138,7 +5138,11 @@ class ArxivReferenceChecker:
         except Exception as exc:  # heuristics must never abort a run
             logger.warning(f"Single-citation parsing failed: {exc}")
             return []
-        if not reference or not (reference.get('title') or '').strip():
+        if not reference:
+            return []
+        if not (reference.get('title') or '').strip() and not (
+                reference.get('year') or reference.get('doi') or reference.get('arxiv_id')):
+            # Without a title, a year or an identifier it may be any text.
             return []
         self.used_regex_extraction = True
         self.used_unreliable_extraction = True

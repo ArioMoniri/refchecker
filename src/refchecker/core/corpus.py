@@ -911,18 +911,23 @@ def convert_ids(identifier: str, session: Any = None) -> Dict[str, str]:
     return _convert_ids_eutils(identifier, session=session)
 
 
-def _pmid_for_doi(doi: str, session: Any = None) -> str:
-    """The PMID of the one PubMed record with this DOI, or ''."""
+def _pmids_for_doi(doi: str, session: Any = None) -> List[str]:
+    """The PMIDs of the PubMed records with this DOI."""
     response = _http_get('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi',
                          {'db': 'pubmed', 'term': f'{doi}[doi]', 'retmode': 'json'}, session=session)
     if response.status_code != 200:
         raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}', rate_limited=response.status_code == 429)
     try:
         found = (response.json().get('esearchresult') or {}).get('idlist') or []
-    except ValueError:
-        found = []
-    # None, or an ambiguous match we will not guess from.
-    return str(found[0]) if len(found) == 1 else ''
+    except ValueError as exc:
+        raise SourceUnavailable('eutils.ncbi.nlm.nih.gov: the answer is not JSON') from exc
+    return [str(pmid) for pmid in found]
+
+
+def _pmid_for_doi(doi: str, session: Any = None) -> str:
+    """The PMID of the one PubMed record with this DOI, or '' (none, or several: no guess)."""
+    found = _pmids_for_doi(doi, session=session)
+    return found[0] if len(found) == 1 else ''
 
 
 def _convert_ids_eutils(identifier: str, session: Any = None) -> Dict[str, str]:
@@ -1122,9 +1127,10 @@ def fetch_pubmed_article(pmid: str, session: Any = None) -> Optional[str]:
         {'db': 'pubmed', 'id': pmid, 'retmode': 'xml'}, session=session,
     )
     if response.status_code != 200:
-        return None
+        raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}', rate_limited=response.status_code == 429)
     text = response.text or ''
-    return text if '<PubmedArticle' in text else None
+    # "<PubmedArticleSet>" alone is an answer without a record.
+    return text if re.search(r'<PubmedArticle[\s>]', text) else None
 
 
 # ---------------------------------------------------------------------------
@@ -1356,15 +1362,20 @@ def fetch_structured_paper(
 
     pubmed_result: Optional[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = None
 
+    pubmed_absent = 'article is not in PubMed'
+
     def _load_pubmed() -> Optional[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
         """``(meta, references)`` of the article's PubMed record, asked for once."""
-        nonlocal pmid, pubmed_result
+        nonlocal pmid, pubmed_result, pubmed_absent
         if pubmed_result is not None:
             return pubmed_result
         if not pmid and not doi and pmcid:
             pmid = convert_ids(pmcid, session=session).get('pmid') or ''
         if not pmid and doi:
-            pmid = _pmid_for_doi(doi, session=session)
+            found = _pmids_for_doi(doi, session=session)
+            if len(found) > 1:
+                pubmed_absent = f'{len(found)} PubMed records have this DOI, so none was used'
+            pmid = found[0] if len(found) == 1 else ''
         xml_text = fetch_pubmed_article(pmid, session=session) if pmid else None
         if xml_text:
             pubmed_result = parse_pubmed_article(xml_text)
@@ -1380,7 +1391,7 @@ def fetch_structured_paper(
             notes.append(f'pubmed_reference_list: unparseable XML ({exc})')
             return None
         if loaded is None:
-            notes.append('pubmed_reference_list: article is not in PubMed')
+            notes.append(f'pubmed_reference_list: {pubmed_absent}')
             return None
         meta, references = loaded
         _absorb(meta)
@@ -1398,7 +1409,10 @@ def fetch_structured_paper(
         except (SourceUnavailable, ET.ParseError, ValueError) as exc:
             result.notes.append(f'pubmed_reference_list: could not be read for the count comparison ({exc})')
             return
-        used, listed = len(result.references), len(loaded[1]) if loaded else 0
+        if loaded is None:
+            result.notes.append(f'pubmed_reference_list: {pubmed_absent}')
+            return
+        used, listed = len(result.references), len(loaded[1])
         if not listed:
             result.notes.append('pubmed_reference_list: PubMed has no reference list for this article')
         elif listed != used:

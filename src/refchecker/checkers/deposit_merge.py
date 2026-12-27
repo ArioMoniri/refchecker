@@ -6,11 +6,12 @@ agrees with the cited authors while the title is that of another real work.
 That is a fault of the deposit, not necessarily of the authors, and only the
 printed article can settle it.
 
-The finding needs both halves: the DOI record has the cited first author and
-year but another title, and one title search finds a record with the cited
-title, a different DOI and different authors. The same authors on both records
-(a wrong DOI for another paper, a preprint, a translation) is not a merge. A
-failed search reports nothing and leaves the title error as it was.
+The finding needs both halves: the DOI record has the cited authors (the
+caller has seen no author error) and year but another title, and one title
+search finds a record with the cited title, a different DOI and none of the
+cited authors. One shared author (a wrong DOI for another paper of the group,
+a preprint, a translation) is not a merge, and the title error stays. A failed
+search reports nothing and leaves the title error as it was.
 """
 
 from __future__ import annotations
@@ -57,6 +58,12 @@ def _same_first_author(first: List[str], second: List[str]) -> bool:
     return bool(a) and a == b
 
 
+def _surnames(names: List[str]) -> set:
+    from refchecker.checkers.locator_match import _fold
+    from refchecker.checkers.pubmed import _first_surname
+    return {_fold(_first_surname([name])) for name in names} - {''}
+
+
 def is_candidate(reference: Dict[str, Any], doi_record: Dict[str, Any]) -> bool:
     """True when the DOI record has the cited first author and year but another title."""
     from refchecker.utils.doi_title_repair import cited_year, record_years
@@ -86,10 +93,10 @@ def other_work(reference: Dict[str, Any], doi_record: Dict[str, Any], candidates
         if similarity < MIN_TITLE_MATCH:
             continue
         names = _names(candidate)
-        if not names or _same_first_author(names, _names(reference)) or _same_first_author(names, _names(doi_record)):
-            if names:
-                return None  # the cited authors did write the titled work: the DOI is wrong, nothing was merged
+        if not names:
             continue
+        if _surnames(names) & (_surnames(_names(reference)) | _surnames(_names(doi_record))):
+            return None  # a cited author wrote the titled work: the DOI is wrong, nothing was merged
         if calculate_title_similarity(candidate_title, _title(doi_record)) >= MAX_RECORD_SIMILARITY:
             continue
         if best is None or similarity > best[0]:

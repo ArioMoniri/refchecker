@@ -26,6 +26,11 @@ def _failure(message: str, failure_type: str, response: Any = None) -> requests.
     return error
 
 
+def unexpected_answer(host: str) -> requests.exceptions.HTTPError:
+    """For a JSON body that is an error message or lacks the result list: not a negative answer."""
+    return _failure(f'{host} answered without a result list', 'error')
+
+
 def get_json(url: str, params: Dict[str, Any], *, interval: float, timeout: float = 20.0,
              session: Optional[Any] = None) -> Any:
     host = urlparse(url).netloc

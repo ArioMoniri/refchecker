@@ -412,6 +412,12 @@ def parse_bibtex_references(bibliography_text: str) -> List[Dict[str, Any]]:
             'raw_text': f"@{entry_type}{{{entry['key']}, ...}}"  # Simplified raw text
         }
         
+        # "Personal communication", "Data on file", "in German"
+        note = '. '.join(text for text in (fields.get('note', ''), fields.get('howpublished', ''))
+                         if text and not re.search(r'://|\\url|www\.', text))
+        if note:
+            reference['citation_note'] = note
+
         # Add additional fields based on entry type
         if entry_type == 'inproceedings' or entry_type == 'incproceedings':
             reference['pages'] = fields.get('pages', '')

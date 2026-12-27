@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, List, Optional
 
-from refchecker.utils.doi_batch import lookup_dois, openalex_records
+from refchecker.utils.doi_batch import lookup_dois, openalex_record, openalex_records
 from refchecker.utils.doi_utils import normalize_doi as _normalize_doi
 
 
@@ -38,7 +38,8 @@ def _default_fetch(dois: List[str]) -> Dict[str, Dict[str, Any]]:
     Returns ``{doi: {is_retracted, title}}``, and ``{doi: {error: reason}}``
     for a DOI that got no answer.
     """
-    result = lookup_dois(dois, lambda chunk: openalex_records(chunk, "doi,is_retracted,display_name"))
+    fields = "doi,is_retracted,display_name"
+    result = lookup_dois(dois, lambda chunk: openalex_records(chunk, fields), single=lambda doi: openalex_record(doi, fields))
     out: Dict[str, Dict[str, Any]] = {
         doi: {"is_retracted": bool(work.get("is_retracted")), "title": work.get("display_name")}
         for doi, work in result.found.items()

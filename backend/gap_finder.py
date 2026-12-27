@@ -16,7 +16,7 @@ from collections import Counter
 from typing import Any, Callable, Dict, List, Optional
 
 from backend.retraction import normalize_doi
-from refchecker.utils.doi_batch import lookup_dois, openalex_records
+from refchecker.utils.doi_batch import lookup_dois, openalex_record, openalex_records
 
 _OPENALEX = "https://api.openalex.org/works"
 _MAILTO = "refchecker@local"
@@ -28,7 +28,8 @@ def _short_id(oa_id: str) -> str:
 
 def _default_fetch_refs(dois: List[str]) -> Dict[str, Dict[str, Any]]:
     """{doi: {id, referenced_works}} for each bibliography DOI OpenAlex answered for."""
-    result = lookup_dois(dois, lambda chunk: openalex_records(chunk, "id,doi,referenced_works"))
+    fields = "id,doi,referenced_works"
+    result = lookup_dois(dois, lambda chunk: openalex_records(chunk, fields), single=lambda doi: openalex_record(doi, fields))
     return {doi: {"id": work.get("id"), "referenced_works": work.get("referenced_works") or []}
             for doi, work in result.found.items()}
 

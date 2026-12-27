@@ -97,6 +97,66 @@ def test_quoted_words_inside_a_title_in_other_layouts():
     assert reference['title'] == '“Post-close” haemostasis in a fictional cohort'
 
 
+@pytest.mark.parametrize('journal', [
+    'N Engl J Med', 'Am J Roentgenol', 'AJR Am J Roentgenol', 'Eur J Radiol', 'Br J Surg', 'World J Surg', 'Int J Cardiol',
+    'J Vasc Interv Radiol', 'Lancet', 'Br J Example Stud',
+])
+def test_the_whole_journal_name_leaves_a_run_together_title(journal):
+    reference = parse_citation_string(f'Alder B Birch C Cedar D {TITLE} {journal} 2015 10 2 100 105')
+    assert (reference['title'], reference['venue']) == (TITLE, journal)
+
+
+@pytest.mark.parametrize('title', [
+    'Guidelines of the FABLE Study Group', 'Consensus of the FABLE Group', 'The Fictional Stent Network',
+    'Shunt Outcomes in the FABLE Consortium',
+])
+def test_a_title_that_ends_in_a_group_word_is_kept(title):
+    reference = parse_citation_string(f'Alder B, Birch C. {title}.{TAIL}')
+    assert (reference['title'], reference['venue']) == (title, 'J Example Radiol')
+    # Before a further title, the same words are the group that wrote it.
+    assert parse_citation_string(f'Alder B, Birch C. For the FABLE Study Group. {T}')['title'] == TITLE
+
+
+def test_an_initiative_in_a_run_together_author_list():
+    text = 'Elm E Alder DG Vander Birch JP FABLE Initiative The Strengthening of Imaginary Reporting of cohorts Lancet 2007 370 1453'
+    reference = parse_citation_string(text)
+    assert reference['title'] == 'The Strengthening of Imaginary Reporting of cohorts' and reference['authors'][-1] == 'FABLE Initiative'
+    reference = parse_citation_string('Alder B Birch C Global Initiative for imaginary asthma in cohorts Lancet 2007 370 1453')
+    assert reference['title'] == 'Global Initiative for imaginary asthma in cohorts'
+
+
+@pytest.mark.parametrize('text,journal,year', [
+    ('J Example Stud. 1999 Oct;34(10):1472-6', 'J Example Stud', 1999),
+    ('Radiology. 1999 Jun;39(6):467-71', 'Radiology', 1999),
+    ('J Example Stud. 2015;10(2):100-5. doi: 10.5555/x.1', 'J Example Stud', 2015),
+])
+def test_a_journal_and_place_alone_name_no_title_and_no_authors(text, journal, year):
+    reference = parse_citation_string(text)
+    assert (reference['title'], reference['authors'], reference['venue'], reference['year']) == ('', [], journal, year)
+
+
+def _pasted(text):
+    from refchecker.core.refchecker import ArxivReferenceChecker
+    return ArxivReferenceChecker(llm_config={'disabled': True}).parse_references(text)
+
+
+def test_a_list_of_two_numbered_references_is_split():
+    for heading in ('', 'References\n'):
+        references = _pasted(f'{heading}1. Alder B, Birch C. {T} doi:10.5555/e.1\n2. Roe J. Imaginary shunts, data on file, Example Medical, 2018.')
+        assert [reference['authors'][0] for reference in references] == ['Alder B', 'Roe J']
+        assert references[0]['title'] == TITLE and references[0]['year'] == 2015
+    # A wrapped line that starts with a number is no second reference.
+    wrapped = f'Alder B, Birch C. {TITLE}. J Example Radiol. 2015;10(2):100-5.\n2. Aufl.'
+    assert len(_pasted(wrapped)) == 1
+
+
+def test_one_pasted_citation_without_a_title_is_kept():
+    for text, doi in ((f'Alder JR Birch GG J Example 1977 33 1 159 174 10.5555/2529310', '10.5555/2529310'),
+                      ('Alder D Birch A Cedar J FABLE Group J Example 2010 8 1 18', '')):
+        references = _pasted(text)
+        assert len(references) == 1 and references[0]['title'] == '' and references[0]['doi'] == doi
+
+
 @pytest.mark.parametrize('text', [
     'Alder B, Birch C.' + TAIL,
     'Alder B.' + TAIL,

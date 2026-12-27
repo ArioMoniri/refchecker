@@ -120,6 +120,53 @@ def test_a_different_wording_is_still_reported():
     assert reference['title_repair_match'] == 'fuzzy' and reference['title_repair_similarity'] < 1
 
 
+def _outcome(cited, record_title, parsed=None):
+    raw = f'Alder B, Birch C. {cited}. J Example Radiol. 2015;10(2):100-5. doi:{DOI}'
+    reference = _reference(title=cited if parsed is None else parsed, raw_text=raw)
+    data, errors, _url = _hybrid(_record(title=[record_title])).verify_reference(reference)
+    return reference, errors, rx.build_reference_row({}, 1, reference, errors, None, data, reference['_source_trace'])
+
+
+CHANGED_WORDS = [
+    ('Outcomes of imaginary shunt placement in fictional women', 'Outcomes of imaginary shunt placement in fictional men'),
+    ('Outcomes of an imaginary shunt in a large invented cohort of adults', 'Outcomes of an imaginary stent in a large invented cohort of adults'),
+    ('Outcomes of prednisone in a long fictional cohort of patients', 'Outcomes of prednisolone in a long fictional cohort of patients'),
+    ('Efficacy of cefotaxime for imaginary infection after surgery', 'Efficacy of cefuroxime for imaginary infection after surgery'),
+    ('Imaginary renal artery stenosis in fictional patients', 'Imaginary renal artery stenoses in fictional patients'),
+]
+
+
+@pytest.mark.parametrize('cited,record_title', CHANGED_WORDS)
+def test_a_title_that_was_read_correctly_is_never_replaced(cited, record_title):
+    reference, errors, row = _outcome(cited, record_title)
+    assert _codes(errors) == ['title'] and 'error_type' in errors[0]
+    assert (row['verdict'], row['ref_title'], row['title_repaired_from_doi']) == ('verified_with_errors', cited, False)
+    assert reference['title'] == cited
+
+
+@pytest.mark.parametrize('cited,record_title', CHANGED_WORDS)
+def test_every_changed_word_is_reported_after_a_repair(cited, record_title):
+    _reference_, errors, row = _outcome(cited, record_title, parsed='Alder B, Birch C')
+    if 'title_repaired_from_doi' not in _codes(errors):
+        assert row['verdict'] == 'verified_with_errors'
+        return
+    assert _codes(errors) == ['title_repaired_from_doi', 'title']
+    old, new = next((a, b) for a, b in zip(cited.split(), record_title.split()) if a != b)
+    assert f"'{old}' vs '{new}'" in errors[1]['warning_details']
+    assert row['verdict'] == 'verified_with_warnings' and row['title_similarity'] < 1
+
+
+def test_a_similar_stretch_holds_no_author_initial():
+    title = 'Long imaginary outcomes of fictional shunt placement and embolization in children with disease'
+    reference, _errors, _row = _outcome(title.replace('children', 'adults'), title, parsed='Alder B, Birch C')
+    assert reference['title_citation_text'].startswith('Long imaginary')
+
+
+def test_a_very_long_text_is_not_searched():
+    assert _refused(raw_text=f'Alder B. {"imaginary words " * 400} {TITLE}. 2015')
+    assert _refused(_record(title=['ab ba ' * 3000]), raw_text=RAW)
+
+
 def _refused(record=None, **changes):
     return find_title_repair(_reference(**changes), record or _record()) is None
 
@@ -187,7 +234,8 @@ def test_only_the_source_text_counts(changes):
     assert _refused(**changes)
 
 
-@pytest.mark.parametrize('prefix', ['Erratum to: ', 'Correction to ', 'Comment on ', 'Reply to ', 'Re: '])
+@pytest.mark.parametrize('prefix', ['Erratum to: ', 'Correction to ', 'Comment on ', 'Reply to ', 'Re: ',
+                                    'Author reply: ', "Authors' reply: ", 'Discussion of: ', 'Late ', 'Long-term '])
 def test_notices_about_a_work_are_not_the_work(prefix):
     assert _refused(raw_text=RAW.replace(TITLE, prefix + TITLE))
 
@@ -207,7 +255,14 @@ def test_a_changed_number_or_negation_is_another_title(record_title, cited):
 def test_a_longer_cited_title_is_another_title():
     longer = f'{TITLE}: ten year follow up results'
     assert _refused(title=longer, raw_text=RAW.replace(TITLE, longer))
-    assert _refused(raw_text=RAW.replace(TITLE, f'{TITLE} after ten years of follow up'))
+    for tail in (' after ten years of follow up', ' today', ' II', ': ten-year results of the FABLE trial', '. Part 2'):
+        assert _refused(raw_text=RAW.replace(TITLE, TITLE + tail)), tail
+
+
+def test_a_subtitle_the_record_keeps_apart_is_the_same_title():
+    raw = RAW.replace(TITLE, f'{TITLE}: ten-year results')
+    assert _refused(raw_text=raw)
+    assert not _refused(_record(subtitle=['ten-year results']), raw_text=raw)
 
 
 def test_the_record_must_be_the_cited_doi():

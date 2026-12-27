@@ -32,10 +32,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from refchecker.utils.doi_utils import trim_doi
 from refchecker.utils.vancouver_citation import (
-    is_author_list, is_group_name, is_journal_before_locator, parse_vancouver,
+    is_author_list, is_group_name, is_journal_before_locator, journal_and_place, parse_vancouver,
 )
 
 EXTRACTION_METHOD = 'plaintext-heuristic'
+#: ``layout`` of a citation that gives only the journal, year, volume and pages.
+JOURNAL_ONLY_LAYOUT = 'journal-only'
 
 # Below this share of references with a usable title and author the heuristic
 # result is considered a failed extraction rather than a reference list.
@@ -829,9 +831,28 @@ def _quotes_hold_title(body: str, start: int, end: int) -> bool:
             or bool(re.search(_YEAR_SUFFIX + r'$|\\[a-z]{2,20}$', before)))
 
 
-def _title_is_not_a_title(title: str) -> bool:
-    """An author list or a short group name in the title position."""
-    return is_author_list(title) or (is_group_name(title) and len(title.split()) <= 6)
+def _title_and_journal(title: str, venue: str, authors_read: bool) -> Tuple[str, str]:
+    """``(title, venue)`` once authors in the title position are passed over.
+
+    An author list, or a short group name, stands there when the list was not
+    read to its end: the title is then the next segment. When no further
+    title follows, a group name directly before ``Journal. year;volume`` is
+    kept after an author list that was read ("Guidelines of the FABLE Study
+    Group"), and otherwise there is no title.
+    """
+    def is_group(text: str) -> bool:
+        return is_group_name(text) and len(text.split()) <= 6
+
+    if not (is_author_list(title) or is_group(title)):
+        return title, venue
+    following, rest = _split_title_venue(venue)
+    following = _clean_title(following)
+    if rest and not is_author_list(following) and not is_group(following) \
+            and re.search(r'[a-z]{3}.*\s.*[a-z]{3}', following):
+        return following, rest
+    if authors_read and venue and is_group(title) and not re.match(r'(?:and|for|on\s+behalf)\b', title, re.I):
+        return title, venue
+    return '', venue or title
 
 
 def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
@@ -860,6 +881,11 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
         title, venue = vancouver.title, vancouver.journal
         year = vancouver.year or year
         layout = 'vancouver'
+    # 0b. "J Example Radiol. 1999 Jun;39(6):467-71": no authors and no title
+    place = None if vancouver else journal_and_place(body)
+    if place:
+        venue, year = place
+        layout = JOURNAL_ONLY_LAYOUT
 
     # 1. quoted title
     quoted = None if layout else re.search(r'["“]\s*(.{4,}?)\s*[,.]?["”]', body) or \
@@ -951,12 +977,8 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
     if title and layout in ('sentence', 'title-only') and is_journal_before_locator(title, venue):
         # "Alder B. J Example Radiol. 2015;10:100" names no title.
         title, venue = '', title
-    if title and _title_is_not_a_title(title):
-        # Never report authors as the title: take the next segment, or nothing.
-        title, venue = _split_title_venue(venue)
-        title = _clean_title(title)
-        if _title_is_not_a_title(title) or not re.search(r'[a-z]{3}.*\s.*[a-z]{3}', title) or not venue:
-            title, venue = '', venue or title
+    if title:
+        title, venue = _title_and_journal(title, venue, bool(vancouver))
     if vancouver:
         authors = vancouver.authors
     elif layout == 'organisation-author':
@@ -1151,7 +1173,10 @@ def split_reference_entries(bibliography_text: str) -> Tuple[List[str], str]:
         return _split_by_matches(text, alpha), 'alpha-bracket'
 
     dotted = _sequential_subset(list(_DOT_NUM_RE.finditer(text)))
-    if len(dotted) >= 3:
+    # Two labels are a list only when the text starts with "1." and goes on
+    # with "2.": a wrapped line of one citation can start with a number too.
+    if len(dotted) >= 3 or (len(dotted) == 2 and not text[:dotted[0].start()].strip()
+                            and [int(match.group(1)) for match in dotted] == [1, 2]):
         return _split_by_matches(text, dotted), 'numeric-dot'
 
     entries = _split_author_year(text)
@@ -1186,7 +1211,7 @@ def is_plausible_reference(ref: Dict[str, Any]) -> bool:
     title = ref.get('title') or ''
     has_identifier = bool(ref.get('doi') or ref.get('arxiv_id') or ref.get('url'))
     if not title and not ref.get('authors'):
-        return False
+        return ref.get('layout') == JOURNAL_ONLY_LAYOUT
     if not ref.get('year') and not has_identifier and not ref.get('authors'):
         return False
     if len(title) > 400:
@@ -1245,7 +1270,10 @@ def parse_citation_string(text: str) -> Optional[Dict[str, Any]]:
     """
     if not text or not text.strip():
         return None
-    ref = parse_reference_text(text)
+    lines = text.strip().split('\n')
+    while len(lines) > 1 and (not lines[0].strip() or _HEADING_RE.match(lines[0])):
+        lines.pop(0)  # a pasted "References" heading is not an author
+    ref = parse_reference_text('\n'.join(lines))
     # prose ("Just a paragraph. No reference list here.") is not a citation:
     # a reference needs a year, an identifier or an author list besides its title
     if not is_plausible_reference(ref):

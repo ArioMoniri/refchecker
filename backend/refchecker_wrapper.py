@@ -32,6 +32,7 @@ from backend.auth import is_multiuser_mode
 from backend.database import get_data_dir
 from backend.reference_status import classify_verification_result, split_errors_and_warnings
 
+from refchecker.core.not_found_kind import NOTHING_SEARCHED_KINDS
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
 from refchecker.utils.error_utils import MERGE_FIELDS, apply_reference_updates, result_remarks
@@ -4016,7 +4017,10 @@ class ProgressRefChecker:
         # never block the verification result.
         try:
             from .database import db as _db
-            xcheck = await _db.cross_check_seen_refs(reference)
+            # A citation of no public work, or without a title, names nothing
+            # that an earlier citation could disagree with.
+            xcheck = ([] if result.get("unverified_kind") in NOTHING_SEARCHED_KINDS
+                      else await _db.cross_check_seen_refs(reference))
             if xcheck:
                 warnings_list = result.setdefault("warnings", [])
                 _FIELD_LABELS = {

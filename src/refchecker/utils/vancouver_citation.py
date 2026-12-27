@@ -46,7 +46,7 @@ _PERSON_RE = re.compile(
     rf'|\s+[a-z]{{2,5}}(?=\s*[,;.]))?\s?[*\u2020\u2021]?'
 )
 _GROUP_KEYWORD = (
-    r'(?:Investigators?|Collaborators?|Collaborative|Group|Committee|Consortium|Network|Collaboration|Trialists)'
+    r'(?:Investigators?|Collaborators?|Collaborative|Group|Committee|Consortium|Network|Collaboration|Trialists|Initiative)'
 )
 _GROUP_RE = re.compile(
     r'(?:(?:and|for|on\s+behalf\s+of)\s+)?(?:the\s+)?(?P<name>(?:[^\s,;:.()\[\]"\u201c\u201d]{1,40}\s+){0,8}?'
@@ -141,7 +141,8 @@ def _match_author(text: str, pos: int, separated: bool) -> Optional[Tuple[str, i
         return None
     if not separated:
         match = group()
-        if match:
+        # "Global Initiative for ..." opens the title.
+        if match and not re.match(rf'\s*[{_LOWER}]', text[match.end():match.end() + 3]):
             return 'group', match.end(), match.group(0)
     return None
 
@@ -207,6 +208,31 @@ def is_journal_before_locator(segment: str, after: str) -> bool:
             or _known_journal(name))
 
 
+_JOURNAL_ONLY_RE = re.compile(
+    rf'(?P<journal>[^;:]{{2,150}}?)[.,]?\s+(?P<year>{_YEAR})[a-z]?(?:\s+[A-Z][A-Za-z\- ]{{2,14}}\d{{0,2}})?\s*;\s*'
+    r'(?:Suppl\s*)?\w{0,8}\s*(?:\([^)]{1,30}\))?\s*(?::\s*[A-Za-z]?\d[\w\s,\-\u2013]{0,30})?[.\s]*')
+
+
+def journal_and_place(text: str) -> Optional[Tuple[str, int]]:
+    """``(journal, year)`` when *text* holds only a journal, year, volume and pages.
+
+    PubMed's reference lists hold such entries: ``J Example Radiol. 1999
+    Jun;39(6):467-71``. They name neither authors nor a title.
+    """
+    match = _JOURNAL_ONLY_RE.fullmatch(_TRAILING_DOI_RE.sub('', (text or '')[:MAX_LENGTH]).strip())
+    if not match:
+        return None
+    journal = match.group('journal').strip(' .,')
+    if not re.match(rf'[{_UPPER}]', journal):
+        return None
+    # "Alder B. J Example Radiol. 2015;10:1" names an author too.
+    if re.search(r'[.,]\s', journal) and not _known_journal(journal):
+        return None
+    if _lowercase_words(journal) >= 3 and not _known_journal(journal):
+        return None
+    return journal, int(match.group('year'))
+
+
 def _split_title(rest: str) -> Tuple[str, str]:
     """``(title, journal and the remainder)`` of the text after the author list."""
     quoted = re.match(r'["\u201c](?P<title>[^"\u201c\u201d]{4,600})["\u201d](?P<after>.*)$', rest)
@@ -265,6 +291,10 @@ _TRAILING_DOI_RE = re.compile(r'\s*\b(?:doi:?\s{0,2})?(?:https?://(?:dx\.)?doi\.
 _RUN_TOGETHER_TAIL_RE = re.compile(rf'\s(?P<year>{_YEAR})(?:\s+[A-Za-z]?\d{{1,6}}[A-Za-z]?(?:\s?[-\u2013]\s?[A-Za-z]?\d{{1,6}})?){{1,4}}\s*$')
 
 
+#: "N Engl J Med", "AJR Am J Roentgenol", "Eur J Radiol".
+_BEFORE_J = frozenset('N Engl Am AJR Br Eur World Int Can Scand Indian Jpn Chin Korean Aust Asian Arab Acad Clin'.split())
+
+
 def _split_run_together(head: str) -> Tuple[str, str]:
     """Title and journal of ``Title words J Example Radiol`` (no punctuation)."""
     bracketed = re.match(r'\[(?P<title>[^\[\]]{4,600})\]\s*(?P<journal>.*)$', head)
@@ -276,15 +306,19 @@ def _split_run_together(head: str) -> Tuple[str, str]:
         start -= 1
     while start < len(words) and words[start][0].islower():
         start += 1
-    run = words[start:]
-    if 'J' in run:
-        start += run.index('J')
+    # The longest journal name at the end that the NLM catalogue knows, else
+    # the text from "J" and the words that stand before it in journal names.
+    for index in range(start, len(words)):
+        if _known_journal(' '.join(words[index:])):
+            start = index
+            break
     else:
-        # The longest journal name at the end that the NLM catalogue knows.
-        for index in range(start, len(words)):
-            if _known_journal(' '.join(words[index:])):
-                start = index
-                break
+        run = words[start:]
+        if 'J' in run:
+            first = run.index('J')
+            while first and run[first - 1] in _BEFORE_J:
+                first -= 1
+            start += first
     title = ' '.join(words[:start])
     if _lowercase_words(title) < 2:
         return '', head

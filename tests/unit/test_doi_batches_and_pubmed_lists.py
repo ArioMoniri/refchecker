@@ -12,11 +12,15 @@ from backend import retraction
 from refchecker.checkers.crossref import CrossRefReferenceChecker
 from refchecker.checkers.pubmed import PubMedReferenceChecker
 from refchecker.core import corpus
+from refchecker.core import research_export as rx
+from refchecker.core.bulk_pipeline import _parse_citation_string
 from refchecker.utils import doi_batch
 from refchecker.utils.doi_batch import BadRequest, BatchFailed, lookup_dois
 from refchecker.utils.doi_utils import normalize_doi, trim_doi
 from refchecker.utils.http_throttle import HostGate
 from refchecker.utils.plaintext_reference_parser import extract_identifiers
+
+from tests.unit.test_doi_title_repair import _hybrid
 
 
 @pytest.mark.parametrize('text,doi', [
@@ -67,6 +71,33 @@ def test_separator_characters_go_alone():
     calls = []
     lookup_dois(['10.5555/a,b', '10.5555/c', '10.5555/d|e', '10.5555/f'], lambda chunk: calls.append(chunk) or [])
     assert calls == [['10.5555/c', '10.5555/f'], ['10.5555/a,b'], ['10.5555/d|e']]
+
+
+def test_a_doi_with_a_separator_goes_to_the_single_lookup():
+    def single(doi):
+        return {'doi': doi} if doi == '10.5555/a,b' else None
+    result = lookup_dois(['10.5555/a,b', '10.5555/c', '10.5555/d|e'], lambda chunk: [{'doi': doi} for doi in chunk], single=single)
+    assert set(result.found) == {'10.5555/a,b', '10.5555/c'} and result.missing == ['10.5555/d|e'] and not result.failed
+
+
+def test_openalex_single_lookup(monkeypatch):
+    asked = []
+
+    def get(url, params=None, **_kwargs):
+        asked.append(url)
+        return _response(404) if 'none' in url else _response(200, {'doi': 'https://doi.org/10.5555/a,b', 'is_retracted': True})
+    monkeypatch.setattr(corpus, '_http_get', get)
+    result = retraction.check_retractions([{'doi': '10.5555/a,b'}, {'doi': '10.5555/none,x'}])
+    assert [item['status'] for item in result['results']] == ['retracted', 'unknown'] and result['lookup_failed'] == 0
+    assert asked == ['https://api.openalex.org/works/doi:10.5555/a%2Cb', 'https://api.openalex.org/works/doi:10.5555/none%2Cx']
+
+
+def test_crossref_prefetch_leaves_separator_dois_to_the_single_lookup():
+    checker = CrossRefReferenceChecker()
+    asked = []
+    checker._fetch_doi_chunk = lambda chunk: asked.append(list(chunk)) or []
+    checker.prefetch_works(['10.5555/a,b', '10.5555/c', '10.5555/d'])
+    assert asked == [['10.5555/c', '10.5555/d']]
 
 
 def _response(status, payload=None):
@@ -218,6 +249,73 @@ def test_a_pmid_matched_by_nlm_must_agree_with_the_citation():
         assert checker.verify_reference(reference)[0] is right
     with patch.object(checker, '_esummary', return_value=[wrong]), patch.object(checker, '_esearch', return_value=[]):
         assert checker.verify_reference(reference)[0] is None
+
+
+def _listed(citation, **changes):
+    """A reference of a PubMed list as the pipeline parses it."""
+    reference = {'raw_text': citation, 'title': '', 'authors': [], 'year': None, 'venue': '', 'journal': '', 'doi': '', 'url': '',
+                 'pmid': '1234567', 'deposit_source': 'pubmed_reference_list'}
+    return dict(_parse_citation_string(reference) or reference, **changes)
+
+
+def _listed_record(**changes):
+    return dict({'title': 'An invented older study', 'authors': [{'name': 'X. Li'}], 'year': 1999, 'venue': 'J Example Stud',
+                 'journal_abbrev': 'J Example Stud', 'volume': '39', 'pages': '467-71', 'pmid': '1234567',
+                 'url': 'https://pubmed.ncbi.nlm.nih.gov/1234567/'}, **changes)
+
+
+def _verify_listed(reference, record):
+    pubmed = PubMedReferenceChecker()
+    pubmed._esummary = lambda pmids: [record] if pmids else []
+    pubmed._esearch = lambda term, *args, **kwargs: []
+    with patch('refchecker.checkers.enhanced_hybrid_checker.time.sleep'):
+        data, errors, url = _hybrid(pubmed=pubmed).verify_reference(reference)
+    return errors, rx.build_reference_row({}, 1, reference, errors, url, data, reference['_source_trace'])
+
+
+def test_an_entry_without_a_title_is_resolved_by_its_pmid():
+    reference = _listed('J Example Stud. 1999 Jun;39(6):467-71')
+    assert (reference['title'], reference['authors'], reference['venue'], reference['year']) == ('', [], 'J Example Stud', 1999)
+    errors, row = _verify_listed(reference, _listed_record())
+    assert errors == [] and (row['outcome'], row['flagged'], row['matched_id']) == ('verified', False, 'pmid:1234567')
+    assert row['matched_title'] == 'An invented older study'
+
+
+@pytest.mark.parametrize('changes', [{'volume': '12'}, {'pages': '12-20'}, {'year': 1980}, {'venue': 'Annals of Fiction', 'journal_abbrev': ''}])
+def test_a_pmid_the_text_does_not_confirm_is_neither_a_match_nor_a_flag(changes):
+    errors, row = _verify_listed(_listed('J Example Stud. 1999 Jun;39(6):467-71'), _listed_record(**changes))
+    assert (row['outcome'], row['flagged'], row['info_codes']) == ('not_checked', False, ['unparsed_reference'])
+    assert errors[0]['unverified_kind'] == 'unparsed_reference'
+
+
+def test_a_surname_counts_as_a_whole_word_before_the_year():
+    record = {'title': 'Another invented work', 'authors': [{'name': 'X Li'}], 'year': 2015}
+    reference = {'deposit_source': 'pubmed_reference_list', 'title': '', 'raw_text': 'Roe J. J Clin Example. 2015;1:2.'}
+    assert not PubMedReferenceChecker._is_listed_work(reference, record)
+    assert PubMedReferenceChecker._is_listed_work(dict(reference, raw_text='Li X. J Clin Example. 2015;1:2.'), record)
+
+
+@pytest.mark.parametrize('esearch,efetch,note', [
+    (['1', '2'], None, '2 PubMed records have this DOI'),
+    ([], None, 'article is not in PubMed'),
+    (['1'], (200, '<PubmedArticleSet></PubmedArticleSet>'), 'article is not in PubMed'),
+])
+def test_why_there_is_no_pubmed_list(monkeypatch, esearch, efetch, note):
+    def get(url, params=None, **_kwargs):
+        if 'esearch' in url:
+            return _response(200, {'esearchresult': {'idlist': esearch}})
+        response = _response(efetch[0])
+        response._content = efetch[1].encode()
+        return response
+    monkeypatch.setattr(corpus, '_http_get', get)
+    with pytest.raises(LookupError, match=note):
+        corpus.fetch_structured_paper('doi', '10.5555/review', sources=corpus.parse_structured_sources('pubmed'))
+
+
+def test_a_rejected_pubmed_request_is_a_failure(monkeypatch):
+    monkeypatch.setattr(corpus, '_http_get', lambda url, params=None, **_kwargs: _response(400))
+    with pytest.raises(corpus.SourceUnavailable, match='HTTP 400'):
+        corpus.fetch_structured_paper('pmid', '123', sources=corpus.parse_structured_sources('pubmed'))
 
 
 def test_openalex_chunk_is_within_the_documented_limit():

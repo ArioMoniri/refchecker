@@ -28,6 +28,8 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 KIND_NOT_PUBLIC = 'not_a_public_work'
 KIND_NOT_INDEXED = 'not_indexed_expected'
 KIND_UNPARSED = 'unparsed_reference'
+#: Kinds no source was asked about.
+NOTHING_SEARCHED_KINDS = frozenset({KIND_NOT_PUBLIC, KIND_UNPARSED})
 
 UNPARSED_SENTENCE = ('Could not check: no title could be read from this citation. '
                      'Compare it with the original text.')
@@ -40,12 +42,16 @@ class Cue(NamedTuple):
     text: str
 
 
+#: What the BibTeX parser stores as the citation text: "@misc{key, ...}".
+_BIBTEX_STUB_RE = re.compile(r'@\w+\{[^{}]*, \.\.\.\}')
+
+
 def _raw(reference: Dict[str, Any]) -> str:
     raw = str(reference.get('raw_text') or '')
-    if raw.strip():
+    if raw.strip() and not _BIBTEX_STUB_RE.fullmatch(raw.strip()):
         return re.sub(r'\s+', ' ', raw).strip()
     parts = (reference.get('title'), reference.get('venue') or reference.get('journal'), reference.get('publisher'),
-             reference.get('year'))
+             reference.get('citation_note'), reference.get('year'))
     return '. '.join(str(part).strip() for part in parts if part)
 
 
@@ -57,7 +63,10 @@ _LOCATOR_RE = re.compile(
 
 def has_public_identifier(reference: Dict[str, Any]) -> bool:
     """True when the citation carries something that can be looked up directly."""
-    if any(reference.get(key) for key in ('doi', 'pmid', 'pmcid', 'arxiv_id', 'url', 'cited_url', 'isbn', 'openalex_id')):
+    if any(reference.get(key) for key in ('doi', 'pmid', 'pmcid', 'arxiv_id', 'isbn', 'openalex_id')):
+        return True
+    # BibTeX's howpublished = {Personal communication} lands in ``url``.
+    if any(re.search(r'\w\.\w|://', str(reference.get(key) or '')) for key in ('url', 'cited_url')):
         return True
     return bool(_IDENTIFIER_RE.search(_raw(reference)))
 
@@ -98,15 +107,35 @@ def _segments(text: str) -> List[str]:
     return list(dict.fromkeys(piece.strip(' .,;:"\u201c\u201d*') for piece in pieces + whole if piece.strip(' .,;:')))
 
 
+def _names_a_journal(reference: Dict[str, Any]) -> bool:
+    """True when the citation gives a title of its own and a journal it stands in."""
+    venue = str(reference.get('venue') or reference.get('journal') or '').strip(' .')
+    title = str(reference.get('title') or '').strip(' .')
+    if not venue or not title or any(
+            pattern.fullmatch(text) for text in (venue, title) for _code, pattern in _NOT_PUBLIC_RES):
+        return False
+    if _JOURNAL_NAME_RE.search(venue):
+        return True
+    from refchecker.utils.nlm_journals import journal_ids
+    return bool(journal_ids(venue))
+
+
 def not_public_cue(reference: Dict[str, Any]) -> Optional[Cue]:
     """The words that say the citation describes no public work, or None.
 
     The marker must be the source, not the topic: it is a segment of its own,
     a parenthetical or the venue, and the citation holds no DOI, PMID, arXiv
-    id, URL or journal volume and page.
+    id, URL or journal volume and page. A title in a journal is searched for
+    whatever the citation says about its data, so that adding "(unpublished
+    data)" does not take a citation out of the check.
     """
-    if has_public_identifier(reference) or _has_journal_locator(reference):
+    if has_public_identifier(reference) or _has_journal_locator(reference) or _names_a_journal(reference):
         return None
+    return not_public_marker(reference)
+
+
+def not_public_marker(reference: Dict[str, Any]) -> Optional[Cue]:
+    """The words "unpublished data", "data on file", ... standing on their own in the citation."""
     venue = str(reference.get('venue') or reference.get('journal') or '')
     title = str(reference.get('title') or '')
     for segment in _segments(_raw(reference)) + [venue.strip(' .'), title.strip(' .')]:
@@ -143,9 +172,12 @@ _LANGUAGES = (
     'Slovenian', 'Spanish', 'Swedish', 'Thai', 'Turkish', 'Ukrainian', 'Vietnamese',
 )
 _LANGUAGE = '(?:' + '|'.join(_LANGUAGES) + ')'
+_LANGUAGE_TAIL = r'(?:\s*(?:[,;]|with|and)\s*[^\])]{0,60})?'
 _LANGUAGE_RES = (
-    # "[in German]", "(Japanese)", "[Article in French]", "[Japanese, English abstract]"
-    re.compile(rf'[\[(]\s*(?:(?:article|text|paper)\s+)?(?:in\s+)?{_LANGUAGE}(?:\s*(?:[,;]|with|and)\s*[^\])]{{0,60}})?\s*[\])]', re.IGNORECASE),
+    # "[in German]", "[Article in French]"
+    re.compile(rf'[\[(]\s*(?:(?:article|text|paper)\s+)?in\s+{_LANGUAGE}{_LANGUAGE_TAIL}\s*[\])]', re.IGNORECASE),
+    # "(Japanese)", "[Japanese, English abstract]" where the title ends, not inside it
+    re.compile(rf'[\[(]\s*{_LANGUAGE}{_LANGUAGE_TAIL}\s*[\])](?=\s*(?:[.,;:]|$))', re.IGNORECASE),
     # "... 2015;10(2):100-5. Japanese."
     re.compile(rf'(?<=[.;:\d\])]\s)(?:In\s+)?{_LANGUAGE}\s*\.?\s*(?=$|(?:doi|PMID|https?)\b)'),
 )
@@ -255,12 +287,29 @@ def unverified_kind(errors: Optional[Sequence[Dict[str, Any]]]) -> Tuple[str, st
     return '', ''
 
 
+#: Set on an unverified entry when another article stands at the cited place.
+LOCATOR_OCCUPIED_KEY = 'locator_occupied'
+
+
+def _article_at_cited_place(reference: Dict[str, Any], locator_checker: Any) -> str:
+    """The title of the article at the cited place, or '' (none, not cited, or no answer)."""
+    if locator_checker is None:
+        return ''
+    try:
+        found = locator_checker.check(reference)
+    except Exception:  # the check describes the result, it never decides it
+        return ''
+    return str(found.get('locator_occupied_by_title') or '') if found.get('locator_check') == 'occupied' else ''
+
+
 def describe_unmatched(reference: Dict[str, Any], errors: Optional[List[Dict[str, Any]]],
-                       verified_data: Optional[Dict[str, Any]], url: Optional[str]) -> None:
+                       verified_data: Optional[Dict[str, Any]], url: Optional[str], locator_checker: Any = None) -> None:
     """Add ``not_indexed_expected`` to an unmatched result, in place.
 
     Only when every source that was asked answered: with a failed source the
-    reference could not be checked, and no kind is given.
+    reference could not be checked, and no kind is given. When another
+    article stands at the cited journal, volume and page, "often not indexed"
+    does not explain the result: the article is named instead.
     """
     entry = next((error for error in errors or [] if error.get('error_type') == 'unverified'), None)
     if entry is None or verified_data or entry.get('unverified_kind'):
@@ -270,8 +319,20 @@ def describe_unmatched(reference: Dict[str, Any], errors: Optional[List[Dict[str
     from refchecker.core.research_export import OUTCOME_NOT_FOUND, classify_outcome
     if classify_outcome(errors, None, url, reference.get('_source_trace')) != OUTCOME_NOT_FOUND:
         return
+    if not (reference.get('title') or '').strip() and reference.get('deposit_source') == 'pubmed_reference_list' \
+            and not reference.get('doi'):
+        # Only a PMID that NLM assigned, and a record the text does not
+        # confirm: there was no title to search for.
+        entry.update(unparsed_error())
+        return
     cues = indexing_cues(reference)
     if cues:
+        other = _article_at_cited_place(reference, locator_checker)
+        if other:
+            entry[LOCATOR_OCCUPIED_KEY] = True
+            entry['error_details'] = (f"{str(entry.get('error_details') or '').rstrip('. ')}. "
+                                      f'Another article stands at the cited journal, volume and page: \u201c{other}\u201d')
+            return
         entry['unverified_kind'] = KIND_NOT_INDEXED
         entry['unverified_reason'] = not_indexed_sentence(cues)
         entry['unverified_cues'] = [list(cue) for cue in cues]

@@ -131,8 +131,8 @@ class CrossRefReferenceChecker:
         also follows DOI aliases.
         """
         from refchecker.utils.cache_utils import cached_api_response
-        from refchecker.utils.doi_batch import CROSSREF_CHUNK, lookup_dois
-        wanted = [doi for doi in dict.fromkeys(dois) if doi not in self._memo
+        from refchecker.utils.doi_batch import CROSSREF_CHUNK, fits_a_filter, lookup_dois
+        wanted = [doi for doi in dict.fromkeys(dois) if doi not in self._memo and fits_a_filter(doi)
                   and cached_api_response(getattr(self, 'cache_dir', None), 'crossref', 'get_by_doi', doi) is None]
         if len(wanted) < 2:
             return 0

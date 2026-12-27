@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from refchecker.checkers.pubmed import (
     PubMedReferenceChecker, SIMILARITY_THRESHOLD, _clean_record_title, _first_surname, _pubmed_author_to_name, record_errors,
 )
-from refchecker.utils.http_json import get_json
+from refchecker.utils.http_json import get_json, unexpected_answer
 from refchecker.utils.source_trace import logs_query
 from refchecker.utils.text_utils import clean_title_for_search, find_best_match
 
@@ -67,7 +67,11 @@ class EuropePMCReferenceChecker:
             payload = get_json(SEARCH_URL, {
                 'query': query, 'format': 'json', 'resultType': 'core', 'pageSize': MAX_CANDIDATES,
             }, interval=REQUEST_INTERVAL, session=self.session)
-            hit = (payload.get('resultList') or {}).get('result') or []
+            # An error comes with HTTP 200 and {"errCode": ...}: no answer.
+            found = payload.get('resultList') if isinstance(payload, dict) else None
+            hit = found.get('result') if isinstance(found, dict) else None
+            if not isinstance(hit, list):
+                raise unexpected_answer('www.ebi.ac.uk')
             cache_api_response(self.cache_dir, 'europe_pmc', 'search', query, hit)
         return [_to_verified_data(record) for record in hit]
 

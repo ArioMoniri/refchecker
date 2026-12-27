@@ -2214,8 +2214,8 @@ class EnhancedHybridReferenceChecker:
         has_title_finding = any('title' in (e.get('error_type'), e.get('warning_type')) for e in errors)
         if (reference.get('title') and not has_title_finding) or not self.would_repair_title(reference, verified_data):
             return errors
-        from refchecker.utils.doi_title_repair import find_title_repair, repair_note, repair_updates
-        from refchecker.utils.error_utils import create_venue_warning
+        from refchecker.utils.doi_title_repair import find_title_repair, repair_note, repair_updates, wording_differences
+        from refchecker.utils.error_utils import create_venue_warning, format_title_mismatch
         from refchecker.utils.text_utils import are_venues_substantially_different, compare_authors
         updates = repair_updates(
             reference, verified_data, find_title_repair(reference, verified_data), self._cited_doi(reference),
@@ -2239,7 +2239,17 @@ class EnhancedHybridReferenceChecker:
                     updates['venue'], record_venue, paper_title=updates['title']):
                 kept.append(create_venue_warning(updates['venue'], record_venue))
         reference.update(updates)
-        return kept + [repair_note(updates)]
+        kept.append(repair_note(updates))
+        cited_text = updates.get('title_citation_text') or ''
+        changed = wording_differences(cited_text, updates['title']) if cited_text else []
+        if changed:
+            kept.append({
+                'warning_type': 'title',
+                'warning_details': format_title_mismatch(cited_text, updates['title']) + ' (wording differs: '
+                + '; '.join(f"'{cited}' vs '{record}'" for cited, record in changed) + ')',
+                'ref_title_correct': updates['title'],
+            })
+        return kept
 
     def _check_deposit_merge(self, reference, verified_data, errors) -> List[Dict[str, Any]]:
         """Replace the title finding when a deposited entry mixes two references.
@@ -2251,6 +2261,8 @@ class EnhancedHybridReferenceChecker:
         errors = errors or []
         if not reference.get('deposit_source') or not isinstance(verified_data, dict) or not self.crossref:
             return errors
+        if any((e.get('error_type') or '').startswith('author') for e in errors):
+            return errors  # the DOI record is not by the cited authors
         if not any(e.get('error_type') == 'title' for e in errors) or \
                 self._cited_doi(reference) not in self._record_dois(verified_data):
             return errors
@@ -2321,6 +2333,13 @@ class EnhancedHybridReferenceChecker:
         for name in self._source_names():
             self._note_source_answer(name, STATE_NOT_APPLICABLE, reason)
         return not_public_error(cue) if cue else unparsed_error()
+
+    def _locator_checker(self):
+        """Looks up what stands at a cited place, or None without PubMed."""
+        if not getattr(self, 'pubmed', None):
+            return None
+        from refchecker.core.locator_check import LocatorChecker
+        return LocatorChecker(pubmed=self.pubmed, email=self.contact_email, use_crossref=bool(self.crossref))
 
     def _try_locator_match(self, reference, attempted_apis, failed_apis):
         """Find a citation with a translated title by its place in the journal."""
@@ -2396,7 +2415,7 @@ class EnhancedHybridReferenceChecker:
             self._stamp_source_trace(reference, verified_data)
 
         from refchecker.core.not_found_kind import describe_unmatched
-        describe_unmatched(reference, errors, verified_data, url)
+        describe_unmatched(reference, errors, verified_data, url, self._locator_checker())
 
         # Post-process: ArXiv re-verify, independent ArXiv ID check
         verified_data, errors, url = self._postprocess_verification(

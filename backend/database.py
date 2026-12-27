@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from datetime import datetime
 from typing import List, Optional, Dict, Any
 from pathlib import Path
@@ -2791,6 +2792,38 @@ class Database:
             for item in (ref, original, result)
         }) == 1
 
+    @classmethod
+    def _cites_the_same_fields(cls, ref: Dict[str, Any], result: Dict[str, Any]) -> bool:
+        """True when *ref* cites the work with the fields the stored check compared.
+
+        Fields the caller does not give at all (a lookup by identifier) are
+        not compared.
+        """
+        def folded(item: Dict[str, Any], field: str) -> str:
+            value = item.get(field)
+            if field == "authors":
+                value = " ".join(cls._author_names(value))
+            text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+            return " ".join(re.findall(r"[^\W_]+", text))
+
+        original = result.get("original_reference")
+        if not isinstance(original, dict):
+            original = result
+        # A title read from the DOI record: compare with the citation as parsed.
+        parsed = original.get("fields_as_parsed")
+        cited = {**original, **parsed} if isinstance(parsed, dict) else original
+        for field in ("title", "authors", "venue"):
+            if field not in ref:
+                continue
+            if folded(ref, field) != folded(cited, field):
+                return False
+            # A row edited and checked again holds a verdict for the edited
+            # fields. An empty title and "et al." are filled in for display.
+            stored, before = folded(result, field), folded(original, field)
+            if before and stored != before and not (field == "authors" and before.endswith("et al")):
+                return False
+        return True
+
     @staticmethod
     def _different_version_kinds(first: Optional[str], second: Optional[str]) -> bool:
         def kind(identity: Optional[str]) -> Optional[str]:
@@ -2830,6 +2863,10 @@ class Database:
             # A work identity does not identify the citation's year. Reuse
             # only the verdict for the same year; otherwise run shared checks.
             if not self._cached_citation_year_matches(ref, data["result"]):
+                return None
+            # Nor its title, authors or venue: a DOI cited with another title
+            # has to be compared with the record again.
+            if not self._cites_the_same_fields(ref, data["result"]):
                 return None
             # The kind of a "not found" and the notes were read from one
             # citation string; they say nothing about another one.
@@ -2924,6 +2961,10 @@ class Database:
             if not cached_result_is_current(r):
                 # Superseded checking logic — don't let a stale verdict
                 # short-circuit verification.
+                continue
+            if r["status"] != "verified":
+                # Its fields are what an earlier document cited, not a
+                # confirmed record to compare this citation with.
                 continue
             if self._different_version_kinds(ref_ident, r["identity_key"]):
                 continue

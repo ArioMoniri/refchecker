@@ -1309,7 +1309,7 @@ def _parse_citation_string(original: Dict[str, Any]) -> Optional[Dict[str, Any]]
     title = (parsed.get('title') or '').strip()
     if len(title) < 8 and parsed.get('layout') != 'vancouver':
         title = ''
-    if not (title or parsed.get('authors') or parsed.get('doi') or parsed.get('arxiv_id')):
+    if not (title or parsed.get('authors') or parsed.get('venue') or parsed.get('doi') or parsed.get('arxiv_id')):
         return None
     combined = dict(original)
     combined['title'] = title

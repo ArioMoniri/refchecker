@@ -11,14 +11,22 @@ from the record only when the citation text itself agrees with the record:
   negation or opposite;
 * the surname of an author in the record stands before that stretch (a surname
   that occurs only inside the title or the journal does not count);
-* the cited year is within one year of a year in the record.
+* the cited year is within one year of a year in the record;
+* the title was read badly. When the parsed title is the matching stretch
+  itself, nothing was misread: a difference is the citation's own, and the
+  title error stands.
 
 There is no weaker fallback. A title and a year without an author would accept
 a real title with the wrong authors; year, volume and page with any surname
 would accept another article.
 
+Every word that differs between a similar stretch and the record is reported
+as a title warning (:func:`wording_differences`), also when the general wording
+check would take it for a spelling variant.
+
 After a repair the reference's title is the record's title, so comparing the
-two again gives 1.0 by construction. That is not independent evidence.
+two again gives 1.0 by construction. That is not independent evidence. For a
+similar stretch, ``title_citation_text`` keeps what the citation says.
 """
 
 from __future__ import annotations
@@ -31,6 +39,10 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 MIN_TITLE_WORDS = 3
 MIN_TITLE_LENGTH = 20
 MIN_SIMILARITY = 0.92
+#: Longer texts are not compared: record titles are third-party input and the
+#: search for a similar stretch takes time proportional to both lengths.
+MAX_TITLE_LENGTH = 600
+MAX_RAW_LENGTH = 4000
 MAX_YEAR_DIFFERENCE = 1
 #: Further words in the parsed title that mean it is a longer, different title.
 MAX_EXTRA_WORDS = 2
@@ -50,6 +62,9 @@ _NOTICE_PREFIXES = (
     ('erratum',), ('erratum', 'to'), ('erratum', 'for'), ('corrigendum',), ('corrigendum', 'to'), ('correction',),
     ('correction', 'to'), ('comment', 'on'), ('comments', 'on'), ('commentary', 'on'), ('reply', 'to'),
     ('response', 'to'), ('letter', 'to'), ('retraction', 'of'), ('retraction',), ('re',), ('regarding',),
+    ('reply',), ('response',), ('comment',), ('commentary',), ('addendum',), ('addendum', 'to'), ('rebuttal',),
+    ('discussion',), ('discussion', 'of'), ('discussion', 'on'), ('review', 'of'), ('summary', 'of'),
+    ('editorial', 'on'), ('abstract', 'of'), ('protocol', 'for'), ('protocol', 'of'),
 )
 _NEUTRAL_WORDS = frozenset(
     'et al doi pmid pmcid http https www org vol volume no pp pages page suppl epub internet '
@@ -173,22 +188,70 @@ def _locate(title: str, raw: str) -> Optional[Tuple[int, int, float, str]]:
             ratio = matcher.ratio()
             if ratio >= MIN_SIMILARITY and (best is None or ratio > best[2]):
                 best = (start, stop, ratio, MATCH_FUZZY)
+    if best:
+        best = _align_ends(raw_words, title_words, best)
     if best and _changes_meaning(raw_words[best[0]:best[1] + 1], title_words):
         return None
     return best
 
 
-def _title_goes_on(raw: str, words: List[_Word], first: int, last: int) -> bool:
+def _align_ends(raw_words: Sequence[str], title_words: Sequence[str], found: Tuple[int, int, float, str]
+                ) -> Tuple[int, int, float, str]:
+    """Drop words at the ends of a similar stretch that belong to no word of the title.
+
+    The best window can start with an author's initial or end with a word of
+    the journal when the title itself is a little shorter in the citation.
+    """
+    first, last, similarity, match = found
+    codes = SequenceMatcher(None, raw_words[first:last + 1], title_words, autojunk=False).get_opcodes()
+    lead, tail = codes[0], codes[-1]
+    if lead[0] != 'equal' and len(codes) > 1:
+        first += max(0, (lead[2] - lead[1]) - (lead[4] - lead[3]))
+    if tail[0] != 'equal' and len(codes) > 1:
+        last -= max(0, (tail[2] - tail[1]) - (tail[4] - tail[3]))
+    return first, last, similarity, match
+
+
+def wording_differences(cited: str, record: str) -> List[Tuple[str, str]]:
+    """``(cited, record)`` words that differ, spacing and hyphenation aside."""
+    left, right = [word.text for word in _words(cited)], [word.text for word in _words(record)]
+    pairs = [(left[a1:a2], right[b1:b2])
+             for tag, a1, a2, b1, b2 in SequenceMatcher(None, left, right, autojunk=False).get_opcodes() if tag != 'equal']
+    return [(' '.join(a), ' '.join(b)) for a, b in pairs if ''.join(a) != ''.join(b)]
+
+
+_PART_RE = re.compile(
+    r'[\s.,:;(\-\u2013\u2014]*(?:part|phase|chapter|section)\s+(?:\d|[ivx]+\b|one\b|two\b|three\b|four\b)', re.IGNORECASE)
+_NUMBER_AFTER_RE = re.compile(r'\s+(?:\d{1,2}|(?:II|III|IV|VI{0,3}|IX|XI{0,2}))\b(?!\s*[:(])')
+
+
+def _names_in(lead: str, names: Set[str]) -> bool:
+    """True when the words before the title, up to the last punctuation, are authors."""
+    from refchecker.utils.vancouver_citation import is_group_name, read_author_list
+    words = [word.text for word in _words(lead)]
+    return (not words or words[-1] == 'al' or words[-1].isdigit() or is_group_name(lead) or bool(read_author_list(lead))
+            or all(word in names or len(word) == 1 or word in ('and', 'jr', 'sr') for word in words))
+
+
+def _title_goes_on(raw: str, words: List[_Word], first: int, last: int, names: Set[str], subtitle: str) -> bool:
     """True when the cited title extends beyond the stretch that matched."""
-    if first > 0:
-        between = raw[words[first - 1].end:words[first].start]
-        before = raw[words[first - 1].start:words[first - 1].end]
-        if not between.strip(' \t"\u201c\u2018\'') and before[0].islower() and before.lower() != 'al':
-            return True
+    lead = re.split(r'[.,:;?!*)\]\u201d]', raw[:words[first].start].rstrip(' \t"\u201c\u2018\'[('))[-1].strip()
+    if not _names_in(lead, names):
+        return True  # "Late outcomes of ...", "Long-term outcomes of ..."
     rest = raw[words[last].end:]
-    further = re.match(r'["\u201d\u2019\']?\s+((?:[^\W\d_][\w\-]*\s+){2,}[\w\-]+)', rest)
-    if further and further.group(1)[0].islower():
+    if _PART_RE.match(rest) or _NUMBER_AFTER_RE.match(rest):
         return True
+    further = re.match(r'["\u201d\u2019\']?\s+([^\W\d_][\w\-]*)', rest)
+    if further and further.group(1)[0].islower() and _fold(further.group(1)) not in _NEUTRAL_WORDS:
+        return True
+    second = re.match(r'\s*(?::|\s[\-\u2013\u2014]\s)\s*([^.?!;]{3,300})', rest)
+    if second:
+        added = [word.text for word in _words(second.group(1))]
+        lowercase = [word for word in re.findall(r'\b[a-z][\w\-]*', second.group(1)) if _fold(word) not in _NEUTRAL_WORDS]
+        known = [word.text for word in _words(subtitle)]
+        # A subtitle the record keeps in a field of its own is the same title.
+        if lowercase and added[:len(known) or 1] != known:
+            return True
     return False
 
 
@@ -198,7 +261,9 @@ def _extra_title_words(parsed_title: str, record_title: str, reference: Dict[str
     if not located:
         return 0
     words = [word.text for word in _words(parsed_title)]
-    extra = words[:located[0]] + words[located[1] + 1:]
+    from refchecker.utils.vancouver_citation import is_group_name
+    before = words[:located[0]]
+    extra = ([] if is_group_name(parsed_title[:_words(parsed_title)[located[0]].start]) else before) + words[located[1] + 1:]
     known: Set[str] = set(_NEUTRAL_WORDS)
     for source in (reference, record):
         for key in ('venue', 'journal', 'container-title', 'short-container-title'):
@@ -232,7 +297,9 @@ def find_title_repair(reference: Dict[str, Any], record: Dict[str, Any]) -> Opti
     if not raw.strip() or reference.get('raw_text_synthesized'):
         return None
     title = clean_record_title(record.get('title'))
-    if len(_words(title)) < MIN_TITLE_WORDS or len(title) < MIN_TITLE_LENGTH:
+    if len(_words(title)) < MIN_TITLE_WORDS or not MIN_TITLE_LENGTH <= len(title) <= MAX_TITLE_LENGTH:
+        return None
+    if len(raw) > MAX_RAW_LENGTH:
         return None
     year, years = cited_year(reference, raw), record_years(record)
     if not year or not any(abs(year - other) <= MAX_YEAR_DIFFERENCE for other in years):
@@ -250,10 +317,24 @@ def find_title_repair(reference: Dict[str, Any], record: Dict[str, Any]) -> Opti
         return None
     if any(tuple(before[-len(prefix):]) == prefix for prefix in _NOTICE_PREFIXES):
         return None
-    if _title_goes_on(raw, words, first, last):
+    names = {word for surname in surnames for word in surname}
+    for source in (record, reference):
+        for author in source.get('authors') or source.get('author') or []:
+            name = ' '.join(str(value) for value in author.values()) if isinstance(author, dict) else str(author)
+            names.update(word.text for word in _words(name))
+    subtitle = record.get('subtitle')
+    subtitle = ' '.join(map(str, subtitle)) if isinstance(subtitle, (list, tuple)) else str(subtitle or '')
+    if _title_goes_on(raw, words, first, last, names - {word.text for word in words[first:last + 1]}, subtitle):
         return None
-    if _extra_title_words(str(reference.get('title') or ''), title, reference, record) > MAX_EXTRA_WORDS:
+    parsed = str(reference.get('title') or '')
+    extra = _extra_title_words(parsed, title, reference, record)
+    if extra > MAX_EXTRA_WORDS:
         return None
+    parsed_words = [word.text for word in _words(parsed)]
+    stretch = [word.text for word in words[first:last + 1]]
+    if parsed_words and (match == MATCH_FUZZY or extra) and \
+            SequenceMatcher(None, ' '.join(parsed_words), ' '.join(stretch), autojunk=False).ratio() >= MIN_SIMILARITY:
+        return None  # the title was read as the citation has it: the difference is real
     return TitleRepair(title, words[first].start, words[last].end, round(similarity, 4), match)
 
 

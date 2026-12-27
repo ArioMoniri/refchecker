@@ -7,13 +7,14 @@ import pytest
 from backend.export import serialize_check_to_markdown
 from backend.refchecker_wrapper import ProgressRefChecker
 from refchecker.core import bulk_pipeline
+from refchecker.core.locator_check import LocatorChecker
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.utils.error_utils import result_remarks
 from refchecker.utils.plaintext_reference_parser import parse_citation_string
 from refchecker.utils.reference_fixups import stored_result_as_reference
 
 from tests.unit.test_doi_title_repair import RAW, TITLE, _hybrid, _offline, _record  # noqa: F401
-from tests.unit.test_not_found_kinds import GERMAN, _NoMatch, _PubMed, _deposit, _other, _pubmed_record
+from tests.unit.test_not_found_kinds import GERMAN, PLACE_LOOKUP, _NoMatch, _PubMed, _deposit, _other, _pubmed_record
 
 
 def _references():
@@ -26,6 +27,7 @@ def _references():
         parse_citation_string('Alder B, Birch C. Principles of imaginary shunts. Berlin: Springer; 2014.'),
         parse_citation_string('Alder B, Birch C. J Example Radiol. 2015;10(2):100-5.'),
         _deposit(),
+        parse_citation_string('Alder B, Birch C. Principles of invented barriers. J Example Stud. 2011;7(1):20-9. Japanese.'),
     ]
 
 
@@ -36,6 +38,7 @@ EXPECTED = [
     ('unverified', 'not_indexed_expected', []),
     ('unverified', 'unparsed_reference', []),
     ('warning', None, []),
+    ('unverified', None, []),  # another article stands at the cited place
 ]
 
 
@@ -44,6 +47,13 @@ class _TitleOnly(_PubMed):
 
     def records_at_locator(self, *place):
         return self.records if place[0] == 'J Example Radiol' else []
+
+    def _get(self, _url, params):
+        found = ['9'] if 'J Example Stud' in params['term'] else []
+        return {'esearchresult': {'count': str(len(found)), 'idlist': found}}
+
+    def _esummary(self, _pmids):
+        return [{'title': 'Another invented article', 'volume': '7', 'pages': '20-9', 'doi': ''}]
 
 
 def _shared_checker():
@@ -71,7 +81,8 @@ def _cli():
 PAPER = SimpleNamespace(title='Invented paper', authors=[], published=SimpleNamespace(year=2020), get_short_id=lambda: 'p1')
 
 
-def test_web_cli_and_bulk_agree():
+def test_web_cli_and_bulk_agree(monkeypatch):
+    monkeypatch.setattr(LocatorChecker, '_pubmed_records', PLACE_LOOKUP)
     web, cli, bulk = _web(), _cli(), _cli()
     web_results = [web._check_reference_sync(reference, index) for index, reference in enumerate(_references())]
     cli_references, bulk_references = _references(), _references()
@@ -96,10 +107,11 @@ def test_web_cli_and_bulk_agree():
     # Notes count in no total, and a reference with only a note is no finding.
     counted = [ProgressRefChecker._compute_ref_stats(result) for result in web_results]
     assert sum(item['suggestions_count'] for item in counted) == bulk.total_info_found == 0
-    assert sum(item['unverified_count'] for item in counted) == bulk.total_unverified_refs == 3
+    assert sum(item['unverified_count'] for item in counted) == bulk.total_unverified_refs == 4
     assert sum(item['warnings_count'] for item in counted) == bulk.total_warnings_found == 1
     assert [entry.get('unverified_kind') for entry in bulk.errors] == [
-        'not_a_public_work', 'not_indexed_expected', 'unparsed_reference', None]
+        'not_a_public_work', 'not_indexed_expected', 'unparsed_reference', None, None]
+    assert 'Another invented article' in web_results[6]['errors'][0]['error_details']
 
 
 def test_checking_a_stored_result_again_gives_the_same_result():

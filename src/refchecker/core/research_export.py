@@ -671,7 +671,8 @@ def _similarities(reference: Dict[str, Any], matched: Dict[str, Any]) -> Dict[st
     result: Dict[str, Any] = {'title_similarity': None, 'author_match': None, 'first_author_match': None, 'year_delta': None}
     if not matched.get('matched_title') and not matched.get('matched_authors'):
         return result
-    cited_title = reference.get('title') or ''
+    # A title read from the DOI record is scored as the citation has it.
+    cited_title = reference.get('title_citation_text') or reference.get('title') or ''
     if cited_title and matched.get('matched_title'):
         try:
             from refchecker.utils.text_utils import calculate_title_similarity
@@ -853,15 +854,20 @@ def apply_locator_check(row: Dict[str, Any], reference: Dict[str, Any], checker:
 def _describe_outcome(outcome: str, reference: Dict[str, Any], errors: Optional[Sequence[Dict[str, Any]]]
                       ) -> Tuple[str, str, str]:
     """``(outcome, outcome_reason, outcome_reason_text)`` with the kind of "not found"."""
-    from refchecker.core.not_found_kind import indexing_cues
+    from refchecker.core.not_found_kind import LOCATOR_OCCUPIED_KEY, indexing_cues, not_public_marker
     cues: List[Sequence[str]] = []
     if outcome == OUTCOME_NOT_PUBLIC:
         cues = next((error['unverified_cues'] for error in errors or [] if error.get('unverified_cues')), [])
     elif outcome == OUTCOME_NOT_FOUND and not any(
             error.get('error_type') in ('doi', 'arxiv_id', 'url') for error in errors or []):
-        cues = indexing_cues(reference)
+        cues = [] if any(error.get(LOCATOR_OCCUPIED_KEY) for error in errors or []) else indexing_cues(reference)
         if cues:
             outcome = OUTCOME_NOT_INDEXED
+        else:
+            # "(unpublished data)" on a journal citation: searched for, not
+            # found, and still flagged. The words are recorded.
+            marker = not_public_marker(reference)
+            cues = [marker] if marker else []
     return outcome, '; '.join(cue[0] for cue in cues), '; '.join(cue[1] for cue in cues)
 
 
@@ -885,7 +891,8 @@ def build_reference_row(
         (reference.get('title') or '').strip() or reference.get('doi') or _arxiv_id(reference)
         or reference.get('pmid') or reference.get('url') or reference.get('cited_url')
     )
-    if not identifiable and outcome != OUTCOME_VERIFIED:
+    from refchecker.core.not_found_kind import KIND_UNPARSED, unverified_kind
+    if outcome != OUTCOME_VERIFIED and (not identifiable or unverified_kind(errors)[0] == KIND_UNPARSED):
         # Nothing to search for: the citation string was never parsed into a
         # title or identifier. A lookup of an empty reference proves nothing.
         outcome = OUTCOME_NOT_CHECKED
@@ -1024,7 +1031,7 @@ def build_reference_row(
 _REFERENCE_INPUT_KEYS = (
     'title', 'authors', 'year', 'venue', 'journal', 'booktitle', 'publisher', 'volume', 'issue', 'pages',
     'doi', 'url', 'cited_url', 'arxiv_id', 'pmid', 'pmcid', 'openalex_id', 'isbn', 'type', 'raw_text',
-    'raw_text_synthesized', 'first_author_only', 'crossref_doi_asserted_by', 'extraction_confidence',
+    'citation_note', 'raw_text_synthesized', 'first_author_only', 'crossref_doi_asserted_by', 'extraction_confidence',
     'cited_volume', 'cited_first_page', 'doi_source', 'deposit_source',
 )
 
@@ -1131,6 +1138,8 @@ def merge_retried_row(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any
     merged = dict(old)
     for key in VERIFICATION_COLUMNS:
         merged[key] = new.get(key)
+    # The verification columns, and so the outcomes, follow the new schema.
+    merged['schema_version'] = new.get('schema_version', old.get('schema_version'))
     if old.get('title_repaired_from_doi') or new.get('title_repaired_from_doi'):
         # The repair decides the title, authors and journal shown.
         for key in ('ref_title', 'ref_authors', 'ref_venue'):

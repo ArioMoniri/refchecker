@@ -170,7 +170,9 @@ def is_supplement_locator(reference: Dict[str, Any], first_page: str) -> bool:
 class LocatorChecker:
     """Finds what is published at a journal + volume + first page."""
 
-    def __init__(self, pubmed: Any = None, email: Optional[str] = None, session: Any = None, timeout: float = 20.0):
+    def __init__(self, pubmed: Any = None, email: Optional[str] = None, session: Any = None, timeout: float = 20.0,
+                 use_crossref: bool = True):
+        self._use_crossref = use_crossref
         self._pubmed = pubmed
         self._email = email
         self._session = session
@@ -280,7 +282,7 @@ class LocatorChecker:
         cited_title = str(reference.get('title') or '')
         records: List[Dict[str, Any]] = []
         failures = 0
-        for lookup in (self._pubmed_records, self._crossref_records):
+        for lookup in (self._pubmed_records, self._crossref_records) if self._use_crossref else (self._pubmed_records,):
             try:
                 records = lookup(venue, volume, first_page)
             except Exception as exc:

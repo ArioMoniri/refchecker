@@ -7,7 +7,8 @@ bulk lookups. So it is asked about books only, once a second, and at most
 :data:`HOURLY_BUDGET` times an hour; after that it is recorded as
 ``skipped(hourly_budget)``, never as a negative answer.
 
-A match needs the title and the first author. Editions differ in year, so a
+A match needs the title and the first author; the other authors are compared
+as for every source. Editions differ in year, so a
 cited year that no edition has is reported as a year difference.
 """
 
@@ -19,7 +20,7 @@ from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from refchecker.checkers.pubmed import SIMILARITY_THRESHOLD, _first_surname
-from refchecker.utils.http_json import get_json
+from refchecker.utils.http_json import get_json, unexpected_answer
 from refchecker.utils.source_trace import SourceUnavailableError, logs_query
 from refchecker.utils.text_utils import calculate_title_similarity, clean_title_for_search
 
@@ -67,20 +68,22 @@ class OpenLibraryReferenceChecker:
             _spend_request()
             payload = get_json(SEARCH_URL, {'title': title, 'author': author, 'limit': 10, 'fields': FIELDS},
                                interval=REQUEST_INTERVAL, session=self.session)
-            hit = payload.get('docs') or []
+            hit = payload.get('docs') if isinstance(payload, dict) else None
+            if not isinstance(hit, list):
+                raise unexpected_answer('openlibrary.org')
             cache_api_response(self.cache_dir, 'open_library', 'search', query, hit)
         return [dict(record, authors=[{'name': name} for name in record.get('author_name') or []],
                      year=record.get('first_publish_year')) for record in hit]
 
     def verify_reference(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
-        from refchecker.checkers.locator_match import _fold
-        from refchecker.checkers.pubmed import _year
+        from refchecker.checkers.pubmed import _year, record_errors
+        from refchecker.utils.doi_title_repair import _find, _words
         title = clean_title_for_search(reference.get('title') or '')
         surname = _first_surname(reference.get('authors'))
         best: Optional[Tuple[float, Dict[str, Any]]] = None
         for record in self._search(f'title={title} author={surname}', title, surname):
-            names = [_fold(author['name']) for author in record['authors']]
-            if not any(_fold(surname) in name.replace(',', ' ').split() or _fold(surname) in name for name in names):
+            wanted = [word.text for word in _words(surname)]
+            if not any(_find(wanted, [word.text for word in _words(author['name'])]) >= 0 for author in record['authors']):
                 continue
             titles = [record.get('title') or '']
             if record.get('subtitle'):
@@ -93,7 +96,8 @@ class OpenLibraryReferenceChecker:
         record = best[1]
         years = sorted({int(year) for year in record.get('publish_year') or [] if str(year).isdigit()})
         cited_year = _year(str(reference.get('year') or ''))
-        errors: List[Dict[str, Any]] = []
+        # The years are those of the editions, compared below.
+        errors = record_errors(reference, {'authors': record['authors']})
         shown_year = record.get('year')
         if cited_year and years:
             if cited_year in years:

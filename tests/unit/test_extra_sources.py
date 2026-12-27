@@ -26,7 +26,8 @@ EPMC = {'resultList': {'result': [{
     'authorList': {'author': [{'fullName': 'Alder B'}, {'fullName': 'Birch C'}]}, 'pubYear': '2015',
     'journalInfo': {'volume': '10', 'journal': {'title': 'Journal of Example Radiology', 'medlineAbbreviation': 'J Example Radiol'}},
     'pageInfo': '100-5'}]}}
-SHELF = {'docs': [{'key': '/works/OL1W', 'title': 'Principles of imaginary shunts', 'author_name': ['Ann B. Alder'],
+NOTHING = {'hitCount': 0, 'resultList': {'result': []}}
+SHELF = {'docs': [{'key': '/works/OL1W', 'title': 'Principles of imaginary shunts', 'author_name': ['Ann B. Alder', 'C. Birch'],
                    'first_publish_year': 2009, 'publish_year': [2009, 2014], 'publisher': ['Example Verlag']}]}
 
 
@@ -71,7 +72,7 @@ def test_europe_pmc_match_and_miss():
     data, errors, row = _verify(ARTICLE, europe_pmc=_session(_answer(payload=EPMC)))
     assert (row['outcome'], row['matched_source'], errors) == ('verified', 'Europe PMC', [])
     assert data['url'] == 'https://europepmc.org/article/MED/1'
-    _data, _errors, row = _verify(ARTICLE, europe_pmc=_session(_answer(), _answer()))
+    _data, _errors, row = _verify(ARTICLE, europe_pmc=_session(_answer(payload=NOTHING), _answer(payload=NOTHING)))
     assert row['outcome'] == 'not_found' and 'europe_pmc:negative' in row['source_answers']
 
 
@@ -83,6 +84,14 @@ def test_a_failed_answer_is_never_negative(answers, reason):
     # The hybrid checker retries a failed source once more.
     _data, _errors, row = _verify(ARTICLE, europe_pmc=_session(*(answers * 2)))
     assert f'europe_pmc:failed({reason})' in row['source_answers'] and row['outcome'] == 'indeterminate'
+
+
+@pytest.mark.parametrize('payload', [{'errCode': 404, 'errMsg': 'No search criteria provided'}, {}, {'resultList': None}, []])
+def test_an_error_sent_with_http_200_is_never_negative(payload):
+    _data, _errors, row = _verify(ARTICLE, europe_pmc=_session(*[_answer(payload=payload)] * 4))
+    assert 'europe_pmc:failed(error)' in row['source_answers'] and row['outcome'] == 'indeterminate'
+    _data, _errors, row = _verify(BOOK, open_library=_session(*[_answer(payload=payload)] * 4))
+    assert 'open_library:failed(error)' in row['source_answers'] and row['outcome'] == 'indeterminate'
 
 
 def test_open_library_is_asked_about_books_only():
@@ -99,6 +108,18 @@ def test_open_library_match_editions_and_authors():
     shelf = {'docs': [dict(SHELF['docs'][0], author_name=['E. Elm'])]}
     _data, _errors, row = _verify(BOOK, open_library=_session(_answer(payload=shelf)))
     assert row['outcome'] == 'not_indexed_expected' and 'open_library:negative' in row['source_answers']
+
+
+def test_open_library_compares_whole_surnames_and_all_authors():
+    raw = 'Roe J, Quill Q, Rook R. Principles of imaginary shunts. Berlin: Springer; 2014.'
+
+    def row_for(*names):
+        shelf = {'docs': [dict(SHELF['docs'][0], author_name=list(names))]}
+        return _verify(raw, open_library=_session(_answer(payload=shelf)))[2]
+    assert 'open_library:negative' in row_for('Ann Monroe')['source_answers']  # "roe" is no word of it
+    row = row_for('Jane Roe', 'E. Elm', 'F. Fir')
+    assert row['outcome'] == 'verified' and row['error_codes'] == ['author'] and row['author_match'] is False
+    assert row_for('Jane Roe', 'Quinn Quill', 'Rita Rook')['error_codes'] == []
 
 
 def test_open_library_budget_is_skipped_not_negative(monkeypatch):
