@@ -6,9 +6,12 @@ Honesty rules (no fabricated retractions):
   * No DOI            -> "no_doi"  (cannot be checked).
   * DOI not in OpenAlex -> "unknown" (absence of evidence, never "clean").
   * DOI present, not retracted -> "clean".
+  * OpenAlex did not answer for the DOI -> "unknown", with the reason in
+    ``lookup_failed`` (a failed lookup is not "not in OpenAlex").
 
 The HTTP fetch is injectable so the assembly logic is unit-tested without
-network. OpenAlex is free and keyless; we send a mailto for the polite pool.
+network. DOIs are looked up in batches; one malformed DOI does not cost the
+others their answer.
 """
 
 from __future__ import annotations
@@ -16,49 +19,31 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, List, Optional
 
-_OPENALEX = "https://api.openalex.org/works"
-_DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"'<>]+", re.IGNORECASE)
+from refchecker.utils.doi_batch import lookup_dois, openalex_records
+from refchecker.utils.doi_utils import normalize_doi as _normalize_doi
 
 
 def normalize_doi(raw: Any) -> Optional[str]:
     if not raw:
         return None
-    s = str(raw).strip().lower()
-    for pre in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "doi:"):
-        if s.startswith(pre):
-            s = s[len(pre):]
-    m = _DOI_RE.search(s)
-    if not m:
-        return None
-    return m.group(0).rstrip(".,;)")
+    text = str(raw).strip().lower()
+    start = text.find("10.")
+    doi = _normalize_doi(text[start:]) if start >= 0 else ""
+    return doi if re.match(r"10\.\d{4,9}/.", doi) else None
 
 
 def _default_fetch(dois: List[str]) -> Dict[str, Dict[str, Any]]:
-    """Batch-query OpenAlex for is_retracted. Returns {doi: {is_retracted, title}}."""
-    import httpx
-    out: Dict[str, Dict[str, Any]] = {}
-    # A '|' in a DOI would corrupt the OR-filter; such a value is not a valid
-    # DOI anyway (normalize_doi would not have produced one), so drop defensively.
-    dois = [d for d in dois if "|" not in d]
-    for i in range(0, len(dois), 40):  # OpenAlex OR-filter caps ~50 per request
-        chunk = dois[i:i + 40]
-        params = {
-            "filter": "doi:" + "|".join(chunk),
-            "select": "doi,is_retracted,display_name",
-            "per-page": 50,
-            "mailto": "refchecker@local",
-        }
-        try:
-            r = httpx.get(_OPENALEX, params=params, timeout=20.0)
-            if r.status_code != 200:
-                continue
-            for w in (r.json().get("results") or []):
-                d = normalize_doi(w.get("doi"))
-                if d:
-                    out[d] = {"is_retracted": bool(w.get("is_retracted")),
-                              "title": w.get("display_name")}
-        except Exception:
-            continue
+    """Batch-query OpenAlex for is_retracted.
+
+    Returns ``{doi: {is_retracted, title}}``, and ``{doi: {error: reason}}``
+    for a DOI that got no answer.
+    """
+    result = lookup_dois(dois, lambda chunk: openalex_records(chunk, "doi,is_retracted,display_name"))
+    out: Dict[str, Dict[str, Any]] = {
+        doi: {"is_retracted": bool(work.get("is_retracted")), "title": work.get("display_name")}
+        for doi, work in result.found.items()
+    }
+    out.update({doi: {"error": reason} for doi, reason in result.failed.items()})
     return out
 
 
@@ -84,6 +69,9 @@ def check_retractions(references: Any,
         d = it["doi"]
         if not d:
             it["status"] = "no_doi"
+        elif "error" in (lookup.get(d) or {}):
+            it["status"] = "unknown"
+            it["lookup_failed"] = lookup[d]["error"]
         elif d in lookup:
             is_ret = bool(lookup[d].get("is_retracted"))
             it["status"] = "retracted" if is_ret else "clean"
@@ -97,6 +85,7 @@ def check_retractions(references: Any,
         "checked": len(items),
         "with_doi": len(dois),
         "retracted": retracted,
+        "lookup_failed": sum(1 for it in items if it.get("lookup_failed")),
         "results": items,
         "source": "openalex",
     }

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import Button from '../common/Button'
 import { startResearchRun } from '../../utils/api'
+import { useSettingsStore } from '../../stores/useSettingsStore'
 import { collectLlmRequestFields } from '../../utils/llmRequestFields'
 import { apiError, countIdentifiers } from './format'
 import { Checkbox, ErrorText, Field, FlagNote } from './ui'
@@ -22,6 +23,9 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
   const fileInput = useRef(null)
+  // Names from the core registry, so the form never offers a source the server lacks.
+  const extraSources = useSettingsStore(state => state.settings?.extra_sources?.options)
+  const extraSourceNames = (extraSources || []).map(source => source.name).join(', ')
 
   const set = (name) => (value) => setOptions((prev) => ({ ...prev, [name]: value }))
   const count = file ? null : countIdentifiers(identifiers)
@@ -168,7 +172,7 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Structured sources" htmlFor="research-structured"
-          hint="For DOI/PMID/PMCID/OpenAlex inputs: jats, crossref, openalex, all or none, tried in the order given. Default: jats,crossref.">
+          hint="For DOI/PMID/PMCID/OpenAlex inputs: jats, crossref, pubmed, openalex, all or none, tried in the order given. Default: jats,crossref.">
           <input id="research-structured" className={inputClass} style={inputStyle} value={options.structuredSources}
             onChange={(e) => set('structuredSources')(e.target.value)} placeholder="jats,crossref" />
         </Field>
@@ -178,6 +182,13 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
             value={options.notFoundMinSources} onChange={(e) => set('notFoundMinSources')(e.target.value)} />
         </Field>
       </div>
+
+      <Field label="Additional sources (optional)" htmlFor="research-extra-sources"
+        hint={`Also ask these when looking for a reference${extraSourceNames ? `: ${extraSourceNames}` : ''}. Off by default; each adds requests and time. Their negative answers count toward K only when named below.`}>
+        <input id="research-extra-sources" className={inputClass} style={inputStyle}
+          value={options.extraSources} onChange={(e) => set('extraSources')(e.target.value)}
+          placeholder={extraSourceNames.replaceAll(', ', ',')} />
+      </Field>
 
       <Field label="Sources that count toward K (optional)" htmlFor="research-not-found-sources"
         hint="With K > 0: only negative answers from these sources count, e.g. crossref,openalex,semantic_scholar,pubmed. Other sources are still asked and listed in source_answers. DBLP, ACL Anthology and proceedings indexes hold little outside computer science.">

@@ -3388,6 +3388,15 @@ class ArxivReferenceChecker:
         # that call it directly get them too.
         return self.verify_reference_standard(source_paper, reference)
 
+    @property
+    def extra_sources(self):
+        """Names of the optional sources that are turned on."""
+        return tuple(getattr(getattr(self, 'non_arxiv_checker', None), 'extra_sources', None) or ())
+
+    def set_extra_sources(self, names):
+        """Turn on optional verification sources (``--extra-sources``)."""
+        self.non_arxiv_checker.enable_extra_sources(names)
+
     def _fixup_reference_fields(self, reference):
         """Correct common field-swap errors in parsed references in-place.
 
@@ -4540,6 +4549,8 @@ class ArxivReferenceChecker:
                     
                     # Pre-fetch all ArXiv references in batches for better performance
                     self.batch_prefetch_arxiv_references(bibliography)
+                    if len(bibliography) > 1:
+                        self.non_arxiv_checker.prefetch_dois(bibliography)
                     
                     # Check references (parallel or sequential based on configuration)
                     if self.enable_parallel and len(bibliography) > 1:
@@ -7892,6 +7903,11 @@ def main():
                         help="List the locally saved crash reports and exit (nothing is ever sent; "
                              "set REFCHECKER_NO_CRASH_REPORTS=1 to stop recording them)")
 
+    parser.add_argument("--extra-sources", type=str, default=None, metavar="LIST",
+                        help="Also ask these sources when the standard ones have no match: europe_pmc, open_library "
+                             "(books). Off by default; each adds requests and time. Their 'no match' counts toward "
+                             "--not-found-min-sources only when --not-found-sources names them")
+
     research = parser.add_argument_group(
         "research-scale audits",
         "Corpus audits for fabricated or erroneous references. Flags are candidates for manual "
@@ -7907,7 +7923,8 @@ def main():
     research.add_argument("--structured-sources", type=str, default=None, metavar="LIST",
                           help="Structured reference-list sources for DOI/PMID/PMCID/OpenAlex inputs, tried in the order "
                                "given; the first with a reference list wins (e.g. crossref,jats; default: jats,crossref; "
-                               "'all' = jats,crossref,openalex; 'none'). OpenAlex lists only "
+                               "'all' = jats,crossref,pubmed,openalex; 'none'). 'pubmed' is the reference list of the "
+                               "PubMed record; when another source is used first, a different count is noted. OpenAlex lists only "
                                "references it could resolve, so it cannot reveal fabricated references")
     research.add_argument("--not-found-min-sources", type=int, default=0, metavar="K",
                           help="By default an unmatched reference is 'indeterminate' if any source lookup failed. "
@@ -8148,6 +8165,8 @@ def main():
         
         if checker.fatal_error:
             return 1
+        if args.extra_sources:
+            checker.set_extra_sources(args.extra_sources)
 
         if args.benchmark:
             return _run_benchmark_cli(checker, args)

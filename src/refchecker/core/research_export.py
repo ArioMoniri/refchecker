@@ -67,6 +67,7 @@ from refchecker.utils.source_trace import (
     answers_from_trace,
     called_sources,
     count_states,
+    counted_negative_sources,
     failed_sources,
     format_queries,
     format_source_answers,
@@ -563,7 +564,7 @@ def classify_outcome(
             return OUTCOME_INDETERMINATE
         if not n_failed:
             return OUTCOME_NOT_FOUND
-        counted = len(negative_sources(answers, count_sources)) if count_sources else n_negative
+        counted = len(counted_negative_sources(answers, count_sources))
         if min_negative_sources and counted >= min_negative_sources:
             return OUTCOME_NOT_FOUND
         return OUTCOME_INDETERMINATE
@@ -907,7 +908,7 @@ def build_reference_row(
         queried = called_sources(answers)
         failed = failed_sources(answers)
         negative = len(negative_sources(answers))
-        negative_counted = len(negative_sources(answers, count_sources)) if count_sources else negative
+        negative_counted = len(counted_negative_sources(answers, count_sources))
     else:
         # A trace written before per-source states existed.
         queried = list(trace.get('queried') or [])
@@ -1956,6 +1957,7 @@ class ResearchRun:
             'input_list_sha256': hash_specs(self.input_specs),
             'input_count': len(self.input_specs),
             'structured_sources': list(self.structured_sources),
+            'extra_sources': list(self.config.get('extra_sources') or []),
             'thresholds': {
                 'not_found_min_negative_sources': self.min_negative_sources,
                 'not_found_sources': list(self.not_found_sources),

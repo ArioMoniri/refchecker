@@ -636,6 +636,7 @@ class _BulkCheckerConfig:
     max_workers: int
     report_format: str
     cache_dir: Optional[str]
+    extra_sources: tuple = ()
 
     @classmethod
     def from_checker(cls, checker: Any) -> '_BulkCheckerConfig':
@@ -649,9 +650,16 @@ class _BulkCheckerConfig:
             max_workers=getattr(checker, 'max_workers', 4),
             report_format=getattr(checker, 'report_format', 'json'),
             cache_dir=getattr(checker, 'cache_dir', None),
+            extra_sources=tuple(getattr(checker, 'extra_sources', None) or ()),
         )
 
     def create_worker_checker(self) -> Any:
+        worker = self._new_checker()
+        if self.extra_sources:
+            worker.set_extra_sources(self.extra_sources)
+        return worker
+
+    def _new_checker(self) -> Any:
         return self.checker_cls(
             semantic_scholar_api_key=self.semantic_scholar_api_key,
             db_path=self.db_path,
@@ -2164,6 +2172,11 @@ def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence
                 cached_results[index] = cached
                 continue
         uncached_indices.append(index)
+
+    # Many cited DOIs are fetched from Crossref in a few requests.
+    prefetch = getattr(getattr(checker, 'non_arxiv_checker', None), 'prefetch_dois', None)
+    if callable(prefetch) and len(uncached_indices) > 1:
+        prefetch([bibliography[index] for index in uncached_indices])
 
     # Verify only uncached references
     fresh_results: Dict[int, Any] = {}

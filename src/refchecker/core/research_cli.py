@@ -16,6 +16,7 @@ import os
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from refchecker.checkers.extra_sources import parse_extra_sources
 from refchecker.utils.source_trace import parse_source_list
 from refchecker.core import corpus
 from refchecker.core.research_export import ResearchExport, ResearchRun, normalize_retry_failed
@@ -66,6 +67,10 @@ def validate_research_args(args: Any) -> Optional[str]:
         return '--no-llm cannot be combined with --llm-provider or --hallucination-provider'
     try:
         corpus.parse_structured_sources(getattr(args, 'structured_sources', None))
+    except ValueError as exc:
+        return str(exc)
+    try:
+        parse_extra_sources(getattr(args, 'extra_sources', None))
     except ValueError as exc:
         return str(exc)
     if getattr(args, 'sample', None) is not None:
@@ -301,6 +306,8 @@ def research_command_line(args: Any) -> List[str]:
         argv.append('--no-llm')
     if getattr(args, 'structured_sources', None) is not None:
         argv += ['--structured-sources', str(args.structured_sources)]
+    if parse_extra_sources(getattr(args, 'extra_sources', None)):
+        argv += ['--extra-sources', ','.join(parse_extra_sources(args.extra_sources))]
     if getattr(args, 'not_found_min_sources', 0):
         argv += ['--not-found-min-sources', str(args.not_found_min_sources)]
     if getattr(args, 'not_found_sources', None):
@@ -379,6 +386,7 @@ def build_research_run(
         'openreview': getattr(args, 'openreview', None),
         'sample': getattr(args, 'sample', None),
         'sample_stratify_by': getattr(args, 'sample_stratify_by', None),
+        'extra_sources': list(parse_extra_sources(getattr(args, 'extra_sources', None))),
         'max_workers': getattr(args, 'max_workers', None),
         'disable_parallel': getattr(args, 'disable_parallel', None),
         'cache_dir': getattr(args, 'cache', None),
@@ -429,6 +437,8 @@ def run_research(checker: Any, args: Any, research_run: ResearchRun, input_specs
     (validation sample, exit code). A run stopped by its host returns 130.
     """
     checker.research_run = research_run
+    if parse_extra_sources(getattr(args, 'extra_sources', None)):
+        checker.set_extra_sources(args.extra_sources)
     checker.run(debug_mode=bool(getattr(args, 'debug', False)), input_specs=list(input_specs))
     if research_run.cancelled:
         return EXIT_INTERRUPTED

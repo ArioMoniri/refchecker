@@ -19,6 +19,11 @@ Extraction methods produced here:
     References the publisher deposited with Crossref. Contains unmatched
     references too (as unstructured strings), but coverage depends on the
     publisher.
+``pubmed_reference_list``
+    The reference list in the article's PubMed record (opt-in). It holds the
+    citation text of each reference with the ids NLM matched to it, also for
+    articles whose full text PMC does not give out. PubMed has no list for
+    many articles, and a list may be partial.
 ``openalex_referenced_works``
     OpenAlex's resolved outgoing citations. **Only references OpenAlex could
     match to a real work are present**, so a fabricated reference can never
@@ -62,15 +67,17 @@ STRUCTURED_SPEC_TYPES = frozenset({SPEC_DOI, SPEC_PMID, SPEC_PMCID, SPEC_OPENALE
 
 METHOD_PMC_JATS = 'pmc_jats'
 METHOD_CROSSREF = 'crossref_deposited'
+METHOD_PUBMED = 'pubmed_reference_list'
 METHOD_OPENALEX = 'openalex_referenced_works'
 DEFAULT_STRUCTURED_SOURCES = (METHOD_PMC_JATS, METHOD_CROSSREF)
-ALL_STRUCTURED_SOURCES = (METHOD_PMC_JATS, METHOD_CROSSREF, METHOD_OPENALEX)
+ALL_STRUCTURED_SOURCES = (METHOD_PMC_JATS, METHOD_CROSSREF, METHOD_PUBMED, METHOD_OPENALEX)
 #: Lists deposited as such, where one entry can mix two references (nothing
 #: was deposited when a PDF was parsed; OpenAlex lists only resolved works).
-DEPOSITED_METHODS = frozenset({METHOD_PMC_JATS, METHOD_CROSSREF})
+DEPOSITED_METHODS = frozenset({METHOD_PMC_JATS, METHOD_CROSSREF, METHOD_PUBMED})
 _SOURCE_ALIASES = {
     'jats': METHOD_PMC_JATS, 'pmc': METHOD_PMC_JATS, METHOD_PMC_JATS: METHOD_PMC_JATS,
     'crossref': METHOD_CROSSREF, METHOD_CROSSREF: METHOD_CROSSREF,
+    'pubmed': METHOD_PUBMED, METHOD_PUBMED: METHOD_PUBMED,
     'openalex': METHOD_OPENALEX, METHOD_OPENALEX: METHOD_OPENALEX,
 }
 
@@ -102,7 +109,7 @@ def parse_structured_sources(value: Optional[str]) -> Tuple[str, ...]:
             continue
         if part not in _SOURCE_ALIASES:
             raise ValueError(
-                f"Unknown structured source '{part}'. Use a comma-separated list of: jats, crossref, openalex"
+                f"Unknown structured source '{part}'. Use a comma-separated list of: jats, crossref, pubmed, openalex"
             )
         canonical = _SOURCE_ALIASES[part]
         if canonical not in sources:
@@ -438,6 +445,7 @@ NO_REFERENCE_WORK_TYPES = frozenset({
 # and Semantic Scholar checkers share the same instance (one budget per host).
 from refchecker.utils.http_throttle import HOST_THROTTLE as _THROTTLE, HostThrottle as _HostThrottle  # noqa: E402
 from refchecker.utils.http_throttle import retry_delay as _retry_delay  # noqa: E402
+from refchecker.utils.http_throttle import CROSSREF_HOST, crossref_slot  # noqa: E402
 
 #: Attempts per structured-source request (REFCHECKER_SOURCE_MAX_ATTEMPTS).
 #: With jittered exponential back-off from 2 s, capped at 60 s per wait, six
@@ -543,10 +551,14 @@ def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: flo
     last_error = ''
     only_429 = True
     for attempt in range(attempts):
-        _THROTTLE.wait(host, interval)
         retry_after = None
         try:
-            response = getter(url, params=params, headers=headers, timeout=timeout)
+            if host == CROSSREF_HOST:
+                with crossref_slot(bool(email), single_doi='filter' not in params and 'query' not in params):
+                    response = getter(url, params=params, headers=headers, timeout=timeout)
+            else:
+                _THROTTLE.wait(host, interval)
+                response = getter(url, params=params, headers=headers, timeout=timeout)
         except Exception as exc:  # network error or timeout
             kind = 'timeout' if 'timeout' in type(exc).__name__.lower() else 'network error'
             last_error = f'{kind} ({type(exc).__name__})'
@@ -899,22 +911,27 @@ def convert_ids(identifier: str, session: Any = None) -> Dict[str, str]:
     return _convert_ids_eutils(identifier, session=session)
 
 
+def _pmid_for_doi(doi: str, session: Any = None) -> str:
+    """The PMID of the one PubMed record with this DOI, or ''."""
+    response = _http_get('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi',
+                         {'db': 'pubmed', 'term': f'{doi}[doi]', 'retmode': 'json'}, session=session)
+    if response.status_code != 200:
+        raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}', rate_limited=response.status_code == 429)
+    try:
+        found = (response.json().get('esearchresult') or {}).get('idlist') or []
+    except ValueError:
+        found = []
+    # None, or an ambiguous match we will not guess from.
+    return str(found[0]) if len(found) == 1 else ''
+
+
 def _convert_ids_eutils(identifier: str, session: Any = None) -> Dict[str, str]:
     """DOI or PMID -> PMCID through E-utilities (esearch, then elink)."""
     base = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/'
     doi = identifier if _DOI_RE.match(identifier) else ''
     pmid = identifier if identifier.isdigit() else ''
     if doi:
-        response = _http_get(base + 'esearch.fcgi', {'db': 'pubmed', 'term': f'{doi}[doi]', 'retmode': 'json'}, session=session)
-        if response.status_code != 200:
-            raise SourceUnavailable(f'eutils.ncbi.nlm.nih.gov: HTTP {response.status_code}', rate_limited=response.status_code == 429)
-        try:
-            found = (response.json().get('esearchresult') or {}).get('idlist') or []
-        except ValueError:
-            found = []
-        if len(found) != 1:  # none, or an ambiguous match we will not guess from
-            return {}
-        pmid = str(found[0])
+        pmid = _pmid_for_doi(doi, session=session)
     if not pmid:
         return {}
     response = _http_get(
@@ -1009,6 +1026,105 @@ def _crossref_paper_meta(message: Dict[str, Any]) -> Dict[str, Any]:
         'work_type': message.get('type') or '',
         'page': str(message.get('page') or ''),
     }
+
+
+# ---------------------------------------------------------------------------
+# PubMed reference lists
+# ---------------------------------------------------------------------------
+
+def _children(element: ET.Element, name: str) -> List[ET.Element]:
+    return [child for child in element if _local(child.tag) == name]
+
+
+def _article_ids(element: ET.Element) -> Dict[str, str]:
+    """``{'doi', 'pubmed', 'pmc'}`` of the element's own ArticleIdList."""
+    ids: Dict[str, str] = {}
+    for id_list in _children(element, 'ArticleIdList'):
+        for article_id in _children(id_list, 'ArticleId'):
+            ids.setdefault((article_id.get('IdType') or '').lower(), _text(article_id))
+    return ids
+
+
+def _pubmed_reference(element: ET.Element) -> Optional[Dict[str, Any]]:
+    """One ``<Reference>``: its citation text and the ids NLM matched to it."""
+    raw_text = ' '.join(filter(None, (_text(citation) for citation in _children(element, 'Citation'))))
+    ids = _article_ids(element)
+    doi = re.sub(r'^https?://(dx\.)?doi\.org/', '', ids.get('doi', ''), flags=re.IGNORECASE)
+    pmid, pmcid = ids.get('pubmed', ''), ids.get('pmc', '')
+    if not (raw_text or doi or pmid):
+        return None
+    reference: Dict[str, Any] = {
+        'title': '', 'authors': [], 'year': None, 'venue': '', 'journal': '',
+        'url': f'https://doi.org/{doi}' if doi else '', 'doi': doi,
+        'type': 'non-arxiv' if (doi or pmid) else 'other', 'raw_text': raw_text,
+    }
+    if doi:
+        reference['doi_source'] = 'pubmed'  # assigned by matching, not written by the authors
+    if pmid:
+        reference['pmid'] = pmid
+    if pmcid:
+        reference['pmcid'] = pmcid
+    return reference
+
+
+def parse_pubmed_article(xml_text: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """``(paper_metadata, references)`` of a PubMed record (efetch XML).
+
+    Reference lists can be nested; the order of the record is kept, and so
+    are references without ids. Raises ``ValueError`` for XML without an
+    article.
+    """
+    if '<!ENTITY' in xml_text:
+        raise ValueError('entity declarations are not accepted')
+    root = ET.fromstring(xml_text)
+    article = _find_first(root, 'PubmedArticle')
+    if article is None:
+        raise ValueError('no PubmedArticle in the response')
+    citation = _find_first(article, 'MedlineCitation')
+    data = next(iter(_children(article, 'PubmedData')), None)
+    ids = _article_ids(data) if data is not None else {}
+    meta: Dict[str, Any] = {
+        'title': _text(_find_first(article, 'ArticleTitle')).rstrip('.'),
+        'venue': '', 'authors': [], 'year': None,
+        'doi': ids.get('doi', ''), 'pmid': ids.get('pubmed', ''), 'pmcid': ids.get('pmc', ''),
+    }
+    if citation is not None:
+        journal = _find_first(citation, 'Journal')
+        if journal is not None:
+            meta['venue'] = _text(_find_first(journal, 'Title'))
+            meta['year'] = _extract_year(_text(_find_first(journal, 'PubDate')))
+        author_list = _find_first(citation, 'AuthorList')
+        for author in (_children(author_list, 'Author') if author_list is not None else []):
+            name = f"{_text(_find_first(author, 'ForeName'))} {_text(_find_first(author, 'LastName'))}".strip()
+            meta['authors'].append(name or _text(_find_first(author, 'CollectiveName')))
+        meta['authors'] = [name for name in meta['authors'] if name]
+
+    references: List[Dict[str, Any]] = []
+
+    def _collect(reference_list: ET.Element) -> None:
+        for child in reference_list:
+            if _local(child.tag) == 'Reference':
+                reference = _pubmed_reference(child)
+                if reference:
+                    references.append(reference)
+            elif _local(child.tag) == 'ReferenceList':
+                _collect(child)
+
+    for reference_list in (_children(data, 'ReferenceList') if data is not None else []):
+        _collect(reference_list)
+    return meta, references
+
+
+def fetch_pubmed_article(pmid: str, session: Any = None) -> Optional[str]:
+    """The PubMed record of *pmid* as XML, or None when there is none."""
+    response = _http_get(
+        'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi',
+        {'db': 'pubmed', 'id': pmid, 'retmode': 'xml'}, session=session,
+    )
+    if response.status_code != 200:
+        return None
+    text = response.text or ''
+    return text if '<PubmedArticle' in text else None
 
 
 # ---------------------------------------------------------------------------
@@ -1238,6 +1354,57 @@ def fetch_structured_paper(
             notes.append('crossref_deposited: no DOI known for this article')
         return None
 
+    pubmed_result: Optional[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = None
+
+    def _load_pubmed() -> Optional[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
+        """``(meta, references)`` of the article's PubMed record, asked for once."""
+        nonlocal pmid, pubmed_result
+        if pubmed_result is not None:
+            return pubmed_result
+        if not pmid and not doi and pmcid:
+            pmid = convert_ids(pmcid, session=session).get('pmid') or ''
+        if not pmid and doi:
+            pmid = _pmid_for_doi(doi, session=session)
+        xml_text = fetch_pubmed_article(pmid, session=session) if pmid else None
+        if xml_text:
+            pubmed_result = parse_pubmed_article(xml_text)
+        return pubmed_result
+
+    def _try_pubmed() -> Optional[StructuredResult]:
+        try:
+            loaded = _load_pubmed()
+        except SourceUnavailable as exc:
+            unavailable.append(exc)
+            return None
+        except (ET.ParseError, ValueError) as exc:
+            notes.append(f'pubmed_reference_list: unparseable XML ({exc})')
+            return None
+        if loaded is None:
+            notes.append('pubmed_reference_list: article is not in PubMed')
+            return None
+        meta, references = loaded
+        _absorb(meta)
+        if not references:
+            notes.append('pubmed_reference_list: PubMed has no reference list for this article')
+            return None
+        meta = dict(meta, doi=meta.get('doi') or doi, pmid=meta.get('pmid') or pmid, pmcid=meta.get('pmcid') or pmcid)
+        url = f"https://pubmed.ncbi.nlm.nih.gov/{meta['pmid']}/"
+        return StructuredResult(_paper_from_meta(paper_id, meta, url), references, METHOD_PUBMED, notes)
+
+    def _compare_with_pubmed(result: StructuredResult) -> None:
+        """Note both counts when PubMed's list and the one used differ. The lists are never merged."""
+        try:
+            loaded = _load_pubmed()
+        except (SourceUnavailable, ET.ParseError, ValueError) as exc:
+            result.notes.append(f'pubmed_reference_list: could not be read for the count comparison ({exc})')
+            return
+        used, listed = len(result.references), len(loaded[1]) if loaded else 0
+        if not listed:
+            result.notes.append('pubmed_reference_list: PubMed has no reference list for this article')
+        elif listed != used:
+            result.notes.append(f'reference counts differ: {result.extraction_method} has {used}, '
+                                f'pubmed_reference_list has {listed}; either list may be partial')
+
     def _try_openalex() -> Optional[StructuredResult]:
         work = _load_openalex()
         if work and work.get('referenced_works'):
@@ -1261,6 +1428,7 @@ def fetch_structured_paper(
     attempts = {
         METHOD_PMC_JATS: _try_pmc_jats,
         METHOD_CROSSREF: _try_crossref,
+        METHOD_PUBMED: _try_pubmed,
         METHOD_OPENALEX: _try_openalex,
     }
     # In the order given (``--structured-sources crossref,jats`` asks Crossref
@@ -1274,6 +1442,8 @@ def fetch_structured_paper(
             if method in DEPOSITED_METHODS:
                 for reference in result.references:
                     reference['deposit_source'] = method
+            if METHOD_PUBMED in sources and method != METHOD_PUBMED:
+                _compare_with_pubmed(result)
             return result
 
     detail = '; '.join(notes) or 'no structured source enabled'

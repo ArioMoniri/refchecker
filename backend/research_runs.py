@@ -276,6 +276,7 @@ def research_args(directory: Path, options: Dict[str, Any], *, contact_email: Op
         research_export=str(directory / EXPORT_PREFIX),
         no_llm=bool(options.get('no_llm')),
         structured_sources=options.get('structured_sources'),
+        extra_sources=options.get('extra_sources') or None,
         not_found_min_sources=int(options.get('not_found_min_sources') or 0),
         not_found_sources=options.get('not_found_sources') or None,
         retry_failed=normalize_retry_failed(options.get('retry_failed') if retry_failed is None else retry_failed),

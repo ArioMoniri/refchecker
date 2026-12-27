@@ -455,6 +455,16 @@ def _has_room_for_s2_bootstrap(db_path: Path) -> bool:
     return True
 
 
+async def _get_configured_extra_sources() -> tuple:
+    """Optional verification sources turned on in the settings (none by default)."""
+    from refchecker.checkers.extra_sources import parse_extra_sources
+    try:
+        return parse_extra_sources(await db.get_setting("extra_sources"))
+    except ValueError as exc:  # a source that is no longer offered
+        logger.warning("Ignoring the extra_sources setting: %s", exc)
+        return ()
+
+
 async def _get_configured_cache_dir() -> Optional[str]:
     """Return the configured shared cache directory, if any."""
     configured_dir = os.environ.get('REFCHECKER_CACHE_DIR') or await db.get_setting("cache_dir")
@@ -3073,6 +3083,7 @@ async def run_check(
                 watermark_profile=watermark_profile, provenance_metadata=provenance_metadata,
             paperclip_api_key=paperclip_api_key,
             detection_mode=detection_mode,
+            extra_sources=await _get_configured_extra_sources(),
         )
 
         # Run the check
@@ -6854,6 +6865,7 @@ async def update_user_preferences(
 async def get_all_settings(current_user: UserInfo = Depends(require_user)):
     """Get all application settings"""
     try:
+        from refchecker.checkers.extra_sources import describe_extra_sources
         # Define all settings with their defaults and metadata
         settings_config = {
             "max_concurrent_checks": {
@@ -6880,6 +6892,14 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "description": "Cascade: try regex/BibTeX/GROBID first and only fall back to LLM for messy or unrecognized entries (uses fewer tokens). LLM-only: send every reference to the LLM unconditionally.",
                 "options": ["cascade", "llm-only"],
                 "section": "Performance"
+            },
+            "extra_sources": {
+                "default": "",
+                "type": "sources",
+                "label": "Additional sources",
+                "description": "Searched in addition to the standard sources. Off by default. The title, authors and year of each reference are sent to the sources you turn on.",
+                "options": describe_extra_sources(),
+                "section": "General"
             },
         }
 
@@ -6925,6 +6945,8 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
             if config["type"] == "number":
                 settings[key]["min"] = config.get("min")
                 settings[key]["max"] = config.get("max")
+            if config["type"] == "sources":
+                settings[key]["options"] = config["options"]
             if key == "db_path":
                 resolved_db_path = await _get_configured_semantic_scholar_db_path()
                 settings[key]["current_snapshot"] = _read_semantic_scholar_db_snapshot(resolved_db_path)
@@ -6945,7 +6967,7 @@ async def update_setting(
     try:
         _require_admin(current_user)
         # Validate the setting key
-        valid_keys = {"max_concurrent_checks", "db_path", "cache_dir", "extraction_mode", "update_check"}
+        valid_keys = {"max_concurrent_checks", "db_path", "cache_dir", "extraction_mode", "update_check", "extra_sources"}
         if setting_key not in valid_keys:
             raise HTTPException(status_code=400, detail=f"Unknown setting: {setting_key}")
         
@@ -6968,6 +6990,15 @@ async def update_setting(
                 return {"key": setting_key, "value": str(value), "message": "Setting updated"}
             except ValueError:
                 raise HTTPException(status_code=400, detail="max_concurrent_checks must be a number")
+
+        if setting_key == "extra_sources":
+            from refchecker.checkers.extra_sources import parse_extra_sources
+            try:
+                value = ",".join(parse_extra_sources(update.value))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            await db.set_setting(setting_key, value)
+            return {"key": setting_key, "value": value, "message": "Setting updated"}
 
         if setting_key == "update_check":
             mode = (update.value or "").strip().lower()
@@ -7980,6 +8011,7 @@ async def verify_single_reference(
         checker = EnhancedHybridReferenceChecker(
             semantic_scholar_api_key=ss_api_key,
             debug_mode=False,
+            extra_sources=await _get_configured_extra_sources(),
         )
         # Tag any LLM calls made during this single-ref re-verify so the
         # $ badge's by-flow breakdown attributes correctly.
@@ -11370,6 +11402,7 @@ async def start_research_run(
     label: Optional[str] = Form(None),
     no_llm: Optional[str] = Form(None),
     structured_sources: Optional[str] = Form(None),
+    extra_sources: Optional[str] = Form(None),
     not_found_min_sources: Optional[str] = Form(None),
     not_found_sources: Optional[str] = Form(None),
     retry_failed: Optional[str] = Form(None),
@@ -11410,6 +11443,7 @@ async def start_research_run(
     options = {
         "no_llm": deterministic,
         "structured_sources": (structured_sources or "").strip() or None,
+        "extra_sources": (extra_sources or "").strip() or None,
         "not_found_min_sources": _form_int(not_found_min_sources, "not_found_min_sources", minimum=0) or 0,
         "not_found_sources": (not_found_sources or "").strip() or None,
         "retry_failed": _form_retry_failed(retry_failed),

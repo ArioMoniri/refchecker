@@ -30,6 +30,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
+from refchecker.utils.doi_utils import trim_doi
 from refchecker.utils.vancouver_citation import (
     is_author_list, is_group_name, is_journal_before_locator, parse_vancouver,
 )
@@ -448,7 +449,8 @@ def _merge_surname_first_pieces(pieces: List[str], original: str) -> List[str]:
 # identifiers
 # ---------------------------------------------------------------------------
 
-_DOI_RE = re.compile(r'\b(10\.\d{4,9}/[^\s"<>]+)', re.I)
+# Old Wiley DOIs hold "<...>": 10.5555/(SICI)1097-0258(19980815)17:15<1661::AID-SIM968>3.0.CO;2-2
+_DOI_RE = re.compile(r'\b(10\.\d{4,9}/(?:\(SICI\)[^\s"]+|[^\s"<>]+))', re.I)
 _ARXIV_NEW_RE = re.compile(r'(?:arxiv[:\s]\s*|arxiv\.org/(?:abs|pdf)/|abs/)(\d{4}\.\d{4,5})(?:v\d+)?', re.I)
 _ARXIV_OLD_RE = re.compile(r'(?:arxiv[:\s]\s*|arxiv\.org/(?:abs|pdf)/)([a-z\-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?', re.I)
 _URL_RE = re.compile(r'(https?://[^\s<>"]+|www\.[^\s<>"]+)', re.I)
@@ -461,11 +463,7 @@ def extract_identifiers(text: str) -> Dict[str, str]:
     joined = re.sub(r'(https?://\S*[./\-_])\s+(?=[a-z0-9]\S*[./])', r'\1', text)
     doi_match = _DOI_RE.search(joined)
     if doi_match:
-        doi = doi_match.group(1).rstrip('.,;)]}')
-        # balanced parentheses inside DOIs such as 10.1016/S0004-3702(99)00052-1
-        if doi.count('(') > doi.count(')'):
-            doi = doi + ')'
-        result['doi'] = doi
+        result['doi'] = trim_doi(doi_match.group(1))
     arxiv_match = _ARXIV_NEW_RE.search(joined) or _ARXIV_OLD_RE.search(joined)
     if arxiv_match:
         result['arxiv_id'] = arxiv_match.group(1)

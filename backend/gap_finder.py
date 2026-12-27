@@ -16,6 +16,7 @@ from collections import Counter
 from typing import Any, Callable, Dict, List, Optional
 
 from backend.retraction import normalize_doi
+from refchecker.utils.doi_batch import lookup_dois, openalex_records
 
 _OPENALEX = "https://api.openalex.org/works"
 _MAILTO = "refchecker@local"
@@ -26,25 +27,10 @@ def _short_id(oa_id: str) -> str:
 
 
 def _default_fetch_refs(dois: List[str]) -> Dict[str, Dict[str, Any]]:
-    """{doi: {id, referenced_works}} for each bibliography DOI."""
-    import httpx
-    out: Dict[str, Dict[str, Any]] = {}
-    dois = [d for d in dois if "|" not in d]
-    for i in range(0, len(dois), 40):
-        chunk = dois[i:i + 40]
-        params = {"filter": "doi:" + "|".join(chunk),
-                  "select": "id,doi,referenced_works", "per-page": 50, "mailto": _MAILTO}
-        try:
-            r = httpx.get(_OPENALEX, params=params, timeout=25.0)
-            if r.status_code != 200:
-                continue
-            for w in (r.json().get("results") or []):
-                d = normalize_doi(w.get("doi"))
-                if d:
-                    out[d] = {"id": w.get("id"), "referenced_works": w.get("referenced_works") or []}
-        except Exception:
-            continue
-    return out
+    """{doi: {id, referenced_works}} for each bibliography DOI OpenAlex answered for."""
+    result = lookup_dois(dois, lambda chunk: openalex_records(chunk, "id,doi,referenced_works"))
+    return {doi: {"id": work.get("id"), "referenced_works": work.get("referenced_works") or []}
+            for doi, work in result.found.items()}
 
 
 def _default_fetch_titles(ids: List[str]) -> Dict[str, Dict[str, Any]]:

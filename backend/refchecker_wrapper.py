@@ -1187,7 +1187,8 @@ class ProgressRefChecker:
                  provenance_metadata: bool = False,
                  paperclip_api_key: Optional[str] = None,
                  detection_mode: str = "both",
-                 enrich_enabled: bool = True):
+                 enrich_enabled: bool = True,
+                 extra_sources: Any = None):
         """
         Initialize the progress-aware refchecker
 
@@ -1345,6 +1346,7 @@ class ProgressRefChecker:
             db_paths=db_paths,
             debug_mode=False,
             cache_dir=cache_dir,
+            extra_sources=extra_sources,
         )
         if db_path:
             logger.info(f"Using local Semantic Scholar database at {db_path}")
@@ -4107,6 +4109,10 @@ class ProgressRefChecker:
         
         # Create tasks for all references - they will be rate-limited by the per-session semaphore
         session_limiter = create_limiter()
+        if total_refs > 1:
+            # Many cited DOIs are fetched from Crossref in a few requests (as
+            # the CLI and bulk paths do); the checks then read them from memory.
+            await loop.run_in_executor(None, self.checker.prefetch_dois, references)
         tasks = []
         for idx, ref in enumerate(references):
             task = asyncio.create_task(

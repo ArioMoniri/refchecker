@@ -2831,6 +2831,13 @@ class Database:
             # only the verdict for the same year; otherwise run shared checks.
             if not self._cached_citation_year_matches(ref, data["result"]):
                 return None
+            # The kind of a "not found" and the notes were read from one
+            # citation string; they say nothing about another one.
+            result = data["result"]
+            if result.get("unverified_kind") or result.get("reference_notes"):
+                original = result.get("original_reference") or {}
+                if (original.get("raw_text") or "") != (ref.get("raw_text") or ""):
+                    return None
             return data
 
     async def find_verified_by_fuzzy(self, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:

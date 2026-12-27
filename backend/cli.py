@@ -225,6 +225,15 @@ honesty notes:
 """
 
 
+def _extra_sources(value):
+    """argparse type of --extra-sources: the names, checked by the shared core."""
+    from refchecker.checkers.extra_sources import parse_extra_sources
+    try:
+        return parse_extra_sources(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def build_check_parser(subparsers=None):
     """Build the ``check`` argument parser (standalone or as a subparser)."""
     kwargs = dict(
@@ -326,6 +335,9 @@ def build_check_parser(subparsers=None):
                              "(OpenAlex-resolved real works only)")
 
     # --- enrichment backfill (on by default; R56) --------------------------
+    parser.add_argument("--extra-sources", type=_extra_sources, default=None, metavar="LIST",
+                        help="Also ask these sources when the standard ones have no match: "
+                             "europe_pmc, open_library (books). Off by default.")
     parser.add_argument("--no-enrich", action="store_true",
                         help="Opt out of cross-source enrichment backfill "
                              "(counts/abstract/tldr/funding). Enrichment is ON by default.")
@@ -859,6 +871,7 @@ def _build_checker(args):
         provenance_metadata=bool(getattr(args, "provenance_metadata", False)),
         detection_mode=detection_mode,
         enrich_enabled=(not args.no_enrich),
+        extra_sources=args.extra_sources,
     )
 
 

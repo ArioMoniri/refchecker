@@ -34,7 +34,6 @@ LOCATOR_NOT_APPLICABLE = 'not_applicable'
 
 CROSSREF_HOST = 'api.crossref.org'
 CROSSREF_WORKS_URL = f'https://{CROSSREF_HOST}/works'
-CROSSREF_INTERVAL = 0.1
 
 # "Journal. 2015;26(2):123-130", "1971;48:214", "2019;40(Suppl 1):e123".
 _VANCOUVER_RE = re.compile(r'\b(?:19|20)\d{2}[a-z]?\s*(?:[A-Za-z]{3}[^;:]{0,12})?;\s*(\d{1,4})\s*(?:\([^)]*\))?\s*:\s*([A-Za-z]?\d{1,6}[A-Za-z]?)\b')
@@ -229,7 +228,7 @@ class LocatorChecker:
 
     def _crossref_records(self, venue: str, volume: str, first_page: str) -> List[Dict[str, Any]]:
         import requests
-        from refchecker.utils.http_throttle import HOST_THROTTLE
+        from refchecker.utils.http_throttle import crossref_slot
 
         session = self._session or requests
         params = {
@@ -241,9 +240,9 @@ class LocatorChecker:
                           f"(volume={volume}, page range containing {first_page})")
         if self._email:
             params['mailto'] = self._email
-        HOST_THROTTLE.wait(CROSSREF_HOST, CROSSREF_INTERVAL)
-        response = session.get(CROSSREF_WORKS_URL, params=params, timeout=self._timeout,
-                               headers={'User-Agent': 'RefChecker (https://github.com/markrussinovich/refchecker)'})
+        with crossref_slot(bool(self._email), single_doi=False):
+            response = session.get(CROSSREF_WORKS_URL, params=params, timeout=self._timeout,
+                                   headers={'User-Agent': 'RefChecker (https://github.com/markrussinovich/refchecker)'})
         if response.status_code != 200:
             raise requests.exceptions.HTTPError(f'{response.status_code} Crossref', response=response)
         items = ((response.json() or {}).get('message') or {}).get('items') or []

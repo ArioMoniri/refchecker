@@ -123,7 +123,8 @@ class EnhancedHybridReferenceChecker:
                  debug_mode: bool = False,
                  cache_dir: Optional[str] = None,
                  enable_pubmed: bool = True,
-                 ncbi_api_key: Optional[str] = None):
+                 ncbi_api_key: Optional[str] = None,
+                 extra_sources: Any = None):
         """
         Initialize the enhanced hybrid reference checker
         
@@ -140,6 +141,8 @@ class EnhancedHybridReferenceChecker:
             enable_pubmed: Whether to search PubMed (NCBI E-utilities)
             ncbi_api_key: NCBI API key (default: NCBI_API_KEY); raises the
                 PubMed limit from 3 to 10 requests per second
+            extra_sources: Names of optional sources to ask last (none by
+                default; see refchecker.checkers.extra_sources)
         """
         self.contact_email = contact_email
         self.debug_mode = debug_mode
@@ -354,6 +357,32 @@ class EnhancedHybridReferenceChecker:
         self._api_sem_wait_time: Dict[str, float] = {k: 0.0 for k in self.api_stats}
         self._api_retry_sleep_time: float = 0.0
         self._api_time_lock = threading.Lock()
+
+        self.extra_sources: Dict[str, Any] = {}
+        self.enable_extra_sources(extra_sources)
+
+    def enable_extra_sources(self, names: Any) -> None:
+        """Ask these optional sources as well (replaces an earlier choice).
+
+        Raises ``ValueError`` for a name that is not offered.
+        """
+        from refchecker.checkers.extra_sources import EXTRA_SOURCES, parse_extra_sources
+        chosen: Dict[str, Any] = {}
+        for name in parse_extra_sources(names):
+            source = EXTRA_SOURCES[name]
+            checker = self._initialize_checker(source.module, source.class_name, source.label)
+            if checker is None:
+                continue
+            checker.cache_dir = self.cache_dir
+            chosen[name] = checker
+            self.api_stats.setdefault(name, {
+                'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0,
+                'no_match': 0, 'error': 0, 'not_applicable': 0, 'skipped': 0,
+            })
+            self._api_total_time.setdefault(name, 0.0)
+            self._api_sem_wait_time.setdefault(name, 0.0)
+            self._api_semaphores.setdefault(name, threading.Semaphore(1))
+        self.extra_sources = chosen
     
     def _update_api_stats(self, api_name: str, success: bool, duration: float):
         """Update API performance statistics"""
@@ -533,6 +562,8 @@ class EnhancedHybridReferenceChecker:
             'acl_anthology': 'ACL Anthology',
             'pubmed': 'PubMed',
             'datacite': 'DataCite',
+            'europe_pmc': 'Europe PMC',
+            'open_library': 'Open Library',
         }.get(api_name, api_name.replace('_', ' '))
 
     def _annotate_match_source(
@@ -2242,6 +2273,24 @@ class EnhancedHybridReferenceChecker:
             verified_data, str(verified_data.get('_matched_database') or 'CrossRef'), other, 'CrossRef')
         return [e for e in errors if 'title' not in (e.get('error_type'), e.get('warning_type'))] + [warning]
 
+    def prefetch_dois(self, references: List[Dict[str, Any]]) -> int:
+        """Fetch the Crossref records of many cited DOIs in a few requests.
+
+        Only fills the memo the DOI lookup reads; a DOI without an answer goes
+        through the ordinary single lookup, so results are the same without it.
+        Returns the number of records fetched.
+        """
+        fetch = getattr(self.crossref, 'prefetch_works', None) if self.crossref else None
+        if not callable(fetch):
+            return 0
+        dois = [doi for doi in (self._cited_doi(reference) for reference in references)
+                if doi and not doi.startswith('10.48550/arxiv.')]
+        try:
+            return int(fetch(dois) or 0)
+        except Exception as exc:
+            logger.debug('DOI prefetch failed: %s', exc)
+            return 0
+
     def _source_names(self) -> List[str]:
         """Names of the configured sources, in the order they are asked."""
         names = [key for key, _label, _checker in self._iter_local_db_checkers()]
@@ -2249,7 +2298,7 @@ class EnhancedHybridReferenceChecker:
                      'arxiv_citation', 'openreview', 'official_proceedings', 'institutional_reports', 'datacite'):
             if getattr(self, name, None):
                 names.append(name)
-        return names
+        return names + list(getattr(self, 'extra_sources', None) or {})
 
     def _unsearchable_result(self, reference: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The finding for a citation there is nothing to search for, or None.
@@ -2823,6 +2872,18 @@ class EnhancedHybridReferenceChecker:
             if dc_result is not None:
                 logger.debug("Enhanced Hybrid: DataCite verification succeeded")
                 return dc_result
+
+        # PHASE 3.7: optional sources the user turned on.
+        for name, checker in (getattr(self, 'extra_sources', None) or {}).items():
+            self._append_attempted_api(attempted_apis, name)
+            data, errors, url, success, failure_type, failure_detail = self._try_api(name, checker, reference)
+            if success and self._is_data_complete(data, reference):
+                return data, errors, url
+            if not success and failure_type not in ('none', 'not_found'):
+                failed_apis.append({
+                    'name': name, 'instance': checker, 'failure_type': failure_type,
+                    'failure_detail': failure_detail, 'active': True,
+                })
 
         # If all APIs failed, return unverified with source tracking metadata
         active_failures = [api for api in failed_apis if api.get('active', True)]
