@@ -47,7 +47,7 @@ describe('thumbnail page failures', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
-  it('switches failed raster pages to the document viewer and preserves highlights and close', () => {
+  it('switches failed raster pages to the document viewer and preserves highlights and close', async () => {
     const close = vi.fn()
     render(<ThumbnailOverlay checkId={42} initialPageCount={2} onClose={close}
       aiDetection={{ band: 'high', spans: [{ quote: 'A flagged passage' }] }} />)
@@ -56,21 +56,21 @@ describe('thumbnail page failures', () => {
     expect(page.parentElement.style.maxHeight).toBe('')
     fireEvent.error(page)
     expect(screen.queryByAltText('Page 2 of 2')).not.toBeInTheDocument()
-    expect(screen.getByRole('dialog', { name: 'Document fallback' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: 'Document fallback' })).toBeInTheDocument()
     expect(screen.getByText(/Check 42, 1 highlights/)).toBeInTheDocument()
     expect(screen.getByText(/Page images could not be loaded/)).toBeInTheDocument()
     fireEvent.click(screen.getByText('Close document'))
     expect(close).toHaveBeenCalledOnce()
   })
 
-  it('tries the thumbnail only once before falling back when both preview images fail', () => {
+  it('tries the thumbnail only once before falling back when both preview images fail', async () => {
     render(<ThumbnailOverlay checkId={42} initialPageCount={1} onClose={vi.fn()}
       previewUrl="/preview.png" thumbnailUrl="/thumbnail.png" />)
     const image = screen.getByAltText('Paper preview')
     fireEvent.error(image)
     expect(image).toHaveAttribute('src', '/thumbnail.png')
     fireEvent.error(image)
-    expect(screen.getByRole('dialog', { name: 'Document fallback' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: 'Document fallback' })).toBeInTheDocument()
   })
 })
 

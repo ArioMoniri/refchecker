@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
+import Icon from '../common/Icon'
 import { addSeenReference, removeSeenReference } from '../../utils/api'
 
 /**
  * "Additional Info" row under a reference: surfaces the NEW article-intelligence
  * signals (abstract, claim/TL;DR, preprint flag, open-access full text) and an
- * honest "✓ In Library" state (checked refs are auto-saved to the
+ * honest "In Library" state (checked refs are auto-saved to the
  * Seen-References library — no redundant "Add" button). Every pill is
  * real-data-gated — it renders only when
  * its backing enrichment field is actually present, and the component renders
@@ -15,14 +16,15 @@ import { addSeenReference, removeSeenReference } from '../../utils/api'
 function Pill({ onClick, href, title, color, children }) {
   // 8px radius (BUTTON_DESIGN §1.0 / §4.7) — the ONE radius decision; the
   // most-seen pill in the app must read as part of the same family as the
-  // re-check/action pills. Dense geometry: --control-pad-x-sm (9px), 11px font.
+  // re-check/action pills. Info-only ones have no border, so they do not look
+  // clickable.
   const style = {
-    display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 9px',
-    borderRadius: 'var(--control-radius)', fontSize: 11, fontWeight: 600, lineHeight: 1.6,
-    border: '1px solid var(--color-border)',
-    cursor: (onClick || href) ? 'pointer' : 'default',
+    display: 'inline-flex', alignItems: 'center', gap: 4, height: 'var(--control-h-sm)',
+    padding: '0 var(--control-pad-x-sm)', borderRadius: 'var(--control-radius)',
+    fontSize: 12, fontWeight: (onClick || href) ? 500 : 400, lineHeight: 1.4,
+    border: (onClick || href) ? '1px solid var(--color-border)' : '1px solid transparent',
     color: color || 'var(--color-text-secondary)',
-    background: 'var(--color-bg-primary)', textDecoration: 'none',
+    background: 'transparent', textDecoration: 'none',
   }
   if (href) {
     return (
@@ -70,7 +72,7 @@ export default function AdditionalInfoBar({ reference, checkId }) {
   // while this reference is actually queued or being checked.
   const refStatus = reference && reference.status
   const statusPill = refStatus === 'checking'
-    ? { label: 'Checking…', title: 'This reference is being verified', color: 'var(--color-accent)' }
+    ? { label: 'Checking…', title: 'This reference is being verified', color: 'var(--color-text-secondary)' }
     : refStatus === 'pending'
       ? { label: 'Pending', title: 'Waiting in the verification queue', color: 'var(--color-text-muted)' }
       : null
@@ -85,7 +87,7 @@ export default function AdditionalInfoBar({ reference, checkId }) {
   // duplicate), so "confirm" re-reads the live count rather than fabricating it.
   // A per-reference remove endpoint now exists (removeSeenReference → backend
   // delete-by-identity), so we surface a small "Remove" control next to the
-  // honest "✓ In Library" state. It removes THIS reference's row from the
+  // honest "In Library" state. It removes THIS reference's row from the
   // global Seen-References cache by its identity key (DOI / arXiv / title) — it
   // does NOT wipe the whole library. Real-data only: on success we show
   // "Removed"; on failure we say so plainly rather than pretending it worked.
@@ -117,20 +119,20 @@ export default function AdditionalInfoBar({ reference, checkId }) {
   const badges = []
   if (statusPill) badges.push(<Pill key="st" title={statusPill.title} color={statusPill.color}>{statusPill.label}</Pill>)
   if (e.abstract) badges.push(<Pill key="ab" onClick={() => toggle('abstract')} title="Show the abstract">Abstract</Pill>)
-  if (e.tldr) badges.push(<Pill key="cl" onClick={() => toggle('tldr')} title="One-line claim (Semantic Scholar TL;DR)" color="var(--color-warning)">Claim</Pill>)
-  if (e.is_preprint) badges.push(<Pill key="pp" title="Preprint / posted content (not yet a journal article)" color="var(--color-warning)">Preprint</Pill>)
+  if (e.tldr) badges.push(<Pill key="cl" onClick={() => toggle('tldr')} title="One-line claim (Semantic Scholar TL;DR)">Claim</Pill>)
+  if (e.is_preprint) badges.push(<Pill key="pp" title="Preprint / posted content (not yet a journal article)">Preprint</Pill>)
   if (topics.length > 0) badges.push(<Pill key="fos" title={`Fields of study (OpenAlex concepts): ${topics.join(', ')}`}>Topics: {topics.slice(0, 3).join(', ')}{topics.length > 3 ? ` +${topics.length - 3}` : ''}</Pill>)
   // Funding is an ACTIONABLE button (like Abstract / Claim): click to open a
   // panel listing the real funder/grant data. Real-data-gated — only shown when
   // OpenAlex actually returned funders; never fabricated.
-  if (funders.length > 0) badges.push(<Pill key="fund" onClick={() => toggle('funding')} title="Show the funding / grant data for this reference" color="var(--color-accent)">Funding</Pill>)
+  if (funders.length > 0) badges.push(<Pill key="fund" onClick={() => toggle('funding')} title="Show the funding / grant data for this reference">Funding</Pill>)
 
   const actions = []
-  if (oaUrl) actions.push(<Pill key="vp" href={oaUrl} title="Open the open-access full text / PDF" color="var(--color-accent)">View full text ↗</Pill>)
+  if (oaUrl) actions.push(<Pill key="vp" href={oaUrl} title="Open the open-access full text / PDF">View full text <Icon name="external" size={12} /></Pill>)
   // "Full link" opens the reference's primary URL (url / DOI). Only shown when it
   // resolves to something other than the open-access PDF already linked above, so
   // we never render two pills pointing at the same destination.
-  if (fullLink && fullLink !== oaUrl) actions.push(<Pill key="fl" href={fullLink} title={`Open the reference link: ${fullLink}`} color="var(--color-accent)">Full link ↗</Pill>)
+  if (fullLink && fullLink !== oaUrl) actions.push(<Pill key="fl" href={fullLink} title={`Open the reference link: ${fullLink}`}>Full link <Icon name="external" size={12} /></Pill>)
   if (canCache) {
     // Once the user has removed THIS reference from the library, collapse the
     // in-library state to a single honest "Removed" pill (no stale "✓ In
@@ -143,7 +145,7 @@ export default function AdditionalInfoBar({ reference, checkId }) {
       )
     } else {
       // Honest in-library state. Checked refs are auto-saved on check, so the
-      // resting label is "✓ In Library" (not a misleading "+ Add"). Clicking
+      // resting label is "In Library" (not a misleading "+ Add"). Clicking
       // re-confirms the live times_seen count via the idempotent upsert (no
       // duplicate row, no fabricated number). A small "Remove" action sits
       // next to it (removeFromLibrary → per-reference delete-by-identity).
@@ -152,8 +154,8 @@ export default function AdditionalInfoBar({ reference, checkId }) {
         : lib === 'error'
           ? 'Not in library'
           : lib === 'done'
-            ? `✓ In Library${libN > 1 ? ` · ${libN}×` : ''}`
-            : '✓ In Library'
+            ? `In Library${libN > 1 ? ` · ${libN}×` : ''}`
+            : 'In Library'
       const libTitle = lib === 'error'
         ? 'This reference has no stable identity key (DOI / arXiv / title), so it could not be saved to the library.'
         : lib === 'done'
@@ -162,7 +164,8 @@ export default function AdditionalInfoBar({ reference, checkId }) {
       actions.push(
         <Pill key="lib" onClick={confirmInLibrary}
           title={libTitle}
-          color={lib === 'error' ? 'var(--color-error)' : 'var(--color-success)'}>
+          color={lib === 'error' ? 'var(--color-error)' : undefined}>
+          {lib !== 'adding' && lib !== 'error' && <Icon name="check" size={12} />}
           {libLabel}
         </Pill>
       )
@@ -196,25 +199,25 @@ export default function AdditionalInfoBar({ reference, checkId }) {
     <div className="mt-2">
       <div className="flex flex-wrap items-center gap-1.5">
         {badges.length > 0 && (
-          <span className="text-xs font-medium mr-0.5" style={{ color: 'var(--color-text-muted)' }}>Additional Info:</span>
+          <span className="text-xs font-medium mr-0.5" style={{ color: 'var(--color-text-muted)' }}>Additional info:</span>
         )}
         {badges}
         {actions}
       </div>
       {panel === 'abstract' && e.abstract && (
-        <div className="mt-1.5 text-xs rounded-md p-2.5" style={{ background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
+        <div className="mt-1.5 text-xs rounded-md p-2.5" style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
           {e.abstract}
         </div>
       )}
       {panel === 'tldr' && e.tldr && (
-        <div className="mt-1.5 text-xs rounded-md p-2.5" style={{ background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)', lineHeight: 1.55 }}>
-          <span style={{ fontWeight: 700 }}>Claim (TL;DR): </span>{e.tldr}
+        <div className="mt-1.5 text-xs rounded-md p-2.5" style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', lineHeight: 1.55 }}>
+          <span style={{ fontWeight: 500 }}>Claim (TL;DR): </span>{e.tldr}
           <div className="mt-1" style={{ color: 'var(--color-text-muted)' }}>Machine-generated summary (Semantic Scholar) — verify against the article.</div>
         </div>
       )}
       {panel === 'funding' && funders.length > 0 && (
-        <div className="mt-1.5 text-xs rounded-md p-2.5" style={{ background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
-          <span style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>Funding</span>
+        <div className="mt-1.5 text-xs rounded-md p-2.5" style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
+          <span style={{ fontWeight: 500, color: 'var(--color-text-primary)' }}>Funding</span>
           <ul className="mt-1 pl-4" style={{ listStyleType: 'disc' }}>
             {funders.map((f, i) => <li key={i}>{f}</li>)}
           </ul>

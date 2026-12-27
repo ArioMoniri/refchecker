@@ -48,8 +48,17 @@ export default function useReferenceActions() {
   // currently-selected check — switching checks discards the trash.
   const [removedRefs, setRemovedRefs] = useState([])
 
+  // What went wrong (or why nothing happened) with the last action. The view
+  // shows it next to the list: {tone: 'error'|'info', text}.
+  const [notice, setNotice] = useState(null)
+  const fail = (what, e) => {
+    const reason = e?.response?.data?.detail || e?.message
+    setNotice({ tone: 'error', text: reason ? `${what}. ${reason}` : `${what}.` })
+  }
+
   useEffect(() => {
     setRemovedRefs([])
+    setNotice(null)
   }, [selectedCheckId])
 
   const reloadCheck = async () => {
@@ -62,6 +71,7 @@ export default function useReferenceActions() {
 
   const handleAddRef = async (override) => {
     if (!selectedCheckId) return null
+    setNotice(null)
     setGlobalBusy('__add__')
     // Accept an optional override patch so callers can pass in fields
     // that the parent's `newRef` state hasn't received yet (the "Add by
@@ -100,10 +110,10 @@ export default function useReferenceActions() {
       // "already reference [N]" instead of a generic "Add failed".
       const r = e?.response
       if (r?.status === 409 && r?.data?.duplicate) {
-        alert(r.data.message || `Already reference [${r.data.existing_index}] in this check.`)
+        setNotice({ tone: 'info', text: r.data.message || `Already reference [${r.data.existing_index}] in this check.` })
         return null
       }
-      alert(e?.response?.data?.detail || e?.message || 'Add failed')
+      fail("Couldn't add the reference", e)
       return null
     } finally {
       setGlobalBusy(null)
@@ -112,6 +122,7 @@ export default function useReferenceActions() {
 
   const handleRemoveRef = async (ref, i) => {
     if (!selectedCheckId) return
+    setNotice(null)
     const ident = String(ref.id ?? ref.index ?? i)
     enterBusy(setRemoveBusy, ident)
     // Snapshot the ref so Undo can re-create it. We stash the metadata
@@ -159,7 +170,7 @@ export default function useReferenceActions() {
       // Server rejected the delete — put the ref back so the optimistic
       // remove doesn't strand the UI in a worse state than it started.
       if (removedFromStore) useCheckStore.getState().restoreReference(removedFromStore)
-      alert(e?.response?.data?.detail || e?.message || 'Remove failed')
+      fail("Couldn't remove this reference", e)
     } finally {
       leaveBusy(setRemoveBusy, ident)
     }
@@ -167,6 +178,7 @@ export default function useReferenceActions() {
 
   const handleRestoreRef = async (snapshot) => {
     if (!selectedCheckId || !snapshot) return
+    setNotice(null)
     setGlobalBusy('__restore__')
     // Optimistic put-back: drop a placeholder row into the live
     // checkStore *immediately* so the user sees the restore instantly
@@ -220,7 +232,7 @@ export default function useReferenceActions() {
       // Roll back the optimistic restore and put the ref back in the trash.
       try { useCheckStore.getState().removeReference(optimisticId) } catch { /* */ }
       setRemovedRefs(prev => [snapshot, ...prev])
-      alert(e?.response?.data?.detail || e?.message || 'Restore failed')
+      fail("Couldn't restore the reference", e)
     } finally {
       setGlobalBusy(null)
     }
@@ -230,6 +242,7 @@ export default function useReferenceActions() {
 
   const handleSuggestAlt = async (ref, i) => {
     if (!selectedCheckId) return
+    setNotice(null)
     const ident = String(ref.id ?? ref.index ?? i)
     enterBusy(setSuggestBusy, ident)
     latestSuggestRef.current = ident
@@ -243,7 +256,7 @@ export default function useReferenceActions() {
         setSuggestFor({ ref_id: ident, candidates: res.data?.candidates || [] })
       }
     } catch (e) {
-      alert(e?.response?.data?.detail || e?.message || 'Suggest failed')
+      fail("Couldn't look for alternatives", e)
     } finally {
       leaveBusy(setSuggestBusy, ident)
     }
@@ -251,13 +264,14 @@ export default function useReferenceActions() {
 
   const handleReverify = async (ref, i) => {
     if (!selectedCheckId) return
+    setNotice(null)
     const ident = String(ref.id ?? ref.index ?? i)
     enterBusy(setReverifyBusy, ident)
     try {
       await verifyReferenceInCheck(selectedCheckId, ident)
       await reloadCheck()
     } catch (e) {
-      alert(e?.response?.data?.detail || e?.message || 'Re-verify failed')
+      fail("Couldn't re-verify this reference", e)
     } finally {
       leaveBusy(setReverifyBusy, ident)
     }
@@ -292,5 +306,7 @@ export default function useReferenceActions() {
     isReverifying,
     isSuggesting,
     isRemoving,
+    notice,
+    clearNotice: () => setNotice(null),
   }
 }

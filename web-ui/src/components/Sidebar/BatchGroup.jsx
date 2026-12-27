@@ -4,6 +4,7 @@ import * as api from '../../utils/api'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { formatDate } from '../../utils/formatters'
 import { logger } from '../../utils/logger'
+import Icon, { Spinner } from '../common/Icon'
 
 /**
  * Collapsible group of batch checks in the history sidebar
@@ -20,7 +21,6 @@ export default function BatchGroup({
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false)
   const [isEditingLabel, setIsEditingLabel] = useState(false)
   const [editValue, setEditValue] = useState('')
-  const [isHeaderHovered, setIsHeaderHovered] = useState(false)
   const { fetchHistory, deleteCheck, selectBatch } = useHistoryStore()
 
   const handleEditStart = (e) => {
@@ -146,222 +146,98 @@ export default function BatchGroup({
     onToggle()
   }
 
+  const label = batchLabel || `Batch of ${stats.total} ${stats.total === 1 ? 'paper' : 'papers'}`
+
   return (
     <div>
-      {/* Batch header */}
       <div
         onClick={handleHeaderClick}
-        className="w-full px-3 pr-4 py-2 text-left transition-colors cursor-pointer history-item-hoverable"
-        style={{
-          backgroundColor: (hasSelectedItem || isHeaderHovered)
-            ? 'var(--color-bg-hover)' 
-            : 'var(--color-bg-secondary)',
-          borderBottom: !isCollapsed ? '1px solid var(--color-border)' : 'none',
-          minHeight: '72px',
-        }}
-        onMouseEnter={() => setIsHeaderHovered(true)}
-        onMouseLeave={() => setIsHeaderHovered(false)}
+        className="rc-history-item history-item-hoverable cursor-pointer"
+        data-selected={hasSelectedItem || undefined}
+        style={{ paddingLeft: 32 }}
       >
-        {/* Top row: icon + label + edit/status icons */}
-        <div className="flex items-center gap-2">
-          {/* Expand/collapse button */}
+        <button
+          type="button"
+          onClick={handleToggleClick}
+          className="rc-iconbtn rc-iconbtn-sm rc-control absolute"
+          style={{ left: 6, top: 7 }}
+          title={isCollapsed ? 'Expand' : 'Collapse'}
+          aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${label}`}
+          aria-expanded={!isCollapsed}
+        >
+          <Icon name={isCollapsed ? 'chevron-right' : 'chevron-down'} size={14} />
+        </button>
+
+        {isEditingLabel ? (
+          <input
+            type="text"
+            value={editValue}
+            onChange={(e) => setEditValue(e.target.value)}
+            onBlur={handleEditSave}
+            onKeyDown={handleEditKeyDown}
+            onClick={(e) => e.stopPropagation()}
+            autoFocus
+            aria-label="Batch label"
+            className="rc-input"
+            style={{ height: 28 }}
+          />
+        ) : (
           <button
-            onClick={handleToggleClick}
-            className="p-1 -ml-1 rounded transition-colors flex-shrink-0"
-            style={{ color: 'var(--color-text-muted)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--color-bg-tertiary)'
-              e.currentTarget.style.color = 'var(--color-text-primary)'
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'transparent'
-              e.currentTarget.style.color = 'var(--color-text-muted)'
-            }}
-            title={isCollapsed ? 'Expand' : 'Collapse'}
+            type="button"
+            className="rc-history-title no-hover-fx"
+            onClick={(e) => { e.stopPropagation(); handleHeaderClick() }}
+            title={label}
           >
-            <svg
-              className="w-4 h-4 transition-transform"
-              style={{ transform: isCollapsed ? 'rotate(-90deg)' : 'rotate(0deg)' }}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
+            {label}
           </button>
-
-          {/* Batch icon */}
-          <span className="text-base flex-shrink-0">📦</span>
-
-          {/* Batch info */}
-          <div className="flex-1 min-w-0">
-            {isEditingLabel ? (
-              <input
-                type="text"
-                value={editValue}
-                onChange={(e) => setEditValue(e.target.value)}
-                onBlur={handleEditSave}
-                onKeyDown={handleEditKeyDown}
-                onClick={(e) => e.stopPropagation()}
-                autoFocus
-                className="w-full px-2 py-0.5 text-sm rounded border focus:outline-none focus:ring-1"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  borderColor: 'var(--color-accent)',
-                  color: 'var(--color-text-primary)',
-                }}
-              />
-            ) : (
-              <div 
-                className="text-sm font-medium truncate"
-                style={{ color: 'var(--color-text-primary)' }}
-                title={batchLabel || `Batch of ${stats.total} ${stats.total === 1 ? 'paper' : 'papers'}`}
-              >
-                {batchLabel || `Batch of ${stats.total} ${stats.total === 1 ? 'paper' : 'papers'}`}
-              </div>
-            )}
-          </div>
-
-          {/* Edit button, delete button - hidden until hover */}
-          <div className="history-item-actions flex items-center gap-1 flex-shrink-0">
-            {!isEditingLabel && !isConfirmingDelete && (
-              <button
-                onClick={handleEditStart}
-                className="p-1 rounded transition-colors"
-                style={{ color: 'var(--color-text-secondary)' }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.backgroundColor = 'var(--color-accent)'
-                  e.currentTarget.style.color = 'var(--color-on-accent)'
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = 'transparent'
-                  e.currentTarget.style.color = 'var(--color-text-secondary)'
-                }}
-                title="Edit batch label"
-              >
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                </svg>
-              </button>
-            )}
-            
-            {/* Delete button with confirmation */}
-            {isConfirmingDelete ? (
-              <div className="flex items-center gap-1 px-1 py-0.5 rounded" style={{ backgroundColor: 'var(--color-error-bg)' }}>
-                <button
-                  onClick={handleConfirmDelete}
-                  className="p-0.5 rounded transition-colors"
-                  style={{ color: 'var(--color-error)' }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = 'var(--color-destructive)'
-                    e.currentTarget.style.color = 'white'
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = 'transparent'
-                    e.currentTarget.style.color = 'var(--color-error)'
-                  }}
-                  title="Confirm delete"
-                >
-                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                  </svg>
-                </button>
-                <button
-                  onClick={handleCancelDelete}
-                  className="p-0.5 rounded transition-colors"
-                  style={{ color: 'var(--color-text-muted)' }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = 'var(--color-bg-hover)'
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = 'transparent'
-                  }}
-                  title="Cancel"
-                >
-                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={handleDeleteClick}
-                className="p-1 rounded opacity-50 hover:opacity-100 transition-colors"
-                style={{ color: 'var(--color-text-muted)' }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.backgroundColor = 'var(--color-error-bg)'
-                  e.currentTarget.style.color = 'var(--color-error)'
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = 'transparent'
-                  e.currentTarget.style.color = 'var(--color-text-muted)'
-                }}
-                title="Delete batch"
-              >
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                </svg>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Date row */}
-        {stats.mostRecentTimestamp && (
-          <div 
-            className="text-xs mt-1 ml-10"
-            style={{ color: 'var(--color-text-muted)' }}
-          >
-            {formatDate(stats.mostRecentTimestamp)}
-          </div>
         )}
 
-        {/* Bottom row: progress stats + cancel button */}
-        <div className="flex items-center gap-2 mt-1 ml-10">
-          <div 
-            className="text-xs flex-1 flex items-center gap-1.5"
-            style={{ color: 'var(--color-text-muted)' }}
-          >
-            <span>{stats.completed}/{stats.total} done</span>
-            {stats.inProgress > 0 && (
-              <svg className="w-3 h-3 animate-spin flex-shrink-0" fill="none" viewBox="0 0 24 24" style={{ color: 'var(--color-accent)' }}>
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-              </svg>
-            )}
-          </div>
+        {stats.mostRecentTimestamp && (
+          <div className="rc-history-meta">{formatDate(stats.mostRecentTimestamp)}</div>
+        )}
 
-          {/* Cancel button for in-progress batches - only visible on hover */}
+        <div className="rc-history-meta flex items-center gap-2">
+          <span className="flex-1 inline-flex items-center gap-1.5 tabular-nums">
+            {stats.inProgress > 0 && <Spinner size={12} />}
+            {stats.completed}/{stats.total} done
+            {stats.errors > 0 && <span style={{ color: 'var(--color-error)' }}>{stats.errors} failed</span>}
+          </span>
           {stats.inProgress > 0 && (
             <button
+              type="button"
               onClick={handleCancelBatch}
               disabled={isCancelling}
-              className="history-item-cancel text-xs px-2 py-0.5 rounded transition-colors flex-shrink-0"
-              style={{
-                backgroundColor: 'var(--color-error-bg)',
-                color: 'var(--color-error)',
-              }}
-              onMouseEnter={(e) => {
-                if (!isCancelling) {
-                  e.currentTarget.style.backgroundColor = 'var(--color-destructive)'
-                  e.currentTarget.style.color = 'white'
-                }
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--color-error-bg)'
-                e.currentTarget.style.color = 'var(--color-error)'
-              }}
+              className="history-item-cancel rc-btn rc-btn-sm rc-btn-danger rc-control"
               title="Cancel all in batch"
             >
-              {isCancelling ? '...' : 'Cancel'}
+              {isCancelling ? 'Cancelling' : 'Cancel'}
             </button>
           )}
         </div>
+
+        {isConfirmingDelete ? (
+          <div className="rc-history-actions" style={{ opacity: 1 }}>
+            <button type="button" onClick={handleConfirmDelete} className="rc-btn rc-btn-sm rc-btn-danger rc-control" title="Confirm delete">
+              Delete
+            </button>
+            <button type="button" onClick={handleCancelDelete} className="rc-btn rc-btn-sm rc-btn-ghost rc-control" title="Keep this batch">
+              Keep
+            </button>
+          </div>
+        ) : !isEditingLabel && (
+          <div className="history-item-actions rc-history-actions">
+            <button type="button" onClick={handleEditStart} className="rc-iconbtn rc-iconbtn-sm rc-control" title="Edit batch label" aria-label={`Edit label of ${label}`}>
+              <Icon name="edit" size={14} />
+            </button>
+            <button type="button" onClick={handleDeleteClick} className="rc-iconbtn rc-iconbtn-sm rc-control" title="Delete batch" aria-label={`Delete ${label}`}>
+              <Icon name="trash" size={14} />
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Collapsed items */}
       {!isCollapsed && (
-        <div className="pl-3 ml-3">
+        <div style={{ paddingLeft: 12 }}>
           {items.map(item => (
             <HistoryItem
               key={item.id}

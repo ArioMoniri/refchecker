@@ -19,19 +19,19 @@ import useReferenceActions from '../../hooks/useReferenceActions'
 import { wordDiff } from '../../utils/wordDiff'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
+import { VERDICTS } from '../../utils/verdicts'
+import EmptyState from '../common/EmptyState'
+import Icon from '../common/Icon'
+import Notice from '../common/Notice'
+import StatusMark from '../common/StatusMark'
+import { useConfirm } from '../common/useConfirm'
 
 /**
- * Mirrors the chip ids exposed by the Summary panel above the tab.
+ * The verdicts the Summary panel can filter by.
  * Used only for per-row badges — the actual selected filter set lives
  * in useCheckStore.statusFilter so the Summary chips drive both tabs.
  */
-const CATEGORY_META = {
-  error:         { label: 'Errors',        color: 'var(--color-error)' },
-  warning:       { label: 'Warnings',      color: 'var(--color-warning)' },
-  unverified:    { label: 'Unverified',    color: 'var(--color-text-secondary)' },
-  hallucination: { label: 'Hallucinated',  color: 'var(--color-hallucination)' },
-  suggestion:    { label: 'Suggestions',   color: 'var(--color-suggestion)' },
-}
+const CATEGORIES = ['error', 'warning', 'unverified', 'hallucination', 'suggestion']
 
 function classifyReference(ref, isCheckComplete) {
   // Use the same single-category resolver the References list and the
@@ -72,7 +72,7 @@ function DiffSide({ ops, side, fontFamily }) {
             <span key={idx} style={{
               color: 'var(--color-error)',
               textDecoration: 'line-through',
-              backgroundColor: 'rgba(239,68,68,0.12)',
+              backgroundColor: 'var(--color-error-bg)',
               padding: '0 1px',
               borderRadius: 2,
             }}>{op.word}</span>
@@ -82,8 +82,7 @@ function DiffSide({ ops, side, fontFamily }) {
           return (
             <span key={idx} style={{
               color: 'var(--color-success)',
-              fontWeight: 600,
-              backgroundColor: 'rgba(34,197,94,0.12)',
+              backgroundColor: 'var(--color-success-bg)',
               padding: '0 1px',
               borderRadius: 2,
             }}>{op.word}</span>
@@ -138,6 +137,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   const setStyleOptions = useStyleStore(s => s.setStyleOptions)
   const [copiedKey, setCopiedKey] = useState(null)
   const [showDiff, setShowDiff] = useState(true)
+  const [styleError, setStyleError] = useState(null)
+  const [confirm, confirmDialog] = useConfirm()
 
   // Citation-style overrides + custom-style builder.
   const [showStyleCustomize, setShowStyleCustomize] = useState(false)
@@ -148,15 +149,16 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   const handleSaveCustomStyle = () => {
     const id = (newCustomStyle.id || newCustomStyle.label || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-')
     if (!id || !newCustomStyle.template.trim()) {
-      alert('Custom style needs a name and a template')
+      setStyleError('A custom style needs a name and a template.')
       return
     }
+    setStyleError(null)
     saveCustomCitationStyle({ id, label: newCustomStyle.label || id, template: newCustomStyle.template })
     setNewCustomStyle({ id: '', label: '', template: '{authors} ({year}). {title}. {venue}. {url}' })
     refreshCustom()
   }
-  const handleDeleteCustomStyle = (id) => {
-    if (!window.confirm(`Delete custom style "${id}"?`)) return
+  const handleDeleteCustomStyle = async (id, label) => {
+    if (!await confirm({ title: `Delete the style “${label || id}”?`, actionLabel: 'Delete style', destructive: true })) return
     deleteCustomCitationStyle(id)
     refreshCustom()
   }
@@ -207,6 +209,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     clearRemovedRefs,
     isRemoving,
     isSuggesting,
+    notice,
+    clearNotice,
   } = useReferenceActions()
 
   const statusFilter = useCheckStore(s => s.statusFilter)
@@ -268,7 +272,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     const k = keyFor(ref, i)
     const d = decisions[k]
     if (d?.status === 'edited' && typeof d.text === 'string') return d.text
-    try { return exportReferenceAsStyle(ref, format, i, effectiveOptions) } catch { return '(could not render)' }
+    try { return exportReferenceAsStyle(ref, format, i, effectiveOptions) } catch { return 'This style could not be rendered' }
   }
   const renderCited = (ref, i) => {
     try { return exportReferenceAsStyle(citedShell(ref), format, i, effectiveOptions) } catch { return '' }
@@ -501,12 +505,16 @@ export default function CorrectionsView({ references, isCheckComplete = false })
 
   if (categorized.length === 0) {
     return (
-      <div className="rounded-lg border p-6 text-center text-sm" style={{
-        borderColor: 'var(--color-border)',
-        backgroundColor: 'var(--color-bg-secondary)',
-        color: 'var(--color-text-secondary)',
-      }}>
-        No corrections needed — every flagged reference has been verified clean.
+      <div className="rc-card">
+        {isCheckComplete ? (
+          <EmptyState title="No corrections needed">
+            No checked reference has an issue to correct in this citation style.
+          </EmptyState>
+        ) : (
+          <EmptyState title="No corrections yet">
+            Corrections appear here as references are checked.
+          </EmptyState>
+        )}
       </div>
     )
   }
@@ -516,19 +524,20 @@ export default function CorrectionsView({ references, isCheckComplete = false })
 
   return (
     <div className="space-y-3">
+      {confirmDialog}
+      {notice && <Notice tone={notice.tone} onDismiss={clearNotice}>{notice.text}</Notice>}
       {/* Toolbar */}
-      <div className="p-3 rounded-lg border space-y-2"
-        style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
+      <div className="p-3 rc-card space-y-2">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
             <strong style={{ color: 'var(--color-text-primary)' }}>{filtered.length}</strong>{' '}
             of {categorized.length} flagged shown
             {' · '}
-            <span style={{ color: 'var(--color-success)' }}>{appliedCount} applied</span>
+            <span>{appliedCount} applied</span>
             {' · '}
-            <span style={{ color: 'var(--color-text-muted)' }}>{rejectedCount} rejected</span>
+            <span>{rejectedCount} rejected</span>
             {summaryActive && (
-              <span className="ml-1">— filtered by {statusFilter.join(', ')} (Summary chips)</span>
+              <span className="ml-1">· filtered by {statusFilter.join(', ')} in the Summary</span>
             )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -539,8 +548,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
             <select
               value={format}
               onChange={(e) => setFormat(e.target.value, { userSelected: true })}
-              className="px-2 py-1 rounded border text-xs"
-              style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+              className="rc-select rc-select-sm"
+              aria-label="Citation style"
               title="Citation style"
             >
               {CITATION_STYLES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
@@ -550,12 +559,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
             </select>
             <button
               onClick={() => setShowStyleCustomize(v => !v)}
-              className="px-2 py-1 rounded-md text-xs font-medium"
-              style={{
-                border: '1px solid var(--color-border)',
-                background: showStyleCustomize ? 'var(--color-bg-tertiary)' : 'var(--color-bg-primary)',
-                color: 'var(--color-text-secondary)',
-              }}
+              className="rc-btn rc-btn-outline rc-control"
+              aria-expanded={showStyleCustomize}
               title="Tune authors / URL / build a custom style"
             >
               {showStyleCustomize ? 'Hide style options' : 'Customize style'}
@@ -577,8 +582,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     value={effectiveOptions.max_authors ?? ''}
                     placeholder={String(styleDefaults.max_authors ?? '')}
                     onChange={(e) => setStyleOptions({ ...styleOptions, max_authors: e.target.value ? parseInt(e.target.value, 10) : null }, { userSelected: true })}
-                    className="px-1.5 py-0.5 rounded border w-16"
-                    style={{ background: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+                    className="rc-input"
+                    style={{ width: 64, height: 28 }}
                   />
                 </label>
                 <label className="flex items-center gap-1">
@@ -588,8 +593,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     value={effectiveOptions.et_al_threshold ?? ''}
                     placeholder={String(styleDefaults.et_al_threshold ?? '')}
                     onChange={(e) => setStyleOptions({ ...styleOptions, et_al_threshold: e.target.value ? parseInt(e.target.value, 10) : null }, { userSelected: true })}
-                    className="px-1.5 py-0.5 rounded border w-16"
-                    style={{ background: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+                    className="rc-input"
+                    style={{ width: 64, height: 28 }}
                   />
                   authors
                 </label>
@@ -611,7 +616,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
 
             <details className="mt-1">
               <summary className="cursor-pointer" style={{ color: 'var(--color-text-secondary)' }}>
-                + New custom style (template)
+                New custom style from a template
               </summary>
               <div className="mt-2 space-y-2">
                 <div className="flex gap-2 flex-wrap">
@@ -619,22 +624,24 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     placeholder="Name (e.g. 'Lancet')"
                     value={newCustomStyle.label}
                     onChange={(e) => setNewCustomStyle({ ...newCustomStyle, label: e.target.value })}
-                    className="px-2 py-1 rounded border flex-1 min-w-[160px]"
-                    style={{ background: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+                    className="rc-input flex-1 min-w-[160px]"
+                    aria-label="Style name"
                   />
                   <button
                     onClick={handleSaveCustomStyle}
-                    className="px-3 py-1 rounded-md text-xs font-medium"
-                    style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
+                    type="button"
+                    className="rc-btn rc-btn-form rc-btn-secondary rc-control"
                   >Save style</button>
                 </div>
                 <textarea
                   rows={2}
                   value={newCustomStyle.template}
                   onChange={(e) => setNewCustomStyle({ ...newCustomStyle, template: e.target.value })}
-                  className="w-full px-2 py-1 rounded border font-mono"
-                  style={{ background: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', fontSize: '0.75rem' }}
+                  className="rc-textarea font-mono"
+                  aria-label="Style template"
+                  style={{ fontSize: 12 }}
                 />
+                {styleError && <p role="alert" style={{ color: 'var(--color-error)' }}>{styleError}</p>}
                 <div style={{ color: 'var(--color-text-muted)' }}>
                   Placeholders: <code>{'{authors}'}</code> <code>{'{title}'}</code> <code>{'{year}'}</code> <code>{'{venue}'}</code> <code>{'{doi}'}</code> <code>{'{arxiv_id}'}</code> <code>{'{url}'}</code> <code>{'{index}'}</code>
                 </div>
@@ -651,10 +658,12 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                   >
                     {s.label || s.id}
                     <button
-                      onClick={() => handleDeleteCustomStyle(s.id)}
+                      onClick={() => handleDeleteCustomStyle(s.id, s.label)}
+                      type="button"
                       style={{ color: 'var(--color-error)' }}
+                      aria-label={`Delete style ${s.label || s.id}`}
                       title="Delete this custom style"
-                    >×</button>
+                    ><Icon name="close" size={12} /></button>
                   </span>
                 ))}
               </div>
@@ -664,54 +673,42 @@ export default function CorrectionsView({ references, isCheckComplete = false })
 
         <div className="flex items-center gap-2 flex-wrap">
           <button onClick={applyAllVisible} disabled={filtered.length === 0}
-            className="px-3 py-1 rounded text-xs font-medium"
-            style={{ backgroundColor: 'var(--color-success)', color: 'white', opacity: filtered.length === 0 ? 0.5 : 1 }}
+            className="rc-btn rc-control rc-btn-primary"
             type="button"
           >Apply all visible</button>
           <button onClick={resetDecisions} disabled={appliedCount + rejectedCount === 0}
-            className="px-3 py-1 rounded text-xs font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: (appliedCount + rejectedCount) === 0 ? 0.5 : 1 }}
+            className="rc-btn rc-control rc-btn-outline"
             type="button"
           >Reset decisions</button>
           <button onClick={() => copy('__applied__', acceptedText)} disabled={appliedCount === 0}
-            className="px-3 py-1 rounded text-xs font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: appliedCount === 0 ? 0.5 : 1 }}
+            className="rc-btn rc-control rc-btn-outline"
             type="button"
-          >{copiedKey === '__applied__' ? '✓ Copied' : 'Copy applied'}</button>
+          >{copiedKey === '__applied__' ? 'Copied' : 'Copy applied'}</button>
           <button onClick={exportChangedList} disabled={appliedCount === 0}
-            className="px-3 py-1 rounded text-xs font-medium"
-            style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: appliedCount === 0 ? 0.5 : 1 }}
+            className="rc-btn rc-control rc-btn-outline"
             type="button"
             title="Download just the corrections you applied, in the selected style"
           >Export changed list ({appliedCount})</button>
           <button onClick={() => setShowAdd(v => !v)} disabled={!selectedCheckId}
-            className="px-3 py-1 rounded text-xs font-medium border"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-              opacity: selectedCheckId ? 1 : 0.5,
-            }}
+            className="rc-btn rc-control rc-btn-outline"
             type="button"
             title="Add a new reference to this check"
-          >+ Add reference</button>
+          ><Icon name="plus" size={14} /> Add reference</button>
         </div>
       </div>
 
       {suggestFor && (
-        <div className="p-3 rounded-lg border space-y-2"
-          style={{ borderColor: 'var(--color-hallucination)', backgroundColor: 'rgba(168,85,247,0.06)' }}>
+        <div className="p-3 rc-card space-y-2">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="text-xs font-medium" style={{ color: 'var(--color-text-primary)' }}>
               Real-paper candidates for the flagged reference
               <span style={{ color: 'var(--color-text-secondary)' }}> (top {suggestFor.candidates.length} from Semantic Scholar)</span>
             </div>
-            <button onClick={() => setSuggestFor(null)} className="text-xs px-2 py-0.5 rounded border"
-              style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }} type="button">×</button>
+            <button onClick={() => setSuggestFor(null)} className="rc-iconbtn rc-iconbtn-sm rc-control" type="button" aria-label="Close suggestions" title="Close suggestions"><Icon name="close" size={14} /></button>
           </div>
           {suggestFor.candidates.length === 0 ? (
             <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-              No candidates found — the cited title may be too generic or genuinely fabricated.
+              No matching paper was found. The cited title may be too generic, or the work may not be in Semantic Scholar.
             </div>
           ) : (
             <div className="space-y-1">
@@ -727,8 +724,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                   </div>
                   {c.url && (
                     <a href={c.url} target="_blank" rel="noreferrer"
-                      className="text-xs px-2 py-0.5 rounded flex-shrink-0"
-                      style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)' }}>
+                      className="text-xs flex-shrink-0">
                       Open
                     </a>
                   )}
@@ -740,26 +736,23 @@ export default function CorrectionsView({ references, isCheckComplete = false })
       )}
 
       {showAdd && (
-        <div className="p-3 rounded-lg border space-y-2"
-          style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
+        <div className="p-3 rc-card space-y-2">
           <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            Adds a new reference to this check with status <code>pending</code>. Re-run the check to fully verify it.
+            The reference is added to this check and verified right away.
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            <input type="text" placeholder="Title" value={newRef.title} onChange={(e) => setNewRef({ ...newRef, title: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
-            <input type="text" placeholder="Authors (comma-separated)" value={newRef.authors} onChange={(e) => setNewRef({ ...newRef, authors: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
-            <input type="number" placeholder="Year" value={newRef.year} onChange={(e) => setNewRef({ ...newRef, year: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
-            <input type="text" placeholder="DOI (10.xxxx/xxxx)" value={newRef.doi} onChange={(e) => setNewRef({ ...newRef, doi: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
-            <input type="text" placeholder="arXiv ID" value={newRef.arxiv_id} onChange={(e) => setNewRef({ ...newRef, arxiv_id: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
+            <input type="text" aria-label="Title" placeholder="Title" value={newRef.title} onChange={(e) => setNewRef({ ...newRef, title: e.target.value })} className="rc-input" />
+            <input type="text" aria-label="Authors" placeholder="Authors (comma-separated)" value={newRef.authors} onChange={(e) => setNewRef({ ...newRef, authors: e.target.value })} className="rc-input" />
+            <input type="number" aria-label="Year" placeholder="Year" value={newRef.year} onChange={(e) => setNewRef({ ...newRef, year: e.target.value })} className="rc-input" />
+            <input type="text" aria-label="DOI" placeholder="DOI (10.xxxx/xxxx)" value={newRef.doi} onChange={(e) => setNewRef({ ...newRef, doi: e.target.value })} className="rc-input" />
+            <input type="text" aria-label="arXiv ID" placeholder="arXiv ID" value={newRef.arxiv_id} onChange={(e) => setNewRef({ ...newRef, arxiv_id: e.target.value })} className="rc-input" />
           </div>
           <div className="flex gap-2">
             <button onClick={handleAddRef} disabled={busyKey === '__add__'}
-              className="px-3 py-1 rounded text-xs font-medium"
-              style={{ backgroundColor: 'var(--color-success)', color: 'white', opacity: busyKey === '__add__' ? 0.5 : 1 }}
+              className="rc-btn rc-control rc-btn-primary"
               type="button"
             >{busyKey === '__add__' ? 'Adding…' : 'Save reference'}</button>
-            <button onClick={() => setShowAdd(false)} className="px-3 py-1 rounded text-xs font-medium border" type="button"
-              style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+            <button onClick={() => setShowAdd(false)} className="rc-btn rc-btn-outline rc-control" type="button"
             >Cancel</button>
           </div>
         </div>
@@ -777,11 +770,11 @@ export default function CorrectionsView({ references, isCheckComplete = false })
             color: 'var(--color-text-secondary)',
           }}
         >
-          <span style={{ fontWeight: 600 }}>
+          <span style={{ fontWeight: 500 }}>
             Removed ({removedRefs.length})
           </span>
           <span style={{ color: 'var(--color-text-muted)' }}>
-            — click Undo to put a reference back and re-verify.
+            Choose one to put it back and verify it again.
           </span>
           <div className="flex flex-wrap gap-1.5 ml-auto">
             {removedRefs.slice(0, 6).map(snap => {
@@ -792,16 +785,10 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                   key={snap._stashKey}
                   onClick={() => handleRestoreRef(snap)}
                   disabled={!!globalBusy}
-                  className="px-2 py-0.5 rounded-md"
-                  style={{
-                    border: '1px solid var(--color-border)',
-                    background: 'var(--color-bg-primary)',
-                    color: 'var(--color-text-secondary)',
-                    opacity: globalBusy ? 0.6 : 1,
-                  }}
+                  className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                   title={`Undo remove: ${label}`}
                 >
-                  ↺ {short}
+                  <Icon name="undo" size={12} /> {short}
                 </button>
               )
             })}
@@ -812,12 +799,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
             )}
             <button
               onClick={clearRemovedRefs}
-              className="px-2 py-0.5 rounded-md"
-              style={{
-                border: '1px solid transparent',
-                background: 'transparent',
-                color: 'var(--color-text-muted)',
-              }}
+              className="rc-btn rc-btn-sm rc-btn-ghost rc-control"
               title="Discard the undo list"
             >
               Clear
@@ -834,18 +816,17 @@ export default function CorrectionsView({ references, isCheckComplete = false })
           const correctedStr = renderCorrected(ref, i)
           const citedStr = renderCited(ref, i)
           const ops = showDiff && decision?.status !== 'edited' ? wordDiff(citedStr, correctedStr) : null
-          const tagBadges = Object.entries(CATEGORY_META).filter(([id]) => tags.has(id)).map(([id, m]) => ({ id, ...m }))
+          const tagBadges = CATEGORIES.filter(id => tags.has(id))
 
           const decisionTint =
-            decision?.status === 'applied' ? 'rgba(34,197,94,0.07)' :
-            decision?.status === 'rejected' ? 'rgba(148,163,184,0.07)' :
+            decision?.status === 'applied' ? 'var(--color-success-bg)' :
+            decision?.status === 'rejected' ? 'var(--color-bg-tertiary)' :
             decision?.status === 'edited' ? 'var(--color-accent-muted)' :
             'transparent'
 
           return (
             <div key={key}
-              className="rounded-lg border overflow-hidden transition-colors"
-              style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
+              className="rc-card overflow-hidden"
             >
               <div className="px-3 py-1.5 text-xs flex items-center justify-between gap-2 flex-wrap"
                 style={{
@@ -854,69 +835,45 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                   borderBottom: '1px solid var(--color-border)',
                 }}>
                 <div className="flex items-center gap-2 min-w-0">
-                  <strong style={{ color: 'var(--color-text-primary)' }} className="truncate">
-                    [{ref.index ?? '?'}] {ref.title || '(no title)'}
-                  </strong>
-                  <div className="flex gap-1 flex-shrink-0">
-                    {tagBadges.map(t => (
-                      <span key={t.id} className="text-xs px-1.5 py-0.5 rounded-full"
-                        style={{ backgroundColor: t.color, color: 'white' }}>
-                        {t.label.replace(/s$/, '')}
+                  <span style={{ color: 'var(--color-text-primary)', fontWeight: 500 }} className="truncate" title={ref.title || undefined}>
+                    [{ref.index ?? '?'}] {ref.title || 'No title extracted'}
+                  </span>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    {tagBadges.map(id => (
+                      <span key={id} className="inline-flex items-center gap-1 text-xs" style={{ color: VERDICTS[id].color }}>
+                        <StatusMark status={id} size={14} decorative /> {VERDICTS[id].label}
                       </span>
                     ))}
                     {decision && (
-                      <span className="text-xs px-1.5 py-0.5 rounded-full" style={{
-                        backgroundColor:
-                          decision.status === 'applied' ? 'var(--color-success)' :
-                          decision.status === 'rejected' ? 'var(--color-text-muted)' :
-                          'var(--color-accent)',
-                        color: 'var(--color-on-accent)',
-                      }}>
-                        {decision.status}
-                      </span>
+                      <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>· {decision.status}</span>
                     )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 flex-wrap">
                   <button onClick={() => applyAndReverify(ref, i)}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: decision?.status === 'applied' ? 'var(--color-success)' : 'var(--color-bg-primary)',
-                             color: decision?.status === 'applied' ? 'white' : 'var(--color-text-primary)',
-                             border: '1px solid var(--color-border)' }}
+                    className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={decision?.status === 'applied'}
                     type="button"
                   >Apply fix</button>
                   <button onClick={() => rejectCorrection(ref, i, key)}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: decision?.status === 'rejected' ? 'var(--color-text-muted)' : 'var(--color-bg-primary)',
-                             color: decision?.status === 'rejected' ? 'white' : 'var(--color-text-primary)',
-                             border: '1px solid var(--color-border)' }}
+                    className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={decision?.status === 'rejected'}
                     type="button"
                   >Don't apply</button>
                   <button onClick={() => startEditing(key, correctedStr)}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: editingKey === key ? 'var(--color-accent)' : 'var(--color-bg-primary)',
-                             color: editingKey === key ? 'var(--color-on-accent)' : 'var(--color-text-primary)',
-                             border: '1px solid var(--color-border)' }}
+                    className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={editingKey === key}
                     type="button"
                   >Edit</button>
                   <button onClick={() => copy(key, correctedStr)}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+                    className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                     type="button"
-                  >{copiedKey === key ? '✓' : 'Copy'}</button>
+                  >{copiedKey === key ? 'Copied' : 'Copy'}</button>
                   {(decision?.status === 'applied' || decision?.status === 'edited') && (
                     <button onClick={() => restoreOriginal(ref, i)}
-                      className="px-2 py-0.5 rounded text-xs"
-                      style={{
-                        backgroundColor: 'var(--color-bg-primary)',
-                        color: 'var(--color-accent)',
-                        border: '1px solid var(--color-border)',
-                      }}
+                      className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                       type="button"
                       title={originalSnapshots[key]
                         ? 'Roll this fix back to the original cited values and re-verify.'
                         : 'No snapshot available for this row — pressing Restore just clears the local decision; the stored ref keeps the fix.'}
-                    >↺ Restore</button>
+                    ><Icon name="undo" size={12} /> Restore</button>
                   )}
                   {tags.has('hallucination') && (() => {
                     const ident = String(ref.id ?? ref.index ?? i)
@@ -924,11 +881,10 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     const disabled = suggesting || !!globalBusy || !selectedCheckId
                     return (
                       <button onClick={() => handleSuggestAlt(ref, i)} disabled={disabled}
-                        className="px-2 py-0.5 rounded text-xs"
-                        style={{ backgroundColor: 'var(--color-hallucination)', color: 'white', opacity: disabled ? 0.5 : 1 }}
+                        className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                         type="button"
                         title="Search Semantic Scholar for real papers matching this title"
-                      >{suggesting ? '…' : 'Suggest alternative'}</button>
+                      >{suggesting ? 'Searching' : 'Suggest alternative'}</button>
                     )
                   })()}
                   {(() => {
@@ -937,16 +893,10 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     const disabled = removing || !!globalBusy || !selectedCheckId
                     return (
                       <button onClick={() => handleRemoveRef(ref, i)} disabled={disabled}
-                        className="px-2 py-0.5 rounded text-xs"
-                        style={{
-                          backgroundColor: 'var(--color-bg-primary)',
-                          color: 'var(--color-error)',
-                          border: '1px solid var(--color-border)',
-                          opacity: disabled ? 0.5 : 1,
-                        }}
+                        className="rc-btn rc-btn-sm rc-btn-danger rc-control"
                         type="button"
                         title="Drop this reference from the check (counters update live)"
-                      >{removing ? '…' : 'Remove'}</button>
+                      >{removing ? 'Removing' : 'Remove'}</button>
                     )
                   })()}
                 </div>
@@ -991,13 +941,11 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                       />
                       <div className="flex gap-2">
                         <button onClick={() => saveEdit(key)}
-                          className="px-3 py-1 rounded text-xs font-medium"
-                          style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
+                          className="rc-btn rc-control rc-btn-primary"
                           type="button"
                         >Save edit</button>
                         <button onClick={cancelEdit}
-                          className="px-3 py-1 rounded text-xs font-medium border"
-                          style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+                          className="rc-btn rc-control rc-btn-outline"
                           type="button"
                         >Cancel</button>
                       </div>

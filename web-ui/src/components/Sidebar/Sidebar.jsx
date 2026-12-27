@@ -6,11 +6,15 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { useResearchStore } from '../../stores/useResearchStore'
+import { useViewStore } from '../../stores/useViewStore'
 import { logger } from '../../utils/logger'
+import Icon from '../common/Icon'
+import { useEscapeLayer, useFocusTrap } from '../common/layers'
 
 const MIN_WIDTH = 220
 const MAX_WIDTH = 500
-const DEFAULT_WIDTH = 280
+// Narrow windows start narrower, so the content keeps room for the results.
+const DEFAULT_WIDTH = typeof window !== 'undefined' && window.innerWidth < 1200 ? 240 : 280
 const COLLAPSED_WIDTH = 48
 const STORAGE_KEY = 'refchecker-sidebar-width'
 const COLLAPSED_KEY = 'refchecker-sidebar-collapsed'
@@ -34,6 +38,10 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
   })
   const [isResizing, setIsResizing] = useState(false)
   const sidebarRef = useRef(null)
+  const drawerRef = useRef(null)
+  const setView = useViewStore(s => s.setView)
+  useEscapeLayer(!!mobileOpen, () => onMobileClose?.())
+  useFocusTrap(drawerRef, !!mobileOpen)
   // Sidebar collapsed state. When true, the sidebar shrinks to a thin
   // rail (just the expand button) so the user gets max horizontal room
   // for the main content. Persisted to localStorage so the choice
@@ -97,103 +105,55 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
     }
   }, [isResizing, resize, stopResizing])
 
+  const startNew = () => {
+    ensureNewRefcheckItem()
+    if (status !== 'checking') reset()
+    setView('check')
+    selectCheck(-1)
+    onMobileClose?.()
+  }
+
+  const onSeparatorKeyDown = (e) => {
+    const step = { ArrowLeft: -16, ArrowRight: 16 }[e.key]
+    if (!step) return
+    e.preventDefault()
+    setWidth(w => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, w + step)))
+  }
+
   const sidebarContent = (
     <>
-      {/* New Refcheck button - fixed at top */}
-      <div className="flex-shrink-0 pl-3 pr-11 py-3">
-        <button 
-          onClick={() => {
-            ensureNewRefcheckItem()
-            if (status !== 'checking') {
-              reset()
-            }
-            selectCheck(-1)
-          }}
-          className="w-full px-3 py-2 flex items-center gap-2 cursor-pointer transition-colors rounded-md hover:bg-[var(--color-bg-tertiary)]"
-          title="Create new refcheck"
-        >
-          <span
-            className="w-6 h-6 rounded-full font-medium flex items-center justify-center flex-shrink-0"
-            style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              className="w-3.5 h-3.5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2.5}
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-            </svg>
-          </span>
-          <span 
-            className="text-sm font-medium"
-            style={{ color: 'var(--color-text-primary)' }}
-          >
-            New Refcheck
-          </span>
+      <div className="flex-shrink-0 pl-2 pr-12 pt-3 pb-1">
+        <button type="button" onClick={startNew} className="rc-nav-item" style={{ color: 'var(--color-accent-text)' }} title="Create new refcheck">
+          <Icon name="plus" size={18} />
+          <span>New refcheck</span>
         </button>
       </div>
 
-      {/* History Section - scrollable */}
-      <div className="flex-1 flex flex-col overflow-hidden min-h-0">
-        <div className="px-4 py-3">
-          <h2 
-            className="text-xs font-semibold"
-            style={{ color: 'var(--color-text-muted)' }}
-          >
-            History
-          </h2>
-        </div>
+      <nav className="flex-1 flex flex-col overflow-hidden min-h-0" aria-label="History">
+        <h2 className="rc-label px-4 pt-3 pb-2">History</h2>
         <HistoryList />
-      </div>
+      </nav>
 
-      {/* Research & Benchmark + Settings buttons */}
-      <div className="flex-shrink-0 px-3 py-2">
+      <div className="flex-shrink-0 px-2 py-2 border-t">
         <button
+          type="button"
           onClick={() => {
             openResearch('research')
             onMobileClose?.()
           }}
-          className="flex items-center gap-2 w-full px-3 py-2 rounded-md text-sm transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-          style={{ color: 'var(--color-text-secondary)' }}
+          className="rc-nav-item"
           title="Research exports and benchmark"
         >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            className="w-4 h-4"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2}
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M9 3h6M10 3v6l-5 9a2 2 0 001.8 3h10.4a2 2 0 001.8-3l-5-9V3" />
-            <path strokeLinecap="round" strokeLinejoin="round" d="M7.5 14h9" />
-          </svg>
+          <Icon name="flask" size={18} />
           <span>Research &amp; Benchmark</span>
         </button>
         <button
-          onClick={toggleSettings}
-          className="flex items-center gap-2 w-full px-3 py-2 rounded-md text-sm transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-          style={{ color: 'var(--color-text-secondary)' }}
+          type="button"
+          onClick={() => { toggleSettings(); onMobileClose?.() }}
+          className="rc-nav-item"
           title="Settings"
         >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            className="w-4 h-4"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={2}
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
-            />
-            <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-          </svg>
+          <Icon name="settings" size={18} />
           <span>Settings</span>
         </button>
       </div>
@@ -202,93 +162,64 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
 
   return (
     <>
-      {/* Desktop sidebar */}
       <aside
         ref={sidebarRef}
-        className="sidebar-desktop flex flex-col h-full relative"
+        className="sidebar-desktop flex flex-col h-full relative border-r"
         style={{
-          width: collapsed ? `${COLLAPSED_WIDTH}px` : `${width}px`,
-          minWidth: collapsed ? `${COLLAPSED_WIDTH}px` : `${MIN_WIDTH}px`,
-          maxWidth: collapsed ? `${COLLAPSED_WIDTH}px` : `${MAX_WIDTH}px`,
-          backgroundColor: 'var(--color-bg-secondary)',
-          transition: 'width 160ms ease, min-width 160ms ease, max-width 160ms ease',
+          width: collapsed ? COLLAPSED_WIDTH : width,
+          minWidth: collapsed ? COLLAPSED_WIDTH : MIN_WIDTH,
+          maxWidth: collapsed ? COLLAPSED_WIDTH : MAX_WIDTH,
+          backgroundColor: 'var(--sidebar-bg)',
         }}
       >
-        {/* Collapse / expand toggle — compact icon control, always visible
-            so the user can hide or restore the panel from either state. */}
         <button
+          type="button"
           onClick={toggleCollapsed}
-          className="sidebar-toggle absolute top-3 flex items-center justify-center rounded-md cursor-pointer transition-colors hover:bg-[var(--color-bg-tertiary)]"
-          style={{
-            right: collapsed ? '50%' : '12px',
-            transform: collapsed ? 'translateX(50%)' : 'none',
-            width: 30,
-            height: 30,
-            color: 'var(--color-text-secondary)',
-            background: 'transparent',
-          }}
+          className="sidebar-toggle rc-iconbtn rc-control absolute"
+          style={{ top: 15, right: 10 }}
           title={collapsed ? 'Expand sidebar' : 'Hide sidebar'}
           aria-label={collapsed ? 'Expand sidebar' : 'Hide sidebar'}
-          aria-pressed={collapsed}
+          aria-expanded={!collapsed}
         >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            className="w-5 h-5 flex-shrink-0"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth={1.8}
-          >
-            <rect x="4" y="5" width="16" height="14" rx="2" />
-            <path strokeLinecap="round" d="M10 5v14" />
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d={collapsed ? 'M14 9l3 3-3 3' : 'M8 9l-3 3 3 3'}
-            />
-          </svg>
+          <Icon name="sidebar" size={18} />
         </button>
 
-        {/* Content. When collapsed the inner content is hidden — only
-            the toggle button + a thin rail remain. */}
+        {/* When collapsed only the toggle and a thin rail remain. */}
         {!collapsed && sidebarContent}
 
-        {/* Resize handle (desktop only) — disabled when collapsed. */}
         {!collapsed && (
           <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Sidebar width"
+            aria-valuemin={MIN_WIDTH}
+            aria-valuemax={MAX_WIDTH}
+            aria-valuenow={Math.round(width)}
+            tabIndex={0}
             onMouseDown={startResizing}
-            className="absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-blue-500 transition-colors"
-            style={{
-              backgroundColor: isResizing ? 'var(--color-accent)' : 'transparent',
-            }}
+            onKeyDown={onSeparatorKeyDown}
+            className="rc-resizer"
+            data-active={isResizing || undefined}
           />
         )}
       </aside>
 
-      {/* Mobile drawer overlay */}
       {mobileOpen && (
-        <div
-          className="sidebar-backdrop fixed inset-0 z-40 bg-black/40"
-          onClick={onMobileClose}
-          style={{ display: 'block' }}
-        />
+        <div className="sidebar-backdrop fixed inset-0" onClick={onMobileClose} style={{ backgroundColor: 'var(--scrim)', zIndex: 'var(--z-drawer)' }} />
       )}
+      {/* `inert` keeps the off-screen drawer out of the tab order. */}
       <aside
-        className="sidebar-drawer fixed inset-y-0 left-0 z-50 flex flex-col w-72"
+        ref={drawerRef}
+        inert={!mobileOpen}
+        tabIndex={-1}
+        aria-label="Menu"
+        className="sidebar-drawer fixed inset-y-0 left-0 flex-col w-72"
         style={{
-          backgroundColor: 'var(--color-bg-secondary)',
+          backgroundColor: 'var(--sidebar-bg)',
           transform: mobileOpen ? 'translateX(0)' : 'translateX(-100%)',
-          display: 'none', // hidden on desktop; overridden below
+          zIndex: 'calc(var(--z-drawer) + 1)',
         }}
-        /* show only on mobile via inline style toggled by CSS media query trick:
-           we use a className and a @media rule wouldn't override inline display,
-           so we use a data-attr approach instead */
       >
-        <style>{`
-          @media (max-width: 1023px) {
-            .sidebar-drawer { display: flex !important; }
-          }
-        `}</style>
         {sidebarContent}
       </aside>
     </>

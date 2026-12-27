@@ -61,13 +61,13 @@ function computeScore(references, style) {
   return { score, total, verified, halluc, errors, warnings }
 }
 
+// Neutral until the score is poor: a high score must not read as a pass while
+// errors or likely hallucinations are listed beside it.
 function colorFor(score) {
   if (score == null) return 'var(--color-text-muted)'
-  if (score >= 90) return '#22c55e'
-  if (score >= 70) return '#84cc16'
-  if (score >= 50) return '#f59e0b'
-  if (score >= 30) return '#f97316'
-  return '#ef4444'
+  if (score >= 70) return 'var(--color-text-primary)'
+  if (score >= 50) return 'var(--color-warning)'
+  return 'var(--color-error)'
 }
 
 export default function HealthBadge({ references }) {
@@ -100,22 +100,14 @@ export default function HealthBadge({ references }) {
   return (
     <span
       title={tooltip}
-      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium"
-      style={{
-        border: '1px solid var(--color-border)',
-        background: 'var(--color-bg-tertiary)',
-        color: 'var(--color-text-secondary)',
-        lineHeight: 1.4,
-      }}
+      aria-label={stats.score == null ? 'Citation health: not available' : `Citation health ${stats.score}%. ${tooltip}`}
+      role="img"
+      className="inline-flex items-baseline gap-1 text-xs tabular-nums"
+      style={{ color: 'var(--color-text-secondary)' }}
     >
-      <span
-        className="inline-block rounded-full"
-        style={{ width: 6, height: 6, background: color }}
-      />
-      <span style={{ color: 'var(--color-text-secondary)' }}>Citation health</span>
-      <span style={{ color, fontWeight: 600 }}>
-        {shown == null ? '—' : `${shown}%`}
-      </span>
+      <span>Citation health</span>
+      {/* No em dash for "none": it could read as a value. */}
+      <span style={{ color, fontWeight: 500 }}>{shown == null ? 'not available' : `${shown}%`}</span>
     </span>
   )
 }

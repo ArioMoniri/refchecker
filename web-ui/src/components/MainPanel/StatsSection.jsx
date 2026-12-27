@@ -22,9 +22,12 @@ import {
   plural,
   countLabel
 } from '../../utils/formatters'
-import { buildReferenceSummary } from '../../utils/referenceStatus'
+import { buildReferenceSummary, getEffectiveReferenceStatus } from '../../utils/referenceStatus'
+import { VERDICTS, verdictKey } from '../../utils/verdicts'
 import { sendReferencesToZotero } from '../../utils/api'
-import { isEventInside } from '../../utils/clickOutside'
+import GlassMenu, { MenuItem, MenuSeparator } from '../common/GlassMenu'
+import Icon, { Spinner } from '../common/Icon'
+import StatusMark from '../common/StatusMark'
 
 /**
  * Per-stage extraction breakdown chip — Regex / LLM / Hallucination LLM.
@@ -57,37 +60,64 @@ function PerStageChip({ stats, references }) {
 
   return (
     <span
-      className="inline-flex items-center gap-2 px-2 py-0.5 rounded-full text-xs"
-      style={{
-        border: '1px solid var(--color-border)',
-        background: 'var(--color-bg-tertiary)',
-        color: 'var(--color-text-secondary)',
-      }}
+      className="rc-hint tabular-nums"
       title={
         "Extraction: how many references the deterministic parser " +
         "(BibTeX / .bbl / regex) handled vs the LLM extractor.\n\n" +
-        "Hallucination check: how many references the hallucination-" +
-        "verifier LLM actually ran on (only the ones flagged as " +
-        "possibly fabricated by the cheap pre-screen — verified refs " +
-        "skip this stage)."
+        "Hallucination check: how many references the LLM check ran on. " +
+        "It runs only on references flagged by the pre-screen; verified " +
+        "references skip this stage."
       }
     >
-      <span style={{ color: 'var(--color-text-muted)' }}>Extracted:</span>
-      <span>
-        <span style={{ color: 'var(--color-text-secondary)' }}>Regex </span>
-        <span style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>{regex}</span>
-      </span>
-      <span style={{ opacity: 0.5 }}>·</span>
-      <span>
-        <span style={{ color: 'var(--color-text-secondary)' }}>LLM </span>
-        <span style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>{llm}</span>
-      </span>
-      <span style={{ opacity: 0.4, margin: '0 4px' }}>|</span>
-      <span>
-        <span style={{ color: 'var(--color-text-secondary)' }}>Halluc checked </span>
-        <span style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>{hallucLlm}</span>
-      </span>
+      Extracted by regex {regex}, LLM {llm} · Hallucination-checked {hallucLlm}
     </span>
+  )
+}
+
+// Filters in display order. `noun` marks the count nouns ("1 Error" /
+// "2 Errors"); filters without one describe the reference ("1 Unverified")
+// and never pluralize.
+const FILTERS = [
+  { id: 'verified', label: 'Verified', title: (n) => `${countLabel(n, 'reference')} fully verified` },
+  {
+    id: 'error', label: 'Errors', noun: 'Error', always: true,
+    title: (n) => (n > 0 ? `${countLabel(n, 'reference')} with ${plural(n, 'an error', 'errors')}` : 'No references with errors'),
+  },
+  {
+    id: 'warning', label: 'Warnings', noun: 'Warning', always: true,
+    title: (n) => (n > 0 ? `${countLabel(n, 'reference')} with ${plural(n, 'a warning', 'warnings')} only` : 'No references with warnings only'),
+  },
+  {
+    id: 'suggestion', label: 'Suggestions', noun: 'Suggestion',
+    title: (n) => `${countLabel(n, 'reference')} with ${plural(n, 'a suggestion', 'suggestions')} only`,
+  },
+  { id: 'unverified', label: 'Unverified', title: (n) => `${countLabel(n, 'reference')} could not be verified` },
+  { id: 'hallucination', label: 'Likely hallucinated', title: (n) => `${countLabel(n, 'reference')} likely hallucinated` },
+]
+
+const BAR_ORDER = ['verified', 'suggestion', 'warning', 'error', 'hallucination', 'unverified']
+
+/**
+ * Share of references per verdict. Each reference is counted once, under the
+ * status its card shows, so the parts add up to the whole.
+ */
+function VerdictBar({ references, isComplete }) {
+  const parts = useMemo(() => {
+    const counts = {}
+    for (const ref of references || []) {
+      const key = verdictKey(getEffectiveReferenceStatus(ref || {}, isComplete))
+      counts[key] = (counts[key] || 0) + 1
+    }
+    return BAR_ORDER.filter(key => counts[key]).map(key => [key, counts[key]])
+  }, [references, isComplete])
+  const total = (references || []).length
+  if (total === 0 || parts.length === 0) return null
+  return (
+    <div className="rc-verdict-bar" role="img" aria-label={`Share of ${countLabel(total, 'reference')} by verdict: ${parts.map(([key, n]) => `${VERDICTS[key].label} ${n}`).join(', ')}`}>
+      {parts.map(([key, n]) => (
+        <span key={key} style={{ width: `${(n / total) * 100}%`, background: VERDICTS[key].color }} />
+      ))}
+    </div>
   )
 }
 
@@ -105,80 +135,14 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
   // 'diff' = side-by-side original-vs-corrected listing
   const [exportMode, setExportMode] = useState('original')
   const [exportMessage, setExportMessage] = useState('')
-  // Hovered filter chip id. Tracked in state (not imperative DOM writes) so a
-  // chip never keeps a stale hover fill when the selection changes under the
-  // cursor.
-  const [hoveredChip, setHoveredChip] = useState(null)
-  const exportMenuRef = useRef(null)
   // "Send to Zotero" transient status: { tone: 'busy'|'ok'|'info'|'error', msg }
   const [zoteroStatus, setZoteroStatus] = useState(null)
   const zoteroTimerRef = useRef(null)
-
-  // Close export menu when clicking outside
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (exportMenuRef.current && !isEventInside(e, exportMenuRef.current)) {
-        setShowExportMenu(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
 
   // Clear any pending "Send to Zotero" status timer on unmount.
   useEffect(() => () => {
     if (zoteroTimerRef.current) clearTimeout(zoteroTimerRef.current)
   }, [])
-
-  // All filter types including verified.
-  // `noun` marks the count nouns ("1 Error" / "2 Errors"); filters without one
-  // are adjectives describing the reference ("1 Unverified") and never
-  // pluralize, so they carry only a fixed label.
-  const allFilters = {
-    verified: {
-      id: 'verified',
-      label: 'Verified',
-      color: 'var(--color-success)',
-      bgColor: 'var(--color-success-bg)',
-    },
-    error: {
-      id: 'error',
-      label: 'Errors',
-      noun: 'Error',
-      color: 'var(--color-error)',
-      bgColor: 'var(--color-error-bg)',
-    },
-    warning: {
-      id: 'warning',
-      label: 'Warnings',
-      noun: 'Warning',
-      color: 'var(--color-warning)',
-      bgColor: 'var(--color-warning-bg)',
-    },
-    suggestion: {
-      id: 'suggestion',
-      label: 'Suggestions',
-      noun: 'Suggestion',
-      color: 'var(--color-suggestion)',
-      bgColor: 'var(--color-suggestion-bg)',
-    },
-    unverified: {
-      id: 'unverified',
-      label: 'Unverified',
-      color: 'var(--color-text-muted)',
-      bgColor: 'var(--color-bg-tertiary)',
-    },
-    hallucination: {
-      id: 'hallucination',
-      label: 'Hallucinated',
-      color: 'var(--color-hallucination)',
-      bgColor: 'var(--color-hallucination-bg)',
-    },
-  }
-
-  const handleFilterClick = (filterId) => {
-    setStatusFilter(filterId)
-  }
 
   const isFilterActive = statusFilter.length > 0
 
@@ -238,32 +202,19 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
     [styleAwareStats, styleFilteredReferences, isComplete]
   )
 
-  const refsWithErrors = summaryCounts.references.errors
-  const refsWithWarningsOnly = summaryCounts.references.warnings
-  const refsWithSuggestionsOnly = summaryCounts.references.suggestions
-  const refsVerified = summaryCounts.references.verified
-  const refsUnverified = summaryCounts.references.unverified
-  const refsHallucinated = summaryCounts.references.hallucinated
+  // Every count is a number of REFERENCES, because clicking one filters the
+  // list to those references: a reference with two errors is one item, not two.
+  const counts = {
+    verified: summaryCounts.references.verified,
+    error: summaryCounts.references.errors,
+    warning: summaryCounts.references.warnings,
+    suggestion: summaryCounts.references.suggestions,
+    unverified: summaryCounts.references.unverified,
+    hallucination: summaryCounts.references.hallucinated,
+  }
   const processedRefs = summaryCounts.processedRefs
   const totalRefs = summaryCounts.totalRefs
-
-  // Count REFERENCES per issue type (not raw issue items) so these chips agree
-  // with the "References" status badges above — clicking a chip filters to
-  // references, so a ref with 2 errors is 1 filterable item, not 2. (Fixes the
-  // "1 vs 2" mismatch between the two summary rows.)
-  const issueFilters = [
-    { ...allFilters.error, value: refsWithErrors },
-    { ...allFilters.warning, value: refsWithWarningsOnly },
-    { ...allFilters.suggestion, value: refsWithSuggestionsOnly },
-    { ...allFilters.unverified, value: refsUnverified },
-    { ...allFilters.hallucination, value: refsHallucinated },
-  ]
-  const isVerifiedSelected = statusFilter.includes('verified')
-  const isErrorSelected = statusFilter.includes('error')
-  const isWarningSelected = statusFilter.includes('warning')
-  const isSuggestionSelected = statusFilter.includes('suggestion')
-  const isUnverifiedSelected = statusFilter.includes('unverified')
-  const isHallucinationSelected = statusFilter.includes('hallucination')
+  const isPartial = totalRefs > 0 && processedRefs < totalRefs
 
   // Base filename for exports
   const baseFilename = `refchecker-${(paperTitle || 'report').replace(/[^a-z0-9]/gi, '_').substring(0, 50)}`
@@ -392,14 +343,8 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
   }
 
   return (
-    <div 
-      className="rounded-lg border p-3"
-      style={{
-        backgroundColor: 'var(--color-bg-secondary)',
-        borderColor: 'var(--color-border)',
-      }}
-    >
-      {exportMessage && <p role="status" className="text-sm mb-2">{exportMessage}</p>}
+    <section className="rc-card rc-summary" aria-label="Summary">
+      {exportMessage && <p role="status" className="text-[13px] mb-2">{exportMessage}</p>}
       {/* Header row. The right-hand controls are anchored: the left group takes
           the slack and wraps within itself, and the right group never shrinks
           or wraps to its own line. Without this, activating a filter widened
@@ -407,43 +352,29 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
           justify-between left-aligns it), so the Export button jumped. Items
           are top-aligned so the button also can't drift vertically when the
           left group wraps to a second line. */}
-      <div className="flex items-start justify-between mb-3 gap-2">
-        <div className="flex items-center gap-3 flex-wrap min-w-0 flex-1">
-          <h3
-            className="font-semibold text-sm"
-            style={{ color: 'var(--color-text-primary)' }}
-          >
-            Summary
-          </h3>
-          {!isComplete && processedRefs > 0 && processedRefs < totalRefs && (
-            <span
-              className="text-xs"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              {processedRefs}/{totalRefs} checked
+      <div className="flex items-start justify-between mb-3 gap-3">
+        <div className="flex items-center gap-x-3 gap-y-1 flex-wrap min-w-0 flex-1" style={{ minHeight: 'var(--control-h)' }}>
+          <h3 className="rc-section-title">Summary</h3>
+          {isPartial && processedRefs > 0 && (
+            <span className="rc-hint tabular-nums">{processedRefs}/{totalRefs} checked</span>
+          )}
+          {isPartial && isComplete && (
+            <span className="text-xs" style={{ color: 'var(--color-warning)' }}>
+              This run stopped early. The remaining references have no result.
             </span>
           )}
           {healthBadge}
           {usageChip}
-          {/* Per-stage extraction breakdown — surfaces which stage of
-              the cascade produced the references and how many got the
-              hallucination LLM treatment. Hidden when we have no data
-              (cache hits / pre-#11 checks). */}
+          {/* Which stage of the cascade produced the references. Hidden when
+              there is no data (cache hits / pre-#11 checks). */}
           <PerStageChip stats={stats} references={references} />
         </div>
-        {/* Right side controls */}
         <div className="flex items-center gap-2 flex-shrink-0">
-          {/* Filter indicator — single 'Clear filters' chip whenever any
-              of the multi-select Summary chips is active. */}
           {isFilterActive && (
             <button
+              type="button"
               onClick={() => useCheckStore.getState().clearStatusFilter()}
-              className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium transition-opacity hover:opacity-80 min-w-0 max-w-[220px]"
-              style={{
-                backgroundColor: 'var(--color-bg-tertiary)',
-                color: 'var(--color-text-primary)',
-                border: '1px solid var(--color-border)',
-              }}
+              className="rc-btn rc-btn-secondary rc-control min-w-0 max-w-[200px]"
               title="Clear all active filters"
             >
               {/* Capped and truncated: with four or five filters active the
@@ -451,361 +382,116 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
               <span className="truncate">
                 Filtered: {statusFilter.join(', ')}
               </span>
-              <svg className="w-3 h-3 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M18 6L6 18M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <Icon name="close" size={14} />
             </button>
           )}
           {/* Transient "Send to Zotero" status (success / fallback / error). */}
           {zoteroStatus && (
             <span
-              className="flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium max-w-[18rem] truncate"
-              style={{
-                backgroundColor: zoteroStatus.tone === 'error' ? 'var(--color-error-bg)'
-                  : zoteroStatus.tone === 'ok' ? 'var(--color-success-bg)'
-                  : 'var(--color-bg-tertiary)',
-                color: zoteroStatus.tone === 'error' ? 'var(--color-error)'
-                  : zoteroStatus.tone === 'ok' ? 'var(--color-success)'
-                  : 'var(--color-text-primary)',
-                border: '1px solid var(--color-border)',
-              }}
+              className="inline-flex items-center gap-1.5 text-xs max-w-[18rem]"
+              style={{ color: zoteroStatus.tone === 'error' ? 'var(--color-error)' : 'var(--color-text-primary)' }}
               title={zoteroStatus.msg}
               role="status"
             >
-              {zoteroStatus.tone === 'busy' && (
-                <svg className="w-3 h-3 animate-spin flex-shrink-0" viewBox="0 0 24 24" fill="none">
-                  <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" strokeOpacity="0.3" />
-                  <path d="M21 12a9 9 0 00-9-9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                </svg>
-              )}
-              <span className="truncate">{zoteroStatus.msg}</span>
+              {zoteroStatus.tone === 'busy' && <Spinner size={14} />}
+              {zoteroStatus.tone === 'ok' && <Icon name="check" size={14} />}
+              {zoteroStatus.tone === 'error' && <Icon name="alert" size={14} />}
+              <span>{zoteroStatus.msg}</span>
             </span>
           )}
-          {/* Export dropdown - only enabled when check is complete */}
-          <div className="relative" ref={exportMenuRef}>
-            <button
-              onClick={() => isComplete && setShowExportMenu(!showExportMenu)}
-              disabled={!isComplete}
-              className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium transition-colors ${
-                isComplete 
-                  ? 'cursor-pointer hover:opacity-80' 
-                  : 'cursor-not-allowed opacity-40'
-              }`}
-              style={{ 
-                backgroundColor: isComplete ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                color: isComplete ? 'var(--color-on-accent)' : 'var(--color-text-muted)',
-                // Reserve the same 1px top/bottom border box the bordered
-                // "Filtered:" chip occupies so the header row height is constant
-                // whether or not a filter is active — otherwise selecting a
-                // filter makes that chip (the tallest header element) appear and
-                // shifts the whole Summary box down ~1px. Transparent so the
-                // button's own look is unchanged.
-                border: '1px solid transparent',
-              }}
-              title={isComplete ? 'Export results' : 'Export available when check completes'}
+          {/* Only enabled once the check is complete */}
+          <div>
+            <GlassMenu
+              role="dialog"
+              label="Export results"
+              width={320}
+              open={showExportMenu}
+              onOpenChange={setShowExportMenu}
+              trigger={(props) => (
+                <button
+                  type="button"
+                  disabled={!isComplete}
+                  className="rc-btn rc-btn-primary rc-control"
+                  title={isComplete ? 'Export results' : 'Export available when check completes'}
+                  {...props}
+                >
+                  <Icon name="download" size={14} />
+                  <span>Export</span>
+                  <Icon name="chevron-down" size={14} />
+                </button>
+              )}
             >
-              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" strokeLinecap="round" strokeLinejoin="round" />
-                <polyline points="7,10 12,15 17,10" strokeLinecap="round" strokeLinejoin="round" />
-                <line x1="12" y1="15" x2="12" y2="3" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span>Export</span>
-              <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-            {showExportMenu && (
-              <div
-                className="absolute right-0 top-full mt-1 py-1 rounded-lg border shadow-lg z-50"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  borderColor: 'var(--color-border)',
-                  minWidth: '220px',
-                }}
-              >
-                <div className="px-3 py-1 border-b space-y-2" style={{ borderColor: 'var(--color-border)' }}>
-                  <div>
-                    <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>
-                      What to export
-                    </div>
-                    <select
-                      value={exportMode}
-                      onChange={(e) => setExportMode(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      className="w-full px-2 py-1 rounded text-xs border"
-                      style={{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
-                    >
-                      <option value="original">Original bibliography (as cited)</option>
-                      <option value="corrected">Corrected bibliography (verifier-fixed)</option>
-                      <option value="corrections-only">Corrections only (verifier-fixed entries)</option>
-                      <option value="diff">Side-by-side diff (cited vs corrected)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>
-                      Sort
-                    </div>
-                    <select
-                      value={sortMode}
-                      onChange={(e) => setSortMode(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      className="w-full px-2 py-1 rounded text-xs border"
-                      style={{ background: 'var(--color-bg-secondary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
-                    >
-                      {REFERENCE_SORT_MODES.map(m => (
-                        <option key={m.id} value={m.id}>{m.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <button
-                  onClick={() => handleExport('markdown')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  📝 Markdown (.md)
-                </button>
-                <button
-                  onClick={() => handleExport('text')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  📄 Plain Text (.txt)
-                </button>
-                <button
-                  onClick={() => handleExport('bibtex')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  📚 BibTeX (.bib)
-                </button>
-                <button
-                  onClick={() => handleExport('ris')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                  title="Imports directly into Zotero, EndNote, Mendeley, Rayyan, Papers, RefWorks"
-                >
-                  🔖 RIS (.ris) — Zotero / EndNote / Rayyan
-                </button>
-                <button
-                  onClick={handleSendToZotero}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                  title="One-click add to a Zotero app running on this computer. Always sends the verifier-corrected metadata, whatever 'What to export' is set to. Downloads the same entries as .ris if Zotero isn't running."
-                >
-                  📥 Send to Zotero (one-click)
-                </button>
-                <button
-                  onClick={() => handleExport('jsonl')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  🧾 JSONL (.jsonl)
-                </button>
-                <button
-                  onClick={() => handleExport('csv')}
-                  className="w-full px-3 py-1.5 text-xs text-left transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-                  style={{ color: 'var(--color-text-primary)' }}
-                >
-                  📊 CSV (.csv)
-                </button>
+              <div className="px-2 pt-2 pb-2 space-y-2">
+                <label className="block">
+                  <span className="rc-label block mb-1">What to export</span>
+                  <select value={exportMode} onChange={(e) => setExportMode(e.target.value)} className="rc-select">
+                    <option value="original">Original bibliography (as cited)</option>
+                    <option value="corrected">Corrected bibliography (verifier-fixed)</option>
+                    <option value="corrections-only">Corrections only (verifier-fixed entries)</option>
+                    <option value="diff">Side-by-side diff (cited vs corrected)</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="rc-label block mb-1">Sort</span>
+                  <select value={sortMode} onChange={(e) => setSortMode(e.target.value)} className="rc-select">
+                    {REFERENCE_SORT_MODES.map(m => (
+                      <option key={m.id} value={m.id}>{m.label}</option>
+                    ))}
+                  </select>
+                </label>
               </div>
-            )}
+              <MenuSeparator />
+              <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('markdown')}>Markdown (.md)</MenuItem>
+              <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('text')}>Plain Text (.txt)</MenuItem>
+              <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('bibtex')}>BibTeX (.bib)</MenuItem>
+              <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('ris')} hint="For Zotero, EndNote, Mendeley, Rayyan, Papers and RefWorks">RIS (.ris)</MenuItem>
+              <MenuItem
+                icon={<Icon name="library" />}
+                onClick={handleSendToZotero}
+                hint="Always sends the corrected metadata, whatever is chosen above. Downloads the same entries as .ris if Zotero is not running on this computer."
+                    >
+                Send to Zotero
+              </MenuItem>
+              <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('jsonl')}>JSONL (.jsonl)</MenuItem>
+              <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('csv')}>CSV (.csv)</MenuItem>
+            </GlassMenu>
           </div>
         </div>
       </div>
 
-      {/* The animated walkthrough "video" lives ONLY in the Share popup
-          (ShareModal), not inline in the Summary stats — keep this view a
-          plain stats summary. (Reverts R24's stats-page placement.) */}
+      <VerdictBar references={styleFilteredReferences} isComplete={isComplete} />
 
-      {/* Reference counts row */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-xs font-medium" style={{ color: 'var(--color-text-muted)' }}>References</span>
-        {/* Verified */}
-        <button
-          onClick={() => handleFilterClick('verified')}
-          className="flex items-center gap-1 px-2 py-1 rounded border transition-colors cursor-pointer"
-          style={{ 
-            backgroundColor: (isVerifiedSelected || hoveredChip === 'verified') ? 'var(--color-success-bg)' : 'transparent',
-            borderColor: isVerifiedSelected ? 'var(--color-success)' : 'transparent',
-          }}
-          onMouseEnter={() => setHoveredChip('verified')}
-          onMouseLeave={() => setHoveredChip(prev => (prev === 'verified' ? null : prev))}
-          title={`${countLabel(refsVerified, 'reference')} fully verified`}
-        >
-          <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="10" fill="var(--color-success)" />
-            <path d="M8.5 12.5l2.5 2.5 4.5-5" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <span className="text-sm font-bold" style={{ color: 'var(--color-success)' }}>{refsVerified}</span>
-        </button>
-
-        {/* Errors */}
-        <button
-          onClick={() => handleFilterClick('error')}
-          disabled={refsWithErrors === 0}
-          className={`flex items-center gap-1 px-2 py-1 rounded border transition-colors ${
-            refsWithErrors > 0 ? 'cursor-pointer' : 'cursor-default opacity-50'
-          }`}
-          style={{ 
-            backgroundColor: (isErrorSelected || (refsWithErrors > 0 && hoveredChip === 'error')) ? 'var(--color-error-bg)' : 'transparent',
-            borderColor: isErrorSelected ? 'var(--color-error)' : 'transparent',
-          }}
-          onMouseEnter={() => setHoveredChip('error')}
-          onMouseLeave={() => setHoveredChip(prev => (prev === 'error' ? null : prev))}
-          title={refsWithErrors > 0 ? `${countLabel(refsWithErrors, 'reference')} with ${plural(refsWithErrors, 'an error', 'errors')}` : 'No references with errors'}
-        >
-          <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="10" fill="var(--color-error)" />
-            <path d="M12 7v6" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-            <circle cx="12" cy="15.5" r="1.2" fill="#fff" />
-          </svg>
-          <span className="text-sm font-bold" style={{ color: refsWithErrors > 0 ? 'var(--color-error)' : 'var(--color-text-muted)' }}>{refsWithErrors}</span>
-        </button>
-
-        {/* Warnings */}
-        <button
-          onClick={() => handleFilterClick('warning')}
-          disabled={refsWithWarningsOnly === 0}
-          className={`flex items-center gap-1 px-2 py-1 rounded border transition-colors ${
-            refsWithWarningsOnly > 0 ? 'cursor-pointer' : 'cursor-default opacity-50'
-          }`}
-          style={{ 
-            backgroundColor: (isWarningSelected || (refsWithWarningsOnly > 0 && hoveredChip === 'warning')) ? 'var(--color-warning-bg)' : 'transparent',
-            borderColor: isWarningSelected ? 'var(--color-warning)' : 'transparent',
-          }}
-          onMouseEnter={() => setHoveredChip('warning')}
-          onMouseLeave={() => setHoveredChip(prev => (prev === 'warning' ? null : prev))}
-          title={refsWithWarningsOnly > 0 ? `${countLabel(refsWithWarningsOnly, 'reference')} with ${plural(refsWithWarningsOnly, 'a warning', 'warnings')} only` : 'No references with warnings only'}
-        >
-          <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
-            <path d="M12 2L2 20h20L12 2z" fill="var(--color-warning)" />
-            <path d="M12 9v4" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-            <circle cx="12" cy="15.5" r="1" fill="#fff" />
-          </svg>
-          <span className="text-sm font-bold" style={{ color: refsWithWarningsOnly > 0 ? 'var(--color-warning)' : 'var(--color-text-muted)' }}>{refsWithWarningsOnly}</span>
-        </button>
-
-        {/* Suggestions */}
-        {refsWithSuggestionsOnly > 0 && (
-          <button
-            onClick={() => handleFilterClick('suggestion')}
-            className="flex items-center gap-1 px-2 py-1 rounded border transition-colors cursor-pointer"
-            style={{
-              backgroundColor: (isSuggestionSelected || hoveredChip === 'suggestion') ? 'var(--color-suggestion-bg)' : 'transparent',
-              borderColor: isSuggestionSelected ? 'var(--color-suggestion)' : 'transparent',
-            }}
-            onMouseEnter={() => setHoveredChip('suggestion')}
-            onMouseLeave={() => setHoveredChip(prev => (prev === 'suggestion' ? null : prev))}
-            title={`${countLabel(refsWithSuggestionsOnly, 'reference')} with ${plural(refsWithSuggestionsOnly, 'a suggestion', 'suggestions')} only`}
-          >
-            <svg className="w-3.5 h-3.5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" style={{ color: 'var(--color-suggestion)' }}>
-              <path d="M11 3a1 1 0 10-2 0v1a1 1 0 102 0V3zM15.657 5.757a1 1 0 00-1.414-1.414l-.707.707a1 1 0 001.414 1.414l.707-.707zM18 10a1 1 0 01-1 1h-1a1 1 0 110-2h1a1 1 0 011 1zM5.05 6.464A1 1 0 106.464 5.05l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM5 10a1 1 0 01-1 1H3a1 1 0 110-2h1a1 1 0 011 1zM8 16v-1h4v1a2 2 0 11-4 0zM12 14c.015-.34.208-.646.477-.859a4 4 0 10-4.954 0c.27.213.462.519.476.859h4.002z" />
-            </svg>
-            <span className="text-sm font-bold" style={{ color: 'var(--color-suggestion)' }}>{refsWithSuggestionsOnly}</span>
-          </button>
-        )}
-
-        {/* Unverified - only show if > 0 */}
-        {refsUnverified > 0 && (
-          <button
-            onClick={() => handleFilterClick('unverified')}
-            className="flex items-center gap-1 px-2 py-1 rounded border transition-colors cursor-pointer"
-            style={{ 
-              backgroundColor: (isUnverifiedSelected || hoveredChip === 'unverified') ? 'var(--color-bg-tertiary)' : 'transparent',
-              borderColor: isUnverifiedSelected ? 'var(--color-text-muted)' : 'transparent',
-            }}
-            onMouseEnter={() => setHoveredChip('unverified')}
-            onMouseLeave={() => setHoveredChip(prev => (prev === 'unverified' ? null : prev))}
-            title={`${countLabel(refsUnverified, 'reference')} could not be verified`}
-          >
-            <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
-              <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />
-              <text x="12" y="16" textAnchor="middle" fill="#fff" fontSize="12" fontWeight="bold">?</text>
-            </svg>
-            <span className="text-sm font-bold" style={{ color: 'var(--color-text-muted)' }}>{refsUnverified}</span>
-          </button>
-        )}
-
-        {/* Hallucinated - only show if > 0 */}
-        {refsHallucinated > 0 && (
-          <button
-            onClick={() => handleFilterClick('hallucination')}
-            className="flex items-center gap-1 px-2 py-1 rounded border transition-colors cursor-pointer"
-            style={{ 
-              backgroundColor: (isHallucinationSelected || hoveredChip === 'hallucination') ? 'var(--color-hallucination-bg)' : 'transparent',
-              borderColor: isHallucinationSelected ? 'var(--color-hallucination)' : 'transparent',
-            }}
-            onMouseEnter={() => setHoveredChip('hallucination')}
-            onMouseLeave={() => setHoveredChip(prev => (prev === 'hallucination' ? null : prev))}
-            title={`${countLabel(refsHallucinated, 'reference')} likely hallucinated`}
-          >
-            <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
-              <circle cx="12" cy="12" r="10" fill="var(--color-hallucination)" />
-              <path d="M12 4v10M10 6l2-2 2 2" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="12" cy="17.5" r="1.2" fill="#fff" />
-            </svg>
-            <span className="text-sm font-bold" style={{ color: 'var(--color-hallucination)' }}>{refsHallucinated}</span>
-          </button>
-        )}
-
-        {/* Separator and total */}
-        <span className="text-xs px-1" style={{ color: 'var(--color-text-muted)' }}>of {processedRefs}</span>
+      {/* One toggle per verdict: the count, and the filter for it. Selecting or
+          hovering changes colours only, so nothing moves under the pointer. */}
+      <div className="rc-verdicts" role="group" aria-label="Filter references by verdict">
+        {FILTERS.filter(f => f.id === 'verified' || f.always || counts[f.id] > 0).map(f => {
+          const n = counts[f.id]
+          const selected = statusFilter.includes(f.id)
+          const verdict = VERDICTS[f.id]
+          return (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setStatusFilter(f.id)}
+              disabled={n === 0 && f.id !== 'verified'}
+              aria-pressed={selected}
+              aria-label={`${n} ${f.noun ? plural(n, f.noun, f.label) : f.label}`}
+              className="rc-verdict rc-control no-hover-fx"
+              style={{
+                borderRadius: 'var(--control-radius)',
+                '--verdict': verdict.color,
+                '--verdict-bg': verdict.bg,
+              }}
+              title={f.title(n)}
+            >
+              <StatusMark status={f.id} size={16} decorative />
+              <span className="rc-verdict-count">{n}</span>
+              <span className="rc-verdict-label">{f.noun ? plural(n, f.noun, f.label) : f.label}</span>
+            </button>
+          )
+        })}
+        <span className="rc-verdict-total">of {processedRefs}</span>
       </div>
-
-      {/* Issue filter row - separate line. Each chip counts REFERENCES with
-          that issue type (same granularity as the References row above), so the
-          two rows agree — clicking a chip filters the list to those references. */}
-      {issueFilters.some(f => f.value > 0) && (
-        <div className="flex items-center gap-2 flex-wrap mt-2">
-          <span
-            className="text-xs font-medium"
-            style={{ color: 'var(--color-text-muted)' }}
-            title="References with each issue type — click to filter the list. Matches the References row above."
-          >
-            Filter by issue
-          </span>
-          {issueFilters.filter(f => f.value > 0).map(filter => {
-            const isSelected = statusFilter.includes(filter.id)
-            // Count nouns agree with the number ("1 Suggestion" / "2
-            // Suggestions"); adjectival filters ("Unverified") never change.
-            const chipLabel = filter.noun ? plural(filter.value, filter.noun, filter.label) : filter.label
-            const chipTitle = filter.noun
-              ? `${countLabel(filter.value, 'reference')} with ${filter.value === 1 ? 'a ' : ''}${chipLabel.toLowerCase()}`
-              : `${countLabel(filter.value, `${chipLabel.toLowerCase()} reference`)}`
-            return (
-              <button
-                key={filter.id}
-                type="button"
-                onClick={() => handleFilterClick(filter.id)}
-                aria-pressed={isSelected}
-                // Filter chips read as part of the action-control family
-                // (BUTTON_DESIGN §1.0/§4.7 / R33): the ONE 8px radius, never
-                // 9999px. Click-state stability (R52/§1.3): selecting or
-                // hovering swaps ONLY the background/border colour — never
-                // scale, shadow, or a ring box — so the chip never reflows or
-                // jumps under the cursor. The 1px border is always present.
-                className="group flex items-center gap-1 px-2 py-0.5 transition-colors cursor-pointer border rc-control"
-                style={{
-                  fontSize: '14px',
-                  lineHeight: '1.25rem',
-                  borderRadius: 'var(--control-radius)',
-                  backgroundColor: (isSelected || hoveredChip === `issue:${filter.id}`) ? filter.bgColor : 'transparent',
-                  borderColor: (isSelected || hoveredChip === `issue:${filter.id}`) ? filter.color : 'var(--color-border)',
-                  color: filter.color,
-                }}
-                onMouseEnter={() => setHoveredChip(`issue:${filter.id}`)}
-                onMouseLeave={() => setHoveredChip(prev => (prev === `issue:${filter.id}` ? null : prev))}
-                title={chipTitle}
-              >
-                <span className="font-semibold">{filter.value}</span>
-                <span>{chipLabel}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-    </div>
+    </section>
   )
 }

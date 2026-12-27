@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import Icon from '../common/Icon'
 import { formatFileSize } from '../../utils/formatters'
 
 /**
@@ -32,19 +33,16 @@ export default function FileDropZone({
         onDragLeave={onDragLeave}
         onDragOver={onDragOver}
         onDrop={onDrop}
-        className={`
-          relative rounded-lg border-2 border-dashed p-8 text-center transition-colors cursor-pointer
-          ${isDragging ? 'active' : ''}
-        `}
+        className={`drop-zone relative rounded-lg p-8 text-center cursor-pointer ${isDragging ? 'active' : ''}`}
         style={{
           borderColor: isDragging 
             ? 'var(--color-accent)' 
             : error 
               ? 'var(--color-error)' 
-              : 'var(--color-border)',
+              : 'var(--color-border-control)',
           backgroundColor: isDragging 
             ? 'var(--color-info-bg)' 
-            : 'var(--color-bg-primary)',
+            : 'transparent',
           opacity: disabled ? 0.6 : 1,
           cursor: disabled ? 'not-allowed' : 'pointer',
         }}
@@ -61,15 +59,7 @@ export default function FileDropZone({
         {file ? (
           <div className="space-y-2">
             <div className="flex items-center justify-center gap-2">
-              <svg 
-                className="w-8 h-8" 
-                fill="none" 
-                viewBox="0 0 24 24" 
-                stroke="currentColor"
-                style={{ color: 'var(--color-success)' }}
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
+              <Icon name="file" size={18} style={{ color: 'var(--color-text-secondary)' }} />
               <span 
                 className="font-medium"
                 style={{ color: 'var(--color-text-primary)' }}
@@ -89,8 +79,8 @@ export default function FileDropZone({
                   e.stopPropagation()
                   onClear()
                 }}
-                className="text-sm underline transition-colors"
-                style={{ color: 'var(--color-accent)' }}
+                type="button"
+                className="rc-text-btn"
               >
                 Choose different file
               </button>
@@ -98,29 +88,19 @@ export default function FileDropZone({
           </div>
         ) : (
           <div className="space-y-2">
-            <svg 
-              className="w-12 h-12 mx-auto" 
-              fill="none" 
-              viewBox="0 0 24 24" 
-              stroke="currentColor"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-            </svg>
+            <Icon name="upload" size={18} className="mx-auto" style={{ color: 'var(--color-text-secondary)' }} />
             <p style={{ color: 'var(--color-text-primary)' }}>
-              <span 
-                className="font-medium"
-                style={{ color: 'var(--color-accent)' }}
-              >
+              {/* The zone around it takes the click; the button serves the keyboard. */}
+              <button type="button" className="rc-text-btn" style={{ fontSize: 'inherit' }} disabled={disabled}>
                 Click to upload
-              </span>
+              </button>
               {' '}or drag and drop
             </p>
             <p 
               className="text-sm"
               style={{ color: 'var(--color-text-muted)' }}
             >
-              PDF · DOCX · ODT · RTF · TXT · TEX · LaTeX · BibTeX (.bib / .bbl) · Markdown · HTML (max 200MB)
+              PDF, DOCX, ODT, RTF, TXT, TeX, BibTeX (.bib, .bbl), Markdown or HTML, up to 200 MB
             </p>
           </div>
         )}
@@ -129,6 +109,7 @@ export default function FileDropZone({
       {/* Error message */}
       {error && (
         <p 
+          role="alert"
           className="mt-2 text-sm"
           style={{ color: 'var(--color-error)' }}
         >

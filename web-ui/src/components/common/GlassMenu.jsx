@@ -98,6 +98,13 @@ export default function GlassMenu({
     if (open && placed) focusableIn(panel.current)[0]?.focus({ preventScroll: true })
   }, [open, placed])
 
+  // Closed from outside (an item that starts a download, say): give focus back
+  // to the trigger instead of dropping it on <body>.
+  useEffect(() => {
+    if (!open) return undefined
+    return () => { if (document.activeElement === document.body) triggerButton()?.focus({ preventScroll: true }) }
+  }, [open])
+
   const onPanelKeyDown = (event) => {
     const items = focusableIn(panel.current)
     if (event.key === 'Tab') {

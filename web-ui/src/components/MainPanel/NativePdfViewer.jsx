@@ -15,7 +15,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
 const AI_COLORS = { fill: 'rgba(239,68,68,0.24)', stroke: 'rgba(239,68,68,0.8)' }
 // R28: the located reference-list ENTRY (the in-PDF jump target of an inline
 // citation) gets a distinct blue so it never reads as a verification verdict.
-const REF_ENTRY_COLORS = { fill: 'var(--color-accent-muted)', stroke: 'rgba(37,99,235,0.85)' }
+const REF_ENTRY_COLORS = { fill: 'rgba(59,130,246,0.26)', stroke: 'rgba(37,99,235,0.85)' }
 // R42: find-in-PDF matches are YELLOW; the active match is the accent/blue.
 // Deliberately outside the R14 status palette (green/red/amber/violet/orange/
 // slate) so a search highlight never reads as a verification verdict, and the

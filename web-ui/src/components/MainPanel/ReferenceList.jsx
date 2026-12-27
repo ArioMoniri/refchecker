@@ -4,7 +4,11 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { getEffectiveReferenceStatus, llmFoundMetadataMatchesCitation } from '../../utils/referenceStatus'
 import useReferenceActions from '../../hooks/useReferenceActions'
 import { useStyleStore } from '../../stores/useStyleStore'
-import { CITATION_STYLES, listCustomCitationStyles, filterIssuesForStyle } from '../../utils/formatters'
+import { useSettingsStore } from '../../stores/useSettingsStore'
+import { filterIssuesForStyle } from '../../utils/formatters'
+import EmptyState from '../common/EmptyState'
+import Icon, { Spinner } from '../common/Icon'
+import Notice from '../common/Notice'
 import {
   AddReferencePanel,
   SuggestAltPanel,
@@ -25,6 +29,8 @@ const computeDerivedStatus = (ref, isCheckComplete = false) => {
  */
 export default function ReferenceList({ references, isLoading, isCheckComplete = false }) {
   const statusFilter = useCheckStore(s => s.statusFilter)
+  const clearStatusFilter = useCheckStore(s => s.clearStatusFilter)
+  const openSettings = useSettingsStore(s => s.openSettings)
   const {
     selectedCheckId,
     busyKey,
@@ -45,6 +51,8 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
     isReverifying,
     isSuggesting,
     isRemoving,
+    notice,
+    clearNotice,
   } = useReferenceActions()
 
   const activeStyle = useStyleStore(s => s.format)
@@ -138,25 +146,8 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
 
   if (isLoading) {
     return (
-      <div 
-        className="rounded-lg border p-8 text-center"
-        style={{
-          backgroundColor: 'var(--color-bg-secondary)',
-          borderColor: 'var(--color-border)',
-        }}
-      >
-        <svg 
-          className="animate-spin h-8 w-8 mx-auto mb-3" 
-          fill="none" 
-          viewBox="0 0 24 24"
-          style={{ color: 'var(--color-accent)' }}
-        >
-          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-        </svg>
-        <p style={{ color: 'var(--color-text-muted)' }}>
-          Loading references...
-        </p>
+      <div className="rc-card">
+        <EmptyState title={<span role="status" className="inline-flex items-center gap-2"><Spinner /> Loading references...</span>} />
       </div>
     )
   }
@@ -167,89 +158,51 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
     // mid-extraction, which confused users into thinking the tool had hung.
     const finished = !!isCheckComplete
     return (
-      <div
-        className="rounded-lg border p-8 text-center"
-        style={{
-          backgroundColor: 'var(--color-bg-secondary)',
-          borderColor: finished ? 'var(--color-warning)' : 'var(--color-border)',
-        }}
-      >
-        <svg
-          className="w-12 h-12 mx-auto mb-3 opacity-60"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          style={{ color: finished ? 'var(--color-warning)' : 'var(--color-text-muted)' }}
-        >
-          {finished ? (
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-          ) : (
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-          )}
-        </svg>
-        <p style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>
-          {finished ? 'No references found in this document' : 'No references extracted yet'}
-        </p>
-        <p
-          className="text-sm mt-1"
-          style={{ color: 'var(--color-text-muted)' }}
-        >
-          {finished
-            ? 'The extractor finished but produced zero references. The file may have no bibliography, the wrong format, or the extraction mode may need to be changed (Settings → Reference Extraction).'
-            : 'References will appear here as they are found.'}
-        </p>
+      <div className="rc-card">
+        {finished ? (
+          <EmptyState
+            icon="alert"
+            title="No references found in this document"
+            action={(
+              <button type="button" className="rc-btn rc-btn-form rc-btn-outline rc-control" onClick={() => openSettings('General')}>
+                Open extraction settings
+              </button>
+            )}
+          >
+            The extractor finished but produced zero references. The file may have no bibliography, the wrong format, or the extraction mode may need to be changed (Settings, Reference Extraction).
+          </EmptyState>
+        ) : (
+          <EmptyState icon="file" title="No references extracted yet">
+            References will appear here as they are found.
+          </EmptyState>
+        )}
       </div>
     )
   }
 
   return (
-    <div 
-      className="rounded-lg border overflow-hidden relative"
-      style={{
-        backgroundColor: 'var(--color-bg-secondary)',
-        borderColor: 'var(--color-border)',
-      }}
-    >
-      <div 
-        className="px-4 py-3 border-b flex items-center justify-between relative"
-        style={{ borderColor: 'var(--color-border)', minHeight: '48px' }}
-      >
-        <h3
-          className="font-semibold"
-          style={{ color: 'var(--color-text-primary)' }}
-        >
+    <div className="rc-card relative">
+      {notice && <Notice tone={notice.tone} className="m-3" onDismiss={clearNotice}>{notice.text}</Notice>}
+      <div className="flex items-center gap-3 px-4 border-b" style={{ minHeight: 48 }}>
+        <h3 className="rc-section-title">
           References ({sortedReferences.length})
         </h3>
-        <div className="flex items-center gap-3 absolute right-4">
-          {statusFilter.length > 0 && (
-            <span
-              className="text-sm px-2 py-1 rounded"
-              style={{
-                backgroundColor: 'var(--color-bg-tertiary)',
-                color: 'var(--color-text-secondary)'
-              }}
-            >
-              Showing {filteredReferences.length} ({statusFilter.join(', ')})
-            </span>
-          )}
-          {selectedCheckId && (
-            <SuggestionStylePicker />
-          )}
-          {selectedCheckId && (
-            <button
-              onClick={() => setShowAdd(v => !v)}
-              className="text-xs px-2 py-1 rounded"
-              style={{
-                border: '1px solid var(--color-border)',
-                background: 'var(--color-bg-tertiary)',
-                color: 'var(--color-text-secondary)',
-              }}
-              title="Add a missing reference and verify it"
-            >
-              {showAdd ? 'Cancel' : '+ Add reference'}
-            </button>
-          )}
-        </div>
+        {statusFilter.length > 0 && (
+          <span className="rc-hint">
+            Showing {filteredReferences.length} ({statusFilter.join(', ')})
+          </span>
+        )}
+        {selectedCheckId && (
+          <button
+            type="button"
+            onClick={() => setShowAdd(v => !v)}
+            aria-expanded={showAdd}
+            className="rc-btn rc-btn-outline rc-control ml-auto"
+            title="Add a missing reference and verify it"
+          >
+            {showAdd ? 'Close form' : <><Icon name="plus" size={14} /> Add reference</>}
+          </button>
+        )}
       </div>
 
       {showAdd && (
@@ -271,12 +224,17 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
         onClear={clearRemovedRefs}
       />
 
-      <div
-        className="divide-y"
-        style={{ borderColor: 'var(--color-border)' }}
-      >
-        {filteredReferences.map((ref, displayIndex) => (
-            <div key={`ref-${ref.index ?? displayIndex}-${displayIndex}`}>
+      {filteredReferences.length === 0 ? (
+        <EmptyState
+          title="No references match this filter"
+          action={<button type="button" className="rc-btn rc-btn-form rc-btn-outline rc-control" onClick={clearStatusFilter}>Show all references</button>}
+        />
+      ) : (
+      <div className="divide-y rc-reference-list">
+        {filteredReferences.map((ref, displayIndex) => {
+          const ident = String(ref.id ?? ref.index ?? displayIndex)
+          return (
+            <div key={`ref-${ref.index ?? displayIndex}-${displayIndex}`} data-reference-row>
               <ReferenceCard
                 reference={ref}
                 index={ref.index ?? displayIndex}
@@ -284,26 +242,25 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
                 totalRefs={sortedReferences.length}
                 isCheckComplete={isCheckComplete}
               />
-              {selectedCheckId && (() => {
-                const ident = String(ref.id ?? ref.index ?? displayIndex)
-                return (
-                  <ReferenceRowActions
-                    reference={ref}
-                    displayIndex={displayIndex}
-                    selectedCheckId={selectedCheckId}
-                    onSuggest={handleSuggestAlt}
-                    onRemove={handleRemoveRef}
-                    onReverify={handleReverify}
-                    reverifyBusy={isReverifying(ident)}
-                    suggestBusy={isSuggesting(ident)}
-                    removeBusy={isRemoving(ident)}
-                    globalBusy={!!globalBusy}
-                  />
-                )
-              })()}
+              {selectedCheckId && (
+                <ReferenceRowActions
+                  reference={ref}
+                  displayIndex={displayIndex}
+                  selectedCheckId={selectedCheckId}
+                  onSuggest={handleSuggestAlt}
+                  onRemove={handleRemoveRef}
+                  onReverify={handleReverify}
+                  reverifyBusy={isReverifying(ident)}
+                  suggestBusy={isSuggesting(ident)}
+                  removeBusy={isRemoving(ident)}
+                  globalBusy={!!globalBusy}
+                />
+              )}
             </div>
-        ))}
+          )
+        })}
       </div>
+      )}
     </div>
   )
 }
@@ -332,11 +289,11 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
         color: 'var(--color-text-secondary)',
       }}
     >
-      <span style={{ fontWeight: 600 }}>
+      <span style={{ fontWeight: 500 }}>
         Removed ({removedRefs.length})
       </span>
       <span style={{ color: 'var(--color-text-muted)' }}>
-        — click Undo to put a reference back and re-verify it.
+        Choose one to put it back and verify it again.
       </span>
       <div className="flex flex-wrap gap-1.5 ml-auto">
         {removedRefs.slice(0, 6).map(snap => {
@@ -347,16 +304,10 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
               key={snap._stashKey}
               onClick={() => onRestore(snap)}
               disabled={restoring}
-              className="px-2 py-0.5 rounded-md"
-              style={{
-                border: '1px solid var(--color-border)',
-                background: 'var(--color-bg-primary)',
-                color: 'var(--color-text-secondary)',
-                opacity: restoring ? 0.6 : 1,
-              }}
+              className="rc-btn rc-btn-sm rc-btn-outline rc-control"
               title={`Undo remove: ${label}`}
             >
-              ↺ {short}
+              <Icon name="undo" size={12} /> {short}
             </button>
           )
         })}
@@ -367,49 +318,12 @@ function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
         )}
         <button
           onClick={onClear}
-          className="px-2 py-0.5 rounded-md"
-          style={{
-            border: '1px solid transparent',
-            background: 'transparent',
-            color: 'var(--color-text-muted)',
-          }}
+          className="rc-btn rc-btn-sm rc-btn-ghost rc-control"
           title="Discard the undo list"
         >
           Clear
         </button>
       </div>
     </div>
-  )
-}
-
-/**
- * Tiny inline style picker that lives in the References-tab header.
- * Writes to the shared useStyleStore so the Suggest-alternative panel
- * (and anything else that reads from the store) renders candidates in
- * whatever format the user picked here.
- */
-function SuggestionStylePicker() {
-  const format = useStyleStore(s => s.format)
-  const setFormat = useStyleStore(s => s.setFormat)
-  const customs = listCustomCitationStyles()
-  return (
-    <select
-      value={format}
-      onChange={(e) => setFormat(e.target.value, { userSelected: true })}
-      className="text-xs px-2 py-1 rounded border"
-      style={{
-        background: 'var(--color-bg-tertiary)',
-        borderColor: 'var(--color-border)',
-        color: 'var(--color-text-secondary)',
-      }}
-      title="Citation style used to render Suggest-alternative results"
-    >
-      {CITATION_STYLES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
-      {customs.length > 0 && (
-        <optgroup label="Custom">
-          {customs.map(s => <option key={s.id} value={`custom:${s.id}`}>{s.label || s.id}</option>)}
-        </optgroup>
-      )}
-    </select>
   )
 }

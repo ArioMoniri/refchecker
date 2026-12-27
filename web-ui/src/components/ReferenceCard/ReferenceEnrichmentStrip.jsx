@@ -1,7 +1,7 @@
-import { useState, useEffect, useId, useRef } from 'react'
+import { useState, useRef } from 'react'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import { lookupOclc } from '../../utils/api'
-import { isEventInside } from '../../utils/clickOutside'
+import GlassMenu, { MenuLabel } from '../common/GlassMenu'
 
 // Module-level cache for DOI → OCLC promises. The backend already
 // caches the answer on disk; this dedupes in-flight requests across
@@ -172,7 +172,7 @@ export default function ReferenceEnrichmentStrip({ enrichment }) {
           {prettyPubType && (
             <>
               <span style={{ color: 'var(--color-text-muted)' }}>Type:</span>
-              <PubTypeChip>{prettyPubType}</PubTypeChip>
+              <span>{prettyPubType}</span>
             </>
           )}
           {metaLine && (
@@ -214,27 +214,27 @@ export default function ReferenceEnrichmentStrip({ enrichment }) {
       {hasIdRow && (
         <div className="flex flex-wrap items-center gap-1.5">
           {openalex_id && (
-            <PillLink href={`https://openalex.org/${openalex_id}`} variant="primary" icon="🅾" title="Open in OpenAlex">
+            <PillLink href={`https://openalex.org/${openalex_id}`} title="Open in OpenAlex">
               {openalex_id}
             </PillLink>
           )}
           {pubmed_id && (
-            <PillLink href={`https://pubmed.ncbi.nlm.nih.gov/${pubmed_id}/`} variant="primary" icon="🅿" title="Open in PubMed">
+            <PillLink href={`https://pubmed.ncbi.nlm.nih.gov/${pubmed_id}/`} title="Open in PubMed">
               PMID {pubmed_id}
             </PillLink>
           )}
           {pmc_id && (
             <PillLink
               href={`https://www.ncbi.nlm.nih.gov/pmc/articles/PMC${pmc_id.replace(/^PMC/i, '')}/`}
-              variant="primary"
-              icon="📄"
+             
+             
               title="Open in PubMed Central"
             >
               PMC {pmc_id.replace(/^PMC/i, '')}
             </PillLink>
           )}
           {links.libkey && (
-            <PillLink href={links.libkey} variant="libkey" icon="🔥" title="Open in LibKey (free public DOI resolver)">
+            <PillLink href={links.libkey} title="Open in LibKey (free public DOI resolver)">
               LibKey
             </PillLink>
           )}
@@ -255,53 +255,33 @@ export default function ReferenceEnrichmentStrip({ enrichment }) {
         </div>
       )}
 
-      {/* Row 4: Additional Info — yellow/orange status pills */}
+      {/* Row 4: Additional info */}
       {hasAdditional && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-medium" style={{ color: 'var(--color-text-muted)' }}>Additional Info:</span>
+          <span className="font-medium" style={{ color: 'var(--color-text-muted)' }}>Additional info:</span>
           {has_funding && (
             <InfoPill title={funders.length ? `Funded by ${funders.join('; ')}` : 'Funded'}>
-              $ Funding
+              Funding
             </InfoPill>
           )}
           {has_affiliation && (
             <InfoPill title="Author institutions on file">
-              🏛 Affiliation
+              Affiliation
             </InfoPill>
           )}
           {Array.isArray(fields_of_study) && fields_of_study.slice(0, 3).map(fos => (
             <InfoPill key={fos} title="Field of Study">
-              🔬 {fos}
+              {fos}
             </InfoPill>
           ))}
           {is_open_access === true && (
-            <InfoPill title="Open Access" variant="success">
-              🔓 Open Access
+            <InfoPill title="Open Access">
+              Open Access
             </InfoPill>
           )}
         </div>
       )}
     </div>
-  )
-}
-
-/**
- * Round "Journal Article" / "Conference Proceedings" type chip — sits
- * at the start of row 1, matching the screenshot's blue-link style.
- */
-function PubTypeChip({ children }) {
-  return (
-    <span
-      className="px-1.5 py-0.5 rounded font-medium"
-      style={{
-        background: 'var(--color-info-bg)',
-        color: 'var(--color-info)',
-        border: '1px solid var(--color-border)',
-        whiteSpace: 'nowrap',
-      }}
-    >
-      {children}
-    </span>
   )
 }
 
@@ -338,44 +318,12 @@ function CountValue({ value, href, linkTitle }) {
   )
 }
 
-/**
- * Colored pill link. Variants:
- *   - primary: blue, used for DOI / OpenAlex / PMID / PMC
- *   - libkey:  orange flame, matches the LibKey brand colour
- *   - worldcat: blue book, matches the WorldCat brand colour
- */
-function PillLink({ href, children, variant = 'primary', icon, title }) {
+/** Link to this work (or author) in another catalogue. */
+function PillLink({ href, children, title }) {
   const handleClick = (e) => {
     if (!isTauri()) return
     e.preventDefault()
     try { openExternal(href) } catch { /* fall through */ }
-  }
-  // Theme-friendly palette. `primary` uses the app's info palette
-  // so PMC / OpenAlex / PMID share the same blue accent. `libkey`
-  // and `worldcat` keep their brand-ish hue but at semi-transparent
-  // tint so the chips don't fight the rest of the theme — matches
-  // the user's reference screenshot (light tinted backgrounds,
-  // coloured text).
-  const palette = {
-    primary: {
-      fg: 'var(--color-link)',
-      bg: 'var(--color-info-bg)',
-      border: 'var(--color-info)',
-    },
-    libkey: {
-      fg: '#ea580c',
-      bg: 'rgba(234, 88, 12, 0.10)',
-      border: 'rgba(234, 88, 12, 0.45)',
-    },
-    worldcat: {
-      fg: '#16a34a',
-      bg: 'rgba(22, 163, 74, 0.10)',
-      border: 'rgba(22, 163, 74, 0.45)',
-    },
-  }[variant] || {
-    fg: 'var(--color-link)',
-    bg: 'var(--color-info-bg)',
-    border: 'var(--color-info)',
   }
   return (
     <a
@@ -383,46 +331,17 @@ function PillLink({ href, children, variant = 'primary', icon, title }) {
       onClick={handleClick}
       target="_blank"
       rel="noopener noreferrer"
-      className="px-2 py-0.5 rounded-full inline-flex items-center gap-1 hover:opacity-80 font-medium transition-opacity"
-      style={{
-        background: palette.bg,
-        color: palette.fg,
-        border: `1px solid ${palette.border}`,
-        whiteSpace: 'nowrap',
-        textDecoration: 'none',
-      }}
+      className="rc-id-link"
       title={title || ''}
     >
-      {icon && <span aria-hidden="true">{icon}</span>}
-      <span>{children}</span>
+      {children}
     </a>
   )
 }
 
-/**
- * Bottom-row Additional-Info pill (yellow/amber by default, matching
- * the screenshot's Funding / Affiliation / Field of Study chips).
- */
-function InfoPill({ children, title, variant = 'warning' }) {
-  const palette = {
-    warning: { fg: 'var(--color-warning)', bg: 'var(--color-warning-bg)' },
-    success: { fg: 'var(--color-success)', bg: 'var(--color-success-bg)' },
-    suggestion: { fg: 'var(--color-suggestion)', bg: 'var(--color-suggestion-bg)' },
-  }[variant] || { fg: 'var(--color-warning)', bg: 'var(--color-warning-bg)' }
-  return (
-    <span
-      className="px-2 py-0.5 rounded-full inline-flex items-center gap-1 font-medium"
-      style={{
-        background: palette.bg,
-        color: palette.fg,
-        border: `1px solid ${palette.fg}33`,
-        whiteSpace: 'nowrap',
-      }}
-      title={title || ''}
-    >
-      {children}
-    </span>
-  )
+/** Plain fact about the work. Neutral: colour is kept for verdicts. */
+function InfoPill({ children, title }) {
+  return <span title={title || ''}>{children}</span>
 }
 
 /**
@@ -464,111 +383,50 @@ function WorldCatPill({ searchUrl, doi }) {
       : 'Search WorldCat for this work (hover to look up exact OCLC)'
   return (
     <span onMouseEnter={triggerLookup} className="inline-flex">
-      <PillLink href={href} variant="worldcat" icon="📚" title={title}>
-        WorldCat {resolving ? '…' : (isDirect ? '' : '')}
+      <PillLink href={href} title={title}>
+        WorldCat
       </PillLink>
     </span>
   )
 }
 
 function AuthorsPopover({ authors }) {
-  const [open, setOpen] = useState(false)
-  const [align, setAlign] = useState('left')
-  const wrapperRef = useRef(null)
-  const popoverRef = useRef(null)
-  const baseId = useId()
-  const triggerId = `${baseId}-trigger`
-  const menuId = `${baseId}-menu`
   const withIds = authors.filter(a => a?.orcid || a?.openalex_id)
-
-  useEffect(() => {
-    if (!open) return undefined
-    const onDown = (e) => {
-      if (wrapperRef.current && !isEventInside(e, wrapperRef.current)) {
-        setOpen(false)
-      }
-    }
-    const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!open || !popoverRef.current) return
-    const rect = popoverRef.current.getBoundingClientRect()
-    if (rect.right > window.innerWidth - 8) setAlign('right')
-  }, [open])
-
   if (withIds.length === 0) return null
 
-  const popoverStyle = {
-    top: '100%',
-    minWidth: 260,
-    maxWidth: 360,
-    background: 'var(--color-bg-secondary)',
-    border: '1px solid var(--color-border)',
-    ...(align === 'right' ? { right: 0 } : { left: 0 }),
-  }
-
   return (
-    <div ref={wrapperRef} className="relative inline-block">
-      <button
-        id={triggerId}
-        onClick={() => setOpen(v => !v)}
-        className="px-2 py-0.5 rounded-full font-medium"
-        style={{
-          background: 'var(--color-info-bg)',
-          border: '1px solid var(--color-info)33',
-          color: 'var(--color-info)',
-          whiteSpace: 'nowrap',
-        }}
-        title="Authors with ORCID / OpenAlex profiles"
-        aria-expanded={open}
-        aria-haspopup="menu"
-        aria-controls={menuId}
-      >
-        🆔 ORCID ({withIds.length})
-      </button>
-      {open && (
-        <div
-          ref={popoverRef}
-          id={menuId}
-          role="menu"
-          aria-labelledby={triggerId}
-          className="absolute z-50 mt-1 p-2 rounded-md shadow-lg"
-          style={popoverStyle}
-        >
-          <div className="text-xs font-semibold mb-1.5" style={{ color: 'var(--color-text-primary)' }}>
-            Author profiles
-          </div>
-          {authors.map((a, i) => (
-            <div key={`${a.name || i}`} className="py-1 flex flex-wrap items-center gap-1.5 text-xs">
-              <span style={{ color: 'var(--color-text-primary)', fontWeight: 500 }}>
-                {a.name}
-              </span>
-              {a.orcid && (
-                <PillLink href={`https://orcid.org/${a.orcid}`} variant="primary" title="Open ORCID profile">
-                  ORCID {a.orcid}
-                </PillLink>
-              )}
-              {a.openalex_id && (
-                <PillLink href={`https://openalex.org/${a.openalex_id}`} variant="primary" title="Open OpenAlex author profile">
-                  OpenAlex {a.openalex_id}
-                </PillLink>
-              )}
-              {Array.isArray(a.institutions) && a.institutions.length > 0 && (
-                <span className="text-xs" style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
-                  {a.institutions.slice(0, 2).join(', ')}
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
+    <GlassMenu
+      role="dialog"
+      align="start"
+      label="Author profiles"
+      width={320}
+      trigger={(props) => (
+        <button type="button" className="rc-text-btn" title="Authors with ORCID / OpenAlex profiles" {...props}>
+          ORCID ({withIds.length})
+        </button>
       )}
-    </div>
+    >
+      <MenuLabel>Author profiles</MenuLabel>
+      {authors.map((a, i) => (
+        <div key={`${a.name || i}`} className="px-2 py-1 text-xs">
+          <div style={{ fontWeight: 500 }}>{a.name}</div>
+          <div className="flex flex-wrap gap-x-3">
+            {a.orcid && (
+              <PillLink href={`https://orcid.org/${a.orcid}`} title="Open ORCID profile">
+                ORCID {a.orcid}
+              </PillLink>
+            )}
+            {a.openalex_id && (
+              <PillLink href={`https://openalex.org/${a.openalex_id}`} title="Open OpenAlex author profile">
+                OpenAlex {a.openalex_id}
+              </PillLink>
+            )}
+          </div>
+          {Array.isArray(a.institutions) && a.institutions.length > 0 && (
+            <div style={{ color: 'var(--color-text-secondary)' }}>{a.institutions.slice(0, 2).join(', ')}</div>
+          )}
+        </div>
+      ))}
+    </GlassMenu>
   )
 }

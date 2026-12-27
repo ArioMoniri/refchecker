@@ -47,7 +47,7 @@ describe('AdditionalInfoBar real-data gating', () => {
     render(<AdditionalInfoBar reference={{ title: 'A real paper' }} />)
     // Checked refs are auto-saved, so the resting label is the honest "✓ In Library"
     // (the old misleading "+ Add to Library" was removed).
-    expect(screen.getByRole('button', { name: '✓ In Library' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'In Library' })).toBeInTheDocument()
     // No enrichment -> none of the info pills appear.
     expect(screen.queryByRole('button', { name: 'Abstract' })).toBeNull()
     expect(screen.queryByText(/^Published /)).toBeNull()

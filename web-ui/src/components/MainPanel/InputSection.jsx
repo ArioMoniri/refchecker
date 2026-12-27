@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import Button from '../common/Button'
+import SegmentedControl from '../common/SegmentedControl'
 import FileDropZone from './FileDropZone'
 import BulkInputZone from './BulkInputZone'
 import { useCheckStore } from '../../stores/useCheckStore'
@@ -13,8 +14,10 @@ import { useFileUpload } from '../../hooks/useFileUpload'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { getConfigApiKey } from '../../utils/llmRequestFields'
-import ResearchRunForm from '../Research/ResearchRunForm'
+import lazyPanel from '../common/lazyPanel'
 import { useResearchStore } from '../../stores/useResearchStore'
+
+const ResearchRunForm = lazyPanel(() => import('../Research/ResearchRunForm'))
 
 /**
  * Collect the opt-in AI-detection request fields, or null when disabled.
@@ -91,7 +94,6 @@ function sanitizeUrlInput(input) {
  */
 export default function InputSection() {
   const [inputMode, setInputMode] = useState('url') // url, file, text, bulk
-  const [hoveredMode, setHoveredMode] = useState(null)
   const [inputValue, setInputValue] = useState('')
   const [pendingAutoSubmit, setPendingAutoSubmit] = useState(false)
   const [textValue, setTextValue] = useState('')
@@ -487,82 +489,67 @@ export default function InputSection() {
     }))
   }
 
+  const canSubmit = !isChecking && !isComplete && inputMode !== 'bulk'
+  const submitButton = canSubmit && (
+    <Button
+      onClick={handleSubmit}
+      loading={isSubmitting}
+      disabled={
+        (inputMode === 'url' && !inputValue.trim()) ||
+        (inputMode === 'file' && !fileUpload.file) ||
+        (inputMode === 'text' && !textValue.trim())
+      }
+      className={inputMode === 'url' ? 'rc-url-submit' : ''}
+    >
+      Check References
+    </Button>
+  )
+
   return (
-    <div
-      className="rounded-lg border p-4 lg:p-6"
-      style={{
-        backgroundColor: 'var(--color-bg-secondary)',
-        borderColor: 'var(--color-border)',
-      }}
+    <section
+      className="rc-card p-5"
+      aria-labelledby="check-heading"
       onDragOver={handleBannerDragOver}
       onDrop={handleBannerDrop}
     >
-      <h2
-        className="text-lg font-semibold mb-4"
-        style={{ color: 'var(--color-text-primary)' }}
-      >
-        Check Paper References
-      </h2>
+      <h2 id="check-heading" className="rc-paper-title mb-4">Check Paper References</h2>
 
-      {/* Input mode tabs - horizontally scrollable on mobile */}
-      <div className="flex gap-2 mb-4 overflow-x-auto pb-1 -mx-1 px-1">
-        {[
-          { id: 'url', label: 'URL / ArXiv ID' },
-          { id: 'file', label: 'Upload File' },
-          { id: 'text', label: 'Paste Text' },
-          { id: 'bulk', label: 'Bulk' },
-        ].map(mode => {
-          const isActive = inputMode === mode.id
-          const isHovered = !isChecking && !isActive && hoveredMode === mode.id
-          return (
-          <button
-            key={mode.id}
-            onClick={() => setInputMode(mode.id)}
-            disabled={isChecking}
-            className="px-3 py-2 text-sm font-medium rounded-lg transition-colors duration-150 whitespace-nowrap flex-shrink-0"
-            style={{
-              backgroundColor: isHovered
-                ? 'var(--color-bg-hover)'
-                : 'var(--color-bg-primary)',
-              color: isActive
-                ? 'var(--color-text-primary)'
-                : 'var(--color-text-secondary)',
-              border: (isActive || isHovered)
-                ? '1px solid var(--color-accent)'
-                : '1px solid var(--color-border)',
-              cursor: isChecking ? 'not-allowed' : 'pointer',
-            }}
-            onMouseEnter={() => setHoveredMode(mode.id)}
-            onMouseLeave={() => setHoveredMode(prev => (prev === mode.id ? null : prev))}
-          >
-            {mode.label}
-          </button>
-          )
-        })}
+      <div className="mb-4 max-w-full overflow-x-auto">
+        <SegmentedControl
+          aria-label="Input type"
+          value={inputMode}
+          onValueChange={setInputMode}
+          disabled={isChecking}
+          items={[
+            { value: 'url', label: 'URL / ArXiv ID' },
+            { value: 'file', label: 'Upload File' },
+            { value: 'text', label: 'Paste Text' },
+            { value: 'bulk', label: 'Bulk' },
+          ]}
+        />
       </div>
 
-      {/* Input area based on mode */}
-      <div className="mb-4">
+      <div>
         {inputMode === 'url' && (
-          <input
-            type="text"
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && inputValue.trim() && !isChecking && !isSubmitting) {
-                e.preventDefault()
-                handleSubmit()
-              }
-            }}
-            placeholder="Enter ArXiv ID (e.g., 2401.12345) or URL"
-            disabled={isChecking}
-            className="w-full px-4 py-3 rounded-lg border focus:outline-none focus:ring-2"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-            }}
-          />
+          <div className="flex flex-col lg:flex-row gap-2">
+            <input
+              type="text"
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && inputValue.trim() && !isChecking && !isSubmitting) {
+                  e.preventDefault()
+                  handleSubmit()
+                }
+              }}
+              aria-label="URL or ArXiv ID"
+              placeholder="Enter ArXiv ID (e.g., 2401.12345) or URL"
+              disabled={isChecking}
+              className="rc-input flex-1"
+              style={{ height: 44, fontSize: 14 }}
+            />
+            {submitButton}
+          </div>
         )}
 
         {inputMode === 'file' && (
@@ -587,18 +574,15 @@ export default function InputSection() {
             placeholder="Paste bibliography text here..."
             disabled={isChecking}
             rows={6}
-            className="w-full px-4 py-3 rounded-lg border focus:outline-none focus:ring-2 resize-y"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-            }}
+            aria-label="Bibliography text"
+            className="rc-textarea resize-y"
+            style={{ fontSize: 14 }}
           />
         )}
 
         {inputMode === 'bulk' && (
           <label
-            className="flex items-center gap-2 mb-3 text-sm cursor-pointer"
+            className="flex items-baseline gap-2 mb-3 text-[13px] cursor-pointer"
             style={{ color: 'var(--color-text-primary)' }}
             title="Write a per-reference research export (CSV/JSONL, summary, manifest) instead of individual reports"
           >
@@ -610,8 +594,8 @@ export default function InputSection() {
               data-testid="research-export-toggle"
             />
             <span>Research export</span>
-            <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-              corpus audit with downloadable CSV/JSONL, same as the CLI&apos;s --research-export
+            <span className="rc-hint">
+              One audit over all papers, with CSV and JSONL to download. Same as --research-export on the command line
             </span>
           </label>
         )}
@@ -637,21 +621,8 @@ export default function InputSection() {
         )}
       </div>
 
-      {/* Action buttons */}
-      <div className="flex items-center gap-3">
-        {!isChecking && !isComplete && inputMode !== 'bulk' && (
-          <Button 
-            onClick={handleSubmit}
-            loading={isSubmitting}
-            disabled={
-              (inputMode === 'url' && !inputValue.trim()) ||
-              (inputMode === 'file' && !fileUpload.file) ||
-              (inputMode === 'text' && !textValue.trim())
-            }
-          >
-            Check References
-          </Button>
-        )}
+      <div className="flex items-center gap-3 mt-4 empty:hidden">
+        {inputMode !== 'url' && submitButton}
 
         {!isChecking && !isComplete && inputMode === 'bulk' && !researchExport && (
           <Button 
@@ -677,6 +648,6 @@ export default function InputSection() {
           </Button>
         )}
       </div>
-    </div>
+    </section>
   )
 }

@@ -6,6 +6,8 @@ import { formatDate, filterIssuesForStyle, plural, countLabel } from '../../util
 import { logger } from '../../utils/logger'
 import { buildReferenceSummary } from '../../utils/referenceStatus'
 import * as api from '../../utils/api'
+import Icon, { Spinner } from '../common/Icon'
+import StatusMark from '../common/StatusMark'
 
 /**
  * Convert arXiv ID to full URL if needed
@@ -175,335 +177,137 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
     }
   }
 
-  // Status indicator based on errors or in-progress state
-  const getStatusIndicator = () => {
-    if (item.status === 'in_progress') {
-      return { color: 'var(--color-accent)', label: 'In progress', isAnimated: true }
-    }
-    if (item.status === 'cancelled') {
-      return { color: 'var(--color-warning)', label: 'Cancelled', isAnimated: false }
-    }
-    if (item.status === 'error') {
-      return { color: 'var(--color-error)', label: 'Error', isAnimated: false }
-    }
-    // Build combined status from all issue types
-    const parts = []
-    let color = 'var(--color-success)'
-    if (hallucinationCount > 0) {
-      parts.push(`${hallucinationCount} hallucinated`)
-      color = 'var(--color-hallucination)'
-    }
-    if (refsWithErrors > 0) {
-      parts.push(`${countLabel(refsWithErrors, 'ref')} with errors`)
-      if (color === 'var(--color-success)') color = 'var(--color-error)'
-    }
-    if (refsWithWarningsOnly > 0) {
-      parts.push(`${countLabel(refsWithWarningsOnly, 'ref')} with warnings`)
-      if (color === 'var(--color-success)') color = 'var(--color-warning)'
-    }
-    if (unverifiedCount > 0) {
-      parts.push(`${unverifiedCount} unverified`)
-      if (color === 'var(--color-success)') color = 'var(--color-text-muted)'
-    }
-    if (parts.length === 0) {
-      return { color: 'var(--color-success)', label: 'All verified', isAnimated: false }
-    }
-    return { color, label: parts.join(', '), isAnimated: false }
-  }
+  // One entry per verdict that occurs. The mark is decorative; the title names
+  // the verdict and its count.
+  const showCounts = !isPlaceholder && (processedRefs > 0 || isComplete)
+  const counts = [
+    ['error', refsWithErrors, `${countLabel(refsWithErrors, 'ref')} with ${plural(refsWithErrors, 'an error', 'errors')}`],
+    ['warning', refsWithWarningsOnly, `${countLabel(refsWithWarningsOnly, 'ref')} with ${plural(refsWithWarningsOnly, 'a warning', 'warnings')}`],
+    ['suggestion', refsWithSuggestionsOnly, `${countLabel(refsWithSuggestionsOnly, 'ref')} with ${plural(refsWithSuggestionsOnly, 'a suggestion', 'suggestions')}`],
+    ['unverified', unverifiedCount, countLabel(unverifiedCount, 'unverified ref')],
+    ['hallucination', hallucinationCount, countLabel(hallucinationCount, 'likely hallucinated ref')],
+  ].filter(([, n]) => n > 0)
+  const allVerified = item.status === 'completed' && counts.length === 0 && totalRefs > 0
+    && summaryCounts.references.verified >= totalRefs
+  const beforeEnd = (item.status === 'error' || item.status === 'cancelled') && counts.length > 0
 
-  const status = getStatusIndicator()
+  const statusText = isPlaceholder ? 'Start a new check'
+    : item.status === 'error' ? 'Check failed'
+      : item.status === 'cancelled' ? 'Cancelled'
+        : isInProgress ? (totalRefs > 0 ? `${processedRefs}/${totalRefs}` : 'Extracting...')
+          : countLabel(totalRefs, 'ref')
 
   return (
     <div
       data-history-item
       onClick={handleClick}
-      className={`px-3 cursor-pointer transition-colors rounded-md relative ${!isSelected ? 'history-item-hoverable' : ''} ${compact ? 'py-1.5 mx-1' : 'py-2 mx-2 my-0.5'}`}
-      style={{
-        backgroundColor: isSelected ? 'var(--color-bg-tertiary)' : undefined,
-        minHeight: '72px',
-      }}
+      className={`rc-history-item cursor-pointer ${!isSelected ? 'history-item-hoverable' : ''} ${compact ? 'rc-history-item-compact' : ''}`}
+      data-selected={isSelected || undefined}
     >
-      {/* Label / Title - full width, controls overlay on top */}
-      <div className="w-full">
-        {isEditing ? (
-          <input
-            type="text"
-            value={editValue}
-            onChange={(e) => setEditValue(e.target.value)}
-            onBlur={handleEditSave}
-            onKeyDown={handleKeyDown}
-            onClick={(e) => e.stopPropagation()}
-            autoFocus
-            className="w-full px-2 py-1 text-sm rounded border focus:outline-none focus:ring-1"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-accent)',
-              color: 'var(--color-text-primary)',
-            }}
-          />
-        ) : (
-          <div 
-            className="font-medium text-sm leading-tight overflow-hidden text-ellipsis whitespace-nowrap"
-            style={{ color: 'var(--color-text-primary)' }}
-            title={displayLabel}
-          >
-            {displayLabel}
-          </div>
-        )}
-        
-        {/* Paper source URL (show if available, but not for pasted text or file uploads which use temp paths) */}
-        {/* In compact mode, still show for URL sources */}
-        {!isPlaceholder && item.paper_source && item.source_type !== 'text' && item.source_type !== 'file' && (
-          <div 
-            className="text-xs mt-0.5 overflow-hidden text-ellipsis whitespace-nowrap"
-            style={{ color: 'var(--color-text-muted)' }}
-            title={expandArxivId(item.paper_source)}
-          >
-            {expandArxivId(item.paper_source)}
-          </div>
-        )}
-        
-        {/* Date (hide for placeholder or missing timestamp, or in compact mode) */}
-        {!compact && item.timestamp && !isPlaceholder && (
-          <div 
-            className="text-xs mt-1"
-            style={{ color: 'var(--color-text-muted)' }}
-          >
-            {formatDate(item.timestamp)}
-          </div>
-        )}
+      {isEditing ? (
+        <input
+          type="text"
+          value={editValue}
+          onChange={(e) => setEditValue(e.target.value)}
+          onBlur={handleEditSave}
+          onKeyDown={handleKeyDown}
+          onClick={(e) => e.stopPropagation()}
+          autoFocus
+          aria-label="Check label"
+          className="rc-input"
+          style={{ height: 28 }}
+        />
+      ) : isPlaceholder ? (
+        // The "New refcheck" button above does the same for the keyboard.
+        <div className="rc-history-title">{displayLabel}</div>
+      ) : (
+        // A real button, so a check can be opened from the keyboard. The row
+        // keeps its own click handler for the space around it.
+        <button
+          type="button"
+          className="rc-history-title no-hover-fx"
+          aria-current={isSelected ? 'true' : undefined}
+          onClick={(e) => { e.stopPropagation(); handleClick() }}
+          title={displayLabel}
+        >
+          {displayLabel}
+        </button>
+      )}
 
-        {/* Stats summary - compact layout */}
-        <div className="flex items-center gap-1.5 mt-1 text-xs" style={{ color: 'var(--color-text-muted)' }}>
-          {/* Stats content - can shrink */}
-          <div className="flex items-center gap-1.5 flex-1 min-w-0 flex-wrap">
-            {/* Error icon for failed checks */}
-            {item.status === 'error' && (
-              <svg className="w-3 h-3 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" style={{ color: 'var(--color-error)' }}>
-                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-              </svg>
-            )}
-            {/* Warning icon for cancelled checks */}
-            {item.status === 'cancelled' && (
-              <svg className="w-3 h-3 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" style={{ color: 'var(--color-warning)' }}>
-                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8 7a1 1 0 00-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1zm4 0a1 1 0 00-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" />
-              </svg>
-            )}
-            <span className="truncate" style={{ color: item.status === 'error' ? 'var(--color-error)' : (item.status === 'cancelled' ? 'var(--color-warning)' : undefined) }}>
-              {isPlaceholder 
-                ? 'Start a new check' 
-                : (item.status === 'error'
-                    ? 'Check failed'
-                    : (item.status === 'cancelled'
-                        ? 'Cancelled'
-                        : (isInProgress 
-                            ? (totalRefs > 0 ? `${processedRefs}/${totalRefs}` : 'Extracting...') 
-                            : countLabel(totalRefs, 'ref'))))}
-            </span>
-            {/* Show error/warning/suggestion counts with compact icons (only after refs start processing) */}
-            {!isPlaceholder && (processedRefs > 0 || isComplete) && (
-              <>
-                {refsWithErrors > 0 && (
-                  <span className="flex items-center flex-shrink-0" style={{ color: 'var(--color-error)' }} title={`${countLabel(refsWithErrors, 'ref')} with ${plural(refsWithErrors, 'an error', 'errors')}`}>
-                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-                    </svg>
-                    <span className="ml-0.5">{refsWithErrors}</span>
-                  </span>
-                )}
-                {refsWithWarningsOnly > 0 && (
-                  <span className="flex items-center flex-shrink-0" style={{ color: 'var(--color-warning)' }} title={`${countLabel(refsWithWarningsOnly, 'ref')} with ${plural(refsWithWarningsOnly, 'a warning', 'warnings')}`}>
-                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-                    </svg>
-                    <span className="ml-0.5">{refsWithWarningsOnly}</span>
-                  </span>
-                )}
-                {refsWithSuggestionsOnly > 0 && (
-                  <span className="flex items-center flex-shrink-0" style={{ color: 'var(--color-suggestion)' }} title={`${countLabel(refsWithSuggestionsOnly, 'ref')} with ${plural(refsWithSuggestionsOnly, 'a suggestion', 'suggestions')}`}>
-                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                      <path d="M11 3a1 1 0 10-2 0v1a1 1 0 102 0V3zM15.657 5.757a1 1 0 00-1.414-1.414l-.707.707a1 1 0 001.414 1.414l.707-.707zM18 10a1 1 0 01-1 1h-1a1 1 0 110-2h1a1 1 0 011 1zM5.05 6.464A1 1 0 106.464 5.05l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM5 10a1 1 0 01-1 1H3a1 1 0 110-2h1a1 1 0 011 1zM8 16v-1h4v1a2 2 0 11-4 0zM12 14c.015-.34.208-.646.477-.859a4 4 0 10-4.954 0c.27.213.462.519.476.859h4.002z" />
-                    </svg>
-                    <span className="ml-0.5">{refsWithSuggestionsOnly}</span>
-                  </span>
-                )}
-                {unverifiedCount > 0 && (
-                  <span className="flex items-center flex-shrink-0" style={{ color: 'var(--color-text-muted)' }} title={countLabel(unverifiedCount, 'unverified ref')}>
-                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-3a1 1 0 00-.867.5 1 1 0 11-1.731-1A3 3 0 0113 8a3.001 3.001 0 01-2 2.83V11a1 1 0 11-2 0v-1a1 1 0 011-1 1 1 0 100-2zm0 8a1 1 0 100-2 1 1 0 000 2z" clipRule="evenodd" />
-                    </svg>
-                    <span className="ml-0.5">{unverifiedCount}</span>
-                  </span>
-                )}
-                {hallucinationCount > 0 && (
-                  <span className="flex items-center flex-shrink-0" style={{ color: 'var(--color-hallucination)' }} title={countLabel(hallucinationCount, 'likely hallucinated ref')}>
-                    <svg className="w-3 h-3" viewBox="0 0 24 24" fill="currentColor">
-                      <circle cx="12" cy="12" r="10" />
-                      <path d="M12 4v10M10 6l2-2 2 2" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-                      <circle cx="12" cy="17.5" r="1.2" fill="#fff" />
-                    </svg>
-                    <span className="ml-0.5">{hallucinationCount}</span>
-                  </span>
-                )}
-                {/* Green check only when completed with no issues at all */}
-                {!isInProgress && refsWithErrors === 0 && refsWithWarningsOnly === 0 && refsWithSuggestionsOnly === 0 && unverifiedCount === 0 && hallucinationCount === 0 && item.status === 'completed' && (
-                  <svg className="w-3 h-3 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" style={{ color: 'var(--color-success)' }} title="All references verified">
-                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                  </svg>
-                )}
-              </>
-            )}
-            {/* Show spinner for in-progress */}
-            {!isPlaceholder && status.isAnimated && (
-              <svg className="w-3 h-3 animate-spin flex-shrink-0" fill="none" viewBox="0 0 24 24" style={{ color: status.color }}>
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-              </svg>
-            )}
-          </div>
-          {/* Cancel button for in-progress checks - only visible on hover */}
-          {isInProgress && item.session_id && (
-            <button
-              onClick={handleCancelCheck}
-              disabled={isCancelling}
-              className="history-item-cancel flex-shrink-0 text-xs px-2 py-0.5 rounded transition-colors"
-              style={{
-                backgroundColor: 'var(--color-error-bg)',
-                color: 'var(--color-error)',
-                cursor: isCancelling ? 'wait' : 'pointer',
-              }}
-              onMouseEnter={(e) => {
-                if (!isCancelling) {
-                  e.currentTarget.style.backgroundColor = 'var(--color-destructive)'
-                  e.currentTarget.style.color = 'white'
-                }
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--color-error-bg)'
-                e.currentTarget.style.color = 'var(--color-error)'
-              }}
-              title="Cancel this check"
-            >
-              {isCancelling ? '...' : 'Cancel'}
-            </button>
-          )}
+      {/* Source URL, not for pasted text or uploads, which use temp paths */}
+      {!isPlaceholder && item.paper_source && item.source_type !== 'text' && item.source_type !== 'file' && (
+        <div className="rc-history-meta truncate" title={expandArxivId(item.paper_source)}>
+          {expandArxivId(item.paper_source)}
         </div>
-        
-        {/* Progress bar for in-progress checks */}
-        {isInProgress && totalRefs > 0 && (
-          <div className="mt-2">
-            <div 
-              className="h-1 rounded-full overflow-hidden"
-              style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
+      )}
+      {!compact && item.timestamp && !isPlaceholder && (
+        <div className="rc-history-meta">{formatDate(item.timestamp)}</div>
+      )}
+
+      <div className="rc-history-meta flex items-center gap-2">
+        <div className="flex items-center gap-x-2 flex-1 min-w-0 flex-wrap tabular-nums">
+          {isInProgress && <Spinner size={12} />}
+          <span
+            className="truncate"
+            style={{ color: item.status === 'error' ? 'var(--color-error)' : item.status === 'cancelled' ? 'var(--color-warning)' : undefined }}
+          >
+            {statusText}
+          </span>
+          {showCounts && counts.map(([id, n, title]) => (
+            <span
+              key={id}
+              className="inline-flex items-center gap-1"
+              title={title}
+              role="img"
+              aria-label={beforeEnd ? `${title} before it ${item.status === 'error' ? 'failed' : 'was cancelled'}` : title}
             >
-              <div 
-                className="h-full rounded-full transition-colors duration-300 progress-bar"
-                style={{ 
-                  width: `${Math.round(progressPercent)}%`,
-                }}
-              />
-            </div>
-            <p 
-              className="text-xs mt-0.5"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              {Math.round(progressPercent)}% complete
-            </p>
-          </div>
+              <StatusMark status={id} size={12} decorative />
+              <span>{n}</span>
+            </span>
+          ))}
+          {/* Only when every reference is verified, not merely free of issues */}
+          {allVerified && <StatusMark status="verified" size={12} label="All references verified" />}
+        </div>
+        {isInProgress && item.session_id && (
+          <button
+            type="button"
+            onClick={handleCancelCheck}
+            disabled={isCancelling}
+            className="history-item-cancel rc-btn rc-btn-sm rc-btn-danger rc-control"
+            title="Cancel this check"
+          >
+            {isCancelling ? 'Cancelling' : 'Cancel'}
+          </button>
         )}
       </div>
 
-      {/* Action buttons - positioned absolutely to overlay title */}
+      {isInProgress && totalRefs > 0 && (
+        <div className="mt-1">
+          <div className="rc-progress" style={{ height: 3 }} aria-hidden="true">
+            <span style={{ transform: `scaleX(${Math.round(progressPercent) / 100})` }} />
+          </div>
+          <p className="rc-history-meta mt-0.5">{Math.round(progressPercent)}% complete</p>
+        </div>
+      )}
+
+      {/* Laid over the end of the title; also shown on keyboard focus. */}
       {isConfirmingDelete ? (
-        <div 
-          className="absolute top-2 right-2 flex items-center gap-1 px-2 py-1 rounded-lg"
-          style={{ backgroundColor: 'var(--color-error-bg)' }}
-        >
-          <button
-            onClick={handleConfirmDelete}
-            className="p-1 rounded transition-colors"
-            style={{ color: 'var(--color-error)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--color-destructive)'
-              e.currentTarget.style.color = 'white'
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'transparent'
-              e.currentTarget.style.color = 'var(--color-error)'
-            }}
-            title="Confirm delete"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
+        <div className="rc-history-actions" style={{ opacity: 1 }}>
+          <button type="button" onClick={handleConfirmDelete} className="rc-btn rc-btn-sm rc-btn-danger rc-control" title="Confirm delete">
+            Delete
           </button>
-          <button
-            onClick={handleCancelDelete}
-            className="p-1 rounded transition-colors"
-            style={{ color: 'var(--color-text-secondary)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'var(--color-bg-tertiary)'
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'transparent'
-            }}
-            title="Cancel"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
+          <button type="button" onClick={handleCancelDelete} className="rc-btn rc-btn-sm rc-btn-ghost rc-control" title="Keep this check">
+            Keep
           </button>
         </div>
       ) : !isEditing && !isPlaceholder && (
-        <div 
-          className="history-item-actions absolute top-2 right-2 flex items-center"
-        >
-          {/* Gradient fade - always use tertiary since actions only visible on hover */}
-          <div 
-            className="w-8 h-6"
-            style={{ 
-              background: 'linear-gradient(to right, transparent, var(--color-bg-tertiary))'
-            }}
-          />
-          <div 
-            className="flex items-center gap-1 pl-1 pr-1 h-6"
-            style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
-          >
-            <button
-              onClick={handleEditStart}
-              className="p-1 rounded transition-colors cursor-pointer"
-              style={{ color: 'var(--color-text-secondary)' }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--color-accent)'
-                e.currentTarget.style.color = 'var(--color-on-accent)'
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'transparent'
-                e.currentTarget.style.color = 'var(--color-text-secondary)'
-              }}
-              title="Edit label"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-              </svg>
-            </button>
-            <button
-              onClick={handleDelete}
-              className="p-1 rounded transition-colors cursor-pointer"
-              style={{ color: 'var(--color-error)' }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--color-error-bg)'
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'transparent'
-              }}
-              title="Delete"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-              </svg>
-            </button>
-          </div>
+        <div className="history-item-actions rc-history-actions">
+          <button type="button" onClick={handleEditStart} className="rc-iconbtn rc-iconbtn-sm rc-control" title="Edit label" aria-label={`Edit label of ${displayLabel}`}>
+            <Icon name="edit" size={14} />
+          </button>
+          <button type="button" onClick={handleDelete} className="rc-iconbtn rc-iconbtn-sm rc-control" title="Delete" aria-label={`Delete ${displayLabel}`}>
+            <Icon name="trash" size={14} />
+          </button>
         </div>
       )}
     </div>

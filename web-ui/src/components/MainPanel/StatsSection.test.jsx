@@ -170,17 +170,12 @@ describe('StatsSection warning count excludes refs that also have errors', () =>
     // The error badge should show 3 (refs with errors)
     // The warning badge should show 2 (refs with warnings ONLY, not 4)
     // The verified badge should show 1
-    const badges = screen.getAllByRole('button')
-    // Verified, Errors, Warnings badges (+ Export button)
-    // Find the text content of all badge-like buttons
-    const badgeTexts = badges.map(b => b.textContent.trim())
-
-    // Verified=1, Errors=3, Warnings=2
-    expect(badgeTexts).toContain('1')
-    expect(badgeTexts).toContain('3')
-    expect(badgeTexts).toContain('2')
+    // Each toggle carries its count and its verdict, so read both together.
+    expect(screen.getByRole('button', { name: '1 Verified' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '3 Errors' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '2 Warnings' })).toBeTruthy()
     // Warnings should NOT show 4 (inclusive would count refs with both errors+warnings)
-    expect(badgeTexts).not.toContain('4')
+    expect(screen.queryByRole('button', { name: /^4 / })).toBeNull()
   })
 })
 
@@ -616,5 +611,42 @@ describe('StatsSection does NOT render the walkthrough video inline', () => {
     )
     expect(screen.queryByTestId('stats-video')).toBeNull()
     expect(animationProps.length).toBe(0)
+  })
+})
+
+describe('StatsSection keeps verdicts honest', () => {
+  it('shows each count once, with a mark, a word and a hedge for hallucination', () => {
+    const references = [
+      makeRef('verified'),
+      makeRef('unverified', { errors: [{ error_type: 'unverified' }] }),
+      makeRef('hallucination', { hallucination_assessment: { verdict: 'LIKELY' } }),
+    ]
+    render(<StatsSection stats={{ total_refs: 3, processed_refs: 3 }} isComplete references={references} />)
+
+    expect(screen.getByRole('button', { name: '1 Likely hallucinated' })).toHaveTextContent('Likely hallucinated')
+    expect(screen.getByRole('button', { name: '1 Unverified' })).toBeTruthy()
+    expect(screen.getByText('of 3')).toBeTruthy()
+    const marks = screen.getByRole('group', { name: /filter references/i }).querySelectorAll('[data-status]')
+    expect(new Set([...marks].map(m => m.dataset.status)).size).toBe(marks.length)
+  })
+
+  it('says so next to the totals when a run stopped early', () => {
+    render(
+      <StatsSection
+        stats={{ total_refs: 24, processed_refs: 10 }}
+        isComplete
+        references={[makeRef('verified'), makeRef('pending')]}
+      />
+    )
+    expect(screen.getByText('10/24 checked')).toBeTruthy()
+    expect(screen.getByText(/stopped early/)).toBeTruthy()
+  })
+
+  it('explains that Zotero always gets corrected metadata, as visible text', () => {
+    render(<StatsSection stats={{ total_refs: 1, processed_refs: 1 }} isComplete references={[makeRef('verified')]} />)
+    fireEvent.click(screen.getByTitle('Export results'))
+    expect(screen.getByText(/Always sends the corrected metadata/)).toBeTruthy()
+    expect(screen.getByText('Original bibliography (as cited)')).toBeTruthy()
+    expect(screen.getByText('Corrected bibliography (verifier-fixed)')).toBeTruthy()
   })
 })

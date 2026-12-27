@@ -231,7 +231,7 @@ describe('InputSection bulk mode', () => {
     })
     fireEvent.click(screen.getByTestId('research-export-toggle'))
     // The pasted list carries over; the plain batch button is replaced.
-    expect(screen.getByLabelText('Paper list')).toHaveValue('2401.12345\ndoi:10.1/x')
+    expect(await screen.findByLabelText('Paper list')).toHaveValue('2401.12345\ndoi:10.1/x')
     expect(screen.queryByRole('button', { name: /Check 2 Papers/ })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /Start research export \(2 papers\)/ }))
@@ -258,43 +258,24 @@ describe('InputSection mode tabs — hover state', () => {
     mocks.getKey.mockReturnValue(null)
   })
 
-  // Regression: hover used to be applied by mutating the DOM style directly and
-  // reset only when the tab was NOT selected. Clicking a hovered tab therefore
-  // left the grey hover fill stranded on it forever.
-  it('does not leave a stale hover background on a tab after it is selected then deselected', () => {
+  // Regression: hover used to be painted from JavaScript, and a tab that was
+  // clicked while hovered kept the hover fill for good. Hover is now CSS only,
+  // so the selected state is the only thing a tab carries.
+  it('leaves nothing behind on a tab that was hovered, selected and deselected', () => {
     render(<InputSection />)
 
     const fileTab = screen.getByRole('button', { name: 'Upload File' })
     const urlTab = screen.getByRole('button', { name: 'URL / ArXiv ID' })
+    const resting = fileTab.outerHTML
 
     fireEvent.mouseEnter(fileTab)
-    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-hover)')
-
-    // Select it while hovered, then move the pointer away.
+    expect(fileTab.outerHTML).toBe(resting)
     fireEvent.click(fileTab)
+    expect(fileTab).toHaveAttribute('aria-pressed', 'true')
+    expect(urlTab).toHaveAttribute('aria-pressed', 'false')
     fireEvent.mouseLeave(fileTab)
-    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-primary)')
 
-    // Switching back must not leave the previously-hovered tab greyed out.
     fireEvent.click(urlTab)
-    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-primary)')
-    expect(fileTab.style.border).toBe('1px solid var(--color-border)')
-  })
-
-  it('keeps the active tab unhighlighted by hover and restores hover on re-enter', () => {
-    render(<InputSection />)
-
-    const urlTab = screen.getByRole('button', { name: 'URL / ArXiv ID' })
-    const textTab = screen.getByRole('button', { name: 'Paste Text' })
-
-    // Active tab never takes the hover fill.
-    fireEvent.mouseEnter(urlTab)
-    expect(urlTab.style.backgroundColor).toBe('var(--color-bg-primary)')
-    fireEvent.mouseLeave(urlTab)
-
-    fireEvent.mouseEnter(textTab)
-    expect(textTab.style.backgroundColor).toBe('var(--color-bg-hover)')
-    fireEvent.mouseLeave(textTab)
-    expect(textTab.style.backgroundColor).toBe('var(--color-bg-primary)')
+    expect(fileTab.outerHTML).toBe(resting)
   })
 })
