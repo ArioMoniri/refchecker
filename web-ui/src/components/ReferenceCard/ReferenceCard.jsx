@@ -14,8 +14,10 @@ import {
 } from '../../utils/formatters'
 import {
   getEffectiveReferenceStatus,
+  hasTitle,
   KIND_LABELS,
   llmFoundMetadataMatchesCitation,
+  NO_TITLE,
 } from '../../utils/referenceStatus'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import { fetchAuthorProfile, findAuthorProfile, getVenueProfile } from '../../utils/api'
@@ -328,9 +330,12 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const statusIsComplete = isCheckComplete || (hallucinationTimedOut && isHallucinationPending)
   const status = getEffectiveReferenceStatus(statusReference, statusIsComplete)
   // The kind of a "not found". A likely-hallucinated verdict takes its place.
-  const kind = status === 'unverified' ? reference.unverified_kind : null
+  // Another icon (a warning) does not change that a work is not public.
+  const kind = status === 'unverified' || (reference.unverified_kind === 'not_a_public_work' && status !== 'hallucination')
+    ? reference.unverified_kind : null
   const unverifiedDetails = reference.errors?.find(e => e.error_type === 'unverified')?.error_details
-  const noTitleRead = (!reference.title || reference.title === 'Unknown Title')
+  const sourcesFailed = /checker failures:|All available checkers failed/.test(unverifiedDetails || '')
+  const noTitleRead = !hasTitle(reference)
     && !reference.cited_url && Boolean(originalReference?.raw_text)
 
   // Subscribe to the shared citation-style store so the card re-renders
@@ -723,7 +728,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               className="font-bold flex-1"
               style={{ color: 'var(--color-text-primary)' }}
             >
-              {noTitleRead ? 'No title found in this citation' : (reference.title || reference.cited_url || 'Unknown Title')}
+              {noTitleRead ? NO_TITLE : (reference.title || reference.cited_url || 'Unknown Title')}
             </div>
 
             {/* Export button */}
@@ -1262,6 +1267,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                   <div>
                     Subreason: {renderTextWithLinks(unverifiedDetails || 'Paper not found by any checker')}
                   </div>
+                )}
+                {sourcesFailed && (
+                  <div>Some sources did not answer, so this result is incomplete. Check the reference again later.</div>
                 )}
               </div>}
             </div>

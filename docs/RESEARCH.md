@@ -174,7 +174,7 @@ records the model ids and token usage.
 
 ### Not found, or could not check
 
-Each reference gets one of four outcomes:
+Each reference gets one of six outcomes:
 
 | `outcome` | Meaning |
 |---|---|

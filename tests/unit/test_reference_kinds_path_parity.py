@@ -141,3 +141,20 @@ def test_server_side_report(position, expected, absent):
     report = serialize_check_to_markdown({'paper_title': 'Invented paper', 'results': [result]})
     assert expected in report
     assert absent is None or absent not in report
+
+
+def test_works_that_are_not_public_do_not_lower_the_health_score():
+    from backend.export import _model
+    web, verified = _web(), {'title': 'Imaginary shunts', 'status': 'verified', 'errors': [], 'warnings': []}
+    not_public = web._check_reference_sync(_references()[2], 0)
+    check = {'paper_title': 'Invented paper', 'results': [verified, not_public]}
+    assert _model(check, corrections=False, sections=None)['health']['score'] == 100
+    # The app sends its own counts; the server must reach the same score.
+    summary = {'totalRefs': 2, 'references': {'verified': 1, 'unverified': 1, 'notPublic': 1}}
+    assert _model(check, corrections=False, sections=None, summary=summary)['health']['score'] == 100
+
+
+def test_a_reference_without_a_title_gets_a_label_and_no_placeholder():
+    result = _web()._check_reference_sync(_references()[4], 0)
+    report = serialize_check_to_markdown({'paper_title': 'Invented paper', 'results': [result]})
+    assert 'No title found in this citation' in report and 'Unknown Title' not in report

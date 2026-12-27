@@ -70,6 +70,33 @@ const openAddForm = async () => {
   return screen.findByPlaceholderText('Title')
 }
 
+describe('CorrectionsView — references without a correction', () => {
+  const unverified = (id, extra) => ({
+    id, index: Number(id.slice(-1)), title: `Imaginary ${id}`, status: 'unverified', warnings: [], suggestions: [],
+    errors: [{ error_type: 'unverified', error_details: 'Paper not found by any checker' }], ...extra,
+  })
+
+  it('leaves out references nothing was searched for', () => {
+    render(<CorrectionsView isCheckComplete references={[
+      ...FLAGGED_REFS, unverified('ref-2', { unverified_kind: 'not_a_public_work' }),
+      unverified('ref-3', { unverified_kind: 'unparsed_reference' }),
+    ]} />)
+    expect(screen.getByText(/of 1 flagged shown/)).toBeInTheDocument()
+    expect(screen.queryByText(/Imaginary ref-2/)).toBeNull()
+  })
+
+  it('offers no fix when nothing would change, and says why a work may be missing', () => {
+    render(<CorrectionsView isCheckComplete references={[
+      unverified('ref-4', { unverified_kind: 'not_indexed_expected', unverified_reason: 'Not found. The sources searched often do not hold this.' }),
+    ]} />)
+    expect(screen.queryByRole('button', { name: 'Apply fix' })).toBeNull()
+    expect(screen.getByText('No correction to suggest')).toBeInTheDocument()
+    expect(screen.getByText(/The sources searched often do not hold this/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Apply all visible' }))
+    expect(verifyReferenceInCheck).not.toHaveBeenCalled()
+  })
+})
+
 describe('CorrectionsView — R17 add-form 409 duplicate surfacing', () => {
   it('alerts "already reference [N]" when the backend rejects the manual add with 409', async () => {
     const err = new Error('Request failed with status code 409')

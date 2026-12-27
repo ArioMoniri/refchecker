@@ -1,7 +1,10 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import ReferenceCard from './ReferenceCard'
-import { exportResultsAsMarkdown, exportResultsAsPlainText } from '../../utils/formatters'
+import HealthBadge from '../MainPanel/HealthBadge'
+import {
+  exportDiffAsMarkdown, exportReferenceAsStyle, exportResultsAsCsv, exportResultsAsMarkdown, exportResultsAsPlainText,
+} from '../../utils/formatters'
 import {
   computeReferenceStats, getEffectiveReferenceStatus, unverifiedChipTitle, applyStatusFilter,
 } from '../../utils/referenceStatus'
@@ -33,6 +36,58 @@ describe('kinds of unverified references', () => {
     expect(screen.getByText('Indexing unlikely')).toBeInTheDocument()
     expect(screen.getByText(NOT_INDEXED)).toBeInTheDocument()
     expect(screen.getByText(/no match in CrossRef/)).toBeInTheDocument()
+  })
+
+  it('keeps the label of a work that is not public beside a warning', () => {
+    render(<ReferenceCard index={0} isCheckComplete reference={{
+      ...notPublic, warnings: [{ warning_type: 'year', warning_details: 'Year missing' }],
+    }} />)
+    expect(screen.getByText('Not a public work')).toBeInTheDocument()
+  })
+
+  it('says plainly that a source did not answer', () => {
+    render(<ReferenceCard index={0} isCheckComplete reference={{
+      title: 'Imaginary shunts', status: 'unverified', warnings: [], errors: [{ error_type: 'unverified',
+        error_details: 'Paper not found by any checker; no match in CrossRef; checker failures: DBLP returned HTTP 202' }],
+    }} />)
+    expect(screen.getByText(/Some sources did not answer, so this result is incomplete/)).toBeInTheDocument()
+  })
+
+  it('leaves works that are not public out of the health score', () => {
+    const verified = { title: 'A', status: 'verified', errors: [], warnings: [] }
+    const { rerender } = render(<HealthBadge references={[verified, notPublic]} />)
+    expect(screen.getByText('100%')).toBeInTheDocument()
+    expect(screen.getByTitle(/1 total · 1 not public, left out/)).toBeInTheDocument()
+    rerender(<HealthBadge references={[notPublic]} />)
+    expect(screen.getByText('—')).toBeInTheDocument()
+  })
+
+  it('names the kinds in the CSV and counts them in the text report', () => {
+    const [header, first, second] = exportResultsAsCsv({ references: [notPublic, notIndexed] }).split('\n')
+    expect(header.endsWith(',unverified_kind,unverified_reason,notes')).toBe(true)
+    expect(first).toContain('unverified,0,0,') // no error: nothing was searched for
+    expect(first).toContain('not_a_public_work')
+    expect(second).toContain('unverified,1,0,')
+    expect(second).toContain('not_indexed_expected')
+    const text = exportResultsAsPlainText({ stats: {}, references: [notPublic, notIndexed] })
+    expect(text).toContain('Of which not public works: 1')
+    expect(text).toContain('Of which indexing unlikely: 1')
+  })
+
+  it('never puts a placeholder in place of a title', () => {
+    const untitled = { title: 'Unknown Title', authors: ['Alder B'], year: 2010, venue: 'J Example', status: 'unverified',
+      errors: [{ error_type: 'unverified', error_details: 'x' }], warnings: [] }
+    for (const style of ['plaintext', 'apa', 'vancouver', 'bibtex']) {
+      expect(exportReferenceAsStyle(untitled, style)).not.toContain('Unknown Title')
+    }
+    const reports = [
+      exportResultsAsPlainText({ stats: {}, references: [untitled] }),
+      exportResultsAsMarkdown({ stats: {}, references: [untitled] }),
+      exportResultsAsCsv({ references: [untitled] }),
+      exportDiffAsMarkdown({ references: [untitled] }),
+    ]
+    reports.forEach(report => expect(report).not.toContain('Unknown Title'))
+    expect(reports[0]).toContain('No title found in this citation')
   })
 
   it('drops the kind when the reference is likely hallucinated', () => {

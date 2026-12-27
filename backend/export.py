@@ -446,6 +446,8 @@ def _style_ref_data(ref: Dict[str, Any]) -> Dict[str, Any]:
     cr = _correction_fields(ref)
     ref = ref.get("original_reference") or ref
     title = cr.get("title") or ref.get("title") or ""
+    if title == "Unknown Title":  # a placeholder is no part of a citation
+        title = ""
     authors = cr.get("authors") or ref.get("authors") or []
     year = cr.get("year") or ref.get("year") or ""
     venue = cr.get("journal") or cr.get("venue") or ref.get("venue") or ref.get("journal") or ""
@@ -778,6 +780,7 @@ def _coerce_canonical_summary(summary: Any) -> Optional[Dict[str, int]]:
     unverified = _int(refs.get("unverified"))
     hallucinated = _int(refs.get("hallucinated"))
     suggestion = _int(refs.get("suggestions"))
+    not_public = _int(refs.get("notPublic"))
     total = _int(summary.get("totalRefs"),
                  verified + warning + error + unverified + hallucinated + suggestion)
     return {
@@ -787,8 +790,17 @@ def _coerce_canonical_summary(summary: Any) -> Optional[Dict[str, int]]:
         "unverified": unverified,
         "hallucinated": hallucinated,
         "suggestion": suggestion,
+        "not_public": not_public,  # within "unverified"
         "total": total,
     }
+
+
+def _title_or_label(ref: Dict[str, Any]) -> str:
+    """The cited title, or the label the reference card shows when none was read."""
+    title = str(ref.get("title") or "").strip()
+    if title and title != "Unknown Title":
+        return title
+    return ref.get("cited_url") or "No title found in this citation"
 
 
 def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[str]],
@@ -812,6 +824,7 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
     warning_major = 0  # refs whose warnings include a non-trivial (non-year) type
     refs_err = 0       # refs carrying any error (for the health score)
     refs_warn = 0      # refs carrying any warning (major or minor)
+    not_public = 0     # nothing to check in databases: left out of the health score
     rows: List[Dict[str, Any]] = []
     for ref in refs:
         errors, major, minor = _issues_for(ref)
@@ -827,9 +840,11 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
             refs_err += 1
         if status == "warning":
             refs_warn += 1
+        if status == "unverified" and ref.get("unverified_kind") == "not_a_public_work":
+            not_public += 1
         rows.append({
             "num": _ref_num(ref),
-            "title": ref.get("title") or ref.get("cited_url") or "Untitled reference",
+            "title": _title_or_label(ref),
             "status": status,
             "meta": _ref_meta(ref),
             "url": _ref_url(ref),
@@ -867,6 +882,7 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
         health_err = canonical["error"]
         health_warn = canonical["warning"]
         health_halluc = canonical["hallucinated"]
+        not_public = canonical["not_public"]
         stats = {
             "total": total_refs, "warning_major": warning_major,
             "orphans": len(orphans),
@@ -885,7 +901,7 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
         stats = {"total": total_refs, "warning_major": warning_major,
                  "orphans": len(orphans), **counts, "verified": verified_display}
     headline, severity = _verdict(stats, ai)
-    health = compute_health(total_refs, verified_display, health_err, health_warn, health_halluc)
+    health = compute_health(total_refs - not_public, verified_display, health_err, health_warn, health_halluc)
     return {
         "title": title, "ts": ts, "ai": ai, "watermark": watermark, "rows": rows, "stats": stats,
         "sections": sections, "corrections": corrections,

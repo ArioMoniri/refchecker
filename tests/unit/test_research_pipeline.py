@@ -4,6 +4,7 @@ Structured papers are verified by the same bulk code path as PDF/LaTeX
 papers; only reference extraction and the per-reference lookup are stubbed.
 """
 
+import csv
 import json
 from types import SimpleNamespace
 
@@ -471,3 +472,49 @@ def test_research_command_line_keeps_the_retry_failed_mode(value, expected):
     assert found == expected
     if not expected:
         assert '--retry-failed' not in argv
+
+
+#: Columns that schema 6 added to a schema 5 export.
+_SCHEMA_6_COLUMNS = (
+    'outcome_reason', 'outcome_reason_text', 'matched_by', 'title_as_parsed', 'title_repaired_from_doi', 'title_repair_doi',
+    'title_repair_match', 'title_repair_similarity', 'merge_title', 'merge_doi', 'merge_source',
+    'n_not_a_public_work', 'n_not_indexed_expected',
+)
+
+
+def test_a_schema_5_export_is_resumed_retried_and_scored(pipeline, tmp_path):
+    first = pipeline.run(['pmcid:PMC1', 'pmcid:PMC2'])
+
+    def old(row):
+        kept = {key: value for key, value in row.items() if key not in _SCHEMA_6_COLUMNS}
+        return dict(kept, schema_version=5) if 'schema_version' in kept else kept
+    for path in (first.export.references_jsonl, first.export.papers_jsonl):
+        first.export._rewrite(path, [old(row) for row in rx.read_jsonl(path)])
+
+    # Resume: the finished papers are kept, the new one is added beside them.
+    pipeline.fetched.clear()
+    resumed = pipeline.run(['pmcid:PMC1', 'pmcid:PMC2', 'pmcid:PMC3'])
+    assert pipeline.fetched == ['pmcid:PMC3'] and len(resumed.rows) == 8
+    assert sorted(row['schema_version'] for row in resumed.rows) == [5] * 7 + [6]
+    overall = json.load(open(resumed.export.summary_json))['overall']
+    assert overall['references_all'] == 8 and overall['flagged_all'] == 1
+
+    # Retry: a row asked again carries the new columns and the new version.
+    result = pipeline.run(['pmcid:PMC1', 'pmcid:PMC2', 'pmcid:PMC3'], retry_indeterminate=True)
+    by_title = {row['ref_title']: row for row in result.rows}
+    retried = by_title['A paper the throttled source might know']
+    assert retried['schema_version'] == 6 and set(_SCHEMA_6_COLUMNS[:11]) <= set(retried)
+    assert by_title['A fabricated paper nobody wrote']['schema_version'] == 5
+    assert len(result.rows) == 8
+
+    # Score: sampling and scoring read rows of both versions.
+    from refchecker.core.validation import score_validation, write_validation_sample
+    sample = write_validation_sample(result.rows, str(tmp_path / 'old'), 4, seed=1)
+    with open(sample['sheet'], newline='', encoding='utf-8') as handle:
+        rows = list(csv.DictReader(handle))
+    with open(sample['sheet'], 'w', newline='', encoding='utf-8') as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(dict(row, rater_label='exists') for row in rows)
+    score = score_validation(sample['key'], [sample['sheet']])
+    assert score['flag_precision']['numerator'] == 0 and score['flag_precision']['denominator'] == 1

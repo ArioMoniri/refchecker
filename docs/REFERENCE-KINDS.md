@@ -11,7 +11,13 @@ GROBID does. For Vancouver strings (`Alder B, Birch C. Title. J Example.
 2015;10(2):100-5.`), also with the punctuation lost, it follows these rules:
 
 - Quotes mark the title only when they hold all of it.
-- An author list, a group name or a journal is never the title.
+- An author list or a journal is never the title. A group name before a further
+  title is an author; directly before the journal, after an author list, it is
+  the title (`Guidelines of the FABLE Study Group`).
+- An entry that gives only a journal, year, volume and pages has no title. In a
+  PubMed list its PMID is used when the record agrees with the text: the
+  journal, year, volume and first page, or the first author and year.
+  Otherwise the reference is `not_checked`.
 - `Guidelines: 7. Rating the evidence` is one title.
 - When no title can be read, the title stays empty. The authors, year and DOI
   are kept, and the DOI is still looked up. Without an identifier the
@@ -28,12 +34,16 @@ the title is taken from the record only if the citation text agrees with it:
   citation text on word boundaries, or a stretch of equal length is at least
   0.92 similar and differs in no number, Roman numeral, negation or opposite;
 - the surname of an author in the record stands before it;
-- the years differ by at most 1.
+- the years differ by at most 1;
+- the title was in fact misread. When the parsed title is the matching stretch
+  itself, a difference is the citation's own and the title error stands.
 
 It is not used for text assembled from structured fields, after "Erratum to",
-"Comment on" and the like, or when the cited title is longer than the record's.
-Only the title finding is dropped: authors, year, venue and DOI are still
-compared, and a different wording is still reported. The result carries the
+"Comment on", "Author reply" and the like, or when the cited title is longer
+than the record's. Only the title finding is dropped: authors, year, venue and
+DOI are still compared. After a match that is only similar, every word that
+differs is reported as a title warning, and `title_similarity` is that of the
+cited words. The result carries the
 note `title_repaired_from_doi`. Title and year without an author, and year,
 volume and page with any surname, are deliberately not enough.
 
@@ -42,8 +52,14 @@ volume and page with any surname, are deliberately not enough.
 A citation that says "personal communication", "unpublished data" (or results,
 observations, manuscript), "data on file" or is an approval or clearance
 letter has no public record. No source is asked and it is not flagged. The
-words must be the source and not the topic, and a citation that also has a DOI,
-PMID, arXiv id, URL, or journal volume and page is checked normally.
+words must be the source and not the topic. A citation that also has a DOI,
+PMID, arXiv id, URL, journal volume and page, or a title in a journal is checked
+normally: "(unpublished data)" on a journal citation does not take it out of the
+check. If it is not found it stays flagged, and `outcome_reason` records the words.
+
+Limit: a citation with an invented title, no journal and the words "unpublished
+data" is not searched for. The result says so. For BibTeX, `note` and
+`howpublished` are read; other fields are not.
 
 ## Not found, but often not indexed
 
@@ -54,7 +70,8 @@ to look. It is no evidence that the work exists, and an invented citation can
 carry the same features, so the reference stays flagged under its own
 `flag_basis`. It is not applied when a source failed (`indeterminate`), when the
 citation has a DOI, PMID or arXiv id, or when another article stands at the
-cited journal, volume and page.
+cited journal, volume and page. In that case the result names the article that
+stands there.
 
 ## Translated titles
 
@@ -68,8 +85,9 @@ work is refused. The result says that the titles were not what matched.
 
 In a list deposited by a publisher, one entry can hold the DOI of one reference
 and the title of the next. `possible_deposit_merge` is raised when the DOI's
-record has the cited first author and year but another title, and the cited title
-belongs to a work with another DOI and other authors. It is a warning, both
+record has the cited authors and year but another title, and the cited title
+belongs to a work with another DOI and none of these authors. If a cited author
+also wrote the titled work, the DOI is simply wrong and the title error stays. It is a warning, both
 works are named, and only the printed article can settle it.
 
 ## Optional sources
@@ -90,6 +108,15 @@ Not included:
   and do not allow keeping its data on a server for 24 hours or more, which an
   export does (https://www.jstage.jst.go.jp/static/pages/WebAPI/-char/ja).
 
+An answer without a result list, such as an error message sent with HTTP 200,
+counts as a failed source, never as "not found". Open Library matches on the
+title and a whole surname, and compares all authors.
+
+## Results from Seen References
+
+A stored result is reused only for a citation with the same title, authors,
+venue and year. The same DOI cited with another title is checked again.
+
 ## DOI lookups
 
 Many cited DOIs are fetched from Crossref 20 at a time before a list is
@@ -97,4 +124,5 @@ checked. A DOI missing from the answer is looked up alone, so results do not
 depend on this. When a service rejects a batch, the batch is halved until the
 malformed DOI stands alone; on a rate limit it is not split. A DOI is cut at a
 space or an unbalanced bracket (`10.5555/abc[published`), and brackets in pairs
-are kept. Without a contact e-mail, one Crossref request runs at a time.
+are kept. A DOI with a comma or a vertical bar, which separate the values of a
+batch, is looked up alone. Without a contact e-mail, one Crossref request runs at a time.

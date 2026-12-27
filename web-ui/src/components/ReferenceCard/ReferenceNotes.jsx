@@ -7,8 +7,8 @@ const TITLE_LABELS = {
 export function LabelledRow({ label, url, onOpen, children }) {
   if (!children) return null
   return (
-    <div className="flex" style={{ minWidth: 0 }}>
-      <span className="flex-shrink-0" style={{ width: '110px', color: 'var(--color-text-secondary)' }}>{label}</span>
+    <div className="flex gap-2 mt-0.5" style={{ minWidth: 0 }}>
+      <span className="flex-shrink-0 whitespace-nowrap" style={{ width: '92px', color: 'var(--color-text-secondary)' }}>{label}</span>
       <div dir="auto" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
         {url ? (
           <a
@@ -34,7 +34,7 @@ export default function ReferenceNotes({ notes, CollapsibleText }) {
   return notes.map((note) => {
     const titles = Object.entries(TITLE_LABELS[note.code] || {}).filter(([key]) => note[key])
     return (
-      <div key={note.code} className="flex items-start gap-2" style={{ color: 'var(--color-text-secondary)', wordBreak: 'break-word' }}>
+      <div key={note.code} className="flex items-start gap-2 mt-2" style={{ color: 'var(--color-text-secondary)', wordBreak: 'break-word' }}>
         <svg className="w-4 h-4 mt-0.5 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
           <circle cx="12" cy="12" r="10" />
           <path d="M12 11v5" strokeLinecap="round" />

@@ -74,6 +74,13 @@ export const KIND_LABELS = {
 // Nothing was searched for, so no LLM review follows: the status is final at once.
 const NOTHING_SEARCHED_KINDS = ['not_a_public_work', 'unparsed_reference']
 
+/** What stands in place of a title that could not be read. Never part of a citation. */
+export const NO_TITLE = 'No title found in this citation'
+export const hasTitle = (reference = {}) => Boolean(reference?.title) && reference.title !== 'Unknown Title'
+export const titleOrLabel = (reference = {}) => (
+  hasTitle(reference) ? reference.title : (reference?.cited_url || NO_TITLE)
+)
+
 export const isFinalUnverified = (reference = {}) => (
   NOTHING_SEARCHED_KINDS.includes(reference?.unverified_kind)
 )
