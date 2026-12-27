@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set
 
 from .labels import CONTRADICTED, MODEL_VERDICTS, PARTLY_SUPPORTED, SUPPORTED
 from .prompts import EVIDENCE_ROLES, SPLIT_KINDS
-from .quotes import normalise
+from .quotes import normalise, word_count
 
 MAX_CLAIMS_PER_SENTENCE = 6
 MAX_CLAIM_CHARS = 400
@@ -153,6 +153,8 @@ def read_split(answer: str, sentence: str, context: str, cites: Sequence[str]) -
         if kind not in SPLIT_KINDS:
             raise AnswerError(f'"kind" must be one of {", ".join(SPLIT_KINDS)}.')
         text = _text(item.get('text'), 'text', MAX_CLAIM_CHARS)
+        if word_count(text) < 2:
+            raise AnswerError('"text" must be a statement of at least two words.')
         span = _text(item.get('span'), 'span', len(sentence) + 50)
         needle, _ = normalise(span)
         position = comparable.find(needle) if needle else -1

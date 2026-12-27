@@ -23,6 +23,9 @@ const REF_ENTRY_COLORS = { fill: 'rgba(59,130,246,0.26)', stroke: 'rgba(37,99,23
 const FIND_COLORS = { fill: 'rgba(250,204,21,0.45)', stroke: 'rgba(202,138,4,0.95)' }
 const FIND_CURRENT_COLORS = { fill: 'rgba(59,130,246,0.55)', stroke: 'rgba(37,99,235,1)' }
 
+// People who asked for less motion get an instant jump.
+const smoothScroll = () => (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'auto' : 'smooth')
+
 const ESC = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const norm = (s) => (s || '').replace(/\s+/g, ' ').trim()
 
@@ -123,6 +126,8 @@ function computeHighlights(rawPage, spans) {
  * no source PDF (404) or it fails to load, so the parent can fall back to text.
  *
  * spans: [{ quote, status?, refId?, label?, _i? }]
+ * renderPageOverlay({ pageNumber, width, height }): extra marks drawn over a page
+ * whose places the caller already knows (width and height in CSS pixels).
  */
 // Clamp the auto-computed fit-width base scale to a sensible band so a
 // very narrow modal doesn't render an unreadably tiny page and a very wide
@@ -139,7 +144,7 @@ const FIT_FALLBACK = 0.85
 // eslint-disable-next-line react-refresh/only-export-components
 export { locate }
 
-export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = null, zoom = 1, onJumpToReference, onUnavailable, onLocated, onFindController }) {
+export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = null, zoom = 1, onJumpToReference, onUnavailable, onLocated, onFindController, renderPageOverlay }) {
   // Raw per-page geometry extracted ONCE from the PDF: { pageNumber, width,
   // height, items, pageText }. Highlight rects are derived from this + `spans`
   // separately (see `pages` memo) so a new `spans` array identity never triggers
@@ -266,7 +271,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   const flashSpanInDoc = useCallback((spanIndex) => {
     const el = containerRef.current?.querySelector(`[data-span="${spanIndex}"]`)
     if (!el) return false
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.scrollIntoView({ behavior: smoothScroll(), block: 'center' })
     const prev = el.style.boxShadow
     el.style.boxShadow = '0 0 0 3px rgba(37,99,235,0.9)'
     setTimeout(() => { el.style.boxShadow = prev }, 1500)
@@ -464,7 +469,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
       const el = root.querySelector(`[data-span="${focusSpanIndex}"]`)
         || root.querySelector('[data-span]')
       if (!el) return null
-      el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' })
+      el.scrollIntoView({ behavior: smooth ? smoothScroll() : 'auto', block: 'center' })
       return el
     }
     raf1 = requestAnimationFrame(() => {
@@ -494,7 +499,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
     if (status !== 'ready' || !currentMatch) return undefined
     const raf = requestAnimationFrame(() => {
       const el = containerRef.current?.querySelector(`[data-find="${findCurrent}"]`)
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      el?.scrollIntoView({ behavior: smoothScroll(), block: 'center' })
     })
     return () => cancelAnimationFrame(raf)
   }, [status, currentMatch, findCurrent])
@@ -553,6 +558,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
               />
             )
           })}
+          {renderPageOverlay?.({ pageNumber: p.pageNumber, width: p.width * SCALE, height: p.height * SCALE })}
           {/* R42: find-in-PDF match overlays. Drawn ABOVE the status/citation
               highlights (later in DOM order) but never clickable (pointer-events
               off) so they don't steal the status-highlight hover/click. The

@@ -1,3 +1,8 @@
+// The lookup failed; the citation itself was not found to differ. Mirrors
+// LOOKUP_FAILURES in src/refchecker/claims/tiers.py.
+const LOOKUP_FAILURES = ['api_failure', 'processing_failed', 'check_failed']
+const isLookupFailure = (issue) => LOOKUP_FAILURES.includes((issue?.error_type || '').toLowerCase())
+
 const FINAL_STATUSES = ['error', 'warning', 'suggestion', 'unverified', 'verified', 'hallucination']
 
 export const normalizeForMetadataComparison = (value) => String(value || '')
@@ -95,13 +100,15 @@ export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = fa
   }
 
   const hasErrors = Array.isArray(reference.errors) && reference.errors.some(
-    e => (e?.error_type || '').toLowerCase() !== 'unverified'
+    e => (e?.error_type || '').toLowerCase() !== 'unverified' && !isLookupFailure(e)
   )
   const hasWarnings = Array.isArray(reference.warnings) && reference.warnings.length > 0
   const hasSuggestions = Array.isArray(reference.suggestions) && reference.suggestions.length > 0
 
   if (hasErrors) return 'error'
   if (hasWarnings) return 'warning'
+  // A failed lookup leaves the reference unchecked, not in error.
+  if (Array.isArray(reference.errors) && reference.errors.some(isLookupFailure)) return 'unverified'
   if (hasSuggestions) return 'suggestion'
 
   if (baseStatus === 'error' || baseStatus === 'warning' || baseStatus === 'suggestion') {
@@ -184,7 +191,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
     // hallucinated bucket, not to errors/warnings (those error entries
     // are evidence of the hallucination).
     if (s !== 'hallucination' && !llmMatch) {
-      errorsCount += (r?.errors?.filter(e => e.error_type !== 'unverified') || []).length
+      errorsCount += (r?.errors?.filter(e => e.error_type !== 'unverified' && !isLookupFailure(e)) || []).length
       warningsCount += (r?.warnings || []).length
     }
     if (s !== 'hallucination') {

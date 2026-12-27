@@ -134,6 +134,10 @@ def _could_not_check_reason(reference: Dict[str, Any], status: str) -> str:
         return 'not_finished'
     if any(kind in LOOKUP_FAILURES for kind in _error_types(reference)):
         return 'source_failed'
+    # The verifier names the sources that did not answer in the finding itself.
+    details = ' '.join(str((item or {}).get('error_details') or '') for item in reference.get('errors') or [])
+    if re.search(r'checker failures?:', details, re.I):
+        return 'no_match_some_failed'
     return 'no_match'
 
 
@@ -190,7 +194,9 @@ def corrected_reference(reference: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
     merged = {field: reference.get(field) for field in ('title', 'authors', 'year', 'venue', 'doi')}
     merged['url'] = reference.get('cited_url') or reference.get('url')
+    cited = citation_line(merged)
     merged.update(fixes)
+    merged['cited_text'] = cited
     merged['changed'] = sorted(fixes)
     merged['text'] = citation_line(merged)
     return merged

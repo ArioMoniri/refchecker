@@ -147,6 +147,7 @@ TIER_LABELS: Dict[str, str] = {
 
 TIER_REASONS: Dict[str, str] = {
     'no_match': 'Not found in the sources that answered.',
+    'no_match_some_failed': 'Not found in the sources that answered. At least one source did not answer, so this is not settled.',
     'source_failed': 'A source did not respond, so this is not settled. Try again later.',
     'not_finished': 'The check stopped before this reference.',
 }

@@ -28,6 +28,7 @@ const FLOW_LABEL = {
   ai_detection: 'AI-generated-text detection',
   chat: 'Chat with article',
   summarize: 'Article summary',
+  claims: 'Citation check',
   other: 'Other LLM calls',
 }
 

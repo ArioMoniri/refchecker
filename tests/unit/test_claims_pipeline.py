@@ -90,8 +90,10 @@ PROMPT_HASHES = {'split': '8766b7411b5533c9', 'judge': 'e03a005b0055b16e'}
 
 
 def test_the_prompt_carries_the_definitions_and_rules():
+    with open(os.path.join(os.path.dirname(__file__), '..', '..', 'docs', 'CITATION_CHECK.md'), encoding='utf-8') as handle:
+        documentation = handle.read()
     for text in L.VERDICT_DEFINITIONS.values():
-        assert text in prompts.JUDGE_SYSTEM
+        assert text in prompts.JUDGE_SYSTEM and text in documentation
     for rule in ('association does not state a cause', 'in animals or cells does not state a result in humans',
                  'subgroup does not state a result in the whole population', '"No significant difference" does not state "no effect" or "equivalent"'):
         assert rule in prompts.JUDGE_SYSTEM
@@ -311,6 +313,11 @@ def test_pointers_and_credits_are_counted_but_not_judged():
     text = TWO.replace('Delta cells grew [4].', 'Methods vary (see [4]).')
     run = check(lambda _p: cs.judgement('inconclusive'), lambda _p: FAITHFUL, text=text)
     assert (only(run, 4)['verdict'], only(run, 4)['reason']) == ('not_checked', 'no_checkable_claim')
+    # "see" beside another citation is decided by code, so the model is not asked about it.
+    run = check(lambda _p: cs.judgement('inconclusive'), lambda _p: split_answer(('C1', 'Alpha lowered mortality.', 'Alpha lowered mortality', 'finding')),
+                text=TWO.replace('Delta cells grew [4].', 'Alpha lowered mortality [1] (see [4]). Beta exposure shortened sleep [2].')
+                .replace('Alpha did not lower mortality by 12% in adults [1], and beta exposure may shorten sleep [2, 3]. ', ''))
+    assert [(claim['ref_number'], claim['reason']) for claim in run['claims']][:2] == [(1, 'not_addressed_in_passages'), (4, 'no_checkable_claim')]
     credit = split_answer(('C1', 'The alpha toolkit was used.', 'Alpha did not lower', 'credit'), ('C2', 'Beta exposure may shorten sleep.', 'beta exposure may shorten sleep', 'finding'))
     assert only(split_run(credit), 1)['reason'] == 'no_checkable_claim'
 

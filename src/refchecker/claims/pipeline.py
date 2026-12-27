@@ -261,9 +261,14 @@ def _segment(document: Document, unit: _Unit, index: int) -> Tuple[int, int, boo
     return start, end, False
 
 
-def _is_pointer(document: Document, unit: _Unit, mention: Mention) -> bool:
+def _says_see(document: Document, unit: _Unit, mention: Mention) -> bool:
+    """The citation is introduced with "see", "cf." or "for a review"."""
     left = document.text[unit.sentence.start:mention.start]
-    if _POINTER_MARKER.match(mention.marker) or _POINTER_LEFT.search(left):
+    return bool(_POINTER_MARKER.match(mention.marker) or _POINTER_LEFT.search(left))
+
+
+def _is_pointer(document: Document, unit: _Unit, mention: Mention) -> bool:
+    if _says_see(document, unit, mention):
         return True
     return len(content_words(_without_markers(document, unit, unit.sentence.start, unit.sentence.end))) < 2
 
@@ -424,7 +429,10 @@ class CitationCheck:
         if not _needs_model_split(unit):
             return _fallback_claims(self.document, unit, indexes), None
         sentence = unit.sentence
-        cites = {f'C{index + 1}': index for index in indexes}
+        pointers = [index for index in indexes if _says_see(self.document, unit, unit.mentions[index])]
+        cites = {f'C{index + 1}': index for index in indexes if index not in pointers}
+        if not cites:
+            return _fallback_claims(self.document, unit, indexes), None
         context = f'{sentence.before} {sentence.after}'
         key = make_key('split', {**self._model_key(), 'prompt': SPLIT_PROMPT_VERSION, 'input': SEGMENT_VERSION,
                                  'sentence': normalise(sentence.text)[0], 'context': _sha(context),
