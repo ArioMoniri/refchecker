@@ -15,7 +15,7 @@ import signal
 import sys
 import threading
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from refchecker.core import corpus
 from refchecker.curation.schema import Schema, SchemaError, load_schema
@@ -51,12 +51,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                          help='Write the exports of the run in --curate-output again without calling a model')
     curator.add_argument('--curate-part-chars', type=int, default=120_000, metavar='N',
                          help='Characters of a paper sent to the model at once; longer papers are split (default: 120000)')
-    curator.add_argument('--curate-max-calls', type=int, default=20, metavar='N',
+    curator.add_argument('--curate-max-calls', type=int, default=None, metavar='N',
                          help='Model calls per paper (default: 20)')
     curator.add_argument('--curate-max-tokens', type=int, default=None, metavar='N',
-                         help='Stop the run when it has used N tokens; it can be resumed')
+                         help='Stop the run when it has used N tokens. To resume, run the command again with a higher N, '
+                              'or with 0 for no limit')
     curator.add_argument('--curate-max-usd', type=float, default=None, metavar='USD',
-                         help='Stop the run at this cost. Only for models whose price is known')
+                         help='Stop the run at this cost. Only for models whose price is known. Resume it with a higher '
+                              'amount, or with 0 for no limit')
     curator.add_argument('--propose-schema', type=str, metavar='TEXT',
                          help='Ask the model for a draft SCHEMA.json from a plain description, write it and stop')
     curator.add_argument('--schema-output', type=str, default='schema.json', metavar='FILE',
@@ -139,14 +141,6 @@ def run_finder(args: Any) -> int:
     from refchecker.retrieval.manifest import find_many
 
     inputs = load_inputs(args)
-    specs = [spec or files[0].name for spec, files in inputs]
-    # Local files are read as they are; the finder then reports what they hold.
-    uploads: Dict[str, Sequence[UploadedFile]] = {name: files for name, (_spec, files) in zip(specs, inputs) if files}
-    local = {name for name, (spec, _files) in zip(specs, inputs) if not spec}
-
-    def finder(spec: str, **values: Any) -> Any:
-        from refchecker.retrieval import find_full_text
-        return find_full_text('' if spec in local else spec, **values)
 
     def progress(event: Dict[str, Any]) -> None:
         paper = event.get('paper')
@@ -162,8 +156,7 @@ def run_finder(args: Any) -> int:
                 print(f'    Note: {warning}')
 
     with _stop_on_interrupt() as stopped:
-        manifest = find_many(specs, args.fulltext_output, options=_finder_options(args), uploads=uploads,
-                             progress=progress, should_stop=stopped, finder=finder)
+        manifest = find_many(inputs, args.fulltext_output, options=_finder_options(args), progress=progress, should_stop=stopped)
         interrupted = stopped()
     counts = ', '.join(f"{number} {name.replace('_', ' ')}" for name, number in sorted(manifest['counts'].items()))
     print(f"{_count(manifest['requested'], 'paper')}: {counts}")
@@ -252,18 +245,25 @@ def run_curation(args: Any, ask_key: Callable[[str], Optional[str]]) -> int:
         return EXIT_OK
     schema = load_schema_file(args.curate)
     provider = _provider(args, ask_key)
+    calls = args.curate_max_calls if args.curate_max_calls is not None else runner.RunOptions.max_calls_per_paper
     options = runner.RunOptions(
-        supplements=not args.no_supplements, max_input_chars=args.curate_part_chars, max_calls_per_paper=args.curate_max_calls,
+        supplements=not args.no_supplements, max_input_chars=args.curate_part_chars, max_calls_per_paper=calls,
         max_tokens_per_run=args.curate_max_tokens, max_usd_per_run=args.curate_max_usd)
     papers = [runner.PaperInput(spec, files) for spec, files in load_inputs(args)]
     if folder.exists():
         config = folder.config
         if config['schema_version'] != schema.digest():
             raise ValueError(f'{args.curate_output} holds a run with other fields. Choose another --curate-output.')
-        listed = [entry['spec'].lower() for entry in config['papers'] if entry['spec']]
-        if listed != list(dict.fromkeys(paper.spec.strip().lower() for paper in papers if paper.spec.strip())):
-            raise ValueError(f'{args.curate_output} holds a run with other papers. Choose another --curate-output.')
+        if not runner.same_papers(config, papers):
+            raise ValueError(f'{args.curate_output} holds a run with other papers or files. Choose another --curate-output.')
         print(f'Resuming the run in {args.curate_output}')
+        for change in folder.change_limits(max_tokens_per_run=args.curate_max_tokens, max_usd_per_run=args.curate_max_usd,
+                                           max_calls_per_paper=args.curate_max_calls):
+            print(f"New limit, {change['limit'].replace('_', ' ')}: {change['to'] if change['to'] is not None else 'none'}")
+        kept = config['options']
+        if (kept['max_input_chars'], kept['supplements']) != (args.curate_part_chars, not args.no_supplements):
+            print(f"Note: the run keeps its first settings: {kept['max_input_chars']} characters at once, supplementary files "
+                  f"{'included' if kept['supplements'] else 'left out'}. Use another --curate-output to change them.")
     else:
         runner.create_run(args.curate_output, schema, papers, provider=completion.provider_id(provider),
                           model=completion.model_id(provider), options=options, custom_endpoint=bool(args.llm_endpoint))
@@ -278,6 +278,11 @@ def run_curation(args: Any, ask_key: Callable[[str], Optional[str]]) -> int:
             detail = f": {record['reason']}" if record['reason'] else ''
             print(f"[{event['completed']}/{event['total']}] {record['label']}: {record['status'].replace('_', ' ')}, "
                   f"{_count(len(record['rows']), 'row')}{detail}")
+            for part in record['parts']:
+                if part['status'] == 'not_used' and part['reason'] not in detail:
+                    print(f"    Note: {part['reason']}")
+            for item in record['candidates']:
+                print(f"    Candidate: {item['spec']}  {item['title']}")
 
     with _stop_on_interrupt() as stopped:
         state = runner.CurationRun(folder, provider, finder_options=_finder_options(args), on_event=on_event,
@@ -285,12 +290,16 @@ def run_curation(args: Any, ask_key: Callable[[str], Optional[str]]) -> int:
     paths = write_exports(folder, args.curate_include_unverified)
     result = export.summary(folder)
     cells = result['cells']
-    print(f"{_count(result['rows'], 'row')} from {_count(result['papers'], 'paper')}. {_count(cells['verified'], 'value')} found in source, "
+    if result['outcome'] in ('finished_with_gaps', 'no_rows'):
+        print('Finished with gaps: some papers were not read in full.' if result['rows'] else 'Finished without rows.')
+    print(f"{_count(result['rows'], 'row')} from {result['papers_with_rows']} of {_count(result['papers'], 'paper')}. {_count(cells['verified'], 'value')} found in source, "
           f"{cells['unverified'] + cells['conflict']} not verified, {cells['not_found']} not reported by the model.")
     print(export.MEANING)
     print(usage_text(result['usage']))
     if state['reason']:
-        print(f"Stopped: {state['reason']} Run the same command again to resume.")
+        again = ('Run it again with a higher --curate-max-tokens or --curate-max-usd to resume.' if state['status'] == runner.RUN_BUDGET
+                 else 'Run the same command again to resume.')
+        print(f"Stopped: {state['reason']} {again}")
     print('Exports: ' + ', '.join(paths))
     if state['status'] == runner.RUN_CANCELLED:
         return EXIT_STOPPED

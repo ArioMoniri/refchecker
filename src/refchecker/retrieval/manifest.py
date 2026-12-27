@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
 import re
+import shutil
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from refchecker.__version__ import __version__
 from refchecker.retrieval import models as m
@@ -23,6 +25,8 @@ from refchecker.retrieval.cascade import FinderOptions, UploadedFile, find_full_
 from refchecker.retrieval.documents import KIND_EXTENSIONS
 from refchecker.retrieval.fetch import utc_now
 from refchecker.retrieval.models import FullTextResult
+
+logger = logging.getLogger(__name__)
 
 MANIFEST_VERSION = 1
 
@@ -125,33 +129,85 @@ def write_manifest(folder: str, manifest: Dict[str, Any]) -> None:
     os.replace(temporary, os.path.join(folder, 'manifest.csv'))
 
 
-def find_many(specs: Sequence[str], folder: str, *, options: Optional[FinderOptions] = None,
-              uploads: Optional[Dict[str, Sequence[UploadedFile]]] = None,
+def _search(finder: Callable[..., FullTextResult], spec: str, files: Sequence[UploadedFile], name: str,
+            **values: Any) -> FullTextResult:
+    """One paper. An error in reading it is its result, and does not end the list."""
+    try:
+        return finder(spec, uploads=files, **values)
+    except Exception as exc:  # any file or answer can be malformed
+        logger.exception('full-text finder: a paper failed')
+        return FullTextResult(m.RESULT_COULD_NOT_CHECK, f'Could not check: unexpected error ({type(exc).__name__}). See the log.',
+                              m.PaperIds(spec=name))
+
+
+def _read_manifest(folder: str) -> Dict[str, Any]:
+    with open(os.path.join(folder, 'manifest.json'), 'r', encoding='utf-8') as handle:
+        return json.load(handle)
+
+
+def search_again(folder: str, index: int, spec: str, *, options: FinderOptions,
+                 progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+                 should_stop: Optional[Callable[[], bool]] = None,
+                 finder: Callable[..., FullTextResult] = find_full_text) -> Dict[str, Any]:
+    """Repeat one paper of a finished list, or search it as *spec*, and put the result in its place."""
+    manifest = _read_manifest(folder)
+    papers = manifest['papers']
+    position = next(number for number, paper in enumerate(papers) if paper['index'] == index)
+    old = papers[position]
+    tell = progress or (lambda _event: None)
+    tell({'completed': 0, 'total': 1, 'current': spec, 'step': ''})
+    result = _search(finder, spec, (), spec, options=options, should_stop=should_stop or (lambda: False),
+                     on_step=lambda source: tell({'completed': 0, 'total': 1, 'current': spec, 'step': source}))
+    if result.status == m.RESULT_CANCELLED:
+        return manifest
+    record = write_paper(folder, index, old['requested'], result)
+    record['searched_as'] = spec
+    if old['folder'] and old['folder'] != record['folder']:
+        shutil.rmtree(os.path.join(folder, old['folder']), ignore_errors=True)
+    papers[position] = record
+    counts: Dict[str, int] = {}
+    for paper in papers:
+        counts[paper['status']] = counts.get(paper['status'], 0) + 1
+    manifest.update(papers=papers, counts=counts, finished_utc=utc_now())
+    write_manifest(folder, manifest)
+    tell({'completed': 1, 'total': 1, 'current': spec, 'step': ''})
+    return manifest
+
+
+def find_many(items: Sequence[Union[str, Tuple[str, Sequence[UploadedFile]]]], folder: str, *,
+              options: Optional[FinderOptions] = None,
               progress: Optional[Callable[[Dict[str, Any]], None]] = None,
               should_stop: Optional[Callable[[], bool]] = None,
               finder: Callable[..., FullTextResult] = find_full_text) -> Dict[str, Any]:
-    """Search papers one after another, writing the manifest after each one."""
+    """Search papers one after another, writing the manifest after each one.
+
+    An item is an identifier or title, or ``(identifier or title, files)``.
+    With an empty first part the files are the paper. Files stay with their
+    item, so two papers can have files of the same name.
+    """
     options = options or FinderOptions()
     stop = should_stop or (lambda: False)
     os.makedirs(folder, exist_ok=True)
     started = utc_now()
     papers: List[Dict[str, Any]] = []
-    total = len(specs)
+    entries = [(item, ()) if isinstance(item, str) else item for item in items]
+    total = len(entries)
 
     def tell(**values: Any) -> None:
         if progress is not None:
             progress({'completed': len(papers), 'total': total, **values})
 
-    for index, spec in enumerate(specs, start=1):
+    for index, (spec, files) in enumerate(entries, start=1):
+        name = spec or files[0].name
         if stop():
-            result = FullTextResult(m.RESULT_CANCELLED, 'Stopped before this paper was searched.', m.PaperIds(spec=spec))
+            result = FullTextResult(m.RESULT_CANCELLED, 'Stopped before this paper was searched.', m.PaperIds(spec=name))
         else:
-            tell(current=spec, step='')
-            result = finder(spec, options=options, uploads=(uploads or {}).get(spec, ()), should_stop=stop,
-                            on_step=lambda source, spec=spec: tell(current=spec, step=source))
-        papers.append(write_paper(folder, index, spec, result))
+            tell(current=name, step='')
+            result = _search(finder, spec, files, name, options=options, should_stop=stop,
+                             on_step=lambda source, name=name: tell(current=name, step=source))
+        papers.append(write_paper(folder, index, name, result))
         write_manifest(folder, build_manifest(papers, started=started, requested=total, supplements=options.supplements))
-        tell(current=spec, step='', paper=papers[-1])
+        tell(current=name, step='', paper=papers[-1])
     manifest = build_manifest(papers, started=started, requested=total, supplements=options.supplements, finished=utc_now())
     write_manifest(folder, manifest)
     return manifest

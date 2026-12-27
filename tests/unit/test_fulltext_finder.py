@@ -276,7 +276,7 @@ def test_preprint_doi_does_not_take_the_journal_articles_identifiers():
 def test_a_miss_and_no_answer_are_different_results():
     result, _session = find(DOI, {EPMC: json_response({'resultList': {'result': []}})})
     assert result.status == m.RESULT_NOT_FOUND
-    assert 'No open copy found by the sources tried' in result.message
+    assert 'No record of this identifier in the sources tried (2)' in result.message
     down, _session = find(DOI, {EPMC: FakeResponse(503)})
     assert down.status == m.RESULT_COULD_NOT_CHECK
     assert 'An open copy may exist' in down.message
@@ -425,6 +425,38 @@ def test_the_users_file_wins_and_nothing_is_asked():
     assert status(result, 'openalex') == m.SKIPPED
 
 
+def identity(data, **ids):
+    from refchecker.retrieval.documents import build_main, source_file
+    return build_main(data, m.PaperIds(**{'doi': DOI, 'title': TITLE, **ids}), source_file(data, kind=''))
+
+
+@pytest.mark.parametrize('values', [
+    {'title': f'Comment on: {TITLE}', 'doi': '10.5555/other.9', 'paragraphs': [f'This letter is about https://doi.org/{DOI} by Roe.']},
+    {'title': f'Reply to {TITLE}', 'doi': '10.5555/other.9'}, {'title': f'Erratum: {TITLE}', 'doi': '10.5555/other.9'},
+    {'title': f'Retraction Note: {TITLE}'[:70], 'doi': '10.5555/other.9'},
+    {'title': 'Another unrelated study of birds', 'doi': f'{DOI}b'}])
+def test_another_work_about_the_paper_is_not_the_paper(values):
+    title = values.pop('title')
+    with pytest.raises(FetchError) as caught:
+        identity(make_pdf(values.pop('paragraphs', None), title=title, **values), title=TITLE[:45])
+    assert caught.value.status == m.WRONG_DOCUMENT
+
+
+def test_the_paper_itself_is_recognised():
+    assert identity(make_pdf()).files[0].identity_check == 'matched_identifier'
+    assert identity(make_pdf([f'Supplement: https://doi.org/{DOI}/s1.'])).files[0].identity_check == 'matched_identifier'
+    preprint = identity(make_pdf(doi='10.5555/preprint.7'))
+    assert preprint.files[0].identity_check == 'matched_title'
+    assert any('10.5555/preprint.7' in warning for warning in preprint.warnings)
+
+
+def test_every_identifier_in_the_xml_must_agree():
+    from refchecker.retrieval.documents import jats_identity
+    ids = m.PaperIds(doi=DOI, pmid='111', title=TITLE)
+    assert jats_identity({'doi': DOI, 'pmid': '111'}, ids) == 'matched_identifier'
+    assert jats_identity({'doi': DOI, 'pmid': '222', 'title': TITLE}, ids) == 'mismatch'
+
+
 def test_an_uploaded_workbook_alone_is_a_source():
     result, _session = find('', {}, uploads=[UploadedFile('data.xlsx', make_xlsx({'A': [['x'], [1]]}))])
     assert result.status == m.RESULT_FOUND and result.document.blocks[0].sheet == 'A'
@@ -525,6 +557,54 @@ def test_whole_text_is_returned():
     result, _session = find('', {}, uploads=[UploadedFile('a.xml', make_jats(body))])
     assert result.document.total_chars > 48_000 and not result.document.truncated
     assert 'Last words 77.' in result.document.plain_text()
+
+
+def damaged_workbook():
+    source = zipfile.ZipFile(io.BytesIO(make_xlsx({'A': [['x', 1]]})))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as target:
+        for name in source.namelist():
+            data = source.read(name)
+            target.writestr(name, data[:len(data) // 2] if 'sheet1' in name else data)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize('name, data', [
+    ('a.csv', b'x,y\n' + b'a' * 200_000 + b',1\n'), ('a.xlsx', damaged_workbook()),
+    ('a.xml', make_jats('<sec>' * 3000 + '<p>x</p>' + '</sec>' * 3000))])
+def test_a_malformed_file_does_not_end_the_list(tmp_path, name, data):
+    from refchecker.retrieval.manifest import find_many
+    good = UploadedFile('good.xml', make_jats('<p>Text.</p>'))
+    manifest = find_many([('', [UploadedFile(name, data)]), ('', [good])], str(tmp_path))
+    assert manifest['papers'][0]['status'] in ('not_found', 'invalid_input') and manifest['papers'][1]['status'] == 'found'
+    assert manifest['finished_utc'] and 'unexpected' not in manifest['papers'][0]['message']
+
+
+def test_old_line_ends_are_read():
+    blocks, _record = sheets.csv_blocks(b'arm,n\rA,5\rB,6\r', name='a.csv')
+    assert [item['text'] for item in blocks[0].cells] == ['arm', 'n', 'A', '5', 'B', '6']
+
+
+def test_a_long_supplement_says_which_pages_were_read(monkeypatch):
+    monkeypatch.setattr(pdftext, 'MAX_PAGES', 2)
+    result = find_full_text('', uploads=[UploadedFile('a.xml', make_jats('<p>Text.</p>')), UploadedFile('s.pdf', make_pdf(blank_pages=3))])
+    assert result.document.truncated and 's.pdf: only the first 2 of 5 pages were read' in result.document.warnings
+
+
+def test_the_cache_keeps_addresses_apart_that_differ_in_any_parameter(tmp_path):
+    from refchecker.retrieval.fetch import Fetched
+    cache = ResponseCache(str(tmp_path))
+    cache.put('https://example.com/d?key=A', Fetched('https://example.com/d', 200, b'AAA'))
+    assert cache.get('https://example.com/d?key=B') is None and cache.get('https://example.com/d?key=A').body == b'AAA'
+    cache.put('https://api.crossref.org/works?mailto=a%40example.org&rows=5', Fetched('https://api.crossref.org/works', 200, b'{}'))
+    assert cache.get('https://api.crossref.org/works?rows=5') is not None
+
+
+@pytest.mark.parametrize('url', ['http://[64:ff9b::7f00:1]/', 'http://224.0.0.1/', 'http://93.184.216.34:22/'])
+def test_embedded_multicast_and_odd_port_addresses_are_refused(url):
+    with pytest.raises(FetchError) as caught:
+        Fetcher()._check_address(url)
+    assert caught.value.status == m.ADDRESS_NOT_ALLOWED
 
 
 def test_find_many_writes_files_and_a_manifest_without_private_details(tmp_path):

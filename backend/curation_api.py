@@ -71,7 +71,13 @@ def _owned(run_id: str, user: UserInfo, kind: Optional[str] = None) -> Tuple[Pat
     meta = rr.read_meta(directory)
     if not meta or meta.get('user_id') != user_id or (kind and meta.get('kind') != kind):
         raise HTTPException(status_code=404, detail='Run not found')
-    return directory, rr.reconcile_status(directory, meta, list(app_main.active_checks))
+    return directory, _live(app_main, run_id, rr.reconcile_status(directory, meta, list(app_main.active_checks)))
+
+
+def _live(app_main: Any, run_id: str, meta: Dict[str, Any]) -> Dict[str, Any]:
+    """*meta* with the newest progress of a running job; the stored one is written at most once a second."""
+    progress = (app_main.active_checks.get(run_id) or {}).get('progress')
+    return {**meta, 'progress': progress} if progress else meta
 
 
 async def _uploads(files: List[UploadFile]) -> List[Any]:
@@ -133,6 +139,9 @@ async def _provider(user_id: Optional[int], llm_config_id: Optional[Union[int, s
         config['credential_owner'] = app_main._chatgpt_credential_owner(user_id)
     provider = await asyncio.to_thread(create_llm_provider, name, config) if name else None
     if provider is None or not provider.is_available():
+        if name in ('vllm', 'litellm') or (endpoint and not key):
+            raise HTTPException(status_code=400, detail='The model server at the configured address did not answer. '
+                                                        'Check that it is running and that its address in Settings is right.')
         raise HTTPException(status_code=400, detail='The chosen language model is not available. Check its API key in Settings.')
     return provider, bool(endpoint)
 
@@ -143,7 +152,7 @@ async def _provider(user_id: Optional[int], llm_config_id: Optional[Union[int, s
 
 def _public(meta: Dict[str, Any]) -> Dict[str, Any]:
     return {key: meta.get(key) for key in ('run_id', 'kind', 'label', 'status', 'created_at', 'updated_at', 'started_at',
-                                           'finished_at', 'progress', 'error', 'papers_total')}
+                                           'finished_at', 'progress', 'error', 'papers_total', 'outcome')}
 
 
 @router.get('/runs')
@@ -160,7 +169,7 @@ async def list_runs(kind: Optional[str] = None, user: UserInfo = Depends(require
     for entry in base.iterdir() if base.is_dir() else []:
         meta = rr.read_meta(entry) if entry.is_dir() and rr.valid_run_id(entry.name) else None
         if meta and meta.get('user_id') == user_id and (not kind or meta.get('kind') == kind):
-            runs.append(_public(rr.reconcile_status(entry, meta, list(app_main.active_checks))))
+            runs.append(_public(_live(app_main, entry.name, rr.reconcile_status(entry, meta, list(app_main.active_checks)))))
     return {'runs': sorted(runs, key=lambda item: item['created_at'] or 0, reverse=True)}
 
 
@@ -200,40 +209,63 @@ async def start_fulltext(identifiers: str = Form(''), files: List[UploadFile] = 
 
     The contact e-mail is used for this run only; it is never stored or returned.
     """
-    from refchecker.retrieval import find_full_text
     from refchecker.retrieval.manifest import find_many
 
     from . import main as app_main
 
     specs = _lines(identifiers)
-    uploads = {}
-    for upload in await _uploads(files):
-        name = upload.name
-        while name in uploads or name in specs:
-            name = f'{name} (2)'
-        uploads[name] = [upload]
-    if not specs and not uploads:
+    everything = [('', [upload]) for upload in await _uploads(files)] + [(spec, []) for spec in specs]
+    if not everything:
         raise HTTPException(status_code=400, detail='Enter at least one DOI, PMID, PMCID, arXiv ID or title.')
-    everything = [*uploads, *specs]
     _check_count(len(everything))
     user_id = get_user_id_filter(user)
-    label = everything[0] if len(everything) == 1 else f'{everything[0]} and {len(everything) - 1} more'
+    first = everything[0][0] or everything[0][1][0].name
+    label = first if len(everything) == 1 else f'{first} and {len(everything) - 1} more'
     run_id, directory = _create(user_id, KIND_FULLTEXT, label)
     rr.update_meta(directory, papers_total=len(everything))
     options = _finder_options(contact_email, ncbi_api_key, supplements)
 
-    def finder(spec: str, **values: Any) -> Any:
-        return find_full_text('' if spec in uploads else spec, **values)
-
     def work(progress, should_stop):
-        def on_progress(event: Dict[str, Any]) -> None:
-            progress({key: event.get(key) for key in ('completed', 'total', 'current', 'step')})
-
-        find_many(everything, str(directory), options=options, uploads=uploads, progress=on_progress,
-                  should_stop=should_stop, finder=finder)
+        find_many(everything, str(directory), options=options, progress=_steps_only(progress), should_stop=should_stop)
         return 0
 
     await _launch(app_main, user_id, run_id, directory, KIND_FULLTEXT, work)
+    return _fulltext_payload(directory, rr.read_meta(directory))
+
+
+def _steps_only(progress: Any) -> Any:
+    return lambda event: progress({key: event.get(key) for key in ('completed', 'total', 'current', 'step')})
+
+
+class SearchAgainBody(BaseModel):
+    spec: str
+    supplements: bool = True
+    contact_email: Optional[str] = None
+    ncbi_api_key: Optional[str] = None
+
+
+@router.post('/fulltext/{run_id}/papers/{index}/search')
+async def search_paper_again(run_id: str, index: int, body: SearchAgainBody, user: UserInfo = Depends(require_user)):
+    """Repeat one paper of a search, or search it as the candidate the user chose. The other results stay."""
+    from refchecker.retrieval.manifest import search_again
+
+    from . import main as app_main
+
+    directory, _meta = _owned(run_id, user, KIND_FULLTEXT)
+    manifest = rr.load_json(directory / 'manifest.json') or {}
+    paper = next((item for item in manifest.get('papers', []) if item['index'] == index), None)
+    if paper is None:
+        raise HTTPException(status_code=404, detail='Paper not found')
+    spec = body.spec.strip()
+    if spec not in {paper['requested'], paper.get('searched_as'), *(item['spec'] for item in paper['candidates'])}:
+        raise HTTPException(status_code=400, detail='That is not a candidate for this paper. Start a new search for it.')
+    options = _finder_options(body.contact_email, body.ncbi_api_key, body.supplements)
+
+    def work(progress, should_stop):
+        search_again(str(directory), index, spec, options=options, progress=_steps_only(progress), should_stop=should_stop)
+        return 0
+
+    await _launch(app_main, get_user_id_filter(user), run_id, directory, KIND_FULLTEXT, work, delete_on_refusal=False)
     return _fulltext_payload(directory, rr.read_meta(directory))
 
 
@@ -378,12 +410,13 @@ def _dataset_payload(directory: Path, meta: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _start_dataset_work(directory: Path, provider: Any, options: Any, retry_failed: bool) -> Any:
-    from refchecker.curation import run as runner
+def _dataset_work(directory: Path, provider: Any, options: Any, retry_failed: bool) -> Any:
+    from refchecker.curation import export, run as runner
 
     def work(progress, should_stop):
         state = runner.CurationRun(_folder(directory), provider, finder_options=options, on_event=progress,
                                    should_stop=should_stop).run(retry_failed=retry_failed)
+        rr.update_meta(directory, outcome=export.summary(_folder(directory))['outcome'])
         if state['status'] in (runner.RUN_FAILED, runner.RUN_BUDGET):
             raise RuntimeError(state['reason'])
         return 0
@@ -442,13 +475,22 @@ async def start_dataset(table: str = Form(...), papers: str = Form(...), files: 
         shutil.rmtree(directory, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     rr.update_meta(directory, papers_total=len(folder.config['papers']))
-    work = _start_dataset_work(directory, provider, _finder_options(contact_email, ncbi_api_key, supplements), False)
+    work = _dataset_work(directory, provider, _finder_options(contact_email, ncbi_api_key, supplements), False)
     await _launch(app_main, user_id, run_id, directory, KIND_DATASET, work)
     return _dataset_payload(directory, rr.read_meta(directory))
 
 
+class ChoiceBody(BaseModel):
+    paper_id: str
+    spec: str
+
+
 class ResumeBody(BaseModel):
     retry_failed: bool = False
+    choose: Optional[ChoiceBody] = None
+    max_tokens_per_run: Optional[int] = None
+    max_usd_per_run: Optional[float] = None
+    max_calls_per_paper: Optional[int] = None
     contact_email: Optional[str] = None
     ncbi_api_key: Optional[str] = None
     llm_config_id: Optional[Union[int, str]] = None
@@ -459,7 +501,8 @@ class ResumeBody(BaseModel):
 
 @router.post('/datasets/{run_id}/resume')
 async def resume_dataset(run_id: str, body: ResumeBody, user: UserInfo = Depends(require_user)):
-    """Continue a run. Finished papers and stored model replies are not repeated."""
+    """Continue a run, with new limits if given (0 removes one). Finished papers and stored replies are not repeated."""
+    from refchecker.curation import run as runner
     from refchecker.llm import completion
 
     from . import main as app_main
@@ -474,7 +517,20 @@ async def resume_dataset(run_id: str, body: ResumeBody, user: UserInfo = Depends
         raise HTTPException(status_code=409, detail=f"This run was started with {config['provider']} {config['model']}. "
                                                     'Choose that model in Settings, or start a new run.')
     options = _finder_options(body.contact_email, body.ncbi_api_key, config['options']['supplements'])
-    work = _start_dataset_work(directory, provider, options, body.retry_failed)
+
+    def prepare() -> None:
+        folder = _folder(directory)
+        if body.choose:
+            folder.choose_paper(body.choose.paper_id, body.choose.spec)
+        folder.change_limits(max_tokens_per_run=body.max_tokens_per_run, max_usd_per_run=body.max_usd_per_run,
+                             max_calls_per_paper=body.max_calls_per_paper)
+        runner.CurationRun(folder, provider).plan(retry_failed=body.retry_failed)
+
+    try:
+        await asyncio.to_thread(prepare)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    work = _dataset_work(directory, provider, options, body.retry_failed)
     await _launch(app_main, user_id, run_id, directory, KIND_DATASET, work, delete_on_refusal=False)
     return _dataset_payload(directory, rr.read_meta(directory))
 

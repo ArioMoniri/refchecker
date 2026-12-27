@@ -54,37 +54,78 @@ def _front_text(blocks: List[Block], pages: int = 2) -> str:
     return ' '.join(block.text for block in blocks if block.page is None or block.page <= pages)
 
 
+_DOI = re.compile(r'\b10\.\d{4,9}/[^\s"<>]+', re.I)
+#: Printed before the title of another article: a comment on it, or a notice about it.
+_ABOUT_TITLE = re.compile(
+    r'(?:comment(?:s|ary)?(?:on|to)|repl(?:y|ies)(?:to|on)|responseto|rebuttalto|errat(?:um|a)(?:to|for|in)?|corrigend(?:um|a)(?:to|for)?|'
+    r'(?:author|publisher)?corrections?(?:to|for)?|addendum(?:to)?|retraction(?:note|notice)?(?:to|of|for)?|withdrawal(?:of)?|'
+    r'expressionofconcern(?:on|for|about)?|letter(?:regarding|about|on)|editorial(?:on|to)|peerreviewof|reviewof)$')
+
+
+def _clean_doi(text: str) -> str:
+    text = text.lower().rstrip('.,;:\'"’”')
+    while text and text[-1] in ')]}' and text.count(text[-1]) > text.count({')': '(', ']': '[', '}': '{'}[text[-1]]):
+        text = text[:-1].rstrip('.,;:')
+    return text
+
+
+def _doi_place(doi: str, text: str) -> int:
+    """Where *text* prints exactly this DOI, also when a line breaks inside it; -1 when it does not.
+
+    A longer DOI that begins the same way (``10.5555/x.1b`` for ``10.5555/x.1``) is another work.
+    """
+    pattern = re.compile(r'(?<!\d)' + r'\s*'.join(re.escape(char) for char in doi) + r'(?P<more>\S*)', re.I)
+    for found in pattern.finditer(text):
+        if not re.search(r'[^\W_]', _clean_doi('x' + found.group('more'))[1:]):
+            return found.start()
+    return -1
+
+
+def other_dois(blocks: List[Block], doi: str) -> List[str]:
+    """DOIs on the first page that are not *doi*, in the order printed."""
+    first = '\n'.join(block.text for block in blocks if block.page == 1 and block.kind != 'reference')
+    listed = [_clean_doi(item) for item in _DOI.findall(first)]
+    # A DOI broken at a line end shows as a shorter one: not evidence of another work.
+    # A part of the work itself (10.5555/x.1/s2, 10.5555/x.1.s2) is not another work either.
+    own = doi.lower()
+    return list(dict.fromkeys(item for item in listed if not own.startswith(item) and not re.match(re.escape(own) + r'[./?#]', item)))
+
+
 def pdf_identity(blocks: List[Block], ids: PaperIds) -> Tuple[str, str]:
     """``(identity_check, version_stamp)`` from the first two pages of a PDF."""
     front = _front_text(blocks)
-    joined = re.sub(r'\s+', '', front).lower()
     stamp = re.search(r'arXiv:(\d{4}\.\d{4,5}|[a-z\-.]+/\d{7})(v\d+)?', front, re.I)
     version = stamp.group(2) or '' if stamp else ''
     if ids.doi:
-        at = joined.find(ids.doi.lower())
-        following = joined[at + len(ids.doi):at + len(ids.doi) + 1] if at >= 0 else ''
-        if at >= 0 and not following.isdigit():
+        # With another DOI on the first page, this one may only be cited there: the title decides.
+        printed = _doi_place(ids.doi, front) >= 0
+        if printed and not other_dois(blocks, ids.doi):
             return 'matched_identifier', version
     if ids.arxiv_id and stamp and stamp.group(1).lower() == re.sub(r'v\d+$', '', ids.arxiv_id).lower():
         return 'matched_identifier', version
     title = normalize_title(ids.title)
     if len(title) >= 12:
-        if title in normalize_title(front):
-            return 'matched_title', version
-        return 'mismatch', version
+        shown = normalize_title(front)
+        at = shown.find(title)
+        if at < 0 and ids.doi and printed:
+            return 'not_possible', version
+        if at < 0 or _ABOUT_TITLE.search(shown[max(0, at - 60):at]):
+            return 'mismatch', version
+        return 'matched_title', version
     return 'not_possible', version
 
 
 def jats_identity(meta: dict, ids: PaperIds) -> str:
+    """Every identifier both sides have must agree."""
     pairs = [(ids.doi, meta.get('doi')), (ids.pmcid, meta.get('pmcid')), (ids.pmid, meta.get('pmid'))]
     compared = [str(a).lower() == str(b).lower() for a, b in pairs if a and b]
-    if any(compared):
-        return 'matched_identifier'
+    if compared:
+        return 'matched_identifier' if all(compared) else 'mismatch'
     if ids.title and meta.get('title'):
         if normalize_title(ids.title) == normalize_title(meta['title']):
             return 'matched_title'
         return 'mismatch'
-    return 'mismatch' if compared else 'not_possible'
+    return 'not_possible'
 
 
 def _pages_note(pages: List[int]) -> str:
@@ -134,6 +175,9 @@ def build_main(data: bytes, ids: PaperIds, info: SourceFile, *, uploaded: bool =
         document = Document(ids=ids, blocks=blocks, files=[info], extraction_method=facts['method'])
         if facts['pages_without_text']:
             document.warnings.append(_pages_note(facts['pages_without_text']))
+        others = other_dois(blocks, ids.doi) if ids.doi and not uploaded else []
+        if others and identity != 'mismatch':
+            document.warnings.append(f'The first page prints another DOI ({others[0]}). Check that this is the paper you want')
         if facts['pages_read'] < facts['pages']:
             document.truncated = True
             document.warnings.append(f"Only the first {facts['pages_read']} of {facts['pages']} pages were read")
@@ -167,6 +211,9 @@ def add_data_file(document: Document, data: bytes, info: SourceFile, prefix: str
         info.pages, info.pages_without_text = facts['pages'], facts['pages_without_text']
         if facts['pages_without_text']:
             document.warnings.append(f"{info.name}: {_pages_note(facts['pages_without_text'])}")
+        if facts['pages_read'] < facts['pages']:
+            document.truncated = True
+            document.warnings.append(f"{info.name}: only the first {facts['pages_read']} of {facts['pages']} pages were read")
     elif info.kind == 'jats':
         blocks = jats.jats_blocks(jats.parse_xml(data), info.file_id)
         for block in blocks:

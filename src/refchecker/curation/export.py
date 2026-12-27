@@ -156,7 +156,8 @@ def build(folder: runner.RunFolder, *, include_unverified: bool = False) -> Dict
         main = next((item for item in paper['files'] if item['role'] == 'main'), None)
         line['source_note'] = '; '.join(part for part in (
             (main or {}).get('version_note', ''), '' if paper['notice'].startswith('No notice') else paper['notice'],
-            'paper partly read' if paper['status'] == runner.PARTLY_READ else '') if part)
+            'paper partly read' if paper['status'] == runner.PARTLY_READ else '',
+            *(part['reason'] for part in paper['parts'] if part['status'] == 'not_used')) if part)
         values.append(line)
     manifest = build_manifest(folder, papers, excluded, include_unverified)
     return {'columns': columns, 'values': values, 'provenance': provenance, 'manifest': manifest}
@@ -178,7 +179,7 @@ def build_manifest(folder: runner.RunFolder, papers: Sequence[Dict[str, Any]], e
     not_exported = sum(count for status, count in cells.items() if status != VERIFIED)
     return {
         'export_format': EXPORT_FORMAT, 'exported_utc': utc_now(), 'title': config['title'],
-        'app_version': config['app_version'], 'export_app_version': __version__,
+        'app_version': config['app_version'], 'git_revision': config.get('git_revision', 'not known'), 'export_app_version': __version__,
         'run_status': state.get('status'), 'run_reason': state.get('reason', ''),
         'run_finished': state.get('status') == runner.RUN_COMPLETED,
         'created_utc': config['created_utc'], 'started_utc': state.get('started_utc'), 'finished_utc': state.get('finished_utc'),
@@ -187,21 +188,36 @@ def build_manifest(folder: runner.RunFolder, papers: Sequence[Dict[str, Any]], e
         'cells': cells, 'cells_not_found_in_source': not_exported, 'cells_by_reason': dict(sorted(excluded.items())),
         'papers_requested': len(papers), 'papers': {**totals, 'not_started': waiting},
         'rows': sum(len(paper['rows']) for paper in papers),
+        'rows_from_model': sum(len(paper.get('raw_rows') or []) for paper in papers),
+        'repeated_rows_dropped': sum(paper.get('repeats_dropped') or 0 for paper in papers),
+        'rows_joined': sum(paper.get('rows_joined') or 0 for paper in papers),
         'schema': {**config['schema']}, 'schema_version': config['schema_version'],
         'provider': config['provider'], 'model_requested': config['model'],
         'models_returned': sorted({name for paper in papers for name in paper['models_returned']}),
         'custom_endpoint': config['custom_endpoint'],
         'temperature': sorted({note for paper in papers for note in paper['temperature']}),
-        'options': config['options'], 'versions': runner.versions(),
+        'options': config['options'], 'limit_changes': config.get('limit_changes', []),
+        # What the rows were made with; the versions of the exporting app can differ.
+        'versions': _versions_used(papers), 'export_versions': runner.versions(), 'export_git_revision': runner.app_revision(),
         'usage': {**usage, 'cost_usd': usage['cost_usd'] if usage['cost_usd'] is not None else 'unknown'},
         'paper_details': [_paper_details(paper) for paper in papers],
         'limits': list(LIMITS),
     }
 
 
+def _versions_used(papers: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The versions stored with the papers: one number each, or a list when papers differ."""
+    used: Dict[str, Any] = {}
+    for paper in papers:
+        for key, value in (paper.get('versions') or {}).items():
+            used.setdefault(key, set()).add(value)
+    return {key: values.pop() if len(values) == 1 else sorted(values) for key, values in used.items()}
+
+
 def _paper_details(paper: Dict[str, Any]) -> Dict[str, Any]:
     keys = ('paper_id', 'status', 'reason', 'title', 'ids', 'files', 'supplements', 'warnings', 'notice', 'trace',
-            'candidates', 'parts', 'schema_version', 'finished_utc', 'unknown_fields')
+            'candidates', 'parts', 'schema_version', 'finished_utc', 'unknown_fields', 'versions', 'app_version',
+            'git_revision', 'repeats_dropped', 'rows_joined')
     details = {key: paper.get(key) for key in keys}
     details['requested'] = paper['label']
     details['rows'] = len(paper['rows'])
@@ -313,11 +329,18 @@ def summary(folder: runner.RunFolder) -> Dict[str, Any]:
     papers = papers_of(folder)
     cells = count_statuses(row for paper in papers for row in paper['rows'])
     state = folder.state()
+    rows = sum(len(paper['rows']) for paper in papers)
+    gaps = any(paper['status'] != runner.DONE or any(part['status'] != 'read' for part in paper['parts']) for paper in papers)
+    outcome = state.get('status')
+    if outcome == runner.RUN_COMPLETED:
+        outcome = 'no_rows' if not rows else 'finished_with_gaps' if gaps else 'finished'
     return {
-        'status': state.get('status'), 'reason': state.get('reason', ''), 'papers': len(papers),
+        'status': state.get('status'), 'outcome': outcome, 'reason': state.get('reason', ''), 'papers': len(papers),
+        'papers_with_rows': sum(1 for paper in papers if paper['rows']),
+        'retryable': sum(1 for paper in papers if runner.can_retry(paper)),
         'paper_states': {status: sum(1 for paper in papers if paper['status'] == status)
                          for status in (*runner.PAPER_STATES, runner.QUEUED)},
-        'rows': sum(len(paper['rows']) for paper in papers), 'cells': cells,
+        'rows': rows, 'cells': cells,
         'held_rows': sum(1 for paper in papers for row in paper['rows'] if row['held']),
         'usage': runner.add_usage([paper['usage'] for paper in papers]),
     }

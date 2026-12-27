@@ -48,6 +48,7 @@ _INTERVALS = {
     'pmc-oa-opendata.s3.amazonaws.com': 0.2,
 }
 _DEFAULT_INTERVAL = 1.0
+_PORTS = frozenset({None, 80, 443, 8080, 8443})
 _PRIVATE_PARAMS = frozenset({'email', 'mailto', 'api_key', 'tool', 'key', 'token'})
 
 _BOT_MARKERS = re.compile(
@@ -72,6 +73,17 @@ def public_url(url: str) -> str:
     if parts.port:
         host = f'{host}:{parts.port}'
     return urlunsplit((parts.scheme, host, parts.path, urlencode(query), ''))
+
+
+def _without_own_details(url: str) -> str:
+    """*url* without the contact address, tool name and keys that :meth:`Fetcher._prepare` adds."""
+    parts = urlsplit(url)
+    host = (parts.hostname or '').lower()
+    if host in ('api.crossref.org', 'api.openalex.org', 'api.unpaywall.org') or host.endswith('ncbi.nlm.nih.gov'):
+        query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+                 if key not in ('mailto', 'email', 'tool', 'api_key')]
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ''))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ''))
 
 
 class FetchError(Exception):
@@ -112,8 +124,9 @@ class ResponseCache:
         os.makedirs(directory, exist_ok=True)
 
     def _paths(self, url: str) -> tuple:
-        # Keyed without contact details or keys, so they never reach the disk.
-        key = hashlib.sha256(public_url(url).encode('utf-8')).hexdigest()
+        # Keyed by the address without the details this tool adds itself. Every other
+        # parameter names a different file, also one called "key" or "token".
+        key = hashlib.sha256(_without_own_details(url).encode('utf-8')).hexdigest()
         base = os.path.join(self.directory, key)
         return base + '.json', base + '.body'
 
@@ -260,6 +273,12 @@ class Fetcher:
             self._session.close()
 
     def _check_address(self, url: str) -> None:
+        try:
+            port = urlsplit(url).port
+        except ValueError:
+            port = 0
+        if port not in _PORTS:
+            raise FetchError(m.ADDRESS_NOT_ALLOWED, 'the address uses a port that is not a web port', url=url)
         validate = self._validate
         if validate is None:
             from refchecker.utils.url_utils import validate_remote_fetch_url

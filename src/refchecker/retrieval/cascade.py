@@ -9,6 +9,7 @@ Every step appears in the trace, including those not needed.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -24,6 +25,8 @@ from refchecker.retrieval.fetch import (
 )
 from refchecker.retrieval.identify import IdentifierConflict, NotIdentified, complete_ids, parse_spec, search_title
 from refchecker.retrieval.models import Document, FullTextResult, PaperIds, SourceFile, StepTrace, Supplement
+
+logger = logging.getLogger(__name__)
 
 PMC_BUCKET = 'https://pmc-oa-opendata.s3.amazonaws.com/'
 _PREPRINT_SUFFIX = re.compile(r'^10\.\d{4,9}/(?:\d{4}\.\d{2}\.\d{2}\.\d{6,8}|\d{6})$')
@@ -461,6 +464,9 @@ def _fetch_supplements(context: _Context, document: Document) -> None:
         except ValueError as exc:
             entry.status = 'unsupported_type'
             entry.reason = str(exc)
+        except Exception as exc:  # a malformed supplement must not cost the article
+            logger.exception('full-text finder: a supplementary file could not be read')
+            entry.reason = f'the file could not be read ({type(exc).__name__})'
         else:
             entry.status, entry.file_id = 'fetched', info.file_id
     if archive is not None:
@@ -595,7 +601,8 @@ def _find(ids: PaperIds, uploads: Sequence[UploadedFile], options: FinderOptions
     if document is not None:
         _add_uploads(document, extra, contents)
         if not document.blocks:
-            return FullTextResult(m.RESULT_NOT_FOUND, 'The uploaded files have no readable content.', ids, trace=trace)
+            why = ''.join(f' {warning}.' for warning in document.warnings[:3])
+            return FullTextResult(m.RESULT_NOT_FOUND, f'The uploaded files have no readable content.{why}', ids, trace=trace)
         ids.title = ids.title or (os.path.splitext(os.path.basename(uploads[0].name))[0] if uploads else '')
         _finish_trace(trace, 'upload')
         return _found(ids, document, trace, contents, None)
@@ -604,8 +611,12 @@ def _find(ids: PaperIds, uploads: Sequence[UploadedFile], options: FinderOptions
         notify('Crossref and OpenAlex')
         match, candidates, unanswered = search_title(fetcher, ids)
         if match is None:
-            trace.append(StepTrace('identify', 'Title search', m.UNAVAILABLE if unanswered and not candidates else m.NO_RECORD,
-                                   'no single work has this title and the same first author or year', time_utc=utc_now()))
+            trace.append(StepTrace(
+                'identify', 'Title search',
+                m.UNCONFIRMED if candidates else m.UNAVAILABLE if unanswered else m.NO_RECORD,
+                f'{len(candidates)} {"work has" if len(candidates) == 1 else "works have"} a similar title, but the first author and '
+                'year are not known to agree' if candidates else 'no single work has this title and the same first author or year',
+                time_utc=utc_now()))
             if candidates:
                 return FullTextResult(
                     m.RESULT_NEEDS_CONFIRMATION, 'Candidates found, not confirmed. Choose the right paper, or add the '
@@ -692,5 +703,8 @@ def _not_found(ids: PaperIds, trace: List[StepTrace]) -> FullTextResult:
             f'({names}). An open copy may exist.', ids, trace=trace)
     if not asked:
         return FullTextResult(m.RESULT_NOT_FOUND, 'No source could be asked for this paper; see the steps.', ids, trace=trace)
+    if all(step.status == m.NO_RECORD and not step.reason for step in asked):
+        return FullTextResult(m.RESULT_NOT_FOUND, f'No record of this identifier in the sources tried ({len(asked)}). '
+                              'Check it for typing errors.', ids, trace=trace)
     return FullTextResult(
         m.RESULT_NOT_FOUND, f'No open copy found by the sources tried ({len(asked)}).', ids, trace=trace)

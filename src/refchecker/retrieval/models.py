@@ -16,6 +16,7 @@ TEXT_LAYER_VERSION = 1
 # --- outcome of one step ---------------------------------------------------
 FOUND = 'found'
 NO_RECORD = 'no_record'
+UNCONFIRMED = 'unconfirmed'
 NOT_OPEN_ACCESS = 'not_open_access'
 NO_FULL_TEXT = 'no_full_text'
 PAYWALLED = 'paywalled'
@@ -249,6 +250,7 @@ class FullTextResult(_Record):
 _STEP_TEXT = {
     FOUND: 'Retrieved',
     NO_RECORD: 'No record of this paper',
+    UNCONFIRMED: 'Candidates found, not confirmed',
     NOT_OPEN_ACCESS: 'Listed, but not open access',
     NO_FULL_TEXT: 'No full text in the copy it returned',
     PAYWALLED: 'Behind a paywall',

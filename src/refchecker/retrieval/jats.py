@@ -14,6 +14,8 @@ _SUBSCRIPT = str.maketrans('0123456789+-−–', '₀₁₂₃₄₅₆₇₈₉
 _SKIP = frozenset({'ref-list', 'object-id', 'graphic', 'inline-graphic', 'tex-math'})
 _PARAGRAPHS = frozenset({'p', 'disp-formula', 'disp-quote', 'def-item', 'list-item', 'verse-group', 'speech', 'statement'})
 MAX_TABLE_CELLS = 200_000
+#: Articles nest a few dozen elements; the readers walk the tree by recursion.
+MAX_DEPTH = 200
 
 
 class NotJats(ValueError):
@@ -37,6 +39,12 @@ def parse_xml(data: bytes) -> ET.Element:
         root = ET.fromstring(data)
     except (ET.ParseError, ValueError, LookupError) as exc:
         raise NotJats(f'the XML could not be parsed ({exc})') from exc
+    level, depth = [root], 0
+    while level:
+        depth += 1
+        if depth > MAX_DEPTH:
+            raise NotJats('the XML is nested deeper than an article is')
+        level = [child for node in level for child in node]
     article = root if _local(root.tag) == 'article' else _find_first(root, 'article')
     if article is None:
         raise NotJats('there is no article in the XML')

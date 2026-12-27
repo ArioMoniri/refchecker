@@ -240,6 +240,64 @@ def test_token_limit_stops_the_run_and_it_can_resume(tmp_path):
     assert state['status'] == 'budget_reached' and '100 tokens' in state['reason'] and len(provider.calls) == 1
 
 
+def test_a_run_at_its_limit_resumes_with_a_higher_one(tmp_path):
+    papers = [paper(title=f'Synthetic dose study number {i} of compound X') for i in range(3)]
+    provider = FakeProvider(lambda user: rows_reply(ARM_A))
+    folder = make_run(tmp_path, papers, provider, max_tokens_per_run=100)
+    execute(folder, provider)
+    with pytest.raises(runner.RunError, match='Set a higher limit'):
+        execute(folder, provider)
+    assert folder.state()['status'] == 'budget_reached' and len(provider.calls) == 1
+    with pytest.raises(runner.RunError):
+        folder.change_limits(max_tokens_per_run=-1)
+    assert folder.change_limits(max_tokens_per_run=None) == []
+    folder.change_limits(max_tokens_per_run=10_000)
+    assert execute(folder, provider)['status'] == 'completed' and len(provider.calls) == 3
+    change, = export.build(folder)['manifest']['limit_changes']
+    assert (change['from'], change['to'], change['limit']) == (100, 10_000, 'max_tokens_per_run') and change['time_utc']
+
+
+def test_a_token_limit_needs_token_counts(tmp_path):
+    papers = [paper(title=f'Synthetic dose study number {i} of compound X') for i in range(3)]
+    provider = FakeProvider(lambda user: rows_reply(ARM_A), tokens=(None, None))
+    folder = make_run(tmp_path, papers, provider, max_tokens_per_run=1_000_000)
+    state = execute(folder, provider)
+    assert state['status'] == 'budget_reached' and 'does not report token counts' in state['reason'] and len(provider.calls) == 1
+    folder.change_limits(max_tokens_per_run=0)
+    assert execute(folder, provider)['status'] == 'completed'
+
+
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), 0, -1])
+def test_a_limit_must_be_a_real_number(tmp_path, value):
+    with pytest.raises(runner.RunError, match='greater than 0'):
+        make_run(tmp_path, [paper()], FakeProvider([]), max_usd_per_run=value)
+
+
+def test_only_one_engine_works_on_a_run(tmp_path):
+    def answer(user):
+        with pytest.raises(runner.RunError, match='already in progress'):
+            execute(folder, FakeProvider([]))
+        return rows_reply(ARM_A)
+
+    provider = FakeProvider(answer)
+    folder = make_run(tmp_path, [paper()], provider)
+    assert execute(folder, provider)['status'] == 'completed' and folder.paper('p0001')['status'] == 'done'
+
+
+def test_a_long_check_can_be_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, 'STOP_GRACE_SECONDS', -1)
+    stop = threading.Event()
+
+    def answer(user):
+        stop.set()
+        return rows_reply(ARM_A)
+
+    provider = FakeProvider(answer)
+    folder = make_run(tmp_path, [paper()], provider)
+    assert execute(folder, provider, should_stop=stop.is_set)['status'] == 'cancelled'
+    assert execute(folder, FakeProvider([]))['status'] == 'completed'
+
+
 def test_a_cost_limit_needs_a_known_price(tmp_path):
     provider = FakeProvider(lambda user: rows_reply(ARM_A))
     papers = [paper(title=f'Synthetic dose study number {i} of compound X') for i in range(2)]
@@ -307,6 +365,69 @@ def test_new_checks_run_on_stored_replies_without_a_call(tmp_path, monkeypatch):
     assert len(provider.calls) == 1
 
 
+def test_the_manifest_states_the_versions_the_rows_were_made_with(tmp_path, monkeypatch):
+    provider = FakeProvider([rows_reply(ARM_A)])
+    folder = make_run(tmp_path, [paper()], provider)
+    execute(folder, provider)
+    made = folder.paper('p0001')['versions']
+    monkeypatch.setattr(verify, 'VERIFIER_VERSION', 90)
+    monkeypatch.setattr(prompts, 'EXTRACT_PROMPT_VERSION', 91)
+    manifest = export.build(folder)['manifest']
+    assert manifest['versions'] == made and manifest['paper_details'][0]['versions'] == made
+    assert (manifest['export_versions']['verifier'], manifest['export_versions']['extract_prompt']) == (90, 91)
+    assert manifest['git_revision'] and manifest['export_git_revision']
+
+
+def test_rows_left_out_as_repeats_are_counted(tmp_path):
+    provider = FakeProvider(lambda user: rows_reply(ARM_A, *(
+        {'arm': cell('T1.r1.c0', f'Arm {i}'), 'n': cell('T1.r1.c1', str(500 + i))} for i in range(12))))
+    folder = make_run(tmp_path, [paper()], provider)
+    execute(folder, provider)
+    manifest = export.build(folder)['manifest']
+    assert (manifest['rows_from_model'], manifest['rows'], manifest['repeated_rows_dropped']) == (13, 13, 0)
+
+
+def test_a_title_with_candidates_can_be_chosen(tmp_path):
+    provider = FakeProvider(lambda user: rows_reply(ARM_A))
+    folder = make_run(tmp_path, [runner.PaperInput('A synthetic title'), runner.PaperInput('10.5555/b')], provider)
+    pdf = make_pdf(['Two arms were treated.'], table=TABLE)
+    asked = []
+
+    def finder(spec, **_values):
+        asked.append(spec)
+        if spec.startswith('A synthetic'):
+            return rm.FullTextResult(rm.RESULT_NEEDS_CONFIRMATION, 'Candidates found, not confirmed.', rm.PaperIds(spec=spec),
+                                     candidates=[{'spec': 'doi:10.5555/c', 'title': 'A synthetic title'}, {'spec': '10.5555/b', 'title': 'B'}])
+        from refchecker.retrieval import find_full_text
+        return find_full_text('', uploads=[UploadedFile('x.pdf', pdf)])
+
+    execute(folder, provider, finder=finder)
+    assert export.summary(folder)['retryable'] == 0
+    for spec, message in (('doi:10.5555/zzz', 'not one of the candidates'), ('10.5555/b', 'already in this dataset')):
+        with pytest.raises(runner.RunError, match=message):
+            folder.choose_paper('p0001', spec)
+    folder.choose_paper('p0001', 'doi:10.5555/c')
+    execute(folder, provider, finder=finder)
+    assert asked == ['A synthetic title', '10.5555/b', 'doi:10.5555/c'] and folder.paper('p0001')['status'] == 'done'
+    assert runner.same_papers(folder.config, [runner.PaperInput('A synthetic title'), runner.PaperInput('10.5555/b')])
+
+
+def test_an_unreadable_file_is_not_offered_for_a_retry(tmp_path):
+    provider = FakeProvider(lambda user: rows_reply(ARM_A))
+    scan = runner.PaperInput('', [UploadedFile('scan.pdf', make_pdf(title='', doi='', filler=False, blank_pages=2))])
+    folder = make_run(tmp_path, [scan, paper()], provider)
+    execute(folder, provider)
+    summary = export.summary(folder)
+    assert (summary['retryable'], summary['outcome'], summary['papers_with_rows']) == (0, 'finished_with_gaps', 1)
+
+
+def test_a_run_without_rows_is_not_called_finished(tmp_path):
+    provider = FakeProvider(['Sorry.', 'Sorry.'])
+    folder = make_run(tmp_path, [paper()], provider)
+    assert execute(folder, provider)['status'] == 'completed'
+    assert export.summary(folder)['outcome'] == 'no_rows' and export.summary(folder)['retryable'] == 1
+
+
 def test_an_unconfirmed_schema_cannot_start(tmp_path):
     with pytest.raises(runner.RunError, match='confirm'):
         make_run(tmp_path, [paper()], FakeProvider([]), schema=schema_dict(confirmed=False))
@@ -347,6 +468,21 @@ def test_a_large_sheet_is_mapped_once_and_read_by_code(tmp_path):
     assert record['status'] == 'done' and len(record['rows']) == 300 and len(provider.calls) == 2
     last = record['rows'][-1]['cells']['dose']
     assert (last['value'], last['address'], last['status']) == ('75', 'C301', 'verified')
+
+
+def test_a_large_sheet_that_was_only_sampled_says_so(tmp_path):
+    book = make_xlsx({'Raw': [['Sample', 'Reading'], *([f's{i}', i] for i in range(400))]})
+    replies = [rows_reply(ARM_A), '{"matches": false, "columns": {}}']
+    provider = FakeProvider(replies)
+    main = UploadedFile('paper.pdf', make_pdf(['Two arms were treated.'], table=TABLE))
+    folder = make_run(tmp_path, [runner.PaperInput('', [main, UploadedFile('d.xlsx', book)])], provider)
+    execute(folder, provider)
+    record = folder.paper('p0001')
+    assert [part['status'] for part in record['parts']] == ['read', 'not_used'] and record['status'] == 'done'
+    note = 'Sheet Raw: the first 20 of 401 rows were looked at'
+    assert any(note in warning for warning in record['warnings'])
+    assert note in export.build(folder)['values'][0]['source_note']
+    assert export.summary(folder)['outcome'] == 'finished_with_gaps'
 
 
 # --- cost ------------------------------------------------------------------

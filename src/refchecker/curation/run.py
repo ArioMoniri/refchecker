@@ -17,14 +17,17 @@ import glob
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from functools import lru_cache
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from refchecker.__version__ import __version__
 from refchecker.curation import prompts, units, verify
@@ -52,7 +55,6 @@ NO_TEXT = 'no_text'
 CANCELLED = 'cancelled'
 PAPER_STATES = (DONE, PARTLY_READ, FAILED, NO_TEXT, CANCELLED)
 _FINISHED = (DONE, PARTLY_READ, FAILED, NO_TEXT)
-_RETRYABLE = (PARTLY_READ, FAILED, NO_TEXT)
 
 # Run states.
 RUN_DRAFT = 'draft'
@@ -67,6 +69,7 @@ MAX_PROVIDER_ATTEMPTS = 4
 BIG_SHEET_ROWS = 200
 MAX_SHEET_ROWS = 2000
 SHEET_SAMPLE_ROWS = 20
+STOP_GRACE_SECONDS = 5.0
 
 
 class RunError(ValueError):
@@ -94,8 +97,29 @@ class RunOptions:
         if min(self.max_calls_per_paper, self.paper_workers, self.llm_workers, self.max_output_tokens) < 1:
             raise RunError('Limits and worker counts must be at least 1.')
         for value in (self.max_tokens_per_run, self.max_usd_per_run):
-            if value is not None and value <= 0:
-                raise RunError('A run limit must be greater than 0.')
+            if value is not None and not (math.isfinite(value) and value > 0):
+                raise RunError('A run limit must be a number greater than 0.')
+
+
+#: Limits that can be changed when a run is resumed; they do not change what is asked or read.
+LIMIT_NAMES = ('max_tokens_per_run', 'max_usd_per_run', 'max_calls_per_paper')
+
+
+def limit_reached(options: RunOptions, usage: Dict[str, Any]) -> str:
+    """Why the run may not make another call, or ''. An unknown figure stops the run, because the limit cannot be kept."""
+    used = usage['input_tokens'] + usage['output_tokens']
+    if options.max_tokens_per_run:
+        if used >= options.max_tokens_per_run:
+            return f'This run has used {used:,} tokens and its limit is {options.max_tokens_per_run:,} tokens.'
+        if usage['calls_without_tokens']:
+            return 'The provider does not report token counts, so the token limit cannot be kept. Set it to 0 to go on without it.'
+    if options.max_usd_per_run:
+        if usage['cost_usd'] is None:
+            return ('The cost of this model is not known, so the cost limit cannot be kept. Set it to 0 to go on without it, '
+                    'or use a token limit.')
+        if usage['cost_usd'] >= options.max_usd_per_run:
+            return f"This run has cost about ${usage['cost_usd']:.4f} and its limit is ${options.max_usd_per_run:g}."
+    return ''
 
 
 @dataclass
@@ -182,6 +206,58 @@ class RunFolder:
             return None
         return data if sha256(data) == info.file_id else None
 
+    @contextmanager
+    def lock(self) -> Iterator[None]:
+        """Hold the run, so that two processes or two requests never work on it at once.
+
+        The system releases the lock when the process ends, also after a crash.
+        """
+        with open(self._file('run.lock'), 'a+b') as handle:
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise RunError('This run is already in progress.') from exc
+            yield
+
+    def change_limits(self, **limits: Optional[float]) -> List[Dict[str, Any]]:
+        """Set new limits for a resumed run. None keeps a limit and 0 removes it. Returns the changes made."""
+        config = self.config
+        options = dict(config['options'])
+        changes = []
+        for name in LIMIT_NAMES:
+            value = limits.get(name)
+            if value is None:
+                continue
+            new = None if value == 0 and name != 'max_calls_per_paper' else value
+            if new != options.get(name):
+                changes.append({'time_utc': utc_now(), 'limit': name, 'from': options.get(name), 'to': new})
+                options[name] = new
+        RunOptions(**options).validate()
+        if changes:
+            config['options'] = options
+            config['limit_changes'] = [*config.get('limit_changes', []), *changes]
+            write_json(self._file('run.json'), config)
+        return changes
+
+    def choose_paper(self, paper_id: str, spec: str) -> None:
+        """Replace an unconfirmed title by one of the candidates found for it. The next run reads that paper."""
+        config, record = self.config, self.paper(paper_id)
+        entry = next((item for item in config['papers'] if item['paper_id'] == paper_id), None)
+        if entry is None or record is None or spec not in {item['spec'] for item in record['candidates']}:
+            raise RunError('That paper is not one of the candidates found.')
+        if any(item is not entry and item['spec'].lower() == spec.lower() for item in config['papers']):
+            raise RunError('That paper is already in this dataset.')
+        entry['requested'] = entry.get('requested') or entry['spec']
+        entry['spec'] = spec
+        write_json(self._file('run.json'), config)
+        os.unlink(self._file('papers', f'{paper_id}.json'))
+
     def reply_path(self, paper_id: str, key: str, suffix: str = '') -> str:
         return self._file('replies', f'{paper_id}-{key}{suffix}.json')
 
@@ -194,27 +270,17 @@ def paper_label(entry: Dict[str, Any]) -> str:
     return entry['spec'] or ', '.join(item['name'] for item in entry['files'])
 
 
-def create_run(path: str, schema: Schema, papers: Sequence[PaperInput], *, provider: str, model: str,
-               options: Optional[RunOptions] = None, title: str = '', custom_endpoint: bool = False) -> RunFolder:
-    """Write a new run folder. Duplicate papers are merged. Raises :class:`RunError`."""
-    options = options or RunOptions()
-    options.validate()
-    if not schema.confirmed:
-        raise RunError('Check the fields and confirm them before extraction starts.')
-    folder = RunFolder(path)
-    if folder.exists():
-        raise RunError('This folder already holds a run. Resume it, or choose another folder.')
-    for name in ('papers', 'documents', 'replies', 'sources', 'uploads'):
-        os.makedirs(os.path.join(path, name), exist_ok=True)
+def _entries(papers: Sequence[PaperInput]) -> Tuple[List[Dict[str, Any]], Dict[str, bytes]]:
+    """The paper list of a run, with duplicates merged, and the attached files by SHA-256."""
     entries: List[Dict[str, Any]] = []
+    contents: Dict[str, bytes] = {}
     seen: Dict[str, int] = {}
     for paper in papers:
         files = []
         for upload in paper.files:
             digest = sha256(upload.data)
             detect_kind(upload.name, upload.data)  # raises ValueError with the reason
-            with open(os.path.join(path, 'uploads', digest), 'wb') as handle:
-                handle.write(upload.data)
+            contents[digest] = upload.data
             files.append({'name': os.path.basename(upload.name)[:200], 'sha256': digest, 'size': len(upload.data)})
         identity = paper.spec.strip().lower() or '|'.join(sorted(item['sha256'] for item in files))
         if not identity:
@@ -225,16 +291,59 @@ def create_run(path: str, schema: Schema, papers: Sequence[PaperInput], *, provi
             continue
         seen[identity] = len(entries)
         entries.append({'paper_id': f'p{len(entries) + 1:04d}', 'spec': paper.spec.strip(), 'files': files})
+    return entries, contents
+
+
+def same_papers(config: Dict[str, Any], papers: Sequence[PaperInput]) -> bool:
+    """Whether *papers* are the ones a run was started with: the same identifiers and the same file contents."""
+    def content(entries: Sequence[Dict[str, Any]]) -> List[Any]:
+        return [((entry.get('requested') or entry['spec']).lower(), sorted(item['sha256'] for item in entry['files']))
+                for entry in entries]
+
+    return content(config['papers']) == content(_entries(papers)[0])
+
+
+def can_retry(record: Dict[str, Any]) -> bool:
+    """Whether repeating a paper can change its result. The same unreadable file gives the same answer again."""
+    if record['status'] == NO_TEXT:
+        return bool(record['spec']) and not record.get('candidates')
+    if record['status'] == PARTLY_READ:
+        return any(part['status'] in ('failed', 'skipped') for part in record.get('parts') or [])
+    return record['status'] == FAILED
+
+
+def create_run(path: str, schema: Schema, papers: Sequence[PaperInput], *, provider: str, model: str,
+               options: Optional[RunOptions] = None, title: str = '', custom_endpoint: bool = False) -> RunFolder:
+    """Write a new run folder. Duplicate papers are merged. Raises :class:`RunError`."""
+    options = options or RunOptions()
+    options.validate()
+    if not schema.confirmed:
+        raise RunError('Check the fields and confirm them before extraction starts.')
+    folder = RunFolder(path)
+    if folder.exists():
+        raise RunError('This folder already holds a run. Resume it, or choose another folder.')
+    entries, contents = _entries(papers)
     if not entries:
         raise RunError('Add at least one paper.')
+    for name in ('papers', 'documents', 'replies', 'sources', 'uploads'):
+        os.makedirs(os.path.join(path, name), exist_ok=True)
+    for digest, data in contents.items():
+        with open(os.path.join(path, 'uploads', digest), 'wb') as handle:
+            handle.write(data)
     write_json(os.path.join(path, 'run.json'), {
-        'run_format': RUN_FORMAT, 'app_version': __version__, 'created_utc': utc_now(),
+        'run_format': RUN_FORMAT, 'app_version': __version__, 'git_revision': app_revision(), 'created_utc': utc_now(),
         'title': title or schema.title or 'Dataset', 'schema': schema.to_dict(), 'schema_version': schema.digest(),
         'papers': entries, 'options': asdict(options), 'provider': provider, 'model': model,
         'custom_endpoint': bool(custom_endpoint), 'salt': secrets.token_hex(16),
     })
     folder.write_state(status=RUN_DRAFT)
     return folder
+
+
+@lru_cache(maxsize=1)
+def app_revision() -> str:
+    from refchecker.core.research_export import git_revision
+    return git_revision() or 'not known'
 
 
 def versions() -> Dict[str, int]:
@@ -339,8 +448,8 @@ class CurationRun:
 
     # -- run ---------------------------------------------------------------
 
-    def run(self, *, retry_failed: bool = False) -> Dict[str, Any]:
-        """Process every paper without a finished result. Returns the final state."""
+    def plan(self, *, retry_failed: bool = False) -> List[Dict[str, Any]]:
+        """The papers still to be processed. Raises :class:`RunError` when the run cannot go on."""
         name = completion.provider_id(self.provider)
         model = completion.model_id(self.provider)
         if (name, model) != (self.config['provider'], self.config['model']):
@@ -348,21 +457,31 @@ class CurationRun:
                            'Start a new run to use another model.')
         if self.config['schema_version'] != self.schema.digest():
             raise RunError('The fields of this run were changed after it started. Start a new run.')
-        current = versions()
         waiting: List[Dict[str, Any]] = []
         for entry in self.config['papers']:
             record = self.folder.paper(entry['paper_id'])
             same = record is not None and record.get('fingerprint') == self._fingerprint(entry)
-            finished = same and record['status'] in _FINISHED and not (retry_failed and record['status'] in _RETRYABLE)
-            if finished:
-                if record.get('raw_rows') is not None and any(
-                        record['versions'].get(key) != current[key] for key in _CHECK_VERSIONS):
-                    record = self.check_again(record)
+            if same and record['status'] in _FINISHED and not (retry_failed and can_retry(record)):
                 self._records[entry['paper_id']] = record
                 self._usage[entry['paper_id']] = record['usage']
             else:
                 self._usage[entry['paper_id']] = sum_usage(self.folder.replies(entry['paper_id']))
                 waiting.append(entry)
+        reached = limit_reached(self.options, add_usage(list(self._usage.values()))) if waiting else ''
+        if reached:
+            raise RunError(f'{reached} Set a higher limit to continue.' if 'its limit is' in reached else reached)
+        return waiting
+
+    def run(self, *, retry_failed: bool = False) -> Dict[str, Any]:
+        """Process every paper without a finished result. Returns the final state."""
+        with self.folder.lock():
+            return self._run(self.plan(retry_failed=retry_failed))
+
+    def _run(self, waiting: List[Dict[str, Any]]) -> Dict[str, Any]:
+        current = versions()
+        for paper_id, record in self._records.items():
+            if record.get('raw_rows') is not None and any(record['versions'].get(key) != current[key] for key in _CHECK_VERSIONS):
+                self._records[paper_id] = self.check_again(record)
         state = self.folder.state()
         self.folder.write_state(status=RUN_RUNNING, started_utc=state.get('started_utc') or utc_now(), finished_utc=None,
                                 reason='')
@@ -410,10 +529,11 @@ class CurationRun:
     def _record(self, entry: Dict[str, Any], status: str, *, reason: str = '', **values: Any) -> Dict[str, Any]:
         record = {
             'paper_id': entry['paper_id'], 'spec': entry['spec'], 'label': paper_label(entry), 'status': status,
-            'reason': reason, 'fingerprint': self._fingerprint(entry), 'versions': versions(), 'finished_utc': utc_now(),
+            'reason': reason, 'fingerprint': self._fingerprint(entry), 'versions': versions(), 'app_version': __version__,
+            'git_revision': app_revision(), 'finished_utc': utc_now(),
             'schema_version': self.config['schema_version'], 'title': '', 'ids': {}, 'files': [], 'supplements': [],
             'warnings': [], 'notice': '', 'trace': [], 'candidates': [], 'parts': [], 'rows': [], 'raw_rows': None,
-            'unknown_fields': 0, 'usage': sum_usage(self.folder.replies(entry['paper_id'])),
+            'unknown_fields': 0, 'repeats_dropped': 0, 'rows_joined': 0, 'usage': sum_usage(self.folder.replies(entry['paper_id'])),
             'models_returned': sorted({item['model'] for item in self.folder.replies(entry['paper_id']) if item.get('model')}),
             'temperature': sorted({item['temperature'] for item in self.folder.replies(entry['paper_id']) if item.get('temperature')}),
         }
@@ -425,9 +545,13 @@ class CurationRun:
         document = self.folder.document(record['paper_id'])
         if document is None:
             return record
-        rows = verify.Verifier(document, self.schema).rows(
-            [(part, row) for part, row in record['raw_rows']], record['paper_id'])
-        record = {**record, 'rows': [row.to_dict() for row in rows], 'versions': versions()}
+        verifier = verify.Verifier(document, self.schema)
+        rows = verifier.rows([(part, row) for part, row in record['raw_rows']], record['paper_id'])
+        # The replies keep the prompt versions they were made with; only the checks are new.
+        current = versions()
+        record = {**record, 'rows': [row.to_dict() for row in rows], 'repeats_dropped': verifier.repeats_dropped,
+                  'rows_joined': verifier.rows_joined,
+                  'versions': {**record['versions'], **{key: current[key] for key in _CHECK_VERSIONS}}}
         self.folder.write_paper(record)
         return record
 
@@ -494,28 +618,39 @@ class CurationRun:
             parts.append({'part': len(parts) + 1, 'kind': 'sheet', 'rows': len(rows), **outcome})
             raw_rows.extend((len(parts), row) for row in rows)
         self._step(paper_id, 'checking values')
-        checked = verify.Verifier(document, self.schema).rows(raw_rows, paper_id)
-        read = [part for part in parts if part['status'] == 'read']
-        gaps = [part for part in parts if part['status'] != 'read'] or document.truncated
+        verifier = verify.Verifier(document, self.schema)
+        started = time.monotonic()
+
+        def before_row() -> None:
+            # The checks of a paid-for answer normally take well under a second and are finished; only a long one is ended.
+            if self._user_stop() and time.monotonic() - started > STOP_GRACE_SECONDS:
+                raise _Stopped
+
+        checked = verifier.rows(raw_rows, paper_id, before_row=before_row)
+        read = [part for part in parts if part['status'] in ('read', 'not_used')]
+        missing = [part for part in parts if part not in read]
+        # A sheet the model did not match was only sampled: say so wherever the paper is shown.
+        sheet_notes = [part['reason'] for part in parts if part['status'] == 'not_used']
+        found['warnings'].extend(sheet_notes)
         reason = ''
         if parts and not read:
             status = FAILED
             reason = parts[0]['reason']
-        elif gaps:
+        elif missing or document.truncated:
             status = PARTLY_READ
-            missing = [part for part in parts if part['status'] != 'read']
             reason = (f'{len(missing)} of {len(parts)} parts were not read: {missing[0]["reason"]}' if missing
                       else 'The file is longer than this tool reads.')
         else:
             status = DONE
             if not checked:
-                reason = 'No rows extracted from the text that was read.'
+                reason = ' '.join(['No rows extracted from the text that was read.', *(f'{note}.' for note in sheet_notes)])
         left_out = [block for block in document.blocks if block.kind == 'reference']
         if left_out:
             pages = sorted({block.page for block in left_out if block.page})
             where = f' (PDF pages {pages[0]} to {pages[-1]})' if len(pages) > 1 else f' (PDF page {pages[0]})' if pages else ''
             found['warnings'].append(f'The reference list was left out{where}')
         return self._record(entry, status, reason=reason, parts=parts, unknown_fields=unknown,
+                            repeats_dropped=verifier.repeats_dropped, rows_joined=verifier.rows_joined,
                             raw_rows=[list(item) for item in raw_rows], rows=[row.to_dict() for row in checked],
                             characters=document.total_chars, extraction_method=document.extraction_method, **found)
 
@@ -549,7 +684,10 @@ class CurationRun:
             return {**outcome, 'status': getattr(exc, 'status', 'failed'), 'reason': str(exc)}
         outcome['columns'] = {name: item['column'] for name, item in found.columns.items()}
         if not found.matches or not found.columns:
-            return {**outcome, 'status': 'read', 'reason': 'the model found no matching columns in this sheet'}
+            looked_at = min(len(numbers), SHEET_SAMPLE_ROWS)
+            return {**outcome, 'status': 'not_used',
+                    'reason': f'Sheet {block.sheet}: the first {looked_at} of {len(numbers):,} rows were looked at and the model '
+                              'found no matching columns; the other rows were not read'}
         at = {cell['address']: cell for cell in block.cells}
         data_rows = [row + 1 for row in numbers if row + 1 >= found.first_data_row]
         for row in data_rows[:MAX_SHEET_ROWS]:
@@ -615,14 +753,7 @@ class CurationRun:
         with self._lock:
             if self._calls[paper_id] >= self.options.max_calls_per_paper:
                 raise _PartFailed('skipped', f'the limit of {self.options.max_calls_per_paper} model calls for one paper was reached')
-            total = add_usage(list(self._usage.values()))
-            used = total['input_tokens'] + total['output_tokens']
-            if self.options.max_tokens_per_run and used >= self.options.max_tokens_per_run:
-                self._budget_reached = f'The limit of {self.options.max_tokens_per_run} tokens for this run was reached.'
-            elif self.options.max_usd_per_run and total['cost_usd'] is not None and total['cost_usd'] >= self.options.max_usd_per_run:
-                self._budget_reached = f'The limit of ${self.options.max_usd_per_run:g} for this run was reached.'
-            elif self.options.max_usd_per_run and total['cost_usd'] is None:
-                self._budget_reached = 'The cost of this model is not known, so the cost limit cannot be kept. Use a token limit.'
+            self._budget_reached = limit_reached(self.options, add_usage(list(self._usage.values())))
             if self._budget_reached:
                 raise _Stopped
             self._calls[paper_id] += 1

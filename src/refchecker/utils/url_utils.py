@@ -36,11 +36,15 @@ _BLOCKED_HOST_SUFFIXES = (
     '.localhost',
 )
 _MAX_REDIRECTS = 5
+_NAT64 = ipaddress.ip_network('64:ff9b::/96')
 
 
 def _ensure_public_ip(ip_text: str) -> None:
     ip_obj = ipaddress.ip_address(ip_text)
-    if not ip_obj.is_global:
+    if ip_obj.version == 6 and ip_obj in _NAT64:
+        # An IPv4 address carried in IPv6: the gateway connects to the inner one.
+        ip_obj = ipaddress.ip_address(int(ip_obj) & 0xFFFFFFFF)
+    if not ip_obj.is_global or ip_obj.is_multicast:
         raise ValueError(f"Refusing to fetch non-public address: {ip_text}")
 
 

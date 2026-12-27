@@ -18,7 +18,7 @@ import openpyxl
 import pytest
 
 from refchecker.core import refchecker as refchecker_module
-from tests.fixtures.curator_fakes import cell, make_pdf, make_xlsx, rows_reply, schema_dict
+from tests.fixtures.curator_fakes import cell, make_jats, make_pdf, make_xlsx, rows_reply, schema_dict
 
 pytest.importorskip('pymupdf')
 pytest.importorskip('openai')
@@ -192,6 +192,107 @@ def test_running_the_command_again_resumes_without_new_calls(model, files, monke
     assert cli(monkeypatch, *argv[:2], '--curate', 'other.json', *argv[4:]) == 1
     assert cli(monkeypatch, '--curate-export-only', '--curate-include-unverified') == 0
     assert b'n__status' in (files / 'dataset' / 'export' / 'values.csv').read_bytes()
+
+
+def other_papers(count):
+    return [make_pdf(['Two arms.'], table=TABLE, title=f'Synthetic dose study number {index} of compound X') for index in range(count)]
+
+
+def test_the_command_resumes_with_a_higher_limit(model, files, monkeypatch, capsys):
+    # More papers than workers: calls already under way finish when the limit is reached.
+    for index, data in enumerate(other_papers(8)):
+        (files / f'{index}.pdf').write_bytes(data)
+    (files / 'eight.txt').write_text(''.join(f'{index}.pdf\n' for index in range(8)))
+    argv = ('--paper-list', 'eight.txt', '--curate', 'schema.json', *CLI_MODEL, '--llm-endpoint', model['endpoint'])
+    assert cli(monkeypatch, *argv, '--curate-max-tokens', '100') == 1
+    asked = len(model['requests'])
+    assert 'with a higher --curate-max-tokens' in capsys.readouterr().out
+    assert cli(monkeypatch, *argv) == 1
+    assert 'Set a higher limit' in capsys.readouterr().err and len(model['requests']) == asked
+    assert cli(monkeypatch, *argv, '--curate-max-tokens', '100000') == 0
+    assert 'New limit, max tokens per run: 100000' in capsys.readouterr().out
+
+
+def test_another_local_file_is_another_run(model, files, monkeypatch, capsys):
+    (files / 'other.pdf').write_bytes(make_pdf(['Two other arms.'], table=TABLE))
+    argv = ('--curate', 'schema.json', *CLI_MODEL, '--llm-endpoint', model['endpoint'])
+    assert cli(monkeypatch, '--paper', 'paper.pdf', *argv) == 0
+    assert cli(monkeypatch, '--paper', 'other.pdf', *argv) == 1
+    assert 'other papers or files' in capsys.readouterr().err
+
+
+def test_files_with_the_same_name_stay_with_their_paper(files, monkeypatch, app):
+    papers = {name: make_jats('<p>Text of the paper.</p>', title=f'Synthetic paper {name}', doi=f'10.5555/{name}') for name in 'ab'}
+    for name, data in papers.items():
+        (files / name).mkdir()
+        (files / name / 'paper.xml').write_bytes(data)
+    (files / 'same.txt').write_text('a/paper.xml\nb/paper.xml\n')
+    assert cli(monkeypatch, '--find-full-text', '--paper-list', 'same.txt') == 0
+    from_cli = json.loads((files / 'fulltext' / 'manifest.json').read_text())
+    assert [paper['ids']['doi'] for paper in from_cli['papers']] == ['10.5555/a', '10.5555/b']
+    response = request(app, 'POST', '/fulltext', wait=True, files=[('files', ('paper.xml', data)) for data in papers.values()])
+    from_web = request(app, 'GET', f"/fulltext/{response.json()['run_id']}").json()['manifest']
+    assert comparable(from_web) == comparable(from_cli)
+
+
+def test_a_run_is_started_once_and_resumes_with_a_new_limit(model, app, monkeypatch):
+    backend_main, _user = app
+    papers = json.dumps([{'spec': '', 'files': [index]} for index in range(8)])
+
+    async def resolved(**_kwargs):
+        return 'openai', 'stub-model', 'stub-secret-key', model['endpoint']
+
+    monkeypatch.setattr(backend_main, '_resolve_llm_config_for_request', resolved)
+    form = {'table': json.dumps(schema_dict()), 'papers': papers, 'llm_provider': 'openai', 'max_tokens_per_run': '100'}
+    started = request(app, 'POST', '/datasets', wait=True, data=form, files=[
+        ('files', (f'{i}.pdf', data)) for i, data in enumerate(other_papers(8))])
+    run_id = started.json()['run_id']
+    assert request(app, 'GET', f'/datasets/{run_id}').json()['outcome'] == 'budget_reached'
+    refused = request(app, 'POST', f'/datasets/{run_id}/resume', json={'llm_provider': 'openai'})
+    assert refused.status_code == 409 and 'higher limit' in refused.json()['detail']
+
+    async def three_at_once():
+        transport = httpx.ASGITransport(app=backend_main.app)
+        async with httpx.AsyncClient(transport=transport, base_url='http://webui') as client:
+            body = {'llm_provider': 'openai', 'max_tokens_per_run': 100_000}
+            answers = await asyncio.gather(*(client.post(f'/api/curation/datasets/{run_id}/resume', json=body) for _ in range(3)))
+            handle = backend_main.active_checks.get(run_id)
+            if handle:
+                await handle['asyncio_task']
+            return sorted(answer.status_code for answer in answers)
+
+    assert asyncio.run(three_at_once()) == [200, 409, 409]
+    detail = request(app, 'GET', f'/datasets/{run_id}').json()
+    assert detail['status'] == 'completed' and len(model['requests']) == detail['summary']['usage']['calls'] == 8
+
+
+def test_a_full_text_result_is_replaced_in_its_place(app, files, monkeypatch):
+    from refchecker.retrieval import cascade, manifest, models
+
+    def finder(spec, uploads=(), **values):
+        if spec == 'doi:10.5555/c':
+            return cascade.find_full_text('', uploads=[cascade.UploadedFile('c.pdf', PAPER)])
+        if spec == 'A title':
+            return models.FullTextResult(models.RESULT_NEEDS_CONFIRMATION, 'Candidates found.', models.PaperIds(spec=spec), candidates=[
+                {'spec': 'doi:10.5555/c', 'title': 'A title', 'authors': [], 'year': 2021}])
+        raise RuntimeError('a malformed answer')
+
+    for name in ('find_many', 'search_again'):
+        monkeypatch.setitem(getattr(manifest, name).__kwdefaults__, 'finder', finder)
+    run_id = request(app, 'POST', '/fulltext', wait=True, data={'identifiers': 'A title\n10.5555/x'}).json()['run_id']
+    url = f'/fulltext/{run_id}'
+    first, second = request(app, 'GET', url).json()['manifest']['papers']
+    assert (first['status'], second['status']) == ('needs_confirmation', 'could_not_check') and 'RuntimeError' in second['message']
+    assert request(app, 'POST', f'{url}/papers/1/search', json={'spec': 'doi:10.5555/other'}).status_code == 400
+    assert request(app, 'POST', f'{url}/papers/1/search', wait=True, json={'spec': 'doi:10.5555/c'}).status_code == 200
+    after = request(app, 'GET', url).json()['manifest']
+    assert [paper['status'] for paper in after['papers']] == ['found', 'could_not_check']
+    assert (after['papers'][0]['requested'], after['papers'][0]['searched_as']) == ('A title', 'doi:10.5555/c')
+    assert after['counts'] == {'found': 1, 'could_not_check': 1} and after['requested'] == 2
+
+
+def test_a_limit_that_is_not_a_number_is_refused(model, app, monkeypatch):
+    assert start_dataset(app, model, monkeypatch, max_usd_per_run='nan').status_code == 400
 
 
 def test_a_proposed_schema_must_be_confirmed_in_the_file(model, files, monkeypatch, capsys):

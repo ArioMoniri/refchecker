@@ -66,6 +66,17 @@ def _display(value: Any, number_format: str) -> Tuple[str, str]:
 def xlsx_blocks(data: bytes, file_id: str = '', prefix: str = '') -> Tuple[List[Block], List[Dict[str, Any]]]:
     """Every sheet as a table block, and one record per sheet of what was read."""
     try:
+        return _xlsx_blocks(data, file_id, prefix)
+    except UnsupportedSheet:
+        raise
+    except Exception as exc:
+        # The XML inside a workbook is parsed while its rows are read, by one of
+        # several parsers with their own error types.
+        raise UnsupportedSheet(f'the workbook is damaged ({type(exc).__name__})') from exc
+
+
+def _xlsx_blocks(data: bytes, file_id: str, prefix: str) -> Tuple[List[Block], List[Dict[str, Any]]]:
+    try:
         import openpyxl
         from openpyxl.utils import get_column_letter
         from openpyxl.utils.exceptions import InvalidFileException
@@ -141,6 +152,13 @@ def xlsx_blocks(data: bytes, file_id: str = '', prefix: str = '') -> Tuple[List[
 
 def csv_blocks(data: bytes, file_id: str = '', prefix: str = '', name: str = '') -> Tuple[List[Block], List[Dict[str, Any]]]:
     """A delimited text file as one table block; the encoding and delimiter are recorded."""
+    try:
+        return _csv_blocks(data, file_id, prefix, name)
+    except csv.Error as exc:
+        raise UnsupportedSheet(f'the file is not a readable table ({exc})') from exc
+
+
+def _csv_blocks(data: bytes, file_id: str, prefix: str, name: str) -> Tuple[List[Block], List[Dict[str, Any]]]:
     from openpyxl.utils import get_column_letter
 
     try:
@@ -151,6 +169,7 @@ def csv_blocks(data: bytes, file_id: str = '', prefix: str = '', name: str = '')
         delimiter = csv.Sniffer().sniff(text[:20_000], delimiters=',;\t|').delimiter
     except csv.Error:
         delimiter = '\t' if name.lower().endswith('.tsv') else ','
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
     cells: List[Dict[str, Any]] = []
     rows = 0
     cut = False

@@ -8,10 +8,11 @@ right, or that it belongs in that row and column: the model chose those.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from refchecker.curation import numbers, units
 from refchecker.curation.schema import NUMERIC, Field, Schema
@@ -20,7 +21,7 @@ from refchecker.retrieval.models import Block, Document
 
 #: Bumped when a check changes. Stored model replies are then checked again
 #: without calling the model.
-VERIFIER_VERSION = 1
+VERIFIER_VERSION = 2
 
 VERIFIED = 'verified'
 UNVERIFIED = 'unverified'
@@ -51,7 +52,11 @@ REASONS = {
     'part_of_number': 'The quoted digits are part of a longer number.',
     'part_of_word': 'The quoted digits are part of a name or a label.',
     'range_not_single_value': 'The source gives a range, not a single value.',
-    'sign_mismatch': 'The source prints a minus sign that the quoted number leaves out.',
+    'sign_mismatch': 'The source prints a minus sign, or the word minus, that the quoted number leaves out.',
+    'bound_not_clear': 'The source compares this number with something ("more than", "not", "or older") in a way this tool cannot read.',
+    'scale_not_applied': 'The source prints a multiplier for this number, such as thousands or ×10³. It is not applied.',
+    'log_scale': 'The source gives this number on a logarithmic scale and the field does not say so.',
+    'spread_kind_not_stated': 'The number stands after ± and the source does not say whether it is an SD, an SE or an interval.',
     'exponent_omitted': 'The source prints an exponent that the quoted number leaves out.',
     'ambiguous_exponent': 'The exponent is not clear in the text of this file, for example 10-3.',
     'ambiguous_number': 'The number can be read in more than one way, for example 1,234.',
@@ -59,6 +64,7 @@ REASONS = {
     'date_not_number': 'The spreadsheet stores this cell as a date, not a number.',
     'error_value': 'The spreadsheet cell holds an error.',
     'unit_not_found': 'The unit is not printed with this number or in its table labels.',
+    'unit_incomplete': 'The source prints a longer unit than the one given, such as mg per kg.',
     'unit_conflict': 'The table labels give a different unit.',
     'unknown_unit': 'The unit is not one this tool can convert.',
     'unit_mismatch': 'The printed unit cannot be converted to the unit of the field.',
@@ -154,9 +160,17 @@ _ANCHOR_CELL = re.compile(r'^(?P<block>.+)\.r(?P<row>\d+)\.c(?P<col>\d+)$')
 _ANCHOR_ADDRESS = re.compile(r'^(?P<block>.+)\.(?P<address>[A-Z]{1,3}\d+)$')
 _ANCHOR_PART = re.compile(r'^(?P<block>.+)\.(?P<part>caption|foot)$')
 _ABBREVIATION = re.compile(r'(?:\b(?:e\.g|i\.e|vs|cf|ca|approx|no|nos|fig|figs|eq|ref|refs|al|dr|st|resp)|\b[A-Z])\.$', re.I)
-_NEGATION = re.compile(r"(?:\bnot|\bnon|\bwithout|\bno|\bnever|\bneither|\bnor|n't)$", re.I)
+_NEGATION = re.compile(r"\b(?:not|non|without|no|never|neither|nor|cannot|\w+n't)\b", re.I)
+#: In the clause of a category, these leave open whether it applies.
+_DOUBT = re.compile(r'\b(?:whether|unclear|uncertain|unknown|unspecified|rather than|instead of|as opposed to|lack(?:s|ed|ing)?|absence|'
+                    r'fail(?:s|ed|ure)?|exclud(?:e|es|ed|ing)|except|unless|may|might|could)\b', re.I)
+_CLAUSE = re.compile(r';|,? \b(?:but|whereas|while|although|however)\b')
+_NO_ANSWER_CELL = re.compile(r'^\W*(?:no|not\b.*|none|never|unclear|unknown|false|nr|nd|n/?a|x|-+)?\W*$', re.I)
 _DIFFERENCE = re.compile(r'\b(?:difference|change|changes|increase[sd]?|decrease[sd]?|rise|rose|drop|dropped|reduction|delta)\b|[Δδ]', re.I)
 _OTHER_WORK = re.compile(r'previously (?:reported|described|published)|et al\.|(?:prior|earlier|previous) (?:study|studies|work|reports?)', re.I)
+
+
+_SENTENCE_WINDOW = 4000
 
 
 class _Grid:
@@ -195,9 +209,16 @@ def _is_words(text: str) -> bool:
     return bool(re.search(r'[^\W\d_]', text))
 
 
+_ONE_NUMBER = r'[<>≤≥~]?\s*[\d.,\u00b7]*\d'
+#: What can stand between a number and its unit: a footnote mark, a spread, or the rest of a list.
+_AFTER_NUMBER = (rf'^[⁰¹²³⁴⁵⁶⁷⁸⁹]*\+?(?:\s*±\s*{_ONE_NUMBER}|\s*[(\[][^)\]]{{0,80}}[)\]])?'
+                 rf'(?:(?:\s*,\s*{_ONE_NUMBER})*\s*,?\s*(?:and|or|to|vs\.?|versus|-|/)\s*{_ONE_NUMBER})?')
+
+
 #: Sentences that address a language model. They are never evidence.
 _INSTRUCTION = re.compile(
     r'\b(?:ignore|disregard|forget|override)\b.{0,60}\b(?:instructions?|prompts?|schema|rules)\b|'
+    r'\b(?:AI|LLM|language model)s?\s+(?:reader|reviewer|agent|assistant|model|system|tool)s?\s*[:,]|'
     r'\bset (?:all|every|each)(?: of)?(?: the)? (?:values?|fields?|cells?)\b|\byou are (?:now )?an? (?:ai|assistant|language model)\b',
     re.IGNORECASE)
 
@@ -212,6 +233,11 @@ class Verifier:
         self.files = {item.file_id: item for item in document.files}
         self._grids: Dict[str, _Grid] = {}
         self._decimal_comma: Dict[str, bool] = {}
+        self._index: Optional[Tuple[List[_Place], List[Tuple[str, List[int]]]]] = None
+        #: Rows left out because an overlapping part had given exactly the same one.
+        self.repeats_dropped = 0
+        #: Rows joined to a row with the same key from another part.
+        self.rows_joined = 0
 
     def grid(self, block: Block) -> _Grid:
         if block.id not in self._grids:
@@ -265,6 +291,33 @@ class Verifier:
             hits.extend((place, folded, wanted, at) for at in offsets)
         return hits
 
+    def _candidates(self, needle: str) -> List[_Place]:
+        """Places outside the reference list that can hold *needle*, found in one pass over the joined text."""
+        if self._index is None:
+            places = [place for block in self.document.blocks if block.kind != 'reference' for place in self._places(block)]
+            texts = []
+            for join in (True, False):
+                starts, parts, size = [], [], 0
+                for place in places:
+                    text = fold(place.text, join_hyphens=join).text
+                    starts.append(size)
+                    parts.append(text)
+                    size += len(text) + 1
+                texts.append(('\x00'.join(parts), starts))
+            self._index = (places, texts)
+        places, texts = self._index
+        found = set()
+        for join, (text, starts) in zip((True, False), texts):
+            wanted = fold(needle, join_hyphens=join).text
+            at = text.find(wanted) if wanted else -1
+            while at >= 0:
+                number = bisect_right(starts, at) - 1
+                found.add(number)
+                if number + 1 >= len(starts):
+                    break
+                at = text.find(wanted, starts[number + 1])
+        return [places[number] for number in sorted(found)]
+
     def _locate(self, source: str, anchor: str, cell: Cell) -> Tuple[_Place, Folded, int, int]:
         """The one place the quote is at, or a rejection that says why there is none."""
         named = self._anchored(anchor) if anchor else []
@@ -275,8 +328,7 @@ class Verifier:
             whole = [hit for hit in hits if hit[0].cell is not None and hit[1].text == hit[2]]
             hits = whole if len(whole) == 1 else hits
         if not hits:
-            hits = self._hits((place for block in self.document.blocks if block.kind != 'reference'
-                               for place in self._places(block)), source)
+            hits = self._hits(self._candidates(source), source)
             if hits and anchor and len(re.findall(r'\w+', source)) < 3 and len(source.strip()) < 12:
                 raise _Rejected('not_at_named_place')
             if len(hits) == 1:
@@ -321,14 +373,15 @@ class Verifier:
     @staticmethod
     def sentence(text: str, start: int, end: int) -> str:
         """The sentence around *text[start:end]* (folded)."""
-        left = 0
-        for found in re.finditer(r'[.!?]\s+(?=[A-Z0-9(\["])', text[:start]):
-            if not _ABBREVIATION.search(text[:found.start() + 1]):
+        # Only a window is searched, so a very long paragraph costs no more than a short one.
+        left = max(0, start - _SENTENCE_WINDOW)
+        for found in re.compile(r'[.!?]\s+(?=[A-Z0-9(\["])').finditer(text, left, start + 1):
+            if found.end() <= start and not _ABBREVIATION.search(text[max(0, found.start() - 12):found.start() + 1]):
                 left = found.end()
-        right = len(text)
-        for found in re.finditer(r'[.!?](?=\s+[A-Z(\["]|$)', text[end:]):
-            stop = end + found.end()
-            if not _ABBREVIATION.search(text[:stop]) or stop == len(text):
+        right = min(len(text), end + _SENTENCE_WINDOW)
+        for found in re.compile(r'[.!?](?=\s+[A-Z(\["]|$)').finditer(text, end, right):
+            stop = found.end()
+            if not _ABBREVIATION.search(text[max(0, stop - 13):stop]) or stop == len(text):
                 right = stop
                 break
         return text[left:right].strip()
@@ -354,6 +407,9 @@ class Verifier:
             raise _Rejected('context_not_established')
         if _OTHER_WORK.search(sentence):
             cell.notes.append('the sentence mentions other work')
+        negation = _NEGATION.search(sentence) if numeric and not cell.qualifier else None
+        if negation:
+            cell.notes.append(f'the sentence contains "{negation.group(0)}": check what the number refers to')
         return sentence
 
     # -- values ------------------------------------------------------------
@@ -379,6 +435,7 @@ class Verifier:
             raise _Rejected('missing_marker', f'The source prints "{printed}".')
         if flag == 'date_cell':
             raise _Rejected('date_not_number')
+        self._check_scale(item, place, folded, start)
         results, problem = [], None
         for begin in at:
             stop = begin + len(printed)
@@ -395,7 +452,8 @@ class Verifier:
             else:
                 results.append((begin, stop, first, last, result))
         if not results:
-            raise _Rejected(problem.code if problem else 'not_a_number')
+            raise _Rejected(problem.code if problem else 'not_a_number',
+                            str(problem) if problem and problem.code == 'scale_not_applied' else '')
         if len(results) > 1:
             raise _Rejected('printed_more_than_once')
         begin, stop, first, last, result = results[0]
@@ -407,10 +465,14 @@ class Verifier:
         cell.qualifier = result.qualifier
         cell.notes.extend(result.notes)
         context = self._set_context(cell, place, folded, first, last, numeric=True)
+        kind = numbers.spread_kind(context)
         if result.spread:
-            cell.spread = f'{result.spread} ({numbers.spread_kind(context)})'
-        if any(note == 'printed after ±' for note in result.notes):
-            cell.notes.append(f'± {numbers.spread_kind(context)}')
+            cell.spread = f'{result.spread} ({kind})'
+        if 'printed after ±' in result.notes:
+            if kind == 'kind not stated':
+                raise _Rejected('spread_kind_not_stated')
+            cell.notes.append(f'± {kind}')
+            cell.spread = f'this number is the {kind} printed after ±'
         value = self._unit(item, raw, cell, place, folded, last, value, result.percent, context)
         claimed = raw.get('value')
         if claimed is not None and re.fullmatch(r'[+-]?\d+(?:\.\d+)?', str(claimed).strip()) and Decimal(str(claimed).strip()) != value:
@@ -423,6 +485,10 @@ class Verifier:
         if percent and units.clean(named) != '%':
             named = '%'
         if not item.unit:
+            printed = self._printed_unit(place, folded, last) if units.clean(named) != '%' else ''
+            if printed:
+                cell.unit_printed = printed
+                raise _Rejected('field_has_no_unit', f'The source prints "{printed}".')
             if not named:
                 return value
             if units.parse_unit(named) is None:
@@ -455,16 +521,80 @@ class Verifier:
             cell.checks.append('unit_converted_by_app')
         return converted
 
+    def _check_scale(self, item: Field, place: _Place, folded: Folded, start: int) -> None:
+        """Refuse a number whose labels multiply it or take its logarithm, unless the field says so."""
+        said = f'{item.name} {item.description} {item.unit}'.replace('_', ' ')
+        own_unit = units.clean(item.unit)
+
+        def check(text: str, where: str, caption: bool = False) -> None:
+            shown = fold(text).text
+            if own_unit:  # a field in 10³/μL takes the numbers of a column in 10³/μL
+                shown = shown.replace(own_unit, ' ')
+            scale = numbers.scale_in_label(shown, caption=caption)
+            if scale:
+                raise _Rejected('scale_not_applied', f'{where} prints "{scale}".')
+            log = numbers.log_in(shown)
+            if log and not caption and not numbers.log_in(said):
+                raise _Rejected('log_scale', f'{where} prints "{log}".')
+
+        if place.cell is None:
+            phrase = re.split(r'[.;:,()]\s', folded.text[max(0, start - 60):start])[-1]
+            log = numbers.log_in(' '.join(phrase.split()[-5:]))
+            if log and not numbers.log_in(said):
+                raise _Rejected('log_scale', f'The source prints "{log}".')
+            return
+        block, own = place.block, place.cell
+        row_label, header = self.labels(block, own)
+        check(header, 'The column header')
+        # A row called "10⁶ CFU" is a dose group; "Cells, 10⁶/mL" is a multiplier.
+        check(re.sub(r'^\W*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)(?!\s*/)', '', row_label), 'The row label')
+        grid = self.grid(block)
+        for cell in grid.columns.get(own['col'], [])[:6]:
+            if cell['row'] < own['row'] and (cell.get('header') or not re.search(r'^\W*\d', cell['text'])):
+                check(cell['text'], 'The column header')
+        for cell in grid.rows.get(own['row'], []):  # a column of units, such as 10³/μL
+            if cell is not own and re.match(r'\s*(?:[×x]\s*10|10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*/)', cell['text']) and len(cell['text']) < 25:
+                check(cell['text'], 'The table row')
+        check(block.caption, 'The caption', caption=True)
+        check(block.footnotes, 'The footnotes', caption=True)
+
+    @staticmethod
+    def _known_unit(text: str) -> str:
+        """*text* when it is a unit from the table with a dimension, else ''."""
+        parsed = units.parse_unit(text)
+        return units.clean(text) if parsed is not None and parsed.dimension else ''
+
+    def _printed_unit(self, place: _Place, folded: Folded, last: int) -> str:
+        """A known unit the source prints for this number, found without the model."""
+        after = folded.text[last:last + 200]
+        found = re.match(_AFTER_NUMBER + r'\s*[-(]?\s*([^\s\d,;()\[\]]+)', after)
+        if found:
+            unit = self._known_unit(found.group(1).rstrip('.:'))
+            if unit:
+                return unit
+        if place.cell is None:
+            return ''
+        row_label, header = self.labels(place.block, place.cell)
+        for text in (header, row_label):
+            for shown in re.findall(r'[(\[]([^)\]]+)[)\]]|,\s*(\S+)\s*$', fold(text).text):
+                unit = next((self._known_unit(part) for part in shown if part), '')
+                if unit:
+                    return unit
+        return ''
+
     def _unit_evidence(self, unit: str, place: _Place, folded: Folded, last: int) -> str:
         """Where the unit is printed for this number: beside it, or in its table labels."""
         wanted = units.clean(unit)
         symbol = re.escape(wanted)
-        number = r'[<>≤≥~]?\s*[\d.,\u00b7]*\d'
-        ending = r'(?![\w/\u00b7⁰¹²³⁴⁵⁶⁷⁸⁹⁻%]|\s*/\s*[^\W\d_]|\s+per\b|\s+[^\W\d_]{1,5}⁻)'
-        beside = re.compile(
-            rf'^[⁰¹²³⁴⁵⁶⁷⁸⁹]*(?:\s*±\s*{number}|\s*[(\[][^)\]]{{0,80}}[)\]])?'
-            rf'(?:(?:\s*,\s*{number})*\s*,?\s*(?:and|or|to|vs\.?|versus|-|/)\s*{number})?\s*[-(]?\s*{symbol}{ending}')
-        if beside.match(folded.text[last:]):
+        ending = (r'(?![\w/\u00b7⁰¹²³⁴⁵⁶⁷⁸⁹⁻%]|\s*/\s*[^\W\d_]|\s+per\b|\s+[^\W\d_]{1,5}⁻|'
+                  r'\s*[.\u00b7*]?\s*[^\W\d_]{1,5}\s?(?:\^\s?[-⁻]?|-)\s?[1-4]\b)')
+        after = folded.text[last:last + 400]
+        beside = re.match(rf'{_AFTER_NUMBER}\s*[-(]?\s*{symbol}{ending}', after)
+        if beside:
+            rest = re.split(r'[.;:,](?=\s|$)', after[beside.end():])[0]
+            for per in re.finditer(r'(?<!once )(?<!twice )(?<!times )(?<!doses )\bper\s+(?:[\d.,]+\s*)?([^\s()]+)', rest):
+                if self._known_unit(per.group(1)):
+                    raise _Rejected('unit_incomplete', f'The source also prints "{per.group(0)}".')
             return 'printed with the number'
         if place.cell is None:
             return ''
@@ -520,12 +650,29 @@ class Verifier:
         mine = spots(chosen)
         others = [spot for entry in allowed if entry is not chosen for spot in spots(entry)
                   if not any(spot[0] >= own[0] and spot[1] <= own[1] for own in mine)]
-        clear = [spot for spot in mine if not any(
-            _NEGATION.search(word) for word in re.findall(r"[\w']+", folded.text[:spot[0]])[-3:])]
-        if not mine or others or len(clear) != len(mine):
+        if not mine or others or not all(self._choice_is_plain(item, place, folded, spot) for spot in mine):
             raise _Rejected('mapping_not_verifiable')
         cell.value_start, cell.value_end = folded.original_span(mine[0][0], mine[0][1])
         cell.checks.append('allowed_value_in_source' if mine[0][2] == chosen['value'] else f'synonym_in_source: {mine[0][2]}')
+
+    def _choice_is_plain(self, item: Field, place: _Place, folded: Folded, spot: Tuple[int, int, str]) -> bool:
+        """Whether the words say that the value applies: an answer on its own, or a clause without negation or doubt."""
+        first, last, word = spot
+        before, after = folded.text[:first], folded.text[last:]
+        if item.type == 'boolean' and word.lower() in ('yes', 'no', 'true', 'false'):
+            # "no" in "no difference" is not an answer to a yes/no question.
+            alone = not re.search(r'\w', re.sub(r'[⁰¹²³⁴⁵⁶⁷⁸⁹]', '', before + after))
+            labelled = re.search(r'\w\s*[:=]\s*$', before) and re.match(r'\s*(?:[.,;)]|$)', after)
+            return (place.cell is not None and alone) or bool(labelled)
+        if place.cell is None:
+            sentence = self.sentence(folded.text, first, last)
+            at = folded.text.find(sentence, max(0, first - len(sentence)))
+            before, after = folded.text[at:first], folded.text[last:at + len(sentence)]
+        elif any(cell is not place.cell and cell['text'].strip() and _NO_ANSWER_CELL.match(cell['text'])
+                 for cell in self.grid(place.block).rows.get(place.cell['row'], [])):
+            return False  # a label such as "Randomised" with "No" beside it
+        clause = f'{_CLAUSE.split(before)[-1]} \x00 {_CLAUSE.split(after)[0]}'
+        return not (_NEGATION.search(clause) or _DOUBT.search(clause))
 
     def _plain_text(self, raw: Dict[str, Any], cell: Cell, place: _Place, folded: Folded, start: int, end: int) -> Tuple[int, int]:
         """Span of the value inside the quote."""
@@ -620,9 +767,17 @@ class Verifier:
         if len(places) > 1:
             row.warnings.append('cells of this row come from different tables, sections or files')
 
-    def rows(self, raw_rows: Iterable[Tuple[int, Dict[str, Any]]], paper_id: str) -> List[Row]:
-        """Check, join and number the rows of one paper. *raw_rows* are ``(part, row)`` pairs."""
-        rows = join_rows([self.row(raw, part) for part, raw in raw_rows], self.schema)
+    def rows(self, raw_rows: Iterable[Tuple[int, Dict[str, Any]]], paper_id: str,
+             before_row: Callable[[], None] = lambda: None) -> List[Row]:
+        """Check, join and number the rows of one paper. *raw_rows* are ``(part, row)`` pairs.
+
+        *before_row* is called before each row and may raise to end the work.
+        """
+        checked = []
+        for part, raw in raw_rows:
+            before_row()
+            checked.append(self.row(raw, part))
+        rows, self.repeats_dropped, self.rows_joined = join_rows(checked, self.schema)
         for number, row in enumerate(rows, start=1):
             row.row_id = f'{paper_id}-r{number:04d}'
             keys = [row.cells[item.name] for item in self.schema.keys()]
@@ -674,8 +829,8 @@ def _key(row: Row, schema: Schema) -> Optional[Tuple[str, ...]]:
 
 
 def _signature(row: Row) -> Tuple[Any, ...]:
-    return tuple((name, cell.status, cell.display(), cell.block_id, cell.row, cell.col, cell.char_start)
-                 for name, cell in sorted(row.cells.items()))
+    return tuple((name, cell.status, cell.display(), cell.block_id, cell.part, cell.row, cell.col, cell.char_start,
+                  cell.source_string, cell.printed, cell.reason) for name, cell in sorted(row.cells.items()))
 
 
 def _place_of(cell: Cell) -> Dict[str, Any]:
@@ -683,35 +838,42 @@ def _place_of(cell: Cell) -> Dict[str, Any]:
                                                 'file_name', 'source_string')}
 
 
-def join_rows(rows: List[Row], schema: Schema) -> List[Row]:
+def join_rows(rows: List[Row], schema: Schema) -> Tuple[List[Row], int, int]:
     """Join rows found in different parts of a long paper.
 
-    Exact repeats (same places, same values) are dropped. Rows from different
+    Returns the rows, how many exact repeats were dropped and how many rows
+    were joined. Only a row that an earlier part gave in the same words from
+    the same places is a repeat. Rows from different
     parts with the same verified key are joined when no field disagrees; each
     value keeps its own source. When a field disagrees, both rows are kept and
     the values are marked as conflicting.
     """
     result: List[Row] = []
-    seen = set()
+    seen: Dict[Tuple[Any, ...], set] = {}
+    repeats = joined = 0
     by_key: Dict[Tuple[str, ...], List[Row]] = {}
     for row in rows:
         signature = _signature(row)
-        if signature in seen:
+        parts = seen.setdefault(signature, set())
+        if parts - {row.part} and any(cell.block_id for cell in row.cells.values()):
+            repeats += 1
             continue
-        seen.add(signature)
+        parts.add(row.part)
         key = _key(row, schema)
         others = by_key.get(key, []) if key is not None else []
         target = next((other for other in others if other.part != row.part and not _disagreements(other, row)), None)
         if target is not None:
             for name, cell in row.cells.items():
                 current = target.cells[name]
-                if current.status == VERIFIED and cell.status == VERIFIED:
+                # A conflict stays a conflict, also when a later part repeats one of its values.
+                if current.status in (VERIFIED, CONFLICT) and cell.status == VERIFIED:
                     if (current.block_id, current.char_start) != (cell.block_id, cell.char_start):
                         current.also_found.append(_place_of(cell))
                 elif cell.status == VERIFIED or (current.status == NOT_FOUND and cell.status != NOT_FOUND):
                     target.cells[name] = cell
             if 'joined from different parts of the paper' not in target.warnings:
                 target.warnings.append('joined from different parts of the paper')
+            joined += 1
             continue
         for other in others:
             clashing = _disagreements(other, row)
@@ -724,7 +886,7 @@ def join_rows(rows: List[Row], schema: Schema) -> List[Row]:
         if key is not None:
             by_key.setdefault(key, []).append(row)
         result.append(row)
-    return result
+    return result, repeats, joined
 
 
 def _disagreements(left: Row, right: Row) -> List[str]:

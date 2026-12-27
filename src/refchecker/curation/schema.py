@@ -132,7 +132,7 @@ def load_schema(data: Any, *, origin: Optional[str] = None) -> Schema:
         elif not _NAME.match(item.name):
             problem(f'"{item.name}" is not a valid name: use lower-case letters, digits and underscores, starting with a letter.',
                     index, 'name')
-        elif item.name in _RESERVED:
+        elif item.name in _RESERVED or item.name.endswith(('__unit', '__spread', '__status')):
             problem(f'"{item.name}" is used by the export. Choose another name.', index, 'name')
         elif item.name in seen:
             problem(f'Another field is already called "{item.name}".', index, 'name')
