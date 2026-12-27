@@ -19,6 +19,9 @@ GROBID does. For Vancouver strings (`Alder B, Birch C. Title. J Example.
   journal, year, volume and first page, or the first author and year.
   Otherwise the reference is `not_checked`.
 - `Guidelines: 7. Rating the evidence` is one title.
+- A numbered list is split at `1.` or `1)`, also when it starts at another
+  number. Two entries are split only when each has a year, the second opens with
+  authors, or the list starts at 1 and its first entry ends as a sentence does.
 - When no title can be read, the title stays empty. The authors, year and DOI
   are kept, and the DOI is still looked up. Without an identifier the
   reference is `not_checked` with the code `unparsed_reference`.
@@ -42,10 +45,16 @@ It is not used for text assembled from structured fields, after "Erratum to",
 "Comment on", "Author reply" and the like, or when the cited title is longer
 than the record's. Only the title finding is dropped: authors, year, venue and
 DOI are still compared. After a match that is only similar, every word that
-differs is reported as a title warning, and `title_similarity` is that of the
-cited words. The result carries the
+differs is reported as a title warning, a plural included; British or American
+spelling (`tumour`, `tumor`) and `&` for `and` are not. `title_similarity` is
+that of the cited words. The result carries the
 note `title_repaired_from_doi`. Title and year without an author, and year,
 volume and page with any surname, are deliberately not enough.
+
+Limit: a title that was read correctly goes through the general title
+comparison, which is less strict. It does not report some real differences:
+`female rats` for `male rats`, `part 2` for `part 1`, or a prefix or subtitle
+such as `Authors' reply:` or `: erratum`.
 
 ## Not a public work
 
@@ -65,13 +74,19 @@ data" is not searched for. The result says so. For BibTeX, `note` and
 
 When every source answered and none had the work, the citation is described as
 `not_indexed_expected` if it has a language marker (`Japanese.`, `[in
-German]`), a publisher and city, or a report number. This is a hint about where
+German]`, or a BibTeX `note = {in German}`), a publisher and city, or a report number. This is a hint about where
 to look. It is no evidence that the work exists, and an invented citation can
 carry the same features, so the reference stays flagged under its own
 `flag_basis`. It is not applied when a source failed (`indeterminate`), when the
 citation has a DOI, PMID or arXiv id, or when another article stands at the
 cited journal, volume and page. In that case the result names the article that
 stands there.
+
+An article by the cited first author at that place can be the cited work with
+its title translated differently, or the citation can be wrong. The description
+is then kept and the article is named with it, so that the two can be compared.
+When no authors can be compared, the description is not given and the result
+says so.
 
 ## Translated titles
 

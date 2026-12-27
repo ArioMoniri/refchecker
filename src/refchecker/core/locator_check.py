@@ -5,13 +5,16 @@ the published record. When no source holds the cited work, what is actually
 at that place is strong evidence either way:
 
 * another article is there (``occupied``): the citation's title, authors or
-  year belong to something else, as in fabricated or chimeric citations;
+  year belong to something else, as in fabricated or chimeric citations.
+  ``locator_same_first_author`` says whether that article has the cited first
+  author: it can then be the cited work under another translation of its title;
 * nothing indexed is there (``free``): the work may simply be unindexed, as
   for regional journals, supplements and old volumes.
 
 The check is descriptive. It adds columns to the research export and never
-changes an outcome or verdict, so every path (CLI, web UI, bulk) gets the
-same verdicts with or without it.
+turns a reference into a verified one. Its one effect on an outcome is that
+``not_indexed_expected`` is not given when the article at the cited place does
+not have the cited first author (see :mod:`refchecker.core.not_found_kind`).
 
 PubMed is asked first (``journal[journal] AND volume[vi] AND page[pg]``),
 then Crossref (a bibliographic query filtered to records whose volume and
@@ -52,12 +55,12 @@ def _first_page(pages: Any) -> str:
 def cited_locator(reference: Dict[str, Any]) -> Tuple[str, str, str]:
     """``(venue, volume, first_page)`` the reference cites, or empty strings.
 
-    Structured sources give the fields (``cited_volume`` / ``cited_first_page``);
-    otherwise they are read from the citation string.
+    Structured sources give the fields (``cited_volume`` / ``cited_first_page``),
+    BibTeX gives ``volume`` / ``pages``; otherwise they are read from the citation string.
     """
     venue = str(reference.get('venue') or reference.get('journal') or '').strip()
-    volume = str(reference.get('cited_volume') or '').strip()
-    first_page = _first_page(reference.get('cited_first_page'))
+    volume = str(reference.get('cited_volume') or reference.get('volume') or '').strip()
+    first_page = _first_page(reference.get('cited_first_page') or reference.get('pages'))
     if not (volume and first_page):
         raw = str(reference.get('raw_text') or '')
         for pattern in (_VANCOUVER_RE, _ELSEVIER_RE, _APA_RE):
@@ -161,7 +164,7 @@ def is_supplement_locator(reference: Dict[str, Any], first_page: str) -> bool:
     """
     if re.search(r'[A-Za-z]', str(first_page or '')):
         return True
-    issue = str(reference.get('issue') or reference.get('cited_issue') or '')
+    issue = str(reference.get('issue') or reference.get('cited_issue') or reference.get('number') or '')
     if re.search(r'\bsuppl', issue, re.IGNORECASE):
         return True
     return bool(_ISSUE_SUPPLEMENT_RE.search(str(reference.get('raw_text') or '')))
@@ -222,6 +225,7 @@ class LocatorChecker:
                         'title': record.get('title') or '',
                         'doi': record.get('doi') or '',
                         'pages': record.get('pages') or '',
+                        'authors': record.get('authors') or [],
                         'source': 'pubmed',
                     })
             if records:
@@ -236,7 +240,7 @@ class LocatorChecker:
         params = {
             'query.bibliographic': f'{venue} {volume} {first_page}',
             'rows': 20,
-            'select': 'DOI,title,container-title,short-container-title,volume,page',
+            'select': 'DOI,title,author,container-title,short-container-title,volume,page',
         }
         self._sent.append(f"crossref: query.bibliographic={params['query.bibliographic']} "
                           f"(volume={volume}, page range containing {first_page})")
@@ -260,6 +264,8 @@ class LocatorChecker:
             records.append({
                 'title': ' '.join(item.get('title') or []),
                 'doi': str(item.get('DOI') or '').lower(),
+                'authors': [f"{author['family']}, {author.get('given') or ''}" if author.get('family') else author.get('name') or ''
+                            for author in item.get('author') or [] if isinstance(author, dict)],
                 'source': 'crossref',
             })
         return records
@@ -269,7 +275,7 @@ class LocatorChecker:
         result: Dict[str, Any] = {
             'locator_check': LOCATOR_NOT_APPLICABLE, 'locator_occupied_by_title': '',
             'locator_occupied_by_doi': '', 'locator_title_similarity': None, 'locator_source': '',
-            'locator_query': '',
+            'locator_query': '', 'locator_same_first_author': None,
         }
         venue, volume, first_page = cited_locator(reference)
         if not (venue and volume and first_page):
@@ -296,18 +302,23 @@ class LocatorChecker:
             # "free" only when every lookup answered: a failed one may hold it.
             result['locator_check'] = LOCATOR_FAILED if failures else LOCATOR_FREE
             return result
-        best = max(records, key=lambda record: _title_similarity(cited_title, record['title']) or 0.0)
+        from refchecker.checkers.locator_match import same_first_author
+        # The cited first author's article is the one to name, when several share the page.
+        same_author = [same_first_author(reference.get('authors'), record.get('authors')) for record in records]
+        best, agrees = max(zip(records, same_author), key=lambda pair: (
+            pair[1] is True, _title_similarity(cited_title, pair[0]['title']) or 0.0))
         result.update({
             'locator_check': LOCATOR_OCCUPIED,
             'locator_occupied_by_title': best['title'],
             'locator_occupied_by_doi': best['doi'],
             'locator_title_similarity': _title_similarity(cited_title, best['title']),
             'locator_source': best['source'],
+            'locator_same_first_author': agrees,
         })
         return result
 
 
 LOCATOR_COLUMNS = [
     'locator_check', 'locator_occupied_by_title', 'locator_occupied_by_doi', 'locator_title_similarity',
-    'locator_source', 'locator_query',
+    'locator_same_first_author', 'locator_source', 'locator_query',
 ]

@@ -7,13 +7,14 @@ import requests
 
 from refchecker.checkers import deposit_merge
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
-from refchecker.checkers.locator_match import find_by_locator
+from refchecker.checkers.locator_match import find_by_locator, same_first_author
 from refchecker.core import not_found_kind as nfk
 from refchecker.core import research_export as rx
-from refchecker.core.locator_check import LocatorChecker
+from refchecker.core.locator_check import LocatorChecker, cited_locator
 from refchecker.core.hallucination_policy import (
     build_hallucination_error_entry, count_raw_errors, pre_screen_hallucination,
 )
+from refchecker.utils.bibtex_parser import parse_bibtex_references
 from refchecker.utils.plaintext_reference_parser import parse_citation_string
 
 from tests.unit.test_doi_title_repair import DOI, _codes, _hybrid, _offline, _record  # noqa: F401
@@ -170,7 +171,8 @@ class _Occupied(_NoMatch):
         return {'esearchresult': {'count': '1', 'idlist': ['9']}}
 
     def _esummary(self, _pmids):
-        return [{'title': 'Thickness of invented barriers', 'volume': '10', 'pages': '100-5', 'doi': ''}]
+        return [{'title': 'Thickness of invented barriers', 'volume': '10', 'pages': '100-5', 'doi': '',
+                 'authors': [{'name': 'E. Elm'}]}]
 
 
 def test_an_occupied_place_takes_the_excuse_away_on_every_path(monkeypatch):
@@ -358,3 +360,111 @@ def test_no_merge_when_the_search_fails():
     checker.crossref._search_works_uncached = lambda *a, **k: checker.crossref._note_lookup_failure('429') or []
     _data, errors, _url = checker.verify_reference(_deposit())
     assert 'title' in _codes(errors) and deposit_merge.WARNING_CODE not in _codes(errors)
+
+
+# ---------------------------------------------------------------------------
+# Who wrote the article at the cited place
+# ---------------------------------------------------------------------------
+
+BRACKETED = ('Alder B, Birch C. [Assessment of an imaginary barrier in fictional persons]. '
+             'J Example Radiol. 2015;10(2):100-5. German.')
+CROSSREF_LOOKUP = LocatorChecker._crossref_records
+
+
+class _AtPlace(_NoMatch):
+    """PubMed that lists the given records at the cited place."""
+
+    def __init__(self, *records):
+        super().__init__()
+        self.records = list(records)
+
+    def records_at_locator(self, *_place):
+        return []
+
+    def _get(self, _url, _params):
+        return {'esearchresult': {'count': str(len(self.records)), 'idlist': [str(n) for n in range(len(self.records))]}}
+
+    def _esummary(self, _pmids):
+        return self.records
+
+
+def _place_result(monkeypatch, pubmed, raw=BRACKETED):
+    monkeypatch.setattr(LocatorChecker, '_pubmed_records', PLACE_LOOKUP)
+    reference, _data, errors, row = _verify(raw, _hybrid(semantic_scholar=_NoMatch(), pubmed=pubmed))
+    rx.apply_locator_check(row, reference, LocatorChecker(pubmed=pubmed))
+    return errors[0], row
+
+
+@pytest.mark.parametrize('raw', [BRACKETED, BRACKETED.replace('2015;', '2016;')])
+def test_an_article_by_the_cited_first_author_is_not_another_article(monkeypatch, raw):
+    entry, row = _place_result(monkeypatch, _AtPlace(_pubmed_record()), raw)
+    assert entry['unverified_kind'] == 'not_indexed_expected'
+    assert 'An article by the same first author stands at the cited journal, volume and page under a different title: ' \
+           '\u201cResults of invented shunts in a cohort\u201d' in entry['unverified_reason']
+    assert 'nother article' not in str(entry)
+    assert (row['outcome'], row['locator_check'], row['locator_same_first_author'], row['flagged']) == (
+        'not_indexed_expected', 'occupied', True, True)
+
+
+def test_the_cited_first_authors_article_is_named_when_two_share_the_page(monkeypatch):
+    other = _pubmed_record(title='Assessment of an invented barrier in persons', authors=[{'name': 'E. Elm'}])
+    entry, _row = _place_result(monkeypatch, _AtPlace(other, _pubmed_record()))
+    assert 'Results of invented shunts' in entry['unverified_reason']
+
+
+@pytest.mark.parametrize('authors,same,words', [
+    ([{'name': 'C. Birch'}, {'name': 'B. Alder'}], False, 'Another article stands'),
+    ([], None, 'An article whose authors could not be compared stands'),
+])
+def test_other_or_unknown_authors_take_the_excuse_away(monkeypatch, authors, same, words):
+    entry, row = _place_result(monkeypatch, _AtPlace(_pubmed_record(authors=authors)))
+    assert 'unverified_kind' not in entry and words in entry['error_details']
+    assert (row['outcome'], row['locator_same_first_author']) == ('not_found', same)
+
+
+def test_crossref_alone_names_the_authors_too(monkeypatch):
+    asked = []
+
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {'message': {'items': [{
+                'DOI': '10.5555/g', 'title': ['Bewertung einer erfundenen Barriere bei Patienten'],
+                'container-title': ['J Example Radiol'], 'volume': '10', 'page': '100-105',
+                'author': [{'given': 'B.', 'family': 'Alder'}]}]}}
+
+    def get(_url, params=None, **_kwargs):
+        asked.append(params)
+        return Response()
+    monkeypatch.setattr(LocatorChecker, '_crossref_records', CROSSREF_LOOKUP)
+    monkeypatch.setattr(requests, 'get', get)
+    entry, row = _place_result(monkeypatch, _AtPlace())
+    assert 'author' in asked[0]['select'].split(',')
+    assert entry['unverified_kind'] == 'not_indexed_expected' and 'by the same first author' in entry['unverified_reason']
+    assert (row['locator_source'], row['locator_same_first_author']) == ('crossref', True)
+
+
+@pytest.mark.parametrize('cited,found,same', [
+    ('van der Berg J', 'J. van der Berg', True), ('M\u00fcller K', 'K. Mueller', True), ('Muller K', 'K. M\u00fcller', True),
+    ('Alder B', 'B. Birch', False), ('', 'B. Alder', None),
+])
+def test_first_authors_are_compared_by_surname(cited, found, same):
+    assert same_first_author([cited], [{'name': found}]) is same
+
+
+def test_a_surname_with_a_particle_matches_by_place():
+    raw = GERMAN.replace('Alder B', 'van der Berg B')
+    record = _pubmed_record(authors=[{'name': 'B. van der Berg'}, {'name': 'C. Birch'}])
+    assert find_by_locator(parse_citation_string(raw), _PubMed([record])) is record
+
+
+@pytest.mark.parametrize('note,marker', [('in German', 'in German'), ('Japanese', 'Japanese'),
+                                         ('Article in French. Unpublished', 'Article in French'), ('Japanese patients only', '')])
+def test_a_language_in_a_bibtex_note(note, marker):
+    entry = ('@article{a,title={Lunar shunts in patients},author={Alder, B},journal={J Example Stud},volume={10},'
+             'pages={1--5},note={' + note + '},year={2015}}')
+    reference = parse_bibtex_references(entry)[0]
+    assert [tuple(cue) for cue in nfk.indexing_cues(reference)] == ([('language_marker', marker)] if marker else [])
+    assert cited_locator(reference) == ('J Example Stud', '10', '1')

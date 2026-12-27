@@ -46,6 +46,31 @@ def _fold(text: str) -> str:
     return ''.join(char for char in text if not unicodedata.combining(char)).casefold()
 
 
+#: Written before a surname; a source may give the name without them.
+_PARTICLES = frozenset('van von der den de del della di da dos du la le ter ten zu zur af av al el bin ibn'.split())
+
+
+_TRANSLITERATIONS = ({}, str.maketrans({'ä': 'ae', 'ö': 'oe', 'ü': 'ue', 'ø': 'oe', 'å': 'aa'}), str.maketrans({'ø': 'o'}))
+
+
+def _surname_forms(surname: str) -> set:
+    """Spellings of one surname: without particles, 'Müller' also as 'Muller' and 'Mueller'."""
+    forms = set()
+    for table in _TRANSLITERATIONS:
+        words = _fold(unicodedata.normalize('NFC', surname).lower().translate(table)).split()
+        while len(words) > 1 and words[0] in _PARTICLES:
+            words.pop(0)
+        forms.add(' '.join(words))
+    return forms - {''}
+
+
+def same_first_author(cited: Any, found: Any) -> Optional[bool]:
+    """Whether two author lists start with the same surname; None when one gives none."""
+    from refchecker.checkers.pubmed import _first_surname
+    first, second = (_surname_forms(_first_surname(list(names or [])[:1])) for names in (cited, found))
+    return bool(first & second) if first and second else None
+
+
 def title_is_foreign(title: str) -> bool:
     """True when a title is clearly not in English (script or function words)."""
     from refchecker.core.not_found_kind import is_non_latin
@@ -127,7 +152,6 @@ def _names_another_work(place: CitedPlace, title: str, record: Dict[str, Any]) -
 
 def find_by_locator(reference: Dict[str, Any], pubmed: Any) -> Optional[Dict[str, Any]]:
     """The one PubMed record at the cited place, or None. Lookup failures are raised."""
-    from refchecker.checkers.pubmed import _first_surname
     from refchecker.core.locator_check import _page_parts
     place = cited_place(reference)
     if place is None:
@@ -139,7 +163,7 @@ def find_by_locator(reference: Dict[str, Any], pubmed: Any) -> Optional[Dict[str
         if (str(record.get('volume') or '').strip() == place.volume
                 and page and start and page[:2] == start[:2]
                 and record.get('year') == place.year
-                and _fold(_first_surname((record.get('authors') or [])[:1])) == _fold(place.surname)
+                and same_first_author([place.surname], record.get('authors'))
                 and _same_journal(place.journal, record)):
             matches.append(record)
     if len(matches) != 1 or _names_another_work(place, str(reference.get('title') or ''), matches[0]):

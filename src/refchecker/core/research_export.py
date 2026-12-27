@@ -92,7 +92,7 @@ logger = logging.getLogger(__name__)
 #    near-miss diagnostics (near_miss_*) for unmatched references.
 # 6: outcomes not_a_public_work and not_indexed_expected (outcome_reason),
 #    titles read from the DOI record (title_*), matched_by, the second work
-#    of a possible deposit merge (merge_*).
+#    of a possible deposit merge (merge_*), locator_same_first_author.
 SCHEMA_VERSION = 6
 #: Cited years before routine MEDLINE indexing (1966): a database negative is
 #: weak evidence for them (``pre_indexing_era``).
@@ -173,7 +173,8 @@ REFERENCE_COLUMNS = [
     'near_miss_source', 'near_miss_title', 'near_miss_id', 'near_miss_title_similarity', 'near_miss_agree',
     'near_miss_conflict',
     'hallucination_verdict', 'hallucination_explanation', 'deciding_stage', 'evidence_url',
-    'locator_check', 'locator_occupied_by_title', 'locator_occupied_by_doi', 'locator_title_similarity', 'locator_source',
+    'locator_check', 'locator_occupied_by_title', 'locator_occupied_by_doi', 'locator_title_similarity',
+    'locator_same_first_author', 'locator_source',
     'locator_query',
     'flagged', 'flag_basis', 'from_cache', 'checked_at',
 ]
@@ -843,9 +844,11 @@ def apply_locator_check(row: Dict[str, Any], reference: Dict[str, Any], checker:
     except Exception as exc:  # the check must never break the export
         logger.debug('locator check failed: %s', exc)
         row['locator_check'] = 'failed'
-    if row.get('outcome') == OUTCOME_NOT_INDEXED and row.get('locator_check') == 'occupied':
+    if row.get('outcome') == OUTCOME_NOT_INDEXED and row.get('locator_check') == 'occupied' \
+            and row.get('locator_same_first_author') is not True:
         # Another article stands at the cited place: "often not indexed" does
-        # not explain that.
+        # not explain that. One by the cited first author can be the cited
+        # work under another translation of its title.
         row.update({'outcome': OUTCOME_NOT_FOUND, 'verdict': OUTCOME_NOT_FOUND,
                     'outcome_reason': '', 'outcome_reason_text': ''})
         apply_flag(row)
@@ -1003,6 +1006,7 @@ def build_reference_row(
         'locator_occupied_by_title': '',
         'locator_occupied_by_doi': '',
         'locator_title_similarity': None,
+        'locator_same_first_author': None,
         'locator_source': '',
         'locator_query': '',
         'flagged': False,

@@ -576,9 +576,10 @@ and `n_low_confidence`, and renamed the paper status
 | `hallucination_verdict`, `hallucination_explanation` | Result of the shared hallucination policy, when it ran. |
 | `deciding_stage` | `deterministic`, `llm` or `llm_web_search`. |
 | `evidence_url` | Link supporting the outcome. |
-| `locator_check` | For `not_found` rows: `occupied` (another article is at the cited journal, volume and page), `free` (every lookup answered and nothing indexed is there), `failed` (a lookup failed, or the volume was too large to read), `not_applicable` (the citation gives no journal, volume and page, or the page is a supplement page or e-locator such as `S45`, `e123` or `1234A`, or the issue is a supplement). Other rows: `not_checked`. Descriptive only. See [Occupied-locator check](#occupied-locator-check). |
+| `locator_check` | For `not_found` rows: `occupied` (an article is at the cited journal, volume and page), `free` (every lookup answered and nothing indexed is there), `failed` (a lookup failed, or the volume was too large to read), `not_applicable` (the citation gives no journal, volume and page, or the page is a supplement page or e-locator such as `S45`, `e123` or `1234A`, or the issue is a supplement). Other rows: `not_checked`. Descriptive only. See [Occupied-locator check](#occupied-locator-check). |
 | `locator_occupied_by_title`, `locator_occupied_by_doi`, `locator_source` | The article at the cited locator, and whether PubMed or Crossref named it. |
 | `locator_title_similarity` | 0–1 similarity between the cited title and that article's title. |
+| `locator_same_first_author` | Whether that article has the cited first author (surname). `true` can mean the cited work itself, listed under another translation of its title. Empty when the citation or the record names no author. |
 | `locator_query` | The queries actually sent, in order, separated by ` \| ` (for example `pubmed: "J Example Stud"[journal] AND 48[vi] AND 214[pg]`), so that a `free` or `occupied` result can be audited. |
 | `flagged`, `flag_basis` | Candidate for manual review, and why (`not_found`, `not_indexed_expected` or `hallucination_likely`). |
 | `from_cache` | The result was reused from an identical reference in another paper of this run. |
@@ -635,7 +636,8 @@ then asks Crossref the same way.
   common in fabricated and chimeric citations: a plausible title on a real
   journal, with a volume and page that belong to another paper. A high
   `locator_title_similarity` instead means the cited work is there and the
-  verification missed it.
+  verification missed it, and `locator_same_first_author` that it may be there
+  under another translation of its title.
 - `free` means nothing indexed covers the page. This is typical of
   unindexed works such as regional journals and old volumes.
 
@@ -644,8 +646,9 @@ Supplement pages and e-locators (`S45`, `e123`, `1234A`, or any page in a
 unindexed, and e-locators are article numbers rather than pages, so "nothing
 indexed there" would say nothing. `locator_query` records every query sent.
 
-The check adds columns only. Outcomes, verdicts and flags are the same with or
-without it, in every path. It runs in the same worker as the verification,
+The check never verifies a reference and never removes a flag. It has one
+effect on an outcome: `not_indexed_expected` becomes `not_found` when the
+article at the cited place does not have the cited first author. It runs in the same worker as the verification,
 uses the same contact details and per-host spacing as the verification
 sources, and runs again on rows that the `--retry-indeterminate` pass leaves
 `not_found`.

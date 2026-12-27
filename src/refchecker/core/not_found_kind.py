@@ -181,6 +181,7 @@ _LANGUAGE_RES = (
     # "... 2015;10(2):100-5. Japanese."
     re.compile(rf'(?<=[.;:\d\])]\s)(?:In\s+)?{_LANGUAGE}\s*\.?\s*(?=$|(?:doi|PMID|https?)\b)'),
 )
+_LANGUAGE_NOTE_RE = re.compile(rf'(?:(?:(?:article|text|paper)\s+)?in\s+)?{_LANGUAGE}{_LANGUAGE_TAIL}', re.IGNORECASE)
 _NON_LATIN_RE = re.compile(r'[\u0370-\u03ff\u0400-\u052f\u0590-\u06ff\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]')
 
 _CITY = r"[A-Z][A-Za-z\u00c0-\u024f.'\u2019-]+(?:\s[A-Z][A-Za-z\u00c0-\u024f.'\u2019-]+){0,2}(?:,\s*[A-Z][A-Za-z.]{1,12})?"
@@ -206,6 +207,10 @@ def language_marker(reference: Dict[str, Any]) -> str:
 
     A language name inside a title ("Japanese encephalitis in ...") is not one.
     """
+    note = str(reference.get('citation_note') or '')  # BibTeX: note = {in German}
+    for part in re.split(r'[.;]\s*', note):
+        if _LANGUAGE_NOTE_RE.fullmatch(part.strip(' ()[]')):
+            return part.strip()
     raw = _raw(reference)
     for pattern in _LANGUAGE_RES:
         match = pattern.search(raw)
@@ -287,19 +292,36 @@ def unverified_kind(errors: Optional[Sequence[Dict[str, Any]]]) -> Tuple[str, st
     return '', ''
 
 
-#: Set on an unverified entry when another article stands at the cited place.
+#: Set on an unverified entry when an article that is not known to be by the
+#: cited first author stands at the cited place.
 LOCATOR_OCCUPIED_KEY = 'locator_occupied'
 
 
-def _article_at_cited_place(reference: Dict[str, Any], locator_checker: Any) -> str:
-    """The title of the article at the cited place, or '' (none, not cited, or no answer)."""
+def _article_at_cited_place(reference: Dict[str, Any], locator_checker: Any) -> Tuple[str, Optional[bool]]:
+    """Title of the article at the cited place, and whether it has the cited first author.
+
+    ``('', None)`` when there is none, no place is cited or no answer came.
+    The second value is None when either side names no author.
+    """
     if locator_checker is None:
-        return ''
+        return '', None
     try:
         found = locator_checker.check(reference)
     except Exception:  # the check describes the result, it never decides it
-        return ''
-    return str(found.get('locator_occupied_by_title') or '') if found.get('locator_check') == 'occupied' else ''
+        return '', None
+    if found.get('locator_check') != 'occupied':
+        return '', None
+    return str(found.get('locator_occupied_by_title') or ''), found.get('locator_same_first_author')
+
+
+def _place_sentence(title: str, same_first_author: Optional[bool]) -> str:
+    place = 'at the cited journal, volume and page'
+    if same_first_author:
+        return (f'An article by the same first author stands {place} under a different title: \u201c{title}\u201d. '
+                'It may be this work with its title translated differently, or the citation may be wrong. Compare the two.')
+    if same_first_author is None:
+        return f'An article whose authors could not be compared stands {place}: \u201c{title}\u201d'
+    return f'Another article stands {place}: \u201c{title}\u201d'
 
 
 def describe_unmatched(reference: Dict[str, Any], errors: Optional[List[Dict[str, Any]]],
@@ -309,7 +331,9 @@ def describe_unmatched(reference: Dict[str, Any], errors: Optional[List[Dict[str
     Only when every source that was asked answered: with a failed source the
     reference could not be checked, and no kind is given. When another
     article stands at the cited journal, volume and page, "often not indexed"
-    does not explain the result: the article is named instead.
+    does not explain the result: the article is named instead. An article by
+    the cited first author can be the work itself under another translation
+    of its title, so the kind is kept and the article is named with it.
     """
     entry = next((error for error in errors or [] if error.get('error_type') == 'unverified'), None)
     if entry is None or verified_data or entry.get('unverified_kind'):
@@ -327,12 +351,13 @@ def describe_unmatched(reference: Dict[str, Any], errors: Optional[List[Dict[str
         return
     cues = indexing_cues(reference)
     if cues:
-        other = _article_at_cited_place(reference, locator_checker)
-        if other:
+        other, same_first_author = _article_at_cited_place(reference, locator_checker)
+        if other and not same_first_author:
             entry[LOCATOR_OCCUPIED_KEY] = True
             entry['error_details'] = (f"{str(entry.get('error_details') or '').rstrip('. ')}. "
-                                      f'Another article stands at the cited journal, volume and page: \u201c{other}\u201d')
+                                      f'{_place_sentence(other, same_first_author)}')
             return
         entry['unverified_kind'] = KIND_NOT_INDEXED
-        entry['unverified_reason'] = not_indexed_sentence(cues)
+        entry['unverified_reason'] = ' '.join(
+            [not_indexed_sentence(cues)] + ([_place_sentence(other, True)] if other else []))
         entry['unverified_cues'] = [list(cue) for cue in cues]
