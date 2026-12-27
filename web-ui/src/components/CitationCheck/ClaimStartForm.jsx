@@ -5,7 +5,7 @@ import { useSettingsStore } from '../../stores/useSettingsStore'
 import { errorText } from './citationCheck'
 
 /** Counts, model and limits before the first run. The scan is free: no model is called. */
-export default function ClaimStartForm({ checkId, defaults, starting, onStart }) {
+export default function ClaimStartForm({ checkId, defaults, starting, onStart, onShowBlocked }) {
   const config = useConfigStore((s) => s.getSelectedExtractionConfig?.() || s.getSelectedConfig?.() || null)
   const openSettings = useSettingsStore((s) => s.openSettings)
   const [scan, setScan] = useState({ loading: true, data: null, error: null })
@@ -24,6 +24,8 @@ export default function ClaimStartForm({ checkId, defaults, starting, onStart })
   }, [checkId, provider, model])
 
   const { data } = scan
+  const blocked = data?.references_need_file || 0
+  const readable = (data?.references_cited || 0) - blocked
   const count = Number(limit)
   const valid = Number.isInteger(count) && count >= 1 && count <= defaults.max_claims_limit
   if (scan.loading) return <p className="cc-section cc-secondary">Reading the paper</p>
@@ -37,7 +39,7 @@ export default function ClaimStartForm({ checkId, defaults, starting, onStart })
       style={{ display: 'grid', gap: 12 }}
       onSubmit={(event) => {
         event.preventDefault()
-        if (!config || !valid) return
+        if (!config || !valid || !readable) return
         onStart({ max_claims: count, ...(Number(spend) > 0 ? { max_usd: Number(spend) } : {}), ...(Number(tokens) > 0 ? { max_tokens: Number(tokens) } : {}) })
       }}
     >
@@ -47,6 +49,15 @@ export default function ClaimStartForm({ checkId, defaults, starting, onStart })
           {`Found ${data.sentences} ${data.sentences === 1 ? 'sentence' : 'sentences'} citing ${data.references_cited} ${data.references_cited === 1 ? 'reference' : 'references'}. `}
           Each is split into short claims, and each claim is compared with the source.
         </p>
+        {blocked > 0 && (
+          <p style={{ marginTop: 8 }}>
+            {readable
+              ? `For ${readable} of them, open-access text is looked up during the check. The other ${blocked} ${blocked === 1 ? 'was' : 'were'} not matched to a published record, so no text is fetched for ${blocked === 1 ? 'it' : 'them'} and no model is asked. `
+              : 'None of them was matched to a published record, so no text is fetched and no claim can be checked yet. '}
+            <button type="button" className="cc-link" onClick={onShowBlocked}>{`Upload the full text for ${blocked === 1 ? 'it' : 'these references'}`}</button>
+          </p>
+        )}
+        {data.numbering_text && <p className="cc-small cc-secondary" style={{ marginTop: 8 }}>{data.numbering_text}</p>}
       </div>
       {config ? (
         <p>
@@ -94,7 +105,7 @@ export default function ClaimStartForm({ checkId, defaults, starting, onStart })
         Results come from a language model, which can err in both directions. Read the quoted passage before you act on one.
       </p>
       <div>
-        <button type="submit" className="cc-button cc-button-main" disabled={!config || !valid || starting}>{starting ? 'Starting' : 'Check claims'}</button>
+        <button type="submit" className="cc-button cc-button-main" disabled={!config || !valid || !readable || starting}>{starting ? 'Starting' : 'Check claims'}</button>
       </div>
     </form>
   )

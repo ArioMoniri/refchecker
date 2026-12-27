@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import FullTextUpload from './FullTextUpload'
 import VerdictIcon from './VerdictIcon'
-import { SHORT_LABELS, isReviewed, verdictOf } from './citationCheck'
+import { SHORT_LABELS, changedUploadText, isReviewed, verdictOf } from './citationCheck'
 
 const safeUrl = (url) => (/^https?:\/\//i.test(url || '') ? url : null)
 
@@ -19,14 +19,19 @@ function Sentence({ sentence, marker }) {
   return <p>{parts}</p>
 }
 
-function Quote({ item }) {
+/** The last *count* characters, from the start of a word. */
+const lastWords = (text, count) => (text.length > count ? text.slice(-count).replace(/^\S*\s/, '') : text)
+
+function Quote({ item, role }) {
   const [more, setMore] = useState(false)
-  // The core sends at least one full sentence on each side.
-  const long = item.context_before.length > 340 || item.context_after.length > 340
-  const before = more || !long ? item.context_before : item.context_before.slice(-300)
-  const after = more || !long ? item.context_after : item.context_after.slice(0, 300)
+  // The core sends at least one full sentence on each side. In a low window less comes before the quote, so that the quote is in view.
+  const [lead] = useState(() => (window.matchMedia?.('(max-height: 850px)')?.matches ? 120 : 300))
+  const long = item.context_before.length > lead + 40 || item.context_after.length > 340
+  const before = more || !long ? item.context_before : lastWords(item.context_before, lead)
+  const after = more || !long ? item.context_after : item.context_after.slice(0, 300).replace(/\s\S*$/, '')
   return (
     <blockquote className="cc-quote">
+      {role && <div className="cc-small" style={{ fontWeight: 600 }}>{role}</div>}
       {before && !/^[A-Z0-9"\u201c([]/.test(before) && '\u2026'}{before}<mark>{item.quote}</mark>{after}{after && !/[.!?)"\u201d\]]\s*$/.test(after) && '\u2026'}
       {long && <div><button type="button" className="cc-link" onClick={() => setMore((value) => !value)}>{more ? 'Show less' : 'Show more'}</button></div>}
       {item.section && <div className="cc-small cc-secondary">{`Section: ${item.section}`}</div>}
@@ -35,11 +40,10 @@ function Quote({ item }) {
 }
 
 export default function EvidenceView({
-  claim, sentence, reference, group, vocabulary, reviews, located, upload, canEdit, busy, maxMb, hasModel, claimCount,
-  onBack, onReview, onUpload, onRemoveUpload, onStored, onShowReference, onSelectClaim, onShowDocument,
+  claim, sentence, reference, group, vocabulary, reviews, located, upload, changedUploads, canEdit, busy, maxMb, hasModel, claimCount,
+  onBack, onUpload, onRemoveUpload, onStored, onShowReference, onSelectClaim, onShowDocument,
 }) {
   const heading = useRef(null)
-  const [saving, setSaving] = useState(false)
   const verdict = verdictOf(claim)
   const reviewed = isReviewed(reviews, claim.id)
   const outdated = Boolean(reviews[claim.id]) && !reviewed
@@ -55,11 +59,15 @@ export default function EvidenceView({
     if (!focused || focused === document.body || !focused.closest('.cc-footer')) heading.current?.focus({ preventScroll: true })
   }, [claim.id])
 
-  const toggle = async () => {
-    setSaving(true)
-    await onReview(claim, !reviewed)
-    setSaving(false)
-  }
+  // A new check turns off the buttons it was started from. When it ends, the focus goes to the verdict instead of nowhere.
+  const wasBusy = useRef(busy)
+  useEffect(() => {
+    if (wasBusy.current && !busy && (!document.activeElement || document.activeElement === document.body)) heading.current?.focus({ preventScroll: true })
+    wasBusy.current = busy
+  }, [busy])
+
+  const changed = changedUploadText(claim, changedUploads)
+  const pointer = claim.kind === 'pointer'
 
   return (
     <article aria-label="Claim" className="cc-from-right">
@@ -74,27 +82,28 @@ export default function EvidenceView({
         {claim.flags.filter((flag) => flag !== 'grouped_citation' || group.length > 1).map((flag) => (
           <p key={flag} style={{ marginTop: 4 }}><span className="cc-chip">Note</span> {vocabulary.flags[flag] || flag}</p>
         ))}
+        {changed && <p style={{ marginTop: 4 }}><span className="cc-chip">Out of date</span> {`${changed}. Check again to update this result.`}</p>}
         {outdated && <p style={{ marginTop: 4 }}>You reviewed an earlier result. It has changed since.</p>}
       </div>
       <div className="cc-section">
-        <h3>{`In the paper${sentence?.page ? `, page ${sentence.page}` : ''}`}</h3>
-        {sentence && <Sentence sentence={sentence} marker={claim.marker} />}
-        {!located && <p className="cc-small cc-secondary" style={{ marginTop: 4 }}>Not located in the PDF. The sentence is shown here as it was read.</p>}
-      </div>
-      <div className="cc-section">
-        <h3>Claim checked</h3>
+        <h3>{pointer ? 'No statement to check' : 'Claim checked'}</h3>
         <p>{claim.text}</p>
         <p className="cc-small cc-secondary" style={{ marginTop: 4 }}>
-          {claim.split === 'model' ? 'Written by the model from the sentence above.' : 'Taken word for word from the sentence above, without the citation.'}
+          {pointer ? 'The sentence only points to this work.' : claim.split === 'model' ? 'Written by the model from the sentence in the paper.' : 'Taken word for word from the sentence in the paper, without the citation.'}
         </p>
       </div>
       {claim.evidence.length > 0 && (
         <div className="cc-section">
           <h3>In the source</h3>
-          {claim.evidence.map((item) => <Quote key={`${claim.id}-${item.start}`} item={item} />)}
+          {claim.evidence.map((item) => <Quote key={`${claim.id}-${item.start}`} item={item} role={claim.evidence.length > 1 || item.role !== 'supports' ? vocabulary.roles?.[item.role] : null} />)}
           <p className="cc-small cc-secondary" style={{ marginTop: 8 }}>The marked words were found word for word in the source text.</p>
         </div>
       )}
+      <div className="cc-section">
+        <h3>{`In the paper${sentence?.page ? `, page ${sentence.page}` : ''}`}</h3>
+        {sentence && <Sentence sentence={sentence} marker={claim.marker} />}
+        {!located && <p className="cc-small cc-secondary" style={{ marginTop: 4 }}>Not located in the PDF. The sentence is shown here as it was read.</p>}
+      </div>
       {claim.model_note && (
         <div className="cc-section">
           <h3>{'Model\u2019s reason'}</h3>
@@ -128,9 +137,6 @@ export default function EvidenceView({
       </div>
       <div className="cc-section" style={{ display: 'grid', gap: 10 }}>
         <div className="cc-actions">
-          <button type="button" className="cc-button" aria-pressed={reviewed} disabled={saving || claim.verdict === null} onClick={toggle}>
-            {reviewed ? 'Reviewed' : 'Mark as reviewed'}
-          </button>
           <button type="button" className="cc-button" onClick={onShowReference}>Show the reference</button>
         </div>
         {canEdit && (needsText || upload) && (

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { errorText } from './citationCheck'
 
 /** Give the check a PDF for one reference. A file without the reference's title needs a second yes. */
@@ -7,6 +7,10 @@ export default function FullTextUpload({ refId, upload, onUpload, onRemove, onSt
   const [state, setState] = useState({ busy: null, message: null, error: null, unsure: null })
   const [over, setOver] = useState(false)
   const [removing, setRemoving] = useState(false)
+  const box = useRef(null)
+  const question = useRef(null)
+  const choose = useRef(null)
+  useEffect(() => { if (removing) question.current?.focus() }, [removing])
 
   const send = async (file, confirmed = false) => {
     if (!file) return
@@ -15,6 +19,7 @@ export default function FullTextUpload({ refId, upload, onUpload, onRemove, onSt
       return
     }
     setState({ busy: file.name, message: null, error: null, unsure: null })
+    box.current?.focus({ preventScroll: true })          // the button that was used is off while the file is read
     try {
       const result = await onUpload(refId, file, confirmed)
       if (result.needs_confirmation) {
@@ -34,6 +39,7 @@ export default function FullTextUpload({ refId, upload, onUpload, onRemove, onSt
     try {
       await onRemove(refId)
       setState({ busy: null, error: null, unsure: null, message: 'File removed. Check the claims again to update them.' })
+      choose.current?.focus()
     } catch (e) {
       setState({ busy: null, message: null, unsure: null, error: errorText(e, 'The file could not be removed. Try again.') })
     }
@@ -41,6 +47,10 @@ export default function FullTextUpload({ refId, upload, onUpload, onRemove, onSt
 
   return (
     <div
+      ref={box}
+      tabIndex={-1}
+      role="group"
+      aria-label="Full text"
       className="cc-drop"
       data-over={over || undefined}
       onDragOver={(event) => { event.preventDefault(); setOver(true) }}
@@ -50,17 +60,17 @@ export default function FullTextUpload({ refId, upload, onUpload, onRemove, onSt
       <input ref={input} type="file" accept="application/pdf,.pdf" hidden data-testid={`cc-file-${refId}`} onChange={(event) => { send(event.target.files?.[0]); event.target.value = '' }} />
       {upload && <p style={{ marginBottom: 8, overflowWrap: 'anywhere' }}>{`Using ${upload.filename}${upload.pages ? `, ${upload.pages} pages` : ''}.`}</p>}
       <div className="cc-actions">
-        <button type="button" className="cc-button" disabled={disabled || Boolean(state.busy)} onClick={() => input.current?.click()}>
+        <button ref={choose} type="button" className="cc-button" disabled={disabled || Boolean(state.busy)} onClick={() => input.current?.click()}>
           {upload ? 'Replace the file' : 'Upload the full text'}
         </button>
         {upload && !removing && <button type="button" className="cc-button" disabled={disabled} onClick={() => setRemoving(true)}>Remove file</button>}
       </div>
       {removing && (
-        <div role="group" aria-label="Remove file" style={{ marginTop: 8 }}>
+        <div ref={question} tabIndex={-1} role="group" aria-label="Remove file" style={{ marginTop: 8, outline: 'none' }}>
           <p>Remove this file? Claims checked with it will need to be checked again.</p>
           <div className="cc-actions" style={{ marginTop: 8 }}>
             <button type="button" className="cc-button" onClick={remove}>Remove</button>
-            <button type="button" className="cc-button" onClick={() => setRemoving(false)}>Keep it</button>
+            <button type="button" className="cc-button" onClick={() => { setRemoving(false); choose.current?.focus() }}>Keep it</button>
           </div>
         </div>
       )}

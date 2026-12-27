@@ -142,6 +142,13 @@
 .cc-progress progress { flex: 1 1 60px; min-width: 40px; height: 6px; accent-color: #0f766e; }
 .cc-note { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--color-border); background: var(--color-bg-secondary); font-size: 13px; }
 .cc-alert { display: flex; gap: 8px; align-items: flex-start; }
+.cc-alert > button { flex: none; white-space: nowrap; }
+
+.cc-notice { flex: none; padding: 0 12px 6px; }
+.cc-notice summary { cursor: pointer; }
+.cc-notice p { margin: 4px 0 0; }
+/* The round debug button would lie over the buttons of this window. */
+body.cc-open button[title$='Debug Panel'] { visibility: hidden; }
 
 .cc-list { margin: 0; padding: 0; outline-offset: -2px; }
 .cc-group { padding: 8px 12px 2px; color: var(--color-text-secondary); font-size: 12px; }

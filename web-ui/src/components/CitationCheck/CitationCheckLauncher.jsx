@@ -5,6 +5,19 @@ import { countsLine } from './citationCheck'
 import { useCitationCheck } from './useCitationCheck'
 import './citationCheck.css'
 
+/** Bring the reference's row in the Corrections tab into view, once that tab has been drawn. */
+function showCorrection(row, tries = 60) {
+  // By title: the numbers in that tab count the flagged references when a stored one has none.
+  const target = [...document.querySelectorAll('[data-correction-title]')].find((item) => item.dataset.correctionTitle === row.title)
+  // The tab is in the page all the time, but not drawn until it is chosen.
+  if (target?.getClientRects().length) {
+    target.scrollIntoView?.({ block: 'center' })
+    target.focus({ preventScroll: true })
+  } else if (tries > 0) {
+    requestAnimationFrame(() => showCorrection(row, tries - 1))
+  }
+}
+
 /** The summary row in the results, and the button that opens the workspace. Opening never starts a run. */
 export default function CitationCheckLauncher({ checkId, paperTitle, onOpenCorrections }) {
   const state = useCitationCheck(checkId)
@@ -36,7 +49,11 @@ export default function CitationCheckLauncher({ checkId, paperTitle, onOpenCorre
           paperTitle={paperTitle}
           state={state}
           onClose={close}
-          onOpenCorrections={() => { setOpen(false); onOpenCorrections?.() }}
+          onOpenCorrections={(row) => {
+            setOpen(false)
+            onOpenCorrections?.()
+            showCorrection(row)
+          }}
         />,
         document.body,
       )}

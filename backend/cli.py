@@ -977,6 +977,10 @@ def _run_claim_check(job, args, output):
     except (ValueError, OSError) as e:
         output["citation_check"] = {"error": str(e)}
         print(f"Citation check: {e}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - the reference results must not be lost with it
+        message = f"It stopped because of an unexpected error ({type(e).__name__})."
+        output["citation_check"] = {"error": message}
+        print(f"Citation check: {message}", file=sys.stderr)
     finally:
         job.close()
 

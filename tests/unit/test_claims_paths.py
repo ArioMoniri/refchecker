@@ -179,6 +179,20 @@ def test_the_web_command_line_reports_the_same_audit(stubbed, monkeypatch, tmp_p
     assert output['citation_check']['counts']['supported'] == 1 and output['citation_check']['counts']['checked'] == 4
 
 
+def test_a_broken_citation_check_does_not_discard_the_reference_results(capsys, tmp_path):
+    from types import SimpleNamespace
+
+    from backend import cli
+    (tmp_path / 'one.txt').write_text(cs.MANUSCRIPT)
+
+    def check(*_args):
+        raise RecursionError('deep')
+
+    output = {'paper_source': str(tmp_path / 'one.txt'), 'source_type': 'file', 'references': rows_like_the_cli()}
+    cli._run_claim_check(SimpleNamespace(check=check, close=lambda: None), SimpleNamespace(cache=None), output)
+    assert 'RecursionError' in output['citation_check']['error'] and len(output['references']) == 4
+
+
 @pytest.mark.parametrize('argv, message', [
     (['--check-claims'], 'needs a language model'), (['--check-claims', '--no-llm'], 'needs a language model'),
     (['--claims-output', 'x'], 'needs --check-claims'),

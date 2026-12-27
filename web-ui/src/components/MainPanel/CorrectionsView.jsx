@@ -843,7 +843,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
             'transparent'
 
           return (
-            <div key={key}
+            <div key={key} tabIndex={-1} data-correction-title={ref.title || ''}
               className="rounded-lg border overflow-hidden transition-colors"
               style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
             >

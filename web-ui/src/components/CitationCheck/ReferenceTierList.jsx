@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { wordDiff } from '../../utils/wordDiff'
 import FullTextUpload from './FullTextUpload'
 import VerdictIcon from './VerdictIcon'
-import { TIERS, TIER_SHAPE } from './citationCheck'
+import { TIERS, TIER_SHAPE, issueText } from './citationCheck'
 
 function Diff({ cited, corrected }) {
   const ops = wordDiff(cited, corrected)
@@ -45,10 +45,10 @@ function Reference({ row, open, onToggle, claimCount, onShowClaims, onOpenCorrec
           {row.corrected ? <Diff cited={row.corrected.cited_text} corrected={row.corrected.text} /> : <p style={{ margin: 0, overflowWrap: 'anywhere' }}>{row.cited_text}</p>}
           {row.issues.length > 0 && (
             <ul style={{ margin: 0, paddingLeft: 18 }}>
-              {row.issues.map((issue, index) => (
+              {row.issues.map(issueText).map((issue, index) => (
                 <li key={index} style={{ overflowWrap: 'anywhere', whiteSpace: 'pre-line' }}>
-                  {issue.detail || issue.field}
-                  {issue.cited && issue.found && <span className="cc-secondary">{` Cited: ${issue.cited}. Found: ${issue.found}.`}</span>}
+                  {issue.text}
+                  {issue.values && <span className="cc-secondary">{` ${issue.values}`}</span>}
                 </li>
               ))}
             </ul>
@@ -69,8 +69,7 @@ function Reference({ row, open, onToggle, claimCount, onShowClaims, onOpenCorrec
 }
 
 /** The existing verification result of every reference, as tiers. Likely hallucinated references come first. */
-export default function ReferenceTierList({ rows, counts, claims, uploads, openId, onToggle, onShowClaims, onOpenCorrections, uploadProps, canEdit }) {
-  const [tiers, setTiers] = useState([])
+export default function ReferenceTierList({ rows, counts, claims, uploads, openId, onToggle, onShowClaims, onOpenCorrections, uploadProps, canEdit, tiers, onTiers }) {
   const labels = Object.fromEntries(rows.map((row) => [row.tier, row.tier_label]))
   const names = { consistent: 'Consistent', minor: 'Minor inconsistency', major: 'Major inconsistency', could_not_check: 'Could not check', ...labels }
   const shown = rows
@@ -83,7 +82,7 @@ export default function ReferenceTierList({ rows, counts, claims, uploads, openI
           {TIERS.map((tier) => (
             <button
               key={tier} type="button" className="cc-button" aria-pressed={tiers.includes(tier)}
-              onClick={() => setTiers((list) => (list.includes(tier) ? list.filter((item) => item !== tier) : [...list, tier]))}
+              onClick={() => onTiers(tiers.includes(tier) ? tiers.filter((item) => item !== tier) : [...tiers, tier])}
             >
               <VerdictIcon verdict={TIER_SHAPE[tier]} size={16} />{`${counts[tier]} ${names[tier].toLowerCase()}`}
             </button>
@@ -98,7 +97,7 @@ export default function ReferenceTierList({ rows, counts, claims, uploads, openI
           <Reference
             key={row.ref_id} row={row} open={row.ref_id === openId} onToggle={() => onToggle(row.ref_id === openId ? null : row.ref_id)}
             claimCount={claims.filter((claim) => claim.ref_id === row.ref_id).length} onShowClaims={() => onShowClaims(row.ref_id)}
-            onOpenCorrections={onOpenCorrections} upload={uploads[row.ref_id]} uploadProps={uploadProps} canEdit={canEdit}
+            onOpenCorrections={() => onOpenCorrections(row)} upload={uploads[row.ref_id]} uploadProps={uploadProps} canEdit={canEdit}
           />
         ))}
       </ul>

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { exportCitationCheck } from '../../utils/api'
 import { downloadBlob, filenameFromDisposition } from '../../utils/download'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import { useConfigStore } from '../../stores/useConfigStore'
+import { useSettingsStore } from '../../stores/useSettingsStore'
 import { FindBar, ZoomControls } from '../common/ViewerControls'
 import NativePdfViewer from '../MainPanel/NativePdfViewer'
 import ClaimFilters from './ClaimFilters'
@@ -63,6 +64,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
   const [origin, setOrigin] = useState('panel')              // the side a selection came from is not scrolled
   const [filters, setFilters] = useState(EMPTY_FILTERS)
   const [openReference, setOpenReference] = useState(null)
+  const [tiers, setTiers] = useState([])                     // tiers shown in the References tab; empty: all
   const [pdf, setPdf] = useState('loading')                  // loading | ready | none
   const [zoom, setZoom] = useState(1)
   const [find, setFind] = useState(null)
@@ -102,8 +104,31 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
     heading.current?.focus()
     const previous = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    return () => { document.body.style.overflow = previous }
+    document.body.classList.add('cc-open')
+    return () => {
+      document.body.style.overflow = previous
+      document.body.classList.remove('cc-open')
+    }
   }, [])
+
+  // Settings opens above this window. Until it closes this one takes no keys and no focus.
+  const settingsOpen = useSettingsStore((s) => Boolean(s.isSettingsOpen))
+  const beforeSettings = useRef(null)
+  useLayoutEffect(() => {
+    if (!settingsOpen) return undefined
+    beforeSettings.current = document.activeElement
+    const own = root.current
+    const title = heading.current
+    const dialog = [...document.querySelectorAll('[role="dialog"], .fixed.inset-0.z-50')].find((item) => !own?.contains(item))
+    const first = dialog?.querySelector('button, input, select, textarea, a[href]')
+    first?.focus()
+    return () => {
+      requestAnimationFrame(() => {
+        const target = beforeSettings.current
+        ;(target?.isConnected && own?.contains(target) ? target : title)?.focus()
+      })
+    }
+  }, [settingsOpen])
 
   // Say what happened in a run: its start, every ten results, its end.
   const spoken = useRef({ state: null, tens: 0 })
@@ -141,11 +166,16 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
     }
   }, [shown, position, reviews, select])
 
+  // Only a claim that is on the screen can be marked: a filter may hide the selected one.
+  const markable = Boolean(selected?.verdict) && currentTab === 'claims' && (view === 'evidence' || position >= 0)
+  const [saving, setSaving] = useState(false)
   const toggleReview = useCallback(async () => {
-    if (!selected?.verdict) return
+    if (!markable || saving) return
+    setSaving(true)
     const value = !isReviewed(reviews, selected.id)
     if (await review(selected, value)) setNotice(value ? 'Marked as reviewed' : 'Review mark removed')
-  }, [selected, reviews, review])
+    setSaving(false)
+  }, [markable, saving, selected, reviews, review])
 
   const selectMark = useCallback((mark) => {
     if (mark.dimmed) {
@@ -226,6 +256,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
   }
 
   const onKeyDown = (event) => {
+    if (settingsOpen) return
     const command = event.ctrlKey || event.metaKey
     if (event.key === 'Escape') {
       event.stopPropagation()
@@ -259,7 +290,12 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
     if (inList && event.key === 'ArrowUp') { event.preventDefault(); step(-1); return }
     if (inList && event.key === 'Enter' && selected) { event.preventDefault(); setView('evidence'); return }
     if (!singleKeys) return
-    const actions = { j: () => step(1), k: () => step(-1), r: toggleReview, u: nextOpen, f: () => { setTab('claims'); requestAnimationFrame(() => filterButton.current?.focus()) }, '?': () => setHelp(true) }
+    // Enter opens the selected claim, so the keys that select one put the focus in the list.
+    const inTheList = (move) => () => {
+      move()
+      if (view === 'list') requestAnimationFrame(() => list.current?.focus({ preventScroll: true }))
+    }
+    const actions = { j: inTheList(() => step(1)), k: inTheList(() => step(-1)), r: toggleReview, u: inTheList(nextOpen), f: () => { setTab('claims'); requestAnimationFrame(() => filterButton.current?.focus()) }, '?': () => setHelp(true) }
     if (actions[event.key]) { event.preventDefault(); actions[event.key]() }
   }
 
@@ -297,19 +333,28 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
     onStored: () => { if (hasModel && claims.length) startRun() },
   }
 
+  const showBlocked = () => { setTiers(['major', 'could_not_check']); setTab('references') }
   const messages = []
   if (error) messages.push({ key: 'error', text: error, alert: true, action: ['Dismiss', clearError] })
   if (exportError) messages.push({ key: 'export', text: exportError, alert: true, action: ['Dismiss', () => setExportError(null)] })
   if (offline) messages.push({ key: 'offline', text: 'Connection lost. Checking for updates.' })
   if (run && !active && claims.length) {
     const outside = run.counts?.reasons?.over_limit || 0
-    if (data.stale) messages.push({ key: 'stale', text: `The references changed after this run. Results are from ${(run.finished_at || run.started_at || '').slice(0, 10)}.`, action: ['Check again', () => startRun()] })
-    if (run.state === 'partial' && run.stop_reason?.code !== 'limit' && outside) {
+    const stopCode = run.stop_reason?.code
+    const changed = Object.values(data.changed_uploads || {})
+    const dated = (run.finished_at || run.started_at || '').slice(0, 10)
+    if (changed.length && !data.stale) messages.push({ key: 'files', text: `${changed.includes('removed') ? 'A file these results are based on was removed' : 'Your files changed'} after this run. Results are from ${dated}.`, action: ['Check again', () => startRun()] })
+    if (data.stale) messages.push({ key: 'stale', text: `The references changed after this run. Results are from ${dated}.`, action: ['Check again', () => startRun()] })
+    if (outside && stopCode === 'incomplete') messages.push({ key: 'incomplete', text: run.stop_reason.message, alert: true, action: ['Try again', () => startRun()] })
+    if (run.state === 'partial' && stopCode !== 'limit' && outside) {
       const next = Math.min(NEXT_BATCH, outside)
       messages.push({ key: 'limit', text: runMessage(run), action: [`Check the next ${next}`, () => startRun({ max_claims: Math.min(run.limits.max_claims + next, data.defaults.max_claims_limit) })] })
     } else if (['partial', 'cancelled', 'interrupted', 'failed'].includes(run.state)) {
-      messages.push({ key: 'state', text: runMessage(run), alert: run.state === 'failed', action: [run.state === 'failed' ? 'Try again' : 'Continue', () => startRun()] })
+      const failed = run.state === 'failed' || stopCode === 'incomplete'
+      messages.push({ key: 'state', text: runMessage(run), alert: failed, action: [failed ? 'Try again' : 'Continue', () => startRun()] })
     }
+    const missing = (data.vocabulary.needs_text || []).reduce((sum, reason) => sum + (run.counts?.reasons?.[reason] || 0), 0)
+    if (missing) messages.push({ key: 'text', text: `${missing} ${missing === 1 ? 'claim needs' : 'claims need'} the full text of the reference.`, action: ['Show them', () => { setFilters({ ...EMPTY_FILTERS, verdicts: ['not_checked'] }); setTab('claims'); setView('list') }] })
     if (claims.length === reviewedCount) messages.push({ key: 'reviewed', text: `All ${claims.length} claims are marked as reviewed.` })
   }
 
@@ -318,7 +363,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
     if (run?.state === 'abstained' && !active) return <p className="cc-section">{runMessage(run)}</p>
     if (!claims.length && !active) {
       return data.can_edit
-        ? <ClaimStartForm checkId={checkId} defaults={data.defaults} starting={starting} onStart={start} />
+        ? <ClaimStartForm checkId={checkId} defaults={data.defaults} starting={starting} onStart={start} onShowBlocked={showBlocked} />
         : <p className="cc-section">The owner of this check has not compared the claims yet.</p>
     }
     if (!claims.length) return <p className="cc-section cc-secondary">Splitting sentences into claims</p>
@@ -329,9 +374,9 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
           claim={selected} sentence={sentence} reference={data.references.find((row) => row.ref_id === selected.ref_id)}
           group={claims.filter((claim) => claim.group_id === selected.group_id && claim.text === selected.text)}
           vocabulary={data.vocabulary} reviews={reviews} located={pdf === 'none' || Boolean(sentence?.rects?.length)}
-          upload={data.uploads[selected.ref_id]} canEdit={data.can_edit} busy={active || starting} maxMb={data.defaults.max_upload_mb} hasModel={hasModel}
+          upload={data.uploads[selected.ref_id]} changedUploads={data.changed_uploads} canEdit={data.can_edit} busy={active || starting} maxMb={data.defaults.max_upload_mb} hasModel={hasModel}
           claimCount={claims.filter((claim) => claim.ref_id === selected.ref_id).length}
-          onBack={backToList} onReview={review} onUpload={upload} onRemoveUpload={removeUpload} onStored={uploadProps.onStored}
+          onBack={backToList} onUpload={upload} onRemoveUpload={removeUpload} onStored={uploadProps.onStored}
           onShowReference={() => { setOpenReference(selected.ref_id); setTab('references') }}
           onSelectClaim={(id) => select(id)} onShowDocument={narrow && pdf === 'ready' ? () => { setOrigin('panel'); setPane('document') } : null}
         /></div>
@@ -348,9 +393,11 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
     return (
       <>
         <ClaimList
-          claims={shown} sentences={run.sentences} references={data.references} reviews={reviews} bases={data.vocabulary.bases}
+          claims={shown} sentences={run.sentences} references={data.references} reviews={reviews} vocabulary={data.vocabulary} changedUploads={data.changed_uploads}
           selectedId={selectedId} onSelect={select} onOpen={() => setView('evidence')} listRef={list} scrollToSelection live={active}
         />
+        {run.counts?.total_is_lower_bound && <p className="cc-section cc-small cc-secondary">{data.vocabulary.lower_bound}</p>}
+        {run.style?.numbering_text && <p className="cc-section cc-small cc-secondary">{run.style.numbering_text}</p>}
         {notCovered(run) && <p className="cc-section cc-small cc-secondary">{notCovered(run)}</p>}
         {run.unresolved?.length > 0 && (
           <details className="cc-section">
@@ -367,7 +414,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
   const tabs = [['references', 'References', data?.references?.length], ['claims', 'Claims', claims.length || null]]
   return (
     <div
-      ref={root} className="cc-root" role="dialog" aria-modal="true" aria-labelledby="cc-heading" onKeyDown={onKeyDown}
+      ref={root} className="cc-root" role="dialog" aria-modal="true" aria-labelledby="cc-heading" onKeyDown={onKeyDown} inert={settingsOpen}
     >
       <header className="cc-bar">
         <h1 id="cc-heading" ref={heading} tabIndex={-1} className="cc-title" style={{ margin: 0 }}>Citation check</h1>
@@ -459,7 +506,9 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
           {active && (
             <div className="cc-bar cc-progress">
               <span className="cc-small">{runMessage(run)}</span>
-              <progress aria-label="Claims checked" max={run?.counts?.claims || 1} value={(run?.counts?.claims || 0) - (run?.counts?.pending || 0)} />
+              {run?.counts?.claims && !run.updating
+                ? <progress aria-label="Claims checked" max={run.counts.claims} value={run.counts.claims - (run.counts.pending || 0)} />
+                : <progress aria-label="Claims checked" />}
               {data.can_edit && <button type="button" className="cc-button" disabled={data.stopping} onClick={stop}>{data.stopping ? 'Stopping after the calls in progress' : 'Stop'}</button>}
             </div>
           )}
@@ -485,7 +534,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
               <ReferenceTierList
                 rows={data.references} counts={data.tier_counts} claims={claims} uploads={data.uploads} openId={openReference} onToggle={setOpenReference}
                 onShowClaims={(refId) => { setFilters({ ...EMPTY_FILTERS, refId }); setView('list'); setTab('claims') }}
-                onOpenCorrections={onOpenCorrections} uploadProps={uploadProps} canEdit={data.can_edit}
+                onOpenCorrections={onOpenCorrections} uploadProps={uploadProps} canEdit={data.can_edit} tiers={tiers} onTiers={setTiers}
               />
             )}
             {data && currentTab === 'claims' && claimPanel()}
@@ -498,13 +547,16 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
                 <button type="button" className="cc-button" disabled={!shown.length || position === shown.length - 1} onClick={() => step(1)}>Next</button>
                 <span className="cc-grow" />
                 <span className="cc-small cc-secondary">{`${reviewedCount} of ${claims.length} reviewed`}</span>
-                {view === 'list' && (
-                  <button type="button" className="cc-button" disabled={!selected?.verdict} aria-pressed={Boolean(selected && isReviewed(reviews, selected.id))} onClick={toggleReview}>
-                    {selected && isReviewed(reviews, selected.id) ? 'Reviewed' : 'Mark as reviewed'}
-                  </button>
-                )}
+                <button type="button" className="cc-button" disabled={!markable || saving} aria-pressed={markable && isReviewed(reviews, selected.id)} onClick={toggleReview}>
+                  {markable && isReviewed(reviews, selected.id) ? 'Reviewed' : 'Mark as reviewed'}
+                </button>
               </div>
-              <p className="cc-small cc-secondary" style={{ flex: 'none', margin: 0, padding: '4px 72px 8px 12px' }}>{data.vocabulary.notice} {data.vocabulary.help_support}</p>
+              {run.counts?.checked > 0 && (
+                <details className="cc-small cc-secondary cc-notice">
+                  <summary>{data.vocabulary.notice_short}</summary>
+                  <p>{data.vocabulary.notice} {data.vocabulary.help_support}</p>
+                </details>
+              )}
             </>
           )}
         </section>

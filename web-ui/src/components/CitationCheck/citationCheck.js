@@ -113,7 +113,7 @@ export function countsLine(run) {
   const parts = VERDICTS.map((verdict) => `${counts[verdict] || 0} ${SHORT_LABELS[verdict].toLowerCase()}`)
   if (counts.pending) parts.push(`${counts.pending} waiting`)
   if (counts.unresolved) parts.push(`${counts.unresolved} ${counts.unresolved === 1 ? 'citation' : 'citations'} not matched`)
-  return `${total} ${total === 1 ? 'claim' : 'claims'}: ${parts.join(', ')}`
+  return `${counts.total_is_lower_bound ? 'At least ' : ''}${total} ${total === 1 ? 'claim' : 'claims'}: ${parts.join(', ')}`
 }
 
 /** Citations the reader leaves out on purpose. */
@@ -132,8 +132,9 @@ export function runMessage(run) {
   if (!run) return 'Splitting sentences into claims'
   const checked = run.counts?.checked || 0
   const total = run.counts?.claims || 0
+  const least = run.counts?.total_is_lower_bound ? 'at least ' : ''
   const stop = run.stop_reason
-  const done = `${checked} of ${total} claims have a result.`
+  const done = `${checked} of ${least}${total} claims have a result.`
   switch (run.state) {
     case 'running':
       if (run.updating) return 'Updating the results'
@@ -145,14 +146,31 @@ export function runMessage(run) {
     case 'failed':
       return `The check stopped. ${stop?.message || ''} ${done} Results so far are saved.`.replace(/\s+/g, ' ')
     case 'partial':
-      return stop?.code === 'limit'
-        ? `Stopped at the limit you set on ${{ calls: 'model calls', tokens: 'tokens', cost: 'cost' }[stop.limit] || 'this run'}. ${done}`
-        : `Looked at the first ${total - (run.counts?.reasons?.over_limit || 0)} of ${total} claims, the limit you set. ${checked} have a result.`
+      if (stop?.code === 'limit') return `Stopped at the limit you set on ${{ calls: 'model calls', tokens: 'tokens', cost: 'cost' }[stop.limit] || 'this run'}. ${done}`
+      if (run.counts?.reasons?.over_limit) return `Stopped at your limit of ${run.limits.max_claims} ${run.limits.max_claims === 1 ? 'claim' : 'claims'}. ${done}`
+      return `${stop?.message ? `${stop.message} ` : ''}${done}`
     case 'abstained':
       return run.style?.reason_text || 'No claims were checked.'
     default:
-      return `Checked ${checked} of ${total} claims.`
+      return `Checked ${checked} of ${least}${total} claims.`
   }
+}
+
+const CHANGED_UPLOAD = {
+  removed: 'Based on a file you removed',
+  replaced: 'Based on a file you replaced',
+  added: 'Does not use the file you added yet',
+}
+
+/** What to say about a result whose uploaded file changed after the run read it. */
+export const changedUploadText = (claim, changed) => (claim.source ? CHANGED_UPLOAD[changed?.[claim.ref_id]] : null) || null
+
+/** The finding without repeating values its text already names. */
+export function issueText(issue) {
+  const text = issue.detail || issue.field
+  const names = (value) => text.toLowerCase().includes(String(value).trim().toLowerCase())
+  const compares = /\bcited\b/i.test(text) && /\b(?:actual|found)\b/i.test(text)
+  return issue.cited && issue.found && !compares && !(names(issue.cited) && names(issue.found)) ? { text, values: `Cited: ${issue.cited}. Found: ${issue.found}.` } : { text, values: null }
 }
 
 export function formatTokens(value) {

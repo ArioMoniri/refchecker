@@ -857,7 +857,7 @@ class CitationCheck:
         if source:
             parts.append(f"{source} {'claim' if source == 1 else 'claims'} could not be checked because the source did not respond.")
         if kept:
-            parts.append(f"{kept} {'claim keeps its' if kept == 1 else 'claims keep their'} earlier result, which could not be renewed.")
+            parts.append(f"{kept} {'claim keeps its' if kept == 1 else 'claims keep their'} earlier result because {name} gave no usable answer.")
         if parts and self.run['stop_reason'] is None:
             self.run['stop_reason'] = {'code': 'incomplete', 'message': ' '.join(parts) + ' Try again.', 'model': model, 'source': source,
                                        'kept': kept}
