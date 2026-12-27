@@ -25,7 +25,9 @@ from .budget import price_basis
 
 logger = logging.getLogger(__name__)
 
-CORRECTION_FIELDS = ('ref_year_correct', 'ref_venue_correct', 'ref_title_correct', 'ref_authors_correct', 'ref_doi_correct')
+
+class ClaimCheckError(ValueError):
+    """The citation check cannot run as asked; the message is for the user."""
 
 
 # ---------------------------------------------------------------------------
@@ -62,7 +64,7 @@ def add_arguments(parser: argparse.ArgumentParser, *, evaluation: bool = False) 
 
 def options_from_args(args: Any, cache_dir: Optional[str] = None) -> Options:
     return Options(
-        max_claims=getattr(args, 'claims_max', None) or DEFAULT_MAX_CLAIMS, max_calls=getattr(args, 'claims_max_calls', None),
+        max_claims=DEFAULT_MAX_CLAIMS if getattr(args, 'claims_max', None) is None else args.claims_max, max_calls=getattr(args, 'claims_max_calls', None),
         max_tokens=getattr(args, 'claims_max_tokens', None), max_usd=getattr(args, 'claims_max_usd', None),
         use_cache=not getattr(args, 'claims_no_cache', False), cache_dir=cache_dir)
 
@@ -72,9 +74,9 @@ def parse_fulltext(values: Optional[Iterable[str]]) -> Dict[int, str]:
     for value in values or []:
         number, separator, path = value.partition('=')
         if not separator or not number.strip().isdigit() or not path.strip():
-            raise ValueError(f'--claims-fulltext takes REF=FILE, for example 12=paper.pdf (got "{value}").')
+            raise ClaimCheckError(f'--claims-fulltext takes REF=FILE, for example 12=paper.pdf (got "{value}").')
         if not os.path.isfile(path.strip()):
-            raise ValueError(f'--claims-fulltext: the file {path.strip()} was not found.')
+            raise ClaimCheckError(f'--claims-fulltext: the file {path.strip()} was not found.')
         out[int(number)] = path.strip()
     return out
 
@@ -158,9 +160,31 @@ def paper_document(checker: Any, paper: Any) -> Document:
     return document_from_pdf(data)
 
 
+def document_for_source(source: str, source_type: str, cache_dir: Optional[str] = None) -> Document:
+    """The citing paper from a local file, an arXiv id or a URL. Raises ``ValueError`` when it cannot be read."""
+    if source_type == 'file' or os.path.isfile(source):
+        if source.lower().endswith(('.bib', '.bbl')):
+            return document_from_text('')
+        return document_from_file(source)
+    from refchecker.utils.cache_utils import cached_pdf
+    from refchecker.utils.url_utils import construct_arxiv_url, download_pdf_bytes, extract_arxiv_id_from_url, validate_remote_fetch_url
+
+    held = cached_pdf(cache_dir, source)
+    if held is not None:
+        return document_from_pdf(held.getvalue())
+    arxiv_id = extract_arxiv_id_from_url(source) or (source.strip() if re.match(r'^\d{4}\.\d{4,5}(v\d+)?$', source.strip()) else None)
+    url = construct_arxiv_url(arxiv_id, url_type='pdf') if arxiv_id else source
+    try:
+        data = download_pdf_bytes(validate_remote_fetch_url(url), timeout=30, max_retry_seconds=45.0)
+    except Exception as exc:
+        raise ClaimCheckError(f'The paper could not be downloaded ({type(exc).__name__}).') from exc
+    return document_from_pdf(data)
+
+
 # ---------------------------------------------------------------------------
 # Runs
 # ---------------------------------------------------------------------------
+
 
 class ClaimCheckJob:
     """The citation check of a CLI or bulk run."""
@@ -188,7 +212,7 @@ class ClaimCheckJob:
         if self._model is None:
             self._model = self._factory()
             if not self._model.available:
-                raise ValueError('The language model is not available. Check the provider, model and API key.')
+                raise ClaimCheckError('The language model is not available. Check the provider, model and API key.')
         return self._model
 
     def _uploads(self, rows: Sequence[Dict[str, Any]], references: Sequence[Dict[str, Any]]) -> Dict[str, Source]:
@@ -196,13 +220,13 @@ class ClaimCheckJob:
         for number, path in self._fulltext.items():
             row = next((item for item in rows if item['number'] == number), None)
             if row is None:
-                raise ValueError(f'--claims-fulltext: there is no reference number {number}.')
+                raise ClaimCheckError(f'--claims-fulltext: there is no reference number {number}.')
             with open(path, 'rb') as handle:
                 data = handle.read()
             try:
                 source = source_from_upload(references[row['position']], data, confirmed=self._confirmed)
             except UploadError as exc:
-                raise ValueError(f'{path}: {exc}') from exc
+                raise ClaimCheckError(f'{path}: {exc}') from exc
             if source.identity == 'mismatch':
                 self.printer(f'  The title of reference {number} was not found in {os.path.basename(path)}. '
                              'Check the file, then add --claims-fulltext-confirmed to use it.')
@@ -349,17 +373,20 @@ def job_from_args(args: Any, *, provider: Optional[str], model: Optional[str], a
     if not getattr(args, 'check_claims', False):
         for name in ('claims_output', 'claims_fulltext'):
             if getattr(args, name, None):
-                raise ValueError(f"--{name.replace('_', '-')} needs --check-claims.")
+                raise ClaimCheckError(f"--{name.replace('_', '-')} needs --check-claims.")
         return None
     if getattr(args, 'no_llm', False) or not provider:
-        raise ValueError('--check-claims needs a language model. Add --llm-provider.')
+        raise ClaimCheckError('--check-claims needs a language model. Add --llm-provider.')
     options = options_from_args(args, cache_dir)
     factory = lambda: ClaimModel(provider, model, api_key=api_key, endpoint=endpoint)  # noqa: E731
     from refchecker.config.settings import DEFAULT_EXTRACTION_MODELS
-    options.validate(price_basis(provider, model or DEFAULT_EXTRACTION_MODELS.get(provider)))
+    try:
+        options.validate(price_basis(provider, model or DEFAULT_EXTRACTION_MODELS.get(provider)))
+    except ValueError as exc:
+        raise ClaimCheckError(str(exc)) from exc
     fulltext = parse_fulltext(getattr(args, 'claims_fulltext', None))
     if fulltext and several:
-        raise ValueError('--claims-fulltext works with one paper only.')
+        raise ClaimCheckError('--claims-fulltext works with one paper only.')
     return ClaimCheckJob(options, factory, output=getattr(args, 'claims_output', None), fulltext=fulltext,
                          fulltext_confirmed=bool(getattr(args, 'claims_fulltext_confirmed', False)), several=several, printer=printer)
 

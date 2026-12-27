@@ -193,7 +193,7 @@ structured output:
   --json prints a single JSON document to stdout with keys:
     paper_title, paper_source, source_type, summary, references,
     and (when the corresponding flag is set) citation_order, retractions,
-    suggestions, ai_detection. Progress logging goes to stderr so stdout
+    suggestions, ai_detection, citation_check. Progress logging goes to stderr so stdout
     stays machine-readable.
 
 web/desktop-only features (NOT available from the CLI):
@@ -405,6 +405,10 @@ def build_check_parser(subparsers=None):
                         help="List the AI-text detector registry (installed / size / tier / "
                              "license, honest about un-runnable heavy Tier-2 detectors) and "
                              "exit. Honors --json. Needs no --paper.")
+
+    # --- citation check (shared options) -----------------------------------
+    from refchecker.claims.runner import add_arguments as add_claim_arguments
+    add_claim_arguments(parser)
 
     # --- output ------------------------------------------------------------
     parser.add_argument("--json", action="store_true",
@@ -949,6 +953,34 @@ async def _analyze_paper(args):
     return output
 
 
+def _claim_check_job(args):
+    """The citation check for these options, or None. Raises ClaimCheckError."""
+    from refchecker.claims.runner import job_from_args
+    return job_from_args(
+        args, provider=args.llm_provider, model=args.llm_model, api_key=args.llm_api_key,
+        endpoint=args.llm_endpoint, cache_dir=args.cache,
+        printer=(lambda line: sys.stderr.write(line + "\n")) if args.json else print,
+    )
+
+
+def _run_claim_check(job, args, output):
+    """Add the citation check to *output*. A problem is reported there and never discards the reference results.
+
+    Called outside the event loop, so Ctrl+C stops the run and keeps what is finished.
+    """
+    from refchecker.claims.export import audit
+    from refchecker.claims.runner import document_for_source
+    paper = {"title": output.get("paper_title"), "input": output.get("paper_source")}
+    try:
+        document = document_for_source(output["paper_source"], output["source_type"], args.cache)
+        output["citation_check"] = audit(job.check(document, _references_of(output), paper), paper=paper)
+    except (ValueError, OSError) as e:
+        output["citation_check"] = {"error": str(e)}
+        print(f"Citation check: {e}", file=sys.stderr)
+    finally:
+        job.close()
+
+
 def _print_human_report(output):
     """Print a concise human-readable report to stdout."""
     s = output.get("summary", {}) or {}
@@ -1140,12 +1172,16 @@ def run_check(args):
 
     _print_update_notice()
 
+    from refchecker.claims.runner import ClaimCheckError
     try:
+        claim_check = _claim_check_job(args)
         output = asyncio.run(_analyze_paper(args))
+        if claim_check is not None:
+            _run_claim_check(claim_check, args, output)
     except ConsentRequiredError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
-    except DetectorSelectionError as e:
+    except (DetectorSelectionError, ClaimCheckError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

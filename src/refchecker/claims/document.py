@@ -43,8 +43,8 @@ SECTION_NAMES = (
 _SECTION = re.compile(r'^\s*(?:(?:\d{1,2}(?:\.\d{1,2}){0,3}|[IVX]+|[A-Z])\.?\s+)?(?:%s)\s*[:.]?\s*$' % SECTION_NAMES, re.I)
 _NUMBERED_HEADING = re.compile(r'^\s*\d{1,2}(?:\.\d{1,2}){0,3}\.?\s+[A-Z][^.!?]{2,70}$')
 _CAPTION = re.compile(
-    r'^\s*(?:supplementary\s+|extended\s+data\s+|online\s+)?(?:table|tab|figure|fig|scheme|box|algorithm)\.?\s*'
-    r'[A-Z]?\d+[A-Za-z]?\s*(?:[.:|\u2014\u2013]|\s(?=[A-Z][a-z]))', re.I)
+    r'^\s*(?i:(?:supplementary\s+|extended\s+data\s+|online\s+)?(?:table|tab|figure|fig|scheme|box|algorithm))\.?\s*'
+    r'[A-Z]?\d+[A-Za-z]?\s*(?:[.:|\u2014\u2013]|\s(?=[A-Z][a-z]))')
 _CAPTION_START = re.compile(r'^\s*(?:supplementary\s+|extended\s+data\s+|online\s+)?(?:Table|TABLE|Tab\.|Figure|FIGURE|Fig\.?|FIG\.?|Scheme|Box|Algorithm)')
 _ENTRY_START = re.compile(r'^\s*(?:\[(\d{1,3})\]|\((\d{1,3})\)|(\d{1,3})[.)])\s*(?=\S)')
 _REFERENCE_LIKE = re.compile(r'(?:\b(?:19|20)\d{2}[a-z]?\b.*[,.;:])|\bdoi\b|\bet al\b|arxiv', re.I)
