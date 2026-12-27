@@ -8,7 +8,7 @@ export function LabelledRow({ label, url, onOpen, children }) {
   if (!children) return null
   return (
     <div className="flex gap-2 mt-0.5" style={{ minWidth: 0 }}>
-      <span className="flex-shrink-0 whitespace-nowrap" style={{ width: '92px', color: 'var(--color-text-secondary)' }}>{label}</span>
+      <span className="flex-shrink-0 whitespace-nowrap" style={{ minWidth: '120px', color: 'var(--color-text-secondary)' }}>{label}</span>
       <div dir="auto" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
         {url ? (
           <a

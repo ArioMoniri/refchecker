@@ -86,8 +86,10 @@ History:
         none (such a reference without an identifier is not searched for).
         A title the parse got wrong is read from the record of the cited DOI
         when the citation text contains it with a listed author and the year
-        (no title error, a note instead). Personal communications, unpublished
-        data, data on file and approval letters are not searched for. An
+        (no title error, a note instead; words that differ are a title
+        warning). A title that was read correctly is never replaced. Personal
+        communications, unpublished data, data on file and approval letters
+        are not searched for, unless a title in a journal is cited. An
         unmatched citation with a translated title can match by first author,
         journal, year, volume and first page. In a deposited reference list, a
         DOI and a title that belong to two works by different authors give the

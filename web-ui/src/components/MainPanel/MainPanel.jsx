@@ -26,7 +26,7 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { useShallow } from 'zustand/react/shallow'
-import { applyStatusFilter } from '../../utils/referenceStatus'
+import { applyStatusFilter, getEffectiveReferenceStatus, isFinalUnverified } from '../../utils/referenceStatus'
 import { filterIssuesForStyle } from '../../utils/formatters'
 
 /**
@@ -480,6 +480,8 @@ export default function MainPanel() {
                   ? applyStatusFilter(displayRefs, statusFilter, isComplete)
                   : (displayRefs || [])
                 const correctionsCount = (refsForCount || []).filter(r => {
+                  // Nothing was searched for: the Corrections view leaves it out too.
+                  if (isFinalUnverified(r) && getEffectiveReferenceStatus(r, isComplete) === 'unverified') return false
                   const filteredErrors = filterIssuesForStyle(r.errors, r, activeStyle)
                   const filteredWarnings = filterIssuesForStyle(r.warnings, r, activeStyle)
                   return (
