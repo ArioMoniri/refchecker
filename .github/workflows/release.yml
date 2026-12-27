@@ -78,6 +78,7 @@ jobs:
           if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then
             echo "new_version=$new_version" >> "$GITHUB_OUTPUT"
             echo "current_version=$base_version" >> "$GITHUB_OUTPUT"
+            echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
             echo "Pushed version $new_version on attempt $attempt"
             exit 0
           fi
@@ -128,13 +129,33 @@ jobs:
           --output release-notes.md
         cat release-notes.md
 
+    # --target: without it GitHub tags the repository's default branch, which
+    # need not be the branch being released.
     - name: Create GitHub Release
       run: |
-        gh release create "v${{ steps.commit_version.outputs.new_version }}" \
-          --title "Release v${{ steps.commit_version.outputs.new_version }}" \
+        gh release create "v$NEW_VERSION" \
+          --target "$RELEASE_SHA" \
+          --title "Release v$NEW_VERSION" \
           --notes-file release-notes.md
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        NEW_VERSION: ${{ steps.commit_version.outputs.new_version }}
+        RELEASE_SHA: ${{ steps.commit_version.outputs.release_sha }}
+
+    # `pip install git+...@vX.Y.Z` installs whatever the tag points at, so
+    # stop here when the tag is not the commit that carries that version.
+    - name: Check the tag installs the released version
+      run: |
+        git fetch --force origin "refs/tags/v$NEW_VERSION:refs/tags/v$NEW_VERSION"
+        tag_sha=$(git rev-parse "v$NEW_VERSION^{commit}")
+        tag_version=$(git show "v$NEW_VERSION:src/refchecker/__version__.py" | sed -n 's/^__version__ = "\(.*\)"/\1/p')
+        if [ "$tag_sha" != "$RELEASE_SHA" ] || [ "$tag_version" != "$NEW_VERSION" ]; then
+          echo "::error::Tag v$NEW_VERSION points at $tag_sha (version $tag_version), expected $RELEASE_SHA"
+          exit 1
+        fi
+      env:
+        NEW_VERSION: ${{ steps.commit_version.outputs.new_version }}
+        RELEASE_SHA: ${{ steps.commit_version.outputs.release_sha }}
 
     # PyPI only from the upstream repository (it owns the package name), or
     # from a fork that sets the repository variable PUBLISH_TO_PYPI=true.
