@@ -43,6 +43,30 @@ describe('ExtraSources', () => {
     expect(screen.getByLabelText(/Europe PMC/)).not.toBeChecked()
   })
 
+  it('stays usable while saving and sends quick changes in order', async () => {
+    const replies = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => new Promise(resolve => {
+      replies.push(() => resolve(new Response(JSON.stringify({ value: JSON.parse(init.body).value }))))
+    }))
+    render(<ExtraSources />)
+    const europe = screen.getByLabelText(/Europe PMC/)
+    const library = screen.getByLabelText(/Open Library/)
+    europe.focus()
+    fireEvent.click(europe)
+    expect(europe).toBeEnabled()
+    expect(europe).toHaveFocus()
+    fireEvent.click(library)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    replies[0]()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(europe).toBeChecked()
+    expect(library).toBeChecked()
+    replies[1]()
+    await waitFor(() => expect(useSettingsStore.getState().settings.extra_sources.value).toBe('europe_pmc,open_library'))
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ value: 'europe_pmc,open_library' })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('says when the list could not be loaded', () => {
     useSettingsStore.setState({ settings: {}, error: 'offline' })
     render(<ExtraSources />)

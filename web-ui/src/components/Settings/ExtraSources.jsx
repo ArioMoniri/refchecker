@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { Checkbox, ErrorText } from '../Research/ui'
@@ -12,7 +12,10 @@ export default function ExtraSources() {
   const { settings, updateSetting, error: loadError } = useSettingsStore()
   const multiuser = useAuthStore(state => state.multiuser)
   const user = useAuthStore(state => state.user)
-  const [saving, setSaving] = useState(false)
+  // The choice on screen while a save runs, or null. The boxes stay enabled: a
+  // disabled box would flicker and drop the keyboard focus on every change.
+  const [pending, setPending] = useState(null)
+  const wanted = useRef(null)
   const [failed, setFailed] = useState(false)
   const setting = settings?.extra_sources
   if (!setting) {
@@ -22,16 +25,28 @@ export default function ExtraSources() {
   }
   if (!Array.isArray(setting.options) || setting.options.length === 0) return null
 
-  const chosen = String(setting.value || '').split(',').filter(Boolean)
+  const split = value => String(value || '').split(',').filter(Boolean)
+  const chosen = split(pending ?? setting.value)
   const toggle = async (name, on) => {
+    const saving = wanted.current !== null
+    const current = split(wanted.current ?? setting.value)
     const value = setting.options.map(option => option.name)
-      .filter(option => (option === name ? on : chosen.includes(option))).join(',')
-    setSaving(true)
+      .filter(option => (option === name ? on : current.includes(option))).join(',')
+    wanted.current = value
+    setPending(value)
+    if (saving) return // the running save below picks up the newer choice
     setFailed(false)
-    await updateSetting('extra_sources', value)
-    // The store goes back to the saved value when the server refuses.
-    setFailed((useSettingsStore.getState().settings.extra_sources?.value || '') !== value)
-    setSaving(false)
+    let sent
+    let saved
+    do {
+      sent = wanted.current
+      await updateSetting('extra_sources', sent)
+      // The store goes back to the saved value when the server refuses.
+      saved = (useSettingsStore.getState().settings.extra_sources?.value || '') === sent
+    } while (saved && wanted.current !== sent)
+    wanted.current = null
+    setPending(null)
+    setFailed(!saved)
   }
 
   return (
@@ -47,7 +62,7 @@ export default function ExtraSources() {
             label={option.label}
             hint={option.hint}
             checked={chosen.includes(option.name)}
-            disabled={saving || (multiuser && !user?.is_admin)}
+            disabled={multiuser && !user?.is_admin}
             onChange={on => toggle(option.name, on)}
           />
         ))}
