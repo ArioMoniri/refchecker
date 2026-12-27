@@ -18,6 +18,7 @@ pybtex>=0.26.1  # For parsing ArXiv BibTeX citations
 # Additional core dependencies found in codebase
 pandas>=3.0.2
 pdfplumber>=0.11.9
+openpyxl>=3.1.5  # .xlsx supplements and dataset export
 pymupdf>=1.27.2.3  # For PDF thumbnail generation
 
 # Web UI backend dependencies

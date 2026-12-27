@@ -145,3 +145,51 @@ def openalex_work(**values):
             'is_retracted': False, 'open_access': {'is_oa': False}, 'best_oa_location': None, 'locations': []}
     work.update(values)
     return work
+
+
+# --- dataset curator -------------------------------------------------------
+
+def schema_dict(**values):
+    """One row per arm: arm (key), n, dose in mg, design."""
+    data = {
+        'title': 'Synthetic doses', 'row_definition': 'one row per treatment arm', 'confirmed': True, 'fields': [
+            {'name': 'arm', 'type': 'text', 'is_key': True},
+            {'name': 'n', 'type': 'integer'},
+            {'name': 'dose', 'type': 'number', 'unit': 'mg'},
+        ]}
+    data.update(values)
+    return data
+
+
+def cell(block, source, printed=None, **values):
+    return {'block': block, 'source': source, 'printed': printed if printed is not None else source, **values}
+
+
+def rows_reply(*rows):
+    return json.dumps({'rows': [{'cells': row} for row in rows]})
+
+
+class FakeProvider:
+    """Answers from a list or a function of the prompt; records what it was asked."""
+
+    provider_id = 'fake'
+    model = 'fake-model-1'
+
+    def __init__(self, replies, tokens=(100, 20)):
+        self.replies = replies
+        self.tokens = tokens
+        self.calls = []
+
+    def is_available(self):
+        return True
+
+    def complete(self, system, user, *, max_tokens):
+        from refchecker.llm.completion import LLMReply
+
+        self.calls.append((system, user))
+        answer = self.replies(user) if callable(self.replies) else self.replies.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, LLMReply):
+            return answer
+        return LLMReply(answer, 'stop', *self.tokens, model=self.model, temperature='0')
