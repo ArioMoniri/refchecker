@@ -142,3 +142,9 @@ def test_untrusted_strings_parse_quickly(text):
     started = time.perf_counter()
     parse_vancouver(text[:1500])
     assert time.perf_counter() - started < 0.25
+
+
+def test_a_bare_doi_is_not_part_of_the_journal():
+    reference = parse_citation_string(
+        'Alder B. E., Birch G. (1994). Imaginary shunts in a fictional cohort. J. Example. 4, 270–363. 10.5555/ex.1380040406')
+    assert (reference['venue'], reference['doi']) == ('J. Example', '10.5555/ex.1380040406')

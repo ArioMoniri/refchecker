@@ -603,7 +603,7 @@ def clean_venue(venue: str, year: Optional[int] = None) -> str:
     """Reduce a venue fragment to the venue name (drop year, pages, volume tails)."""
     venue = _collapse(venue)
     venue = _URL_RE.sub('', venue)
-    venue = re.sub(r'\b(?:doi|DOI)\s*:?\s*10\.\S+', '', venue)
+    venue = re.sub(r'\b(?:(?:doi|DOI)\s*:?\s*10\.\S+|10\.\d{4,9}/\S+)', '', venue)
     venue = re.sub(r'^(?:In|in)\s*:?\s+', '', venue)
     venue = re.sub(r'^(?:Proc\.|Proceedings)\s+of\s+the\s+', 'Proceedings of the ', venue)
     # year tails: ", 2017." / "(2017)" / " 2017"
