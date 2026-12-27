@@ -4,7 +4,9 @@ name: Repair release tags
 # at the repository's default branch instead of the released commit, so
 # `pip install git+...@v3.4.17` installed 3.1.0 (release.yml now passes
 # --target). Moves each tag from that one wrong commit to its release commit.
-# A tag that points anywhere else is left alone; all tags move or none do.
+# A tag that points anywhere else is left alone. GitHub refuses a job's push of
+# a commit whose workflow files match no branch, so each tag is pushed by
+# itself and the refused ones are listed.
 on:
   workflow_dispatch:
 
@@ -46,7 +48,7 @@ jobs:
             v3.4.17 18e1e0a27f26a7caea29188e1ac3e7c26abdc2d0
         run: |
           set -euo pipefail
-          leases=(); refs=()
+          moved=0; refused=()
           while read -r tag sha; do
             [ -n "$tag" ] || continue
             git merge-base --is-ancestor "$sha" origin/main
@@ -54,8 +56,11 @@ jobs:
             [ "v$version" = "$tag" ] || { echo "::error::$sha is version $version, not $tag"; exit 1; }
             now=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
             if [ "$now" != "$WRONG" ]; then echo "$tag is at ${now:-nothing}; left alone"; continue; fi
-            leases+=("--force-with-lease=refs/tags/$tag:$WRONG"); refs+=("$sha:refs/tags/$tag")
+            if git push "--force-with-lease=refs/tags/$tag:$WRONG" origin "$sha:refs/tags/$tag"; then
+              moved=$((moved + 1))
+            else
+              refused+=("$tag")
+            fi
           done <<< "$TAGS"
-          if [ "${#refs[@]}" -eq 0 ]; then echo "Nothing to move"; exit 0; fi
-          git push --atomic "${leases[@]}" origin "${refs[@]}"
-          echo "Moved ${#refs[@]} tag(s)"
+          echo "Moved $moved tag(s)"
+          if [ "${#refused[@]}" -gt 0 ]; then echo "::warning::GitHub refused: ${refused[*]}"; fi
