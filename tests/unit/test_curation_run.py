@@ -411,7 +411,7 @@ def test_default_export_has_only_values_found_in_the_source(finished):
     values, provenance = read_csv(files['values.csv']), read_csv(files['provenance.csv'])
     manifest = json.loads(files['manifest.json'])
     assert [row['n'] for row in values] == ['-5', ''] and values[1]['excluded_cells'] == '1'
-    assert values[1]['dose'] == '<3.0'
+    assert [row['dose'] for row in values] == ['1.50', '<3.0']
     assert '99' not in files['values.csv'].decode()
     assert manifest['cells_not_found_in_source'] == 1 and manifest['cells_by_reason'] == {'string_not_found': 1}
     index = {}

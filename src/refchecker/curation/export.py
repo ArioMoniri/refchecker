@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 
 from refchecker.__version__ import __version__
 from refchecker.curation import run as runner
-from refchecker.curation.schema import NUMERIC, Schema
+from refchecker.curation.schema import NUMERIC
 from refchecker.curation.verify import MEANING, STATUS_LABELS, VERIFIED, count_statuses
 from refchecker.retrieval.fetch import utc_now
 from refchecker.retrieval.manifest import spreadsheet_text
@@ -78,8 +78,15 @@ def _notes(cell: Dict[str, Any]) -> str:
     return '; '.join(part for part in (cell.get('spread'), *cell.get('notes', [])) if part)
 
 
-def _typed(text: str, numeric: bool) -> Any:
-    """A number for a plain numeric value; text for everything else, bounds included."""
+class Number(str):
+    """A plain number with its printed digits: written as is in CSV, as a number in XLSX."""
+
+    def value(self) -> Any:
+        return float(self) if '.' in self else int(self)
+
+
+def _typed(text: str, numeric: bool) -> str:
+    """A :class:`Number` for a plain numeric value; text for everything else, bounds included."""
     if not numeric or not re.fullmatch(r'-?\d+(?:\.\d+)?', text):
         return text
     try:
@@ -88,12 +95,12 @@ def _typed(text: str, numeric: bool) -> Any:
         return text
     if len(number.as_tuple().digits) > 15:
         return text
-    return int(number) if number == number.to_integral_value() and '.' not in text else float(number)
+    return Number(text)
 
 
 def build(folder: runner.RunFolder, *, include_unverified: bool = False) -> Dict[str, Any]:
     """The three tables of an export as plain data; both formats are written from this."""
-    config, schema, papers = folder.config, folder.schema, papers_of(folder)
+    schema, papers = folder.schema, papers_of(folder)
     rows = [(paper, row) for paper in papers for row in paper['rows']]
     with_notes = {name for _paper, row in rows for name, cell in row['cells'].items() if cell.get('spread')
                   and (cell['status'] == VERIFIED or include_unverified)}
@@ -152,8 +159,7 @@ def build(folder: runner.RunFolder, *, include_unverified: bool = False) -> Dict
             'paper partly read' if paper['status'] == runner.PARTLY_READ else '') if part)
         values.append(line)
     manifest = build_manifest(folder, papers, excluded, include_unverified)
-    return {'columns': columns, 'values': values, 'provenance': provenance, 'manifest': manifest, 'schema': schema,
-            'title': config['title']}
+    return {'columns': columns, 'values': values, 'provenance': provenance, 'manifest': manifest}
 
 
 def _place_text(place: Dict[str, Any]) -> str:
@@ -213,7 +219,8 @@ def _csv_text(columns: Sequence[str], lines: Sequence[Dict[str, Any]]) -> str:
     writer = csv.writer(buffer)
     writer.writerow(columns)
     for line in lines:
-        writer.writerow([spreadsheet_text(line.get(column, '')) for column in columns])
+        writer.writerow([line[column] if isinstance(line.get(column), Number) else spreadsheet_text(line.get(column, ''))
+                         for column in columns])
     return buffer.getvalue()
 
 
@@ -260,6 +267,11 @@ def xlsx(export: Dict[str, Any]) -> bytes:
         if value is None or value == '':
             return
         cell = sheet.cell(row=row, column=column)
+        if isinstance(value, Number):
+            digits = len(value.partition('.')[2])
+            cell.value = value.value()
+            cell.number_format = '0.' + '0' * digits if digits else '0'
+            return
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             cell.value = value
             return
@@ -283,13 +295,6 @@ def xlsx(export: Dict[str, Any]) -> bytes:
     values = workbook.active
     values.title = 'values'
     table(values, export['columns'], export['values'])
-    for column, name in enumerate(export['columns'], start=1):
-        item = export['schema'].field(name)
-        if item is not None and item.type in NUMERIC:
-            for number, line in enumerate(export['values'], start=2):
-                if isinstance(line.get(name), float):
-                    digits = _decimals(export, line['row_id'], name)
-                    values.cell(row=number, column=column).number_format = '0.' + '0' * digits if digits else '0'
     table(workbook.create_sheet('provenance'), PROVENANCE_COLUMNS, export['provenance'])
     manifest = workbook.create_sheet('run_manifest')
     lines = [{'item': key, 'value': value} for key, value in _flatten(export['manifest'])]
@@ -301,14 +306,6 @@ def xlsx(export: Dict[str, Any]) -> bytes:
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
-
-
-def _decimals(export: Dict[str, Any], row_id: str, name: str) -> int:
-    index = export.get('_decimals')
-    if index is None:
-        index = export['_decimals'] = {
-            (line['row_id'], line['field']): len(line['value'].partition('.')[2]) for line in export['provenance']}
-    return index.get((row_id, name), 0)
 
 
 def summary(folder: runner.RunFolder) -> Dict[str, Any]:

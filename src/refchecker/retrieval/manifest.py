@@ -66,7 +66,9 @@ def write_paper(folder: str, index: int, spec: str, result: FullTextResult) -> D
         record['folder'] = f'papers/{name}'
         for number, info in enumerate(record['files']):
             extension = KIND_EXTENSIONS.get(info['kind'], '.bin')
-            stem = safe_name(os.path.splitext(info['name'])[0])
+            base, suffix = os.path.splitext(info['name'])
+            # An arXiv id such as 2101.00001 has a dot but no extension.
+            stem = safe_name(info['name'] if suffix[1:].isdigit() else base)
             stored = f'{stem}{extension}' if info['role'] == 'main' else f'supplement_{number:02d}_{stem}{extension}'
             with open(os.path.join(directory, stored), 'wb') as handle:
                 handle.write(result.contents[info['file_id']])

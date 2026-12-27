@@ -12,7 +12,7 @@ from tests.fixtures.curator_fakes import (
     DOI, FILLER, TITLE, FakeResponse, FakeSession, json_response, make_jats, make_pdf, make_xlsx, openalex_work, query,
 )
 from refchecker.retrieval import FinderOptions, UploadedFile, find_full_text, models as m
-from refchecker.retrieval import fetch, identify, jats, pdftext, sheets
+from refchecker.retrieval import identify, jats, pdftext, sheets
 from refchecker.retrieval.fetch import Fetcher, FetchError, ResponseCache
 from refchecker.utils.http_throttle import HOST_THROTTLE
 
