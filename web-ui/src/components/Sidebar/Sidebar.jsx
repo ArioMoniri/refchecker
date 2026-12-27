@@ -6,6 +6,7 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { useResearchStore } from '../../stores/useResearchStore'
+import CuratorButton from '../Curator/CuratorButton'
 import { logger } from '../../utils/logger'
 
 const MIN_WIDTH = 220
@@ -173,6 +174,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
           </svg>
           <span>Research &amp; Benchmark</span>
         </button>
+        <CuratorButton onOpen={onMobileClose} />
         <button
           onClick={toggleSettings}
           className="flex items-center gap-2 w-full px-3 py-2 rounded-md text-sm transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"

@@ -1,0 +1,178 @@
+import { useRef, useState } from 'react'
+import Button from '../common/Button'
+import { Card, ErrorText, Field, SectionTitle } from '../Research/ui'
+import { inputClass, inputStyle } from '../Research/requests'
+import { apiError } from '../Research/format'
+import { proposeSchema } from '../../utils/api'
+import { compactFields, collectLlmRequestFields } from '../../utils/llmRequestFields'
+import { downloadBlob } from '../../utils/download'
+import { StatusText } from './CellStatus'
+import { FIELD_TYPES, buildSchema, columnName, fieldsFromSchema, newField } from './model'
+
+const small = { ...inputStyle, minHeight: 34 }
+
+function FieldRow({ item, index, count, errors, onChange, onMove, onRemove }) {
+  const id = (name) => `field-${item.id}-${name}`
+  const errorOf = (name) => errors.filter((e) => e.field === index && (e.input === name || (name === 'name' && !e.input)))
+  const describe = (name) => (errorOf(name).length ? `${id(name)}-error` : undefined)
+  const change = (values) => onChange({ ...item, ...values, origin: 'user' })
+  const numeric = ['number', 'integer'].includes(item.type)
+  const listed = ['category', 'boolean'].includes(item.type)
+  const input = (name, label, props = {}) => (
+    <div className="min-w-0">
+      <label htmlFor={id(name)} className="block text-xs mb-1" style={{ color: 'var(--color-text-secondary)' }}>{label}</label>
+      <input id={id(name)} className={inputClass} style={small} value={item[name]} aria-invalid={!!errorOf(name).length}
+        aria-describedby={describe(name)} onChange={(e) => change({ [name]: e.target.value })} {...props} />
+      {errorOf(name).map((e) => (
+        <p key={e.message} id={`${id(name)}-error`} role="alert" className="text-xs mt-1" style={{ color: 'var(--color-text-primary)' }}>{e.message}</p>
+      ))}
+    </div>
+  )
+  const allowedErrors = errorOf('allowed_values')
+
+  return (
+    <li className="rounded-lg p-3 space-y-2" style={{ border: '1px solid var(--color-border)' }}
+      onKeyDown={(e) => {
+        if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); onMove(e.key === 'ArrowUp' ? -1 : 1) }
+      }}>
+      <div className="grid gap-2" style={{ gridTemplateColumns: 'minmax(140px, 1.4fr) 110px 110px auto' }}>
+        {input('name', `Field ${index + 1}: name`, { onBlur: () => item.name !== columnName(item.name) && change({ name: columnName(item.name) }) })}
+        <div>
+          <label htmlFor={id('type')} className="block text-xs mb-1" style={{ color: 'var(--color-text-secondary)' }}>Type</label>
+          <select id={id('type')} className={inputClass} style={small} value={item.type} onChange={(e) => change({ type: e.target.value })}>
+            {FIELD_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
+          </select>
+        </div>
+        {input('unit', 'Unit', { disabled: !numeric, placeholder: numeric ? 'mg' : '' })}
+        <div className="flex items-end gap-1">
+          <Button type="button" variant="ghost" size="sm" disabled={index === 0} aria-label={`Move field ${index + 1} up`} onClick={() => onMove(-1)}>Up</Button>
+          <Button type="button" variant="ghost" size="sm" disabled={index === count - 1} aria-label={`Move field ${index + 1} down`} onClick={() => onMove(1)}>Down</Button>
+          <Button type="button" variant="ghost" size="sm" aria-label={`Delete field ${index + 1}`} onClick={onRemove}>Delete</Button>
+        </div>
+      </div>
+      {input('description', 'Description', { placeholder: 'What to record, in one sentence' })}
+      {listed && (
+        <div>
+          <label htmlFor={id('allowed')} className="block text-xs mb-1" style={{ color: 'var(--color-text-secondary)' }}>
+            {item.type === 'category' ? 'Allowed values, separated by ;' : 'Words that mean yes or no (optional)'}
+          </label>
+          <input id={id('allowed')} className={inputClass} style={small} value={item.allowedText} aria-invalid={!!allowedErrors.length}
+            aria-describedby={`${id('allowed')}-hint`} onChange={(e) => change({ allowedText: e.target.value })}
+            placeholder={item.type === 'category' ? 'randomised = randomized, RCT; observational' : 'yes = treated; no = untreated'} />
+          <p id={`${id('allowed')}-hint`} className="text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
+            After = list other wordings. A value counts as found only when it, or one of its wordings, is in the quoted text.
+          </p>
+          {allowedErrors.map((e) => <p key={e.message} role="alert" className="text-xs" style={{ color: 'var(--color-text-primary)' }}>{e.message}</p>)}
+        </div>
+      )}
+      <div className="flex items-center gap-3 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={item.is_key} onChange={(e) => change({ is_key: e.target.checked })} /> Identifies the row
+        </label>
+        {item.origin === 'proposed' && (
+          <>
+            <StatusText>Proposed</StatusText>
+            <Button type="button" variant="ghost" size="sm" onClick={() => change({})}>Keep</Button>
+          </>
+        )}
+      </div>
+    </li>
+  )
+}
+
+/** Step 1: what one row is, and the fields. The model may propose; the user decides. */
+export default function SchemaEditor({ table, setTable, errors }) {
+  const [request, setRequest] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const fileInput = useRef(null)
+  const { fields } = table
+  const setFields = (next) => setTable({ ...table, fields: next })
+
+  const adopt = (schema, origin) => {
+    const typed = fields.filter((item) => item.name || item.description)
+    const taken = new Set(typed.map((item) => item.name))
+    const added = fieldsFromSchema(schema).filter((item) => !taken.has(item.name)).map((item) => ({ ...item, origin }))
+    setTable({ ...table, title: table.title || schema.title || '', rowDefinition: table.rowDefinition || schema.row_definition || '',
+      notes: table.notes || schema.notes || '', fields: [...typed, ...added] })
+  }
+
+  const propose = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const { fields: llm } = collectLlmRequestFields()
+      const res = await proposeSchema(compactFields({ request, llm_config_id: llm.llm_config_id, llm_provider: llm.llm_provider,
+        llm_model: llm.llm_model, api_key: llm.api_key }))
+      adopt(res.data.schema, 'proposed')
+    } catch (e) {
+      setError(`${apiError(e)} You can also add fields yourself.`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const importFile = async (file) => {
+    setError(null)
+    try {
+      adopt(JSON.parse(await file.text()), 'user')
+    } catch {
+      setError(`${file.name} is not a fields file.`)
+    }
+  }
+  const save = () => downloadBlob(
+    new Blob([JSON.stringify(buildSchema(table, true), null, 2)], { type: 'application/json' }), `${columnName(table.title) || 'schema'}.json`)
+  const move = (index, step) => {
+    const target = index + step
+    if (target < 0 || target >= fields.length) return
+    const next = [...fields]
+    ;[next[index], next[target]] = [next[target], next[index]]
+    setFields(next)
+  }
+  const general = errors.filter((e) => e.field === null || e.field === undefined)
+  const rowErrors = general.filter((e) => e.input === 'row_definition')
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <Field label="Describe the table (optional)" htmlFor="schema-request">
+          <textarea id="schema-request" rows={3} className={inputClass} style={inputStyle} value={request} maxLength={4000}
+            aria-describedby="schema-request-hint" onChange={(e) => setRequest(e.target.value)} />
+        </Field>
+        <p id="schema-request-hint" className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+          Say what each row is and what to record. A language model proposes fields; you edit them before anything is extracted.
+        </p>
+        <Button type="button" variant="outline" loading={busy} disabled={!request.trim()} onClick={propose}>Propose fields</Button>
+        <ErrorText>{error}</ErrorText>
+      </Card>
+      <Card>
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="Name of the dataset" htmlFor="schema-title">
+            <input id="schema-title" className={inputClass} style={inputStyle} value={table.title} onChange={(e) => setTable({ ...table, title: e.target.value })} />
+          </Field>
+          <Field label="One row per" htmlFor="schema-row">
+            <input id="schema-row" className={inputClass} style={inputStyle} value={table.rowDefinition} placeholder="treatment arm"
+              aria-invalid={!!rowErrors.length} onChange={(e) => setTable({ ...table, rowDefinition: e.target.value })} />
+          </Field>
+        </div>
+        {general.map((e) => <ErrorText key={e.message}>{e.message}</ErrorText>)}
+        <SectionTitle action={(
+          <span className="flex gap-1">
+            <Button type="button" variant="ghost" size="sm" onClick={() => fileInput.current?.click()}>Import fields</Button>
+            <Button type="button" variant="ghost" size="sm" disabled={!fields.some((f) => f.name)} onClick={save}>Save fields</Button>
+          </span>
+        )}>Fields</SectionTitle>
+        <input ref={fileInput} type="file" hidden accept=".json" aria-label="Import fields"
+          onChange={(e) => { if (e.target.files?.[0]) importFile(e.target.files[0]); e.target.value = '' }} />
+        <ol className="space-y-3">
+          {fields.map((item, index) => (
+            <FieldRow key={item.id} item={item} index={index} count={fields.length} errors={errors}
+              onChange={(next) => setFields(fields.map((f, i) => (i === index ? next : f)))}
+              onMove={(step) => move(index, step)} onRemove={() => setFields(fields.filter((_, i) => i !== index))} />
+          ))}
+        </ol>
+        <Button type="button" variant="outline" size="sm" onClick={() => setFields([...fields, newField()])}>Add field</Button>
+      </Card>
+    </div>
+  )
+}

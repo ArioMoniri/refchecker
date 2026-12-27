@@ -151,6 +151,33 @@ export const uploadBenchmark = (formData) => api.post('/benchmark/runs', formDat
 export const startBenchmark = (runId, payload) =>
   api.post(`/benchmark/runs/${encodeURIComponent(runId)}/start`, payload)
 
+// Full-text finder and dataset curator (same core as --find-full-text and
+// --curate). The run id is also the WebSocket session id.
+const curation = (kind, runId) => `/curation/${kind}/${encodeURIComponent(runId)}`
+const curationPaper = (runId, paperId) => `${curation('datasets', runId)}/papers/${encodeURIComponent(paperId)}`
+const blob = { responseType: 'blob', timeout: 300000 }
+export const listCurationRuns = (kind) => api.get('/curation/runs', { params: { kind } })
+export const cancelCurationRun = (runId) => api.post(`${curation('runs', runId)}/cancel`)
+export const deleteCurationRun = (runId) => api.delete(curation('runs', runId))
+export const startFullText = (formData) => api.post('/curation/fulltext', formData, multipart)
+export const getFullText = (runId) => api.get(curation('fulltext', runId))
+export const downloadFullText = (runId) => api.get(`${curation('fulltext', runId)}/download`, blob)
+export const downloadFullTextFile = (runId, index, name) =>
+  api.get(`${curation('fulltext', runId)}/papers/${index}/files/${encodeURIComponent(name)}`, blob)
+export const validateSchema = (table) => api.post('/curation/schema/validate', { table })
+export const proposeSchema = (payload) => api.post('/curation/schema/propose', payload, { timeout: 0 })
+export const startDataset = (formData) => api.post('/curation/datasets', formData, multipart)
+export const resumeDataset = (runId, payload) => api.post(`${curation('datasets', runId)}/resume`, payload)
+export const getDataset = (runId) => api.get(curation('datasets', runId))
+export const getDatasetRows = (runId, paperId) =>
+  api.get(`${curation('datasets', runId)}/rows`, { params: paperId ? { paper_id: paperId } : {} })
+export const getCellEvidence = (runId, paperId, rowId, field) =>
+  api.get(`${curationPaper(runId, paperId)}/evidence`, { params: { row_id: rowId, field } })
+export const getDatasetSource = (runId, paperId, fileId) =>
+  api.get(`${curationPaper(runId, paperId)}/files/${encodeURIComponent(fileId)}`, { responseType: 'arraybuffer', timeout: 120000 })
+export const exportDataset = (runId, format, includeUnverified) =>
+  api.get(`${curation('datasets', runId)}/export`, { ...blob, params: { format, include_unverified: includeUnverified } })
+
 // History operations
 export const getHistory = (limit = 50) => api.get('/history', { params: { limit } })
 export const getCheckDetail = (id) => api.get(`/history/${id}`)
