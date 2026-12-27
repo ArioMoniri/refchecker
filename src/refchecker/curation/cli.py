@@ -166,7 +166,7 @@ def run_finder(args: Any) -> int:
                              progress=progress, should_stop=stopped, finder=finder)
         interrupted = stopped()
     counts = ', '.join(f"{number} {name.replace('_', ' ')}" for name, number in sorted(manifest['counts'].items()))
-    print(f"{manifest['requested']} papers: {counts}")
+    print(f"{_count(manifest['requested'], 'paper')}: {counts}")
     print(f"Files and manifest: {args.fulltext_output}")
     if interrupted:
         return EXIT_STOPPED
@@ -230,10 +230,14 @@ def write_exports(folder: Any, include_unverified: bool) -> List[str]:
     return [os.path.join(directory, name) for name in files]
 
 
+def _count(number: int, noun: str) -> str:
+    return f"{number:,} {noun}{'' if number == 1 else 's'}"
+
+
 def usage_text(usage: Dict[str, Any]) -> str:
-    text = f"{usage['input_tokens']:,} tokens in, {usage['output_tokens']:,} out in {usage['calls']} model calls"
+    text = f"{usage['input_tokens']:,} tokens in, {usage['output_tokens']:,} out in {_count(usage['calls'], 'model call')}"
     if usage['calls_without_tokens']:
-        text += f" ({usage['calls_without_tokens']} calls without token counts)"
+        text += f" ({_count(usage['calls_without_tokens'], 'call')} without token counts)"
     return text + ('. Cost not known for this model.' if usage['cost_usd'] is None else f". About ${usage['cost_usd']:.4f}, from listed prices.")
 
 
@@ -263,7 +267,7 @@ def run_curation(args: Any, ask_key: Callable[[str], Optional[str]]) -> int:
     else:
         runner.create_run(args.curate_output, schema, papers, provider=completion.provider_id(provider),
                           model=completion.model_id(provider), options=options, custom_endpoint=bool(args.llm_endpoint))
-        print(f'Text of {len(folder.config["papers"])} papers is sent to {completion.provider_id(provider)}, '
+        print(f'Text of {_count(len(folder.config["papers"]), "paper")} is sent to {completion.provider_id(provider)}, '
               f'{completion.model_id(provider)}.')
     for unit in schema.unknown_units():
         print(f'Note: "{unit}" is not a unit this tool can convert. Values are kept only when the paper uses the same unit.')
@@ -273,7 +277,7 @@ def run_curation(args: Any, ask_key: Callable[[str], Optional[str]]) -> int:
             record = folder.paper(event['finished_paper'])
             detail = f": {record['reason']}" if record['reason'] else ''
             print(f"[{event['completed']}/{event['total']}] {record['label']}: {record['status'].replace('_', ' ')}, "
-                  f"{len(record['rows'])} rows{detail}")
+                  f"{_count(len(record['rows']), 'row')}{detail}")
 
     with _stop_on_interrupt() as stopped:
         state = runner.CurationRun(folder, provider, finder_options=_finder_options(args), on_event=on_event,
@@ -281,7 +285,7 @@ def run_curation(args: Any, ask_key: Callable[[str], Optional[str]]) -> int:
     paths = write_exports(folder, args.curate_include_unverified)
     result = export.summary(folder)
     cells = result['cells']
-    print(f"{result['rows']} rows from {result['papers']} papers. {cells['verified']} values found in source, "
+    print(f"{_count(result['rows'], 'row')} from {_count(result['papers'], 'paper')}. {_count(cells['verified'], 'value')} found in source, "
           f"{cells['unverified'] + cells['conflict']} not verified, {cells['not_found']} not reported by the model.")
     print(export.MEANING)
     print(usage_text(result['usage']))

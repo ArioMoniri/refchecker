@@ -11822,6 +11822,11 @@ async def start_benchmark(run_id: str, req: _BenchmarkStartRequest,
     return rr.public_run(directory, rr.read_meta(directory))
 
 
+# Full-text finder and dataset curator (backend/curation_api.py).
+from .curation_api import router as curation_router  # noqa: E402
+app.include_router(curation_router)
+
+
 
 # Mount static files for bundled frontend (if available)
 # This must be after all API routes to avoid conflicts
