@@ -25,8 +25,8 @@ _QUALIFIER_WORDS = tuple((re.compile(rf'(?:^|[\s(])(?:{words})\s+$', re.IGNORECA
     (r'(?:(?:did|do|does|was|were|is|are|must|should|may|will|could|can) ?(?:not|n.t)|cannot|not|never|without) '
      r'(?:to )?(?:exceed(?:ing|ed)?|surpass(?:ing|ed)?|go(?:ing)? (?:above|over)|(?:be )?(?:above|over))', '≤'),
     (r'(?:not|never) (?:fall(?:ing)? |go(?:ing)? |be )?(?:below|under)', '≥'),
-    (rf'{_LESS} than or equal to|equal to or {_LESS} than|up to and including', '≤'),
-    (rf'{_MORE} than or equal to|equal to or {_MORE} than', '≥'),
+    (rf'(?:{_LESS} than|below|under) or equal to|equal to or (?:{_LESS} than|below)|up to and including', '≤'),
+    (rf'(?:{_MORE} than|above) or equal to|equal to or (?:{_MORE} than|above)', '≥'),
     (r'at (?:the )?(?:very )?least|(?:a )?minimum of', '≥'),
     (r'at (?:the )?(?:very )?most|up to|(?:a )?maximum of', '≤'),
     (rf'{_LESS} than|below|under', '<'),
@@ -35,7 +35,14 @@ _QUALIFIER_WORDS = tuple((re.compile(rf'(?:^|[\s(])(?:{words})\s+$', re.IGNORECA
 ))
 #: Any of these close before a number, and not read by a rule above, makes the bound unclear.
 _COMPARISON = re.compile(rf'\b(?:{_LESS}|{_MORE}) than\b|\b(?:exceed|surpass)\w*|\bat (?:the )?(?:least|most)\b|\bup to\b|'
-                         r'\b(?:minimum|maximum) of\b', re.IGNORECASE)
+                         r'\b(?:minimum|maximum) of\b|\bas (?:much|many|high|large|little|few|low|small) as\b|\bupwards? of\b|'
+                         r'\b(?:limited|restricted) to\b|\bcapped at\b|\ba (?:minimum|maximum)$', re.IGNORECASE)
+#: "greater than, or equal to, 5" and "5-fold higher than 3" hold a comparison the rules above would misread.
+_HALF_BOUND = re.compile(rf'\b(?:or equal to|(?:or|and) including),?\s*$|(?:{_NOT}|\bno longer)\s*$', re.IGNORECASE)
+_TIMES_MORE = re.compile(rf'(?:-?fold|\btimes|\btwice|\bhalf|%)\s+{_MORE} than\s+$|'
+                         rf'(?:-?fold|\btimes|%)\s+{_LESS} than\s+$', re.IGNORECASE)
+_TIME_AFTER = re.compile(r'^\s*-?\s*(?:s|sec|min|h|hr|d|wk|mo|y|yr|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b', re.IGNORECASE)
+_NUMBER_WORD = (r'(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|hundred)')
 _UNIT_WORDS = r'(?:\s*-?\s*(?:%|[^\s\d.,;:()]+))?(?:\s(?:of age|old))?'
 _CLAUSE_END = r'(?=\s*(?:[.,;:)\]]|$))'
 _TRAILING_BOUNDS = (
@@ -214,6 +221,8 @@ def check_surroundings(text: str, start: int, end: int, result: Printed) -> None
         joined = re.search(rf'(?P<from>\bfrom\s+)?[-+]?[\d.]+\s*{_SHORT_UNIT}?\s+(?:to|through)\s+$', before)
         if joined:
             _change_or_range(before[:joined.start()], bool(joined.group('from')), result)
+        if re.search(rf'\b{_NUMBER_WORD}\s+(?:to|through)\s+$', before, re.I):
+            raise NumberProblem('range_not_single_value')
         if re.search(rf'\bbetween\s+[-+<>≤≥~]?\s*[\d.,]*\d\s*{_SHORT_UNIT}?\s+and\s+$', before, re.I):
             raise NumberProblem('range_not_single_value')
         if re.search(r'\d\s*(?:' + _SHORT_UNIT + r')?\s*[(\[]\s*$', before):
@@ -284,6 +293,11 @@ def _read_bound(before: str, after: str, result: Printed) -> None:
             signs.append(sign)
             rest = phrase[:found.start()]
             break
+    # "over 3 days" is a duration in one paper and a bound in the next.
+    if re.search(r'\b(?:over|under)\s+$', phrase, re.I) and _TIME_AFTER.match(after):
+        raise NumberProblem('bound_not_clear')
+    if _TIMES_MORE.search(lead) or not signs and _HALF_BOUND.search(lead):
+        raise NumberProblem('bound_not_clear')
     near = ' '.join(rest.split()[-6:])
     if _COMPARISON.search(near) or signs and re.search(rf'{_NOT}(?:\s+\w+)?\s*$', near, re.I):
         raise NumberProblem('bound_not_clear')

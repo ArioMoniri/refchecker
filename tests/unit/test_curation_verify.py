@@ -153,7 +153,7 @@ def test_bounds_are_never_dropped(text, printed, shown):
     ('was no less than 5 mg', '≥5'), ('was not less than 5 mg', '≥5'), ('was not lower than 5 mg', '≥5'),
     ('did not exceed 5 mg', '≤5'), ('must not exceed 5 mg', '≤5'), ("didn't exceed 5 mg", '≤5'),
     ('was less than or equal to 5 mg', '≤5'), ('was greater than or equal to 5 mg', '≥5'), ('was equal to or less than 5 mg', '≤5'),
-    ('was at most 5 mg', '≤5'), ('was at least 5 mg', '≥5'), ('was up to 5 mg', '≤5'), ('was never below 5 mg', '≥5'),
+    ('was at most 5 mg', '≤5'), ('was at least 5 mg', '≥5'), ('was up to 5 mg', '≤5'), ('was up to and including 5 mg', '≤5'), ('was below or equal to 5 mg', '≤5'), ('was never below 5 mg', '≥5'),
     ('was 5 mg or more', '≥5'), ('was 5 mg or less', '≤5'), ('was 5 mg and above', '≥5'), ('was 5 mg or higher', '≥5'),
     ('was ≥5 mg or more', '≥5'), ('was 5 mg', '5'), ('was higher, at 5 mg', '5'),
 ])
@@ -171,6 +171,7 @@ def test_ages_with_a_trailing_bound(text, shown):
 
 
 @pytest.mark.parametrize('phrase', [
+    'was greater than, or equal to, 5 mg', 'was 2-fold higher than 5 mg', 'was as low as 5 mg', 'was not 5 mg', 'was a minimum 5 mg',
     'was less than about 5 mg', 'was not significantly more than 5 mg', 'was more than that of the 5 mg group and',
     "wasn't more than 5 mg", 'was not <5 mg', 'was more than 5 mg or less', 'was 5 mg < the limit', 'was 5 mg at most', 'was not at least 5 mg'])
 def test_a_comparison_no_rule_reads_is_refused(phrase):
@@ -182,9 +183,14 @@ def test_a_comparison_no_rule_reads_is_refused(phrase):
     ('Animals received between 3 and 5 mg every day.', '3'), ('Animals received between 3 and 5 mg every day.', '5'),
     ('Animals received between 3 mg and 5 mg every day.', '3'), ('Animals received doses from 3 to 5 mg every day.', '3'),
     ('Animals received doses from 3 to 5 mg every day.', '5'), ('Animals received 3 mg to 5 mg every day.', '5'),
-    ('Animals received 3 through 5 mg every day.', '3')])
+    ('Animals received 3 through 5 mg every day.', '3'), ('Animals received three to 5 mg every day.', '5')])
 def test_an_end_of_a_range_is_not_a_value(text, printed):
     assert check(text, printed, unit='mg', unit_printed='mg').reason == 'range_not_single_value'
+
+
+def test_over_some_days_is_not_a_bound():
+    result = check('The dose was given over 3 days in all animals.', '3', unit='days', unit_printed='days')
+    assert (result.status, result.reason) == ('unverified', 'bound_not_clear')
 
 
 def test_both_ends_of_a_change_are_values():
