@@ -1,0 +1,61 @@
+name: Repair release tags
+
+# One-off repair, started by hand only. Releases v3.3.0 to v3.4.17 were tagged
+# at the repository's default branch instead of the released commit, so
+# `pip install git+...@v3.4.17` installed 3.1.0 (release.yml now passes
+# --target). Moves each tag from that one wrong commit to its release commit.
+# A tag that points anywhere else is left alone; all tags move or none do.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Move the tags to their release commits
+        env:
+          WRONG: dd4a50c207be7a39231c8cc427cda1a51dc86308
+          TAGS: |
+          v3.3.0 f4b2f59cf89784f2d69deb8a2a9144b91d5725da
+          v3.3.1 8109a80e0b9bf4ba71a5582cf06ef2f818774477
+          v3.3.2 0415c2d226ae06fa1a560c62b8b747431f89bc5f
+          v3.4.0 c453e5c47eb2f418b3b79cbe4f2b1f4c2e3012e9
+          v3.4.1 1a52cff476797aab3c8911193a8c81d895ee3605
+          v3.4.2 90d5054807f5ac62947265e3695e6ca269e73220
+          v3.4.3 d4125e6b63e673cb00b662809b974a1f78dd16a6
+          v3.4.4 1b36dd0c17bc2750681f7aee7585e589c20111fd
+          v3.4.5 6d236b51dbe9972a7323a022e8dc114572994888
+          v3.4.6 60848e8f389beb8178560f8dba9e6b4b6b0580c9
+          v3.4.7 c76dab93471ec900fe3a935042ed630b3b237409
+          v3.4.8 6c2919d35704a132a8fae16aa33d59c2ecc7d443
+          v3.4.9 e0caac44529434b3c4c0c418244a9a577a7efd67
+          v3.4.10 144dab53e1267f1527c5528cadd005af15ff75b4
+          v3.4.11 f7177557b1d9af79179a0865a7669cba3302a5ad
+          v3.4.12 26afb46445c210ba5fd8a795c1423afab0bc2a00
+          v3.4.13 1027ecabc2f0e2fc09dd2bbc785bf44412390e84
+          v3.4.14 4e2ad824a423a01e4a9afe5b9049f65aed1313df
+          v3.4.15 7e9ab0bb31b3f2fd8d19d5b4a7cbe5916a944980
+          v3.4.16 eb796d94e39c6f28be90dd5ef620eb57ee65b221
+          v3.4.17 18e1e0a27f26a7caea29188e1ac3e7c26abdc2d0
+        run: |
+          set -euo pipefail
+          leases=(); refs=()
+          while read -r tag sha; do
+            [ -n "$tag" ] || continue
+            git merge-base --is-ancestor "$sha" origin/main
+            version=$(git show "$sha:src/refchecker/__version__.py" | sed -n 's/^__version__ = "\(.*\)"/\1/p')
+            [ "v$version" = "$tag" ] || { echo "::error::$sha is version $version, not $tag"; exit 1; }
+            now=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
+            if [ "$now" != "$WRONG" ]; then echo "$tag is at ${now:-nothing}; left alone"; continue; fi
+            leases+=("--force-with-lease=refs/tags/$tag:$WRONG"); refs+=("$sha:refs/tags/$tag")
+          done <<< "$TAGS"
+          if [ "${#refs[@]}" -eq 0 ]; then echo "Nothing to move"; exit 0; fi
+          git push --atomic "${leases[@]}" origin "${refs[@]}"
+          echo "Moved ${#refs[@]} tag(s)"
