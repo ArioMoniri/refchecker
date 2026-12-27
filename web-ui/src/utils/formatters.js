@@ -304,6 +304,26 @@ function parseErrorDetailsForMarkdown(details) {
  * @returns {object} Corrected reference data
  */
 /**
+ * How many unverified references are of each kind (see core/not_found_kind.py).
+ */
+function unverifiedKindCounts(references) {
+  const count = kind => (references || [])
+    .filter(ref => ref?.status === 'unverified' && ref.unverified_kind === kind).length
+  return { notPublic: count('not_a_public_work'), notIndexed: count('not_indexed_expected') }
+}
+
+/**
+ * The report line of an unverified reference. The sentence of its kind comes
+ * from the core and replaces the list of sources; when nothing was searched it
+ * stands alone. A likely-hallucinated reference keeps the plain line.
+ */
+function unverifiedLine(ref, unverifiedError, prefix) {
+  const details = unverifiedError.error_details || 'Paper not found by any checker'
+  if (ref.status !== 'unverified' || !ref.unverified_reason) return `${prefix}${details}`
+  return ref.unverified_kind === 'not_indexed_expected' ? `${prefix}${ref.unverified_reason}` : ref.unverified_reason
+}
+
+/**
  * Render a single error/warning/suggestion object as a human string.
  *
  * Backend ships issues as `{error_type, error_details, actual_value, ...}`
@@ -809,6 +829,9 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
   lines.push(`| With Errors | ${stats.refs_with_errors ?? 0} |`)
   lines.push(`| With Warnings | ${stats.refs_with_warnings_only ?? 0} |`)
   lines.push(`| Unverified | ${stats.unverified_count ?? 0} |`)
+  const { notPublic, notIndexed } = unverifiedKindCounts(references)
+  if (notPublic > 0) lines.push(`| Of which not public works | ${notPublic} |`)
+  if (notIndexed > 0) lines.push(`| Of which indexing unlikely | ${notIndexed} |`)
   lines.push(`| Likely Hallucinated | ${stats.hallucination_count ?? 0} |`)
   lines.push('')
   lines.push(`| Issue Type | Count |`)
@@ -909,7 +932,7 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
         
         if (unverifiedError && (status === 'unverified' || status === 'hallucination')) {
           lines.push('')
-          lines.push(`**Could not verify:** ${unverifiedError.error_details || 'Paper not found by any checker'}`)
+          lines.push(unverifiedLine(ref, unverifiedError, '**Could not verify:** '))
         }
       }
 
@@ -921,6 +944,11 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
         }
       }
       
+      if (ref.reference_notes?.length > 0) {
+        lines.push('')
+        ref.reference_notes.forEach(note => lines.push(`Note: ${note.text}`))
+      }
+
       // Warnings
       if (ref.warnings?.length > 0) {
         lines.push('')
@@ -1034,8 +1062,9 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
   } else {
     references.forEach((ref, index) => {
       const status = (ref.status || 'unknown').toUpperCase()
+      const statusLabel = status === 'UNVERIFIED' && ref.unverified_kind === 'not_a_public_work' ? 'NOT A PUBLIC WORK' : status
       lines.push('')
-      lines.push(`[${index + 1}] ${ref.title || ref.cited_url || 'Unknown Title'} [${status}]`)
+      lines.push(`[${index + 1}] ${ref.title || ref.cited_url || 'Unknown Title'} [${statusLabel}]`)
       if (ref.authors?.length > 0) {
         lines.push(`    Authors: ${formatAuthors(ref.authors)}`)
       }
@@ -1056,8 +1085,9 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
       }
       const unverifiedError = ref.errors?.find(e => e.error_type === 'unverified')
       if (unverifiedError && (status === 'UNVERIFIED' || status === 'HALLUCINATION')) {
-        lines.push(`    Could not verify: ${unverifiedError.error_details || 'Paper not found by any checker'}`)
+        lines.push(`    ${unverifiedLine(ref, unverifiedError, 'Could not verify: ')}`)
       }
+      ref.reference_notes?.forEach(note => lines.push(`    Note: ${note.text}`))
       if (ref.hallucination_assessment?.verdict === 'LIKELY') {
         lines.push(`    HALLUCINATION: ${ref.hallucination_assessment.explanation || 'Strong fabrication signals detected.'}`)
         if (ref.hallucination_assessment.link) {

@@ -7985,10 +7985,12 @@ async def verify_single_reference(
         # $ badge's by-flow breakdown attributes correctly.
         from refchecker.llm import usage_tracker as _usage_tracker
 
+        from refchecker.utils.reference_fixups import stored_result_as_reference
+
         def _run_verify():
             _usage_tracker.set_current_check(str(check_id))
             with _usage_tracker.FlowScope("reverify"):
-                return checker.verify_reference(dict(target))
+                return checker.verify_reference(stored_result_as_reference(target))
 
         import asyncio
         verified_data, errors, url = await asyncio.to_thread(_run_verify)
@@ -8007,6 +8009,11 @@ async def verify_single_reference(
     ref_errors, ref_warnings = split_errors_and_warnings(sanitized)
 
     updated = dict(target)
+    # A title read from the DOI record, the kind of a "not found", and notes:
+    # the same fields the batch path returns.
+    from refchecker.utils.error_utils import apply_reference_updates, result_remarks
+    apply_reference_updates(updated, errors)
+    updated.update(result_remarks(errors))
     updated["status"] = status
     updated["errors"] = ref_errors
     updated["warnings"] = ref_warnings

@@ -19,6 +19,8 @@ Both callers now share the implementation below.
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from refchecker.utils.error_utils import MERGE_FIELDS, is_note
+
 
 def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     """Normalize raw checker findings, preserving their original severity.
@@ -30,6 +32,10 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
     """
     sanitized: List[Dict[str, Any]] = []
     for err in (errors or []):
+        if is_note(err):
+            # A remark on how the reference was read or matched, shown on its
+            # own (refchecker.utils.error_utils.result_remarks).
+            continue
         e_type = err.get('error_type') or err.get('warning_type') or err.get('info_type')
         details = err.get('error_details') or err.get('warning_details') or err.get('info_details')
         if not e_type and not details:
@@ -58,7 +64,8 @@ def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, An
         # builder can recover year/venue/title/authors even when the checker
         # only set the typed field.
         for _k in ("ref_year_correct", "ref_venue_correct", "ref_title_correct",
-                   "ref_authors_correct", "ref_doi_correct"):
+                   "ref_authors_correct", "ref_doi_correct", "unverified_kind", "unverified_reason",
+                   *MERGE_FIELDS):
             if err.get(_k):
                 _san[_k] = err.get(_k)
         sanitized.append(_san)

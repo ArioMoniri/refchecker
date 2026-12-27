@@ -64,6 +64,33 @@ def apply_reference_updates(reference: Dict[str, Any], issues: Optional[List[Dic
             reference.update(issue['reference_updates'])
 
 
+#: Fields of the ``possible_deposit_merge`` warning that name both works.
+MERGE_FIELDS = ('doi_title', 'doi_url', 'doi_source', 'title_match_title', 'title_match_doi', 'title_match_url',
+                'title_match_source')
+
+
+def result_remarks(issues: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """What a result says besides its issues, for display.
+
+    ``unverified_kind`` and ``unverified_reason`` (the kind of a "not found"
+    and its sentence, None when there is none) and ``reference_notes``.
+    """
+    kind = next((issue for issue in issues or [] if issue.get('unverified_kind')), {})
+    notes = []
+    for issue in issues or []:
+        if is_note(issue):
+            note = {'code': issue['info_type'], 'text': issue.get('info_details') or ''}
+            for key in ('original_title', 'matched_title'):
+                if issue.get(key):
+                    note[key] = issue[key]
+            notes.append(note)
+    return {
+        'unverified_kind': kind.get('unverified_kind'),
+        'unverified_reason': kind.get('unverified_reason'),
+        'reference_notes': notes,
+    }
+
+
 def sort_issues_for_cli_display(issues: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Return non-unverified issues in CLI display order: warnings, errors, information."""
     priority = {

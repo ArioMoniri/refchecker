@@ -51,7 +51,12 @@ function OverallSummary({ summary }) {
           sub={`${formatCount(overall.references_academic_like)} academic-like`} />
         <Stat label="Verified" value={formatCount(overall.verified)} tone="var(--color-success)" />
         <Stat label="Not found" value={formatCount(overall.not_found)}
-          sub={`${formatCount(overall.indeterminate)} indeterminate · ${formatCount(overall.not_checked)} not checked`} />
+          sub={[
+            `${formatCount(overall.indeterminate)} indeterminate`, `${formatCount(overall.not_checked)} not checked`,
+            // Runs before export schema 6 have no such counts.
+            overall.not_indexed_expected != null && `${formatCount(overall.not_indexed_expected)} indexing unlikely`,
+            overall.not_a_public_work != null && `${formatCount(overall.not_a_public_work)} not public`,
+          ].filter(Boolean).join(' · ')} />
         <Stat label="Flagged" value={formatCount(overall.flagged_all)} tone="var(--color-warning)"
           sub={`${formatPercent(overall.flag_rate_all_references)} of all references`} />
         <Stat label="Flagged (academic-like)" value={formatCount(overall.flagged_academic_like)}

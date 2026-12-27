@@ -34,6 +34,7 @@ from backend.reference_status import classify_verification_result, split_errors_
 
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
+from refchecker.utils.error_utils import MERGE_FIELDS, apply_reference_updates, result_remarks
 from refchecker.utils.extraction_status import build_extraction_status
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from refchecker.utils.reference_fixups import fixup_reference_fields
@@ -1387,6 +1388,8 @@ class ProgressRefChecker:
         # in backend/reference_status.py, which the single-reference re-verify
         # endpoint shares so both routes agree on severity.
         logger.info(f"_format_verification_result: raw errors={errors}")
+        # Verification ran on a copy: take over a title read from the DOI record.
+        apply_reference_updates(reference, errors)
         status, sanitized = classify_verification_result(reference, verified_data, errors, url)
         is_unverified = any(
             (e.get('error_type') or e.get('warning_type')) in ('unverified', 'timeout')
@@ -1467,7 +1470,8 @@ class ProgressRefChecker:
             }
             # Propagate typed correction fields so the FE corrected-bibtex builder
             # always has year/venue/title/authors to insert.
-            for _k in ("ref_year_correct", "ref_venue_correct", "ref_title_correct", "ref_authors_correct", "ref_doi_correct"):
+            for _k in ("ref_year_correct", "ref_venue_correct", "ref_title_correct", "ref_authors_correct", "ref_doi_correct",
+                       "unverified_kind", "unverified_reason", *MERGE_FIELDS):
                 if err.get(_k):
                     err_obj[_k] = err.get(_k)
             # Check is_suggestion flag (set when original had info_type)
@@ -1588,6 +1592,8 @@ class ProgressRefChecker:
             "errors": formatted_errors,
             "warnings": formatted_warnings,
             "suggestions": formatted_suggestions,
+            # Kind of a "not found" and notes on how the reference was read or matched.
+            **result_remarks(errors),
             "authoritative_urls": authoritative_urls,
             "matched_database": matched_database,
             "enrichment": enrichment_payload,
@@ -3908,6 +3914,8 @@ class ProgressRefChecker:
                         )
                         cached_result["errors"] = fresh_errors
                         cached_result["warnings"] = fresh_warnings
+                        # Notes describe how the earlier citation was read.
+                        cached_result.update(result_remarks(None))
                         # Status follows the same precedence the
                         # standard verifier uses: errors → error,
                         # warnings → warning, else → verified.
