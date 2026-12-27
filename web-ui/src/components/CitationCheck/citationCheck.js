@@ -116,6 +116,17 @@ export function countsLine(run) {
   return `${total} ${total === 1 ? 'claim' : 'claims'}: ${parts.join(', ')}`
 }
 
+/** Citations the reader leaves out on purpose. */
+export function notCovered(run) {
+  const tables = run?.document?.citations_in_tables || 0
+  const after = run?.document?.citations_after_reference_list || 0
+  if (!tables && !after) return null
+  const parts = []
+  if (tables) parts.push(`${tables} in tables or captions`)
+  if (after) parts.push(`${after} after the reference list`)
+  return `Citations not covered: ${parts.join(', ')}.`
+}
+
 /** What the header says about how much was done. */
 export function runMessage(run) {
   if (!run) return 'Splitting sentences into claims'

@@ -99,6 +99,7 @@ class ScanResult:
     references: List[Dict[str, Any]]
     unresolved: List[Dict[str, Any]]
     not_covered: int
+    in_tables: int = 0
     raw_references: List[Dict[str, Any]] = field(default_factory=list)
 
 
@@ -162,7 +163,7 @@ def scan(document: Document, references: Sequence[Dict[str, Any]], is_complete: 
     citations = find_mentions(document, references)
     units: List[_Unit] = []
     unresolved: List[Dict[str, Any]] = []
-    not_covered = 0
+    not_covered = in_tables = 0
     if not citations.abstained:
         sentences = build_sentences(document, [(mention.start, mention.end) for mention in citations.mentions])
         pointer = 0
@@ -170,6 +171,9 @@ def scan(document: Document, references: Sequence[Dict[str, Any]], is_complete: 
             while pointer < len(sentences) - 1 and sentences[pointer].end <= mention.start:
                 pointer += 1
             sentence = sentences[pointer]
+            if _is_table_text(sentence.text):
+                in_tables += 1
+                continue
             if units and units[-1].sentence.id == sentence.id:
                 units[-1].mentions.append(mention)
             else:
@@ -179,14 +183,25 @@ def scan(document: Document, references: Sequence[Dict[str, Any]], is_complete: 
                                    'sentence_end': sentence.end, 'marker': mention.marker, 'token': item['token'],
                                    'reason': item['reason'], 'reason_text': L.UNRESOLVED_TEXT[item['reason']],
                                    'page': document.page_at(mention.start, mention.end)})
-        if document.after_references and citations.style in ('bracket', 'alpha-key'):
-            not_covered = len(re.findall(r'\[[A-Za-z]{0,4}\+?\d[\d,;\s\u2013-]*[a-z]?\]', document.after_references))
+        if citations.style in ('bracket', 'alpha-key'):
+            not_covered = len(_NUMBERED_MARK.findall(document.after_references))
+            in_tables += sum(len(_NUMBERED_MARK.findall(text)) for text in document.excluded)
         if citations.numbering == 'printed':
             from .markers import printed_numbers
             for number, positions in sorted((printed_numbers(document, references) or {}).items(), reverse=True):
                 for position in positions:
                     rows[position]['number'] = number
-    return ScanResult(citations, units, rows, unresolved, not_covered, references)
+    return ScanResult(citations, units, rows, unresolved, not_covered, in_tables, references)
+
+
+_NUMBERED_MARK = re.compile(r'\[[A-Za-z]{0,4}\+?\d[\d,;\s\u2013-]*[a-z]?\]')
+
+
+def _is_table_text(text: str) -> bool:
+    """A run without a full stop that holds several numbers is a table row read as text."""
+    if re.search(r'[.!?:;]["\')\]\u201d\u2019]*[\s\d\u00b9\u00b2\u00b3\u2070-\u2079,\u2013\[\]-]*$', text):
+        return False
+    return len(re.findall(r'(?<![\w.])\d+(?:[.,]\d+)*(?!\w)', _NUMBERED_MARK.sub(' ', text))) >= 2
 
 
 def _pairs(unit: _Unit) -> List[Tuple[int, int]]:
@@ -333,7 +348,7 @@ class CitationCheck:
                        'max_usd': options.max_usd, 'selection': 'document order'},
             'document': {'sha256': document.sha256, 'chars': len(document.text), 'pages': document.pages, 'read_as': document.kind,
                          'warnings': list(document.warnings), 'excluded_blocks': len(document.excluded),
-                         'citations_after_reference_list': self.scan.not_covered},
+                         'citations_after_reference_list': self.scan.not_covered, 'citations_in_tables': self.scan.in_tables},
             'references_hash': _sha([[row['ref_id'], row['tier']] for row in self.scan.references])[:16],
             'style': {'name': citations.style, 'confidence': citations.confidence, 'abstained': citations.abstained,
                       'reason': citations.reason, 'reason_text': L.ABSTAIN_TEXT.get(citations.reason or ''),

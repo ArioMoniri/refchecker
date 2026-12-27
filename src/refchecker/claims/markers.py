@@ -39,6 +39,7 @@ _PARENTHESIS = re.compile(r'[(\[]([^()\[\]]{4,400}?)[)\]]')
 _NARRATIVE = re.compile(
     r"(?<![\w'\u2019-])(?P<first>%s)(?P<second>\s+(?:and|&)\s+(?P<other>%s))?(?P<etal>\s+(?:et\s+al\.?|and\s+(?:colleagues|others)))?"
     r"(?:['\u2019]s)?\s*[(\[](?P<years>%s)(?:\s*[,:]\s*(?:pp?\.?\s*)?[\d\u2013-]+)?[)\]]" % (_SURNAME, _SURNAME, _YEARS))
+_NAMED_NUMBER = re.compile(_NARRATIVE.pattern + r'\s*(?P<number>\[\d{1,3}(?:\s*[,;\u2013-]\s*\d{1,3})*\])')
 _LEAD_IN = re.compile(r'^(?:(?:see|cf\.?|e\.g\.?|i\.e\.?|eg|for\s+example|reviewed\s+(?:in|by)|see\s+also|also|but\s+see|as\s+in|'
                       r'for\s+(?:a\s+)?reviews?(?:\s+see)?|adapted\s+from|data\s+from|after|in|by|from)\s*[,:]?\s+)+', re.I)
 _NOT_NAMES = {
@@ -171,8 +172,10 @@ def _detector_view(text: str) -> str:
     """The text in forms the detector knows, for counting only.
 
     It does not see a superscript printed after the full stop, or a
-    parenthesis holding several author-year citations.
+    parenthesis holding several author-year citations. A name and year right
+    before a number, "Roe et al. (2020) [4]", is one numeric citation.
     """
+    text = _NAMED_NUMBER.sub(lambda m: m.group('number'), text)
     text = _AFTER_STOP.sub(lambda m: m.group(2) + m.group(1), text)
 
     def split(match: 're.Match[str]') -> str:

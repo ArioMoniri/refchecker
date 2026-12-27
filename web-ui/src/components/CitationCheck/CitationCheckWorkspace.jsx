@@ -13,7 +13,7 @@ import Menu from './Menu'
 import PageMarks from './PageMarks'
 import ReferenceTierList from './ReferenceTierList'
 import {
-  EMPTY_FILTERS, SHORT_LABELS, countsLine, filterClaims, hasFilters, isReviewed, readPreference, runMessage, savePreference,
+  EMPTY_FILTERS, SHORT_LABELS, countsLine, filterClaims, hasFilters, isReviewed, readPreference, notCovered, runMessage, savePreference,
   scrollBehavior, sentenceMarks, usageLine, verdictOf,
 } from './citationCheck'
 
@@ -346,6 +346,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
           claims={shown} sentences={run.sentences} references={data.references} reviews={reviews} bases={data.vocabulary.bases}
           selectedId={selectedId} onSelect={select} onOpen={() => setView('evidence')} listRef={list} scrollToSelection
         />
+        {notCovered(run) && <p className="cc-section cc-small cc-secondary">{notCovered(run)}</p>}
         {run.unresolved?.length > 0 && (
           <details className="cc-section">
             <summary style={{ cursor: 'pointer' }}>{`${run.unresolved.length} ${run.unresolved.length === 1 ? 'citation' : 'citations'} not matched to the reference list`}</summary>

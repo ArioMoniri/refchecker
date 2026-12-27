@@ -249,3 +249,22 @@ def test_tier_rows_list_differences_and_the_existing_correction_only():
     assert row['database'] == 'Crossref' and row['corrected']['title'] == 'Synthetic work' and row['corrected']['changed'] == ['title']
     assert tiers.existence_row({'status': 'unverified', 'errors': [{'error_type': 'unverified'}]})['corrected'] is None
     assert row['retracted'] is None      # not checked is not "not retracted"
+
+
+def test_a_name_and_year_before_a_number_is_not_a_second_style():
+    text = ('Roe et al. (2020) [1] found less. Doe et al. (2021) [2] found more. Poe et al. (2018) [5] agreed. Mortality fell [1]. '
+            'It rose [2]. It stopped [3].')
+    scan, found = linked(text)
+    assert scan.style == 'bracket' and [row[1] for row in found] == [[0], [1], [4], [0], [1], [2]]
+
+
+def test_table_rows_read_as_text_are_counted_not_checked():
+    from refchecker.claims.pipeline import scan as scan_paper
+    text = 'Mortality fell [1]. It rose [2]. It stopped [3].\n\nMethod A [4] 24.6 39.9 and more words here\n\nTable 1. Values from [5].\n\nThe rate was 0.5 (0.3 to 0.9) and 3.4 in [6].'
+    result = scan_paper(document_from_text(text), REFS)
+    assert len(result.units) == 4 and result.in_tables == 2
+
+
+def test_prose_with_many_numbers_is_kept():
+    text = 'Results\nThe odds were\n0.5 (0.3 to 0.9), 0.7 (0.4 to 1.1) and 3.4 (2.2 to 5.0)\nin the three groups [1].'
+    assert '0.7 (0.4 to 1.1) and 3.4' in document_from_text(text).text

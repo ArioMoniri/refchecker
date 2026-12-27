@@ -125,7 +125,7 @@ the results field by field.
   shown only when the price of that exact model is known.
 - The number of calls in progress can carry a run slightly past a token or cost limit.
 - Temperature 0 is requested. Some models do not accept it; the export says what was sent. Reruns can differ.
-- Validated model answers are stored under the cache folder (`claim_support/`). The key covers provider, endpoint, model, temperature, prompt version,
+- Validated model answers are stored under the cache folder (`claim_support/`), on the command line only with `--cache DIR`. The key covers provider, endpoint, model, temperature, prompt version,
   claim, sentence, source text and kind, passage settings and rule versions. Errors are never stored. Answers based on your uploads are kept apart per user.
 - Runs, uploads and review marks are stored with the check and deleted with it.
 

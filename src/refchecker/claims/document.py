@@ -322,11 +322,24 @@ def _bibliography_start(lines: Sequence[_Line]) -> Tuple[Optional[int], bool]:
     return None, False
 
 
-def _is_table_row(text: str) -> bool:
+def _table_rows(block: Sequence[_Line]) -> List[bool]:
+    """Which lines of a block are table rows.
+
+    One line of prose can hold many numbers ("0.5 (0.3 to 0.9) and"), so inside
+    a longer block a line counts only next to another one of its kind.
+    """
+    if len(block) == 1:
+        return [_is_table_row(block[0].text, 2)]
+    like = [_is_table_row(line.text, 4) for line in block]
+    return [own and (index > 0 and like[index - 1] or index + 1 < len(like) and like[index + 1])
+            for index, own in enumerate(like)]
+
+
+def _is_table_row(text: str, least: int) -> bool:
     text = _MARKERS.sub(' ', text)
     numbers = re.findall(r'(?<![A-Za-z])[<>\u2264\u2265]?-?\d+(?:[.,]\d+)*%?', text)
     words = re.findall(r'[A-Za-z]{2,}', text)
-    return len(numbers) >= 4 and len(numbers) > len(words)
+    return len(numbers) >= least and len(numbers) > len(words)
 
 
 def _numbered_entries(lines: Sequence[_Line]) -> List[Tuple[int, str]]:
@@ -385,8 +398,9 @@ def _assemble(lines: List[_Line], kind: str, pages: Optional[int], has_boxes: bo
         if _CAPTION_START.match(first_text) and _CAPTION.match(first_text):
             excluded.append(' '.join(line.text.strip() for line in block))
             continue
-        rows = [line for line in block if not _is_table_row(line.text)]
-        excluded.extend(line.text for line in block if _is_table_row(line.text))
+        in_table = _table_rows(block)
+        rows = [line for line, table in zip(block, in_table) if not table]
+        excluded.extend(line.text for line, table in zip(block, in_table) if table)
         if not rows:
             continue
         joined = ' '.join(line.text.strip() for line in rows)

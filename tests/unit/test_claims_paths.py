@@ -8,6 +8,7 @@ import asyncio
 import csv
 import importlib.util
 import json
+import logging
 import os
 import sys
 import textwrap
@@ -18,7 +19,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'fixtures'))
 
 import claims_support as cs  # noqa: E402
-from refchecker.claims import model as model_module, runner  # noqa: E402
+from refchecker.claims import runner  # noqa: E402
 from refchecker.claims.evaluate import EvaluationError, evaluate, format_result  # noqa: E402
 from refchecker.core import bulk_pipeline  # noqa: E402
 from refchecker.core import refchecker as refchecker_module  # noqa: E402
@@ -61,8 +62,10 @@ def stubbed(monkeypatch, tmp_path):
         return fake
 
     monkeypatch.setattr('refchecker.llm.base.create_llm_provider', provider)
-    monkeypatch.setattr(model_module, 'MAX_CONSECUTIVE_FAILURES', 5)
-    return made
+    # A bulk run turns the root logger down to errors; other tests need it as it was.
+    level = logging.getLogger().level
+    yield made
+    logging.getLogger().setLevel(level)
 
 
 def run_cli(monkeypatch, *argv):

@@ -303,6 +303,9 @@ class ClaimCheckJob:
         document, results, info = staged
         try:
             self.check(document, rows_from_results(results, error_entries, self.backfill), info)
+        except KeyboardInterrupt:
+            self.finish_files()     # the table holds what was finished before Ctrl+C
+            raise
         except (ValueError, OSError) as exc:
             self.printer(f"Citation check for {info.get('id')}: {exc}")
 

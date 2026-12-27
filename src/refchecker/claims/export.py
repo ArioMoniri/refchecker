@@ -174,6 +174,11 @@ def text_report(run: Dict[str, Any], limit: int = 0) -> List[str]:
     skipped = [(reason, count) for reason, count in sorted(reasons.items()) if reason in L.NOT_CHECKED_REASONS]
     if skipped:
         lines += ['', '  Not checked:'] + [f'    {count} - {L.REASON_TEXT[reason]}' for reason, count in skipped]
+    document = run.get('document') or {}
+    left_out = [f'{document.get(key)} {place}' for key, place in (('citations_in_tables', 'in tables or captions'),
+                                                                  ('citations_after_reference_list', 'after the reference list')) if document.get(key)]
+    if left_out:
+        lines.append(f"  Citations not covered: {', '.join(left_out)}.")
     usage = run.get('usage') or {}
     if usage.get('calls'):
         tokens = 'unknown' if usage.get('input_tokens') is None else f"{usage['input_tokens']} in, {usage['output_tokens']} out"
