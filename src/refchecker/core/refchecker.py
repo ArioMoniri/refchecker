@@ -3967,7 +3967,30 @@ class ArxivReferenceChecker:
     def add_error_to_dataset(self, source_paper, reference, errors, reference_url=None, verified_data=None):
         """
         Add an error entry to the consolidated dataset
-        
+
+        Notes (how a title was read or a record matched) are no findings: a
+        reference with nothing else is not listed, and the others carry them
+        in ``notes``. The kind of an unverified reference is kept as well.
+        Takes the arguments of :meth:`_add_findings_to_dataset`.
+        """
+        from refchecker.core.not_found_kind import unverified_kind
+        from refchecker.utils.error_utils import is_note
+        findings = [error for error in errors or [] if not is_note(error)]
+        entry = self._add_findings_to_dataset(source_paper, reference, findings, reference_url, verified_data)
+        if entry is None:
+            return None
+        notes = [error.get('info_details', '') for error in errors if is_note(error)]
+        if notes:
+            entry['notes'] = notes
+        kind, reason = unverified_kind(findings)
+        if kind:
+            entry['unverified_kind'], entry['unverified_reason'] = kind, reason
+        return entry
+
+    def _add_findings_to_dataset(self, source_paper, reference, errors, reference_url=None, verified_data=None):
+        """
+        Add an error entry to the consolidated dataset
+        "
         Args:
             source_paper: The source paper object
             reference: The reference object
@@ -7342,7 +7365,16 @@ class ArxivReferenceChecker:
                 print(f"       ✅ Verified via URL: {cited_url}")
                 return
 
+            from refchecker.core.not_found_kind import KIND_NOT_INDEXED, unverified_kind
+            kind, reason = unverified_kind(errors)
+            if kind and kind != KIND_NOT_INDEXED:
+                # Nothing was searched for: the sentence says why.
+                print(f"      ❓ {reason}")
+                return
+
             print(f"      ❓ Could not verify: {reference.get('title', 'Untitled')}")
+            if reason:
+                print(f"         {reason}")
 
             subreason = ''
 
@@ -7454,7 +7486,7 @@ class ArxivReferenceChecker:
     def _display_non_unverified_errors(self, errors, debug_mode, print_output):
         """Display all non-unverified errors and warnings"""
         if not debug_mode and print_output:
-            from refchecker.utils.error_utils import print_labeled_multiline, sort_issues_for_cli_display
+            from refchecker.utils.error_utils import is_note, print_labeled_multiline, sort_issues_for_cli_display
 
             for error in sort_issues_for_cli_display(errors):
                 error_type = error.get('error_type') or error.get('warning_type') or error.get('info_type')
@@ -7466,6 +7498,8 @@ class ArxivReferenceChecker:
                     print_labeled_multiline("⚠️  Warning", error_details)
                 elif 'error_type' in error:
                     print_labeled_multiline("❌ Error", error_details)
+                elif is_note(error):
+                    print_labeled_multiline("ℹ️  Note", error_details)
                 else:
                     print_labeled_multiline("ℹ️  Information", error_details)
 

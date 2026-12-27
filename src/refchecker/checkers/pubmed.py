@@ -288,6 +288,12 @@ class PubMedReferenceChecker:
                 records.append(self._to_verified_data(record))
         return records
 
+    def records_at_locator(self, journal: str, volume: str, first_page: str, year: int) -> List[Dict[str, Any]]:
+        """Records of *journal* that start on *first_page* of *volume* in *year*."""
+        name = re.sub(r'["\[\]]', ' ', journal).strip()
+        pmids = self._esearch(f'"{name}"[journal] AND {volume}[vi] AND {first_page}[pg] AND {year}[dp]')
+        return self._esummary(pmids)
+
     def search(self, reference: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Candidate records for *reference* (title + first author + year, then title alone)."""
         title = clean_title_for_search(reference.get('title') or '')
@@ -356,6 +362,10 @@ class PubMedReferenceChecker:
             'externalIds': external,
             'url': PUBMED_RECORD_URL.format(pmid=pmid) if pmid else '',
             'publication_types': list(record.get('pubtype') or []),
+            'language': [str(lang) for lang in record.get('lang') or []],
+            'vernacular_title': _clean_record_title(record.get('vernaculartitle') or ''),
+            # PubMed gives the English translation of a title in brackets.
+            'title_is_translation': str(record.get('title') or '').lstrip().startswith('['),
             '_matched_database': 'PubMed',
             'source': 'pubmed',
         }

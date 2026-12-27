@@ -245,10 +245,12 @@ def draw_validation_sample(
     names, counts = parse_strata(strata)
     members: Dict[str, List[Dict[str, Any]]] = {name: [] for name in names}
     excluded = 0
+    excluded_outcomes: Dict[str, int] = defaultdict(int)
     for row in rows:
         stratum = assign_stratum(row, names)
         if stratum is None:
             excluded += 1
+            excluded_outcomes[str(row.get('outcome') or '')] += 1
         else:
             members[stratum].append(row)
 
@@ -309,6 +311,7 @@ def draw_validation_sample(
         'sampled': {name: sum(1 for stratum, _cell, _row in sample if stratum == name) for name in names},
         'cells': cells,
         'excluded_indeterminate_or_unchecked' if names == DEFAULT_STRATA else 'excluded_outside_strata': excluded,
+        'excluded_by_outcome': dict(sorted(excluded_outcomes.items())),
     }
     items = []
     for position, (stratum, cell, row) in enumerate(sample, 1):

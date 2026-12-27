@@ -436,10 +436,11 @@ def test_summary_counts_answers_per_source():
 
 
 def test_schema_version_and_columns():
-    assert rx.SCHEMA_VERSION == 5
+    assert rx.SCHEMA_VERSION == 6
     for column in ('source_answers', 'n_sources_negative_counted', 'ref_volume', 'ref_first_page',
                    'pre_indexing_era', 'ref_doi_source', 'locator_check', 'locator_occupied_by_title',
-                   'locator_occupied_by_doi', 'locator_title_similarity', 'locator_source', 'locator_query', 'source_queries'):
+                   'locator_occupied_by_doi', 'locator_title_similarity', 'locator_source', 'locator_query', 'source_queries',
+                   'outcome_reason', 'title_as_parsed', 'title_repaired_from_doi', 'matched_by', 'merge_title'):
         assert column in rx.REFERENCE_COLUMNS
 
 

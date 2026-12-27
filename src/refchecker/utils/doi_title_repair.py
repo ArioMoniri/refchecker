@@ -1,0 +1,335 @@
+"""Read a badly parsed title from the record of the DOI the citation gives.
+
+Splitting a citation string into fields can put an author list, a quoted word
+or the journal in the title. When the cited DOI resolves, its record says what
+the title is, but using it blindly would hide a wrong DOI. The title is taken
+from the record only when the citation text itself agrees with the record:
+
+* the record's title has at least three words and 20 characters;
+* it occurs in the citation text on word boundaries, or a stretch of equal
+  length is at least 0.92 similar and differs in no number, Roman numeral,
+  negation or opposite;
+* the surname of an author in the record stands before that stretch (a surname
+  that occurs only inside the title or the journal does not count);
+* the cited year is within one year of a year in the record.
+
+There is no weaker fallback. A title and a year without an author would accept
+a real title with the wrong authors; year, volume and page with any surname
+would accept another article.
+
+After a repair the reference's title is the record's title, so comparing the
+two again gives 1.0 by construction. That is not independent evidence.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from difflib import SequenceMatcher
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+
+MIN_TITLE_WORDS = 3
+MIN_TITLE_LENGTH = 20
+MIN_SIMILARITY = 0.92
+MAX_YEAR_DIFFERENCE = 1
+#: Further words in the parsed title that mean it is a longer, different title.
+MAX_EXTRA_WORDS = 2
+
+MATCH_EXACT = 'exact'
+MATCH_FUZZY = 'fuzzy'
+
+NOTE_CODE = 'title_repaired_from_doi'
+NOTE_TEXT = 'Title read from the DOI record; the citation text contains it.'
+NOTE_TEXT_FUZZY = 'Title read from the DOI record; the citation text contains it with slightly different wording.'
+
+_WORD_RE = re.compile(r'[^\W_]+')
+_ROMAN = frozenset('ii iii iv v vi vii viii ix x xi xii'.split())
+_NEGATIONS = frozenset('no not non nor never without with neither cannot'.split())
+_OPPOSITES = (('hyper', 'hypo'), ('intra', 'extra'), ('intra', 'inter'), ('pre', 'post'), ('increas', 'decreas'))
+_NOTICE_PREFIXES = (
+    ('erratum',), ('erratum', 'to'), ('erratum', 'for'), ('corrigendum',), ('corrigendum', 'to'), ('correction',),
+    ('correction', 'to'), ('comment', 'on'), ('comments', 'on'), ('commentary', 'on'), ('reply', 'to'),
+    ('response', 'to'), ('letter', 'to'), ('retraction', 'of'), ('retraction',), ('re',), ('regarding',),
+)
+_NEUTRAL_WORDS = frozenset(
+    'et al doi pmid pmcid http https www org vol volume no pp pages page suppl epub internet '
+    'jan feb mar apr may jun jul aug sep oct nov dec'.split()
+)
+
+
+class TitleRepair(NamedTuple):
+    title: str
+    #: Where the title stands in the citation text.
+    start: int
+    end: int
+    similarity: float
+    match: str
+
+
+class _Word(NamedTuple):
+    text: str
+    start: int
+    end: int
+
+
+def _fold(text: str) -> str:
+    text = unicodedata.normalize('NFKD', text)
+    return ''.join(char for char in text if not unicodedata.combining(char)).casefold()
+
+
+def _words(text: str) -> List[_Word]:
+    return [_Word(_fold(match.group(0)), match.start(), match.end()) for match in _WORD_RE.finditer(text or '')]
+
+
+def clean_record_title(value: Any) -> str:
+    """The record's title as plain text (tags and LaTeX removed)."""
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else ''
+    from refchecker.utils.text_utils import strip_html_markup, strip_latex_commands
+    text = strip_latex_commands(strip_html_markup(str(value or '')))
+    return re.sub(r'\s+', ' ', text).strip().rstrip('.').strip()
+
+
+def _record_author_surnames(record: Dict[str, Any]) -> List[List[str]]:
+    """Folded words of each author's surname."""
+    surnames: List[str] = []
+    for author in record.get('author') or []:  # Crossref names the family name
+        if isinstance(author, dict) and (author.get('family') or author.get('name')):
+            surnames.append(str(author.get('family') or author.get('name')))
+    if not surnames:
+        for author in record.get('authors') or []:
+            name = author.get('name') if isinstance(author, dict) else author
+            name = str(name or '').strip()
+            surnames.append(name.split(',', 1)[0] if ',' in name else name.split(' ')[-1])
+    if not surnames:
+        for entry in record.get('authorships') or []:  # OpenAlex
+            surnames.append(str(((entry or {}).get('author') or {}).get('display_name') or '').split(' ')[-1])
+    folded = [[word.text for word in _words(name)] for name in surnames]
+    return [words for words in folded if len(''.join(words)) >= 2]
+
+
+def record_years(record: Dict[str, Any]) -> Set[int]:
+    """Print, online and issue years of a record."""
+    years: Set[int] = set()
+    for key in ('published-print', 'published-online', 'published', 'issued'):
+        parts = (record.get(key) or {}).get('date-parts') if isinstance(record.get(key), dict) else None
+        if parts and parts[0] and parts[0][0]:
+            years.add(int(parts[0][0]))
+    for key in ('year', 'publication_year'):
+        if str(record.get(key) or '').isdigit():
+            years.add(int(record[key]))
+    return years
+
+
+def _find(needle: Sequence[str], haystack: Sequence[str]) -> int:
+    size = len(needle)
+    if not size:
+        return -1
+    for index in range(len(haystack) - size + 1):
+        if haystack[index] == needle[0] and list(haystack[index:index + size]) == list(needle):
+            return index
+    return -1
+
+
+def _changes_meaning(cited: Sequence[str], record: Sequence[str]) -> bool:
+    """True when the two wordings differ in a number, Roman numeral, negation or opposite."""
+    for tag, a1, a2, b1, b2 in SequenceMatcher(None, cited, record, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            continue
+        changed = list(cited[a1:a2]) + list(record[b1:b2])
+        if any(any(char.isdigit() for char in word) or word in _ROMAN or word in _NEGATIONS for word in changed):
+            return True
+        left, right = ' '.join(cited[a1:a2]), ' '.join(record[b1:b2])
+        for first, second in _OPPOSITES:
+            if (first in left and second in right) or (second in left and first in right):
+                return True
+    return False
+
+
+def _locate(title: str, raw: str) -> Optional[Tuple[int, int, float, str]]:
+    """First and last word index of *title* in *raw*, similarity and match kind."""
+    title_words = [word.text for word in _words(title)]
+    raw_words = [word.text for word in _words(raw)]
+    index = _find(title_words, raw_words)
+    if index >= 0:
+        return index, index + len(title_words) - 1, 1.0, MATCH_EXACT
+    target = ' '.join(title_words)
+    best: Optional[Tuple[int, int, float, str]] = None
+    matcher = SequenceMatcher(autojunk=False)
+    matcher.set_seq2(target)
+    for start in range(len(raw_words)):
+        length, end = -1, start
+        while end < len(raw_words) and length + 1 + len(raw_words[end]) <= len(target):
+            length += 1 + len(raw_words[end])
+            end += 1
+        # The stretch of equal length ends within a word: try both ends.
+        for stop in {end - 1, min(end, len(raw_words) - 1)}:
+            if stop < start:
+                continue
+            matcher.set_seq1(' '.join(raw_words[start:stop + 1]))
+            floor = max(MIN_SIMILARITY, best[2] if best else 0.0)
+            if matcher.real_quick_ratio() < floor or matcher.quick_ratio() < floor:
+                continue
+            ratio = matcher.ratio()
+            if ratio >= MIN_SIMILARITY and (best is None or ratio > best[2]):
+                best = (start, stop, ratio, MATCH_FUZZY)
+    if best and _changes_meaning(raw_words[best[0]:best[1] + 1], title_words):
+        return None
+    return best
+
+
+def _title_goes_on(raw: str, words: List[_Word], first: int, last: int) -> bool:
+    """True when the cited title extends beyond the stretch that matched."""
+    if first > 0:
+        between = raw[words[first - 1].end:words[first].start]
+        before = raw[words[first - 1].start:words[first - 1].end]
+        if not between.strip(' \t"\u201c\u2018\'') and before[0].islower() and before.lower() != 'al':
+            return True
+    rest = raw[words[last].end:]
+    further = re.match(r'["\u201d\u2019\']?\s+((?:[^\W\d_][\w\-]*\s+){2,}[\w\-]+)', rest)
+    if further and further.group(1)[0].islower():
+        return True
+    return False
+
+
+def _extra_title_words(parsed_title: str, record_title: str, reference: Dict[str, Any], record: Dict[str, Any]) -> int:
+    """Words the parsed title holds besides the record's title, its authors and its journal."""
+    located = _locate(record_title, parsed_title)
+    if not located:
+        return 0
+    words = [word.text for word in _words(parsed_title)]
+    extra = words[:located[0]] + words[located[1] + 1:]
+    known: Set[str] = set(_NEUTRAL_WORDS)
+    for source in (reference, record):
+        for key in ('venue', 'journal', 'container-title', 'short-container-title'):
+            value = source.get(key)
+            if isinstance(value, dict):
+                value = value.get('name')
+            known.update(word.text for word in _words(' '.join(value) if isinstance(value, list) else str(value or '')))
+        for author in source.get('authors') or []:
+            name = author.get('name') if isinstance(author, dict) else author
+            known.update(word.text for word in _words(str(name or '')))
+    return sum(1 for word in extra if len(word) > 2 and not any(char.isdigit() for char in word)
+               and not any(other.startswith(word) for other in known))
+
+
+def cited_year(reference: Dict[str, Any], raw: str) -> Optional[int]:
+    match = re.match(r'\s*(\d{4})', str(reference.get('year') or ''))
+    if match:
+        return int(match.group(1))
+    from refchecker.utils.plaintext_reference_parser import extract_year
+    return extract_year(raw)
+
+
+def find_title_repair(reference: Dict[str, Any], record: Dict[str, Any]) -> Optional[TitleRepair]:
+    """The record's title when the citation text supports it, else None.
+
+    The caller has checked that *record* is the record of the cited DOI and
+    that the parsed title is empty or does not match it.
+    """
+    raw = str(reference.get('raw_text') or '')
+    # A string assembled from parsed fields would confirm the parse with itself.
+    if not raw.strip() or reference.get('raw_text_synthesized'):
+        return None
+    title = clean_record_title(record.get('title'))
+    if len(_words(title)) < MIN_TITLE_WORDS or len(title) < MIN_TITLE_LENGTH:
+        return None
+    year, years = cited_year(reference, raw), record_years(record)
+    if not year or not any(abs(year - other) <= MAX_YEAR_DIFFERENCE for other in years):
+        return None
+    surnames = _record_author_surnames(record)
+    if not surnames:
+        return None
+    located = _locate(title, raw)
+    if not located:
+        return None
+    first, last, similarity, match = located
+    words = _words(raw)
+    before = [word.text for word in words[:first]]
+    if not any(_find(surname, before) >= 0 for surname in surnames):
+        return None
+    if any(tuple(before[-len(prefix):]) == prefix for prefix in _NOTICE_PREFIXES):
+        return None
+    if _title_goes_on(raw, words, first, last):
+        return None
+    if _extra_title_words(str(reference.get('title') or ''), title, reference, record) > MAX_EXTRA_WORDS:
+        return None
+    return TitleRepair(title, words[first].start, words[last].end, round(similarity, 4), match)
+
+
+#: Fields a repair writes; the originals are kept so that a second
+#: verification starts from the citation as it was parsed.
+_REPAIRED_FIELDS = ('title', 'authors', 'venue', 'journal')
+REPAIR_KEYS = ('title_repaired_from_doi', 'title_as_parsed', 'title_repair_doi', 'title_repair_match',
+               'title_repair_similarity', 'title_citation_text', 'fields_as_parsed')
+
+
+def _authors_before(raw: str, start: int) -> List[str]:
+    """Author names written before the title, or [] when they cannot be read."""
+    from refchecker.utils.plaintext_reference_parser import _strip_label, looks_like_author_list, split_author_names
+    from refchecker.utils.vancouver_citation import read_author_list
+    text = _strip_label(raw[:start])[1].strip(' \t"\u201c\u2018\'[(')
+    text = re.sub(r'[\s,.]*\(?(?:1[6-9]|20)\d{2}[a-z]?\)?[.,:]?$', '', text).strip()
+    names = read_author_list(text)
+    if names:
+        return names
+    return split_author_names(text) if looks_like_author_list(text) else []
+
+
+def repair_updates(reference: Dict[str, Any], record: Dict[str, Any], repair: TitleRepair, doi: str,
+                   authors_disputed: bool) -> Dict[str, Any]:
+    """The fields to change on *reference*. Nothing but the title comes from the record.
+
+    When the parse also spoiled the authors or the journal, they are read
+    again from the citation text around the title, so comparing them with the
+    record still tests the citation and not the record against itself.
+    """
+    raw = str(reference.get('raw_text') or '')
+    updates: Dict[str, Any] = {
+        'title': repair.title,
+        'title_repaired_from_doi': True,
+        'title_as_parsed': str(reference.get('title') or ''),
+        'title_repair_doi': doi,
+        'title_repair_match': repair.match,
+        'title_repair_similarity': repair.similarity,
+        'fields_as_parsed': {key: reference.get(key) for key in _REPAIRED_FIELDS},
+    }
+    if repair.match == MATCH_FUZZY:
+        updates['title_citation_text'] = raw[repair.start:repair.end]
+    title_words = {word.text for word in _words(repair.title) if len(word.text) > 3}
+    spoiled = any(word.text in title_words for author in reference.get('authors') or []
+                  for word in _words(str(author.get('name') if isinstance(author, dict) else author)))
+    if authors_disputed or spoiled or not reference.get('authors'):
+        authors = _authors_before(raw, repair.start)
+        if authors and authors != reference.get('authors'):
+            updates['authors'] = authors
+    venue_words = [word.text for word in _words(str(reference.get('venue') or reference.get('journal') or ''))]
+    if not venue_words or len(title_words & set(venue_words)) >= 2:
+        from refchecker.utils.plaintext_reference_parser import clean_venue
+        tail = raw[repair.end:].lstrip(' \t.,;:"\u201d\u2019\')]')
+        tail = re.split(r'\b(?:1[6-9]|20)\d{2}\b|\b(?:https?:|doi\b|10\.\d{4,9}/)', tail, maxsplit=1)[0]
+        venue = clean_venue(tail)
+        if venue:
+            updates['venue'] = updates['journal'] = venue
+    return updates
+
+
+def restore_parsed_fields(reference: Dict[str, Any]) -> None:
+    """Undo a repair in place, so verifying again gives the same result."""
+    if not reference.get('title_repaired_from_doi'):
+        return
+    reference.update(reference.get('fields_as_parsed') or {'title': reference.get('title_as_parsed') or ''})
+    for key in REPAIR_KEYS:
+        reference.pop(key, None)
+
+
+def repair_note(updates: Dict[str, Any]) -> Dict[str, Any]:
+    """The note reported with the result (see ``error_utils.is_note``)."""
+    return {
+        'info_type': NOTE_CODE,
+        'info_details': NOTE_TEXT_FUZZY if updates.get('title_repair_match') == MATCH_FUZZY else NOTE_TEXT,
+        'note': True,
+        'original_title': updates.get('title_as_parsed') or '',
+        'matched_title': updates.get('title') or '',
+        'reference_updates': dict(updates),
+    }

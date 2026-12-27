@@ -65,6 +65,9 @@ METHOD_CROSSREF = 'crossref_deposited'
 METHOD_OPENALEX = 'openalex_referenced_works'
 DEFAULT_STRUCTURED_SOURCES = (METHOD_PMC_JATS, METHOD_CROSSREF)
 ALL_STRUCTURED_SOURCES = (METHOD_PMC_JATS, METHOD_CROSSREF, METHOD_OPENALEX)
+#: Lists deposited as such, where one entry can mix two references (nothing
+#: was deposited when a PDF was parsed; OpenAlex lists only resolved works).
+DEPOSITED_METHODS = frozenset({METHOD_PMC_JATS, METHOD_CROSSREF})
 _SOURCE_ALIASES = {
     'jats': METHOD_PMC_JATS, 'pmc': METHOD_PMC_JATS, METHOD_PMC_JATS: METHOD_PMC_JATS,
     'crossref': METHOD_CROSSREF, METHOD_CROSSREF: METHOD_CROSSREF,
@@ -1268,6 +1271,9 @@ def fetch_structured_paper(
             continue
         result = attempt()
         if result is not None:
+            if method in DEPOSITED_METHODS:
+                for reference in result.references:
+                    reference['deposit_source'] = method
             return result
 
     detail = '; '.join(notes) or 'no structured source enabled'

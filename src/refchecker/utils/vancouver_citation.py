@@ -170,6 +170,25 @@ def _separated_authors(text: str) -> Optional[Tuple[List[str], int, int]]:
     return None
 
 
+def read_author_list(text: str) -> List[str]:
+    """The authors in *text* when all of it is a Vancouver author list, else []."""
+    text = (text or '').strip().rstrip('.,;: ')
+    if not text or len(text) > MAX_LENGTH:
+        return []
+    found = _separated_authors(text + '. ')
+    if found and found[2] >= len(text):
+        return found[0]
+    authors: List[str] = []
+    pos = 0
+    while pos < len(text) and len(authors) < _MAX_AUTHORS:
+        match = _match_author(text, pos, separated=False)
+        if not match:
+            return []
+        authors.append(_clean_author(match[2]))
+        pos = match[1] + len(text[match[1]:]) - len(text[match[1]:].lstrip())
+    return authors
+
+
 def _lowercase_words(text: str) -> int:
     return sum(1 for word in text.split() if word[0].islower())
 
