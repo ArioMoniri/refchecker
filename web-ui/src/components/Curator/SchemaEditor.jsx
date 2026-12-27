@@ -43,7 +43,7 @@ function FieldRow({ item, index, count, errors, onChange, onMove, onRemove }) {
             {FIELD_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
           </select>
         </div>
-        {input('unit', 'Unit', { disabled: !numeric, placeholder: numeric ? 'mg' : '' })}
+        {input('unit', 'Unit', { disabled: !numeric, placeholder: numeric ? 'none' : '' })}
         <div className="flex items-end gap-1">
           <Button type="button" variant="ghost" size="sm" disabled={index === 0} aria-label={`Move field ${index + 1} up`} onClick={() => onMove(-1)}>Up</Button>
           <Button type="button" variant="ghost" size="sm" disabled={index === count - 1} aria-label={`Move field ${index + 1} down`} onClick={() => onMove(1)}>Down</Button>

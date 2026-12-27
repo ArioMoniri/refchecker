@@ -124,7 +124,7 @@ def build_main(data: bytes, ids: PaperIds, info: SourceFile, *, uploaded: bool =
         info.pages_without_text = facts['pages_without_text']
         chars = _block_chars(blocks)
         if chars < 20 * max(1, facts['pages']) and facts['pages_without_text']:
-            raise FetchError(m.UNREADABLE, 'downloaded, no readable text' if not uploaded else 'no readable text')
+            raise FetchError(m.UNREADABLE, '' if uploaded else 'downloaded, no readable text')
         if not uploaded and chars < MIN_FULLTEXT_CHARS:
             raise FetchError(m.NO_FULL_TEXT, f'only {chars} characters of text; it may be a cover page or an abstract')
         identity, stamp = pdf_identity(blocks, ids)

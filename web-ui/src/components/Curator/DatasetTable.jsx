@@ -73,7 +73,7 @@ export default function DatasetTable({ fields, lines, offset, total, active, onA
             {line.kind === 'message' ? (
               // Spans the remaining columns by overflowing the first of them.
               <div role="gridcell" aria-colindex={2} aria-colspan={fields.length + 1} style={{ ...cellStyle, display: 'table-cell', borderRight: 'none', maxWidth: 48, overflow: 'visible', whiteSpace: 'nowrap', color: 'var(--color-text-secondary)' }} className="px-2 align-middle">
-                {PAPER_STATUS[line.paper.status]}{line.paper.reason ? `: ${line.paper.reason}` : ''}{' '}
+                {line.paper.step ? `Working: ${line.paper.step}` : PAPER_STATUS[line.paper.status]}{!line.paper.step && line.paper.reason ? `: ${line.paper.reason}` : ''}{' '}
                 {line.paper.trace?.length > 0 && <Button type="button" size="sm" variant="ghost" onClick={() => onShowSteps(line.paper)}>Show steps</Button>}
               </div>
             ) : (

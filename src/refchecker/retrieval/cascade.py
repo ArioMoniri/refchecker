@@ -591,7 +591,7 @@ def _find(ids: PaperIds, uploads: Sequence[UploadedFile], options: FinderOptions
         # Only data files were supplied: they are the source.
         document = Document(ids=ids, extraction_method='data files')
     if document is None and uploads and not (ids.has_identifier() or ids.title or extra):
-        return FullTextResult(m.RESULT_INVALID, 'The uploaded file could not be read.', ids, trace=trace)
+        return FullTextResult(m.RESULT_INVALID, f'The uploaded file could not be used. {m.describe_step(trace[-1])}.', ids, trace=trace)
     if document is not None:
         _add_uploads(document, extra, contents)
         if not document.blocks:

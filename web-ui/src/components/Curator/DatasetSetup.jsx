@@ -128,7 +128,8 @@ export default function DatasetSetup() {
           <ErrorText>{error}</ErrorText>
         </div>
       </div>
-      <div className="flex justify-between px-6 py-3 border-t" style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
+      {/* Room on the right for the floating debug button. */}
+      <div className="flex justify-between pl-6 py-3 border-t" style={{ paddingRight: 80, borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
         <Button type="button" variant="ghost" onClick={() => (step ? setStep(step - 1) : clearDraft())}>{step ? 'Back' : 'Cancel'}</Button>
         {step < 2 ? (
           <Button type="button" loading={busy} disabled={step === 1 && !list.length} onClick={next}>

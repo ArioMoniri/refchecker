@@ -33,7 +33,7 @@ export const FULLTEXT_STATUS = {
   could_not_check: 'Could not check',
   needs_confirmation: 'Not confirmed',
   identifier_conflict: 'Identifiers disagree',
-  invalid_input: 'Not searched',
+  invalid_input: 'Not usable',
   cancelled: 'Stopped',
 }
 

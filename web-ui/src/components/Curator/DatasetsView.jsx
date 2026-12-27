@@ -30,6 +30,7 @@ function RunList({ runs, selected, onSelect, onNew }) {
   )
 }
 
+/** Fields, papers and results of the user's datasets. */
 export default function DatasetsView({ wide }) {
   const { datasetRunId, draft, openDataset, startDraft } = useCuratorStore()
   const [runs, setRuns] = useState(null)
@@ -69,7 +70,7 @@ export default function DatasetsView({ wide }) {
       )}
       <div className="flex-1 min-w-0">
         {draft ? <DatasetSetup /> : datasetRunId ? (
-          <DatasetRun runId={datasetRunId} wide={wide} runsButton={runsButton} onDeleted={() => { useCuratorStore.setState({ datasetRunId: null }); load() }} />
+          <DatasetRun runId={datasetRunId} wide={wide} runsButton={runsButton} onStatusChange={load} onDeleted={() => { useCuratorStore.setState({ datasetRunId: null }); load() }} />
         ) : (
           <div className="p-6 space-y-3">
             {runsButton}

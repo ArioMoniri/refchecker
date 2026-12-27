@@ -195,10 +195,10 @@ export default function FullTextFinder() {
                             </ul>
                           )}
                         </td>
-                        <td className="p-2">
+                        <td className="p-2" style={{ minWidth: 150 }}>
                           {main ? <>{main.source}<div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>{VERSIONS[main.version]}{main.version_note ? `. ${main.version_note}` : ''}</div></> : null}
                         </td>
-                        <td className="p-2">{main ? (main.license || 'Licence not stated') : null}</td>
+                        <td className="p-2" style={{ minWidth: 120 }}>{main ? (main.license || 'Licence not stated') : null}</td>
                         <td className="p-2">
                           {paper.files.map((file) => (
                             <button key={file.file_id} type="button" className="block text-left underline text-xs py-1"
@@ -216,7 +216,7 @@ export default function FullTextFinder() {
                             </span>
                           )}
                         </td>
-                        <td className="p-2">
+                        <td className="p-2 whitespace-nowrap">
                           <Button type="button" size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpenIndex(open ? null : paper.index)}>
                             {open ? 'Hide steps' : 'Show steps'}
                           </Button>

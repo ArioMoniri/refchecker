@@ -556,8 +556,10 @@ class Verifier:
             source = str(raw.get('source') or '')
             cell.source_string = re.sub(r'\s+', ' ', source).strip()[:1000]
             cell.printed = str(raw.get('printed') or '')[:300]
+            if item.type in ('category', 'boolean'):
+                # Keep what the model chose, so a rejected choice can be read.
+                cell.value = str(raw.get('value') if raw.get('value') is not None else '')[:200]
             if not cell.source_string:
-                cell.value = ''
                 raise _Rejected('no_source')
             place, folded, start, end = self._locate(source, str(raw.get('block') or ''), cell)
             for key, value in self._location(place).items():

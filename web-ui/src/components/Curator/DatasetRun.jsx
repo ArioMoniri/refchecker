@@ -16,7 +16,7 @@ import { useCurationRun } from './useCurationRun'
 
 const PAGE_SIZE = 200
 
-export default function DatasetRun({ runId, wide, onDeleted, runsButton }) {
+export default function DatasetRun({ runId, wide, onDeleted, onStatusChange, runsButton }) {
   const { run, rows, error: loadError, active, offline, reload } = useCurationRun('dataset', runId)
   const startDraft = useCuratorStore((s) => s.startDraft)
   const [filter, setFilter] = useState('all')
@@ -31,9 +31,14 @@ export default function DatasetRun({ runId, wide, onDeleted, runsButton }) {
 
   useEffect(() => { setCell(null); setPaneOpen(false); setFilter('all'); setPaperId(''); setPage(0); setError(null) }, [runId])
   useEffect(() => { if (!active) setStopping(false) }, [active])
+  const status = run?.status
+  useEffect(() => { if (status) onStatusChange?.() }, [status, onStatusChange])
 
   const fields = useMemo(() => run?.schema?.fields || [], [run])
-  const papers = useMemo(() => run?.papers || [], [run])
+  const papers = useMemo(() => {
+    const steps = Object.fromEntries((run?.progress?.working || []).map((item) => [item.paper_id, item.step]))
+    return (run?.papers || []).map((paper) => (active && steps[paper.paper_id] ? { ...paper, step: steps[paper.paper_id] } : paper))
+  }, [run, active])
   const lines = useMemo(() => tableLines(papers, rows, { filter, paperId }), [papers, rows, filter, paperId])
   const counts = useMemo(() => countCells(rows), [rows])
   const pages = Math.max(1, Math.ceil(lines.length / PAGE_SIZE))
