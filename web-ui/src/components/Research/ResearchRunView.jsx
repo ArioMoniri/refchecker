@@ -22,8 +22,9 @@ import {
   Stat,
   StatusBadge,
 } from './ui'
-import { inputClass, inputStyle, retryFailedValue } from './requests'
+import { inputClass, retryFailedValue } from './requests'
 import { MakeValidationSheet, ScoreRaterSheets, ValidationScore } from './ValidationTools'
+import { useConfirm } from '../common/useConfirm'
 
 const FILE_LABELS = {
   'references.csv': 'references.csv',
@@ -144,16 +145,16 @@ function ResumeControls({ run, onResumed }) {
         onChange={setRetryIndeterminate}
         hint="Re-check only the references a source could not answer for; every other row is kept." />
       <div className="pl-6">
-        <input aria-label="Only where these sources failed" className={inputClass} style={inputStyle}
+        <input aria-label="Only where these sources failed" className={inputClass}
           placeholder="Only where these sources failed, e.g. semantic_scholar (optional)" value={retrySources}
           disabled={!retryIndeterminate} onChange={(e) => setRetrySources(e.target.value)} />
       </div>
       <div className="grid gap-2 sm:grid-cols-2">
         <input aria-label="Contact e-mail for this run" type="email" autoComplete="off" className={inputClass}
-          style={inputStyle} placeholder="Contact e-mail (optional)" value={contactEmail}
+          placeholder="Contact e-mail (optional)" value={contactEmail}
           onChange={(e) => setContactEmail(e.target.value)} />
         <input aria-label="NCBI API key for this run" type="password" autoComplete="off" className={inputClass}
-          style={inputStyle} placeholder="NCBI API key (optional)" value={ncbiKey}
+          placeholder="NCBI API key (optional)" value={ncbiKey}
           onChange={(e) => setNcbiKey(e.target.value)} />
       </div>
       <ErrorText>{error}</ErrorText>
@@ -168,6 +169,7 @@ function ResumeControls({ run, onResumed }) {
 export default function ResearchRunView({ runId, onDeleted }) {
   const { run, setRun, error, loading, reload } = useRun(runId)
   const [actionError, setActionError] = useState(null)
+  const [confirm, confirmDialog] = useConfirm()
   const [busy, setBusy] = useState(null)
 
   if (!run) {
@@ -199,6 +201,7 @@ export default function ResearchRunView({ runId, onDeleted }) {
 
   return (
     <div className="space-y-4" data-testid="research-run-view">
+      {confirmDialog}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-base font-semibold" style={{ color: 'var(--color-text-primary)' }}>
@@ -219,8 +222,8 @@ export default function ResearchRunView({ runId, onDeleted }) {
           )}
           {!active && (
             <Button variant="ghost" size="sm" loading={busy === 'delete'}
-              onClick={() => {
-                if (!window.confirm('Delete this run and its files?')) return
+              onClick={async () => {
+                if (!await confirm({ title: 'Delete this run?', description: "Its files are deleted too. This can't be undone.", actionLabel: 'Delete run', destructive: true })) return
                 act('delete', async () => { await deleteResearchRun(run.run_id); onDeleted?.(run.run_id) })
               }}>
               Delete

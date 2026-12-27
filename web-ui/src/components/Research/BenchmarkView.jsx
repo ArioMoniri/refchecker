@@ -15,7 +15,8 @@ import {
   SectionTitle,
   StatusBadge,
 } from './ui'
-import { buildBenchmarkPayload, inputClass, inputStyle } from './requests'
+import { buildBenchmarkPayload, inputClass } from './requests'
+import { useConfirm } from '../common/useConfirm'
 
 const BENCHMARK_TYPES = ['.csv', '.jsonl', '.ndjson', '.json']
 
@@ -76,7 +77,7 @@ export function BenchmarkUpload({ onCreated }) {
         )}
       </div>
       <Field label="Name (optional)" htmlFor="benchmark-label">
-        <input id="benchmark-label" className={inputClass} style={inputStyle} value={label}
+        <input id="benchmark-label" className={inputClass} value={label}
           onChange={(e) => setLabel(e.target.value)} />
       </Field>
       <ErrorText>{error}</ErrorText>
@@ -107,7 +108,7 @@ function initialSettings(run) {
 function ColumnSelect({ id, label, value, onChange, columns, allowNone, hint }) {
   return (
     <Field label={label} htmlFor={id} hint={hint}>
-      <select id={id} className={inputClass} style={inputStyle} value={value} onChange={(e) => onChange(e.target.value)}>
+      <select id={id} className={inputClass} value={value} onChange={(e) => onChange(e.target.value)}>
         {allowNone && <option value="">{allowNone}</option>}
         {columns.map((column) => (
           <option key={column} value={column}>
@@ -179,7 +180,7 @@ function BenchmarkSettings({ run, disabled, onStarted }) {
             ))}
           </div>
         ) : (
-          <input aria-label="Fabricated values" className={inputClass} style={inputStyle}
+          <input aria-label="Fabricated values" className={inputClass}
             value={settings.fabricatedText} onChange={(e) => set('fabricatedText')(e.target.value)}
             placeholder={(inspection.default_fabricated_values || []).join(', ')} />
         )}
@@ -190,16 +191,16 @@ function BenchmarkSettings({ run, disabled, onStarted }) {
 
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Sample size" htmlFor="benchmark-sample" hint="Stratified by label and group. Empty: all.">
-          <input id="benchmark-sample" type="number" min={1} className={inputClass} style={inputStyle}
+          <input id="benchmark-sample" type="number" min={1} className={inputClass}
             value={settings.sample} onChange={(e) => set('sample')(e.target.value)} placeholder="all" />
         </Field>
         <Field label="Seed" htmlFor="benchmark-seed">
-          <input id="benchmark-seed" type="number" className={inputClass} style={inputStyle}
+          <input id="benchmark-seed" type="number" className={inputClass}
             value={settings.seed} onChange={(e) => set('seed')(e.target.value)} />
         </Field>
         <Field label="Max failed sources" htmlFor="benchmark-max-failed"
           hint="Trust 'not found' when at most N sources failed; otherwise indeterminate.">
-          <input id="benchmark-max-failed" type="number" min={0} className={inputClass} style={inputStyle}
+          <input id="benchmark-max-failed" type="number" min={0} className={inputClass}
             value={settings.maxFailedSources} onChange={(e) => set('maxFailedSources')(e.target.value)} />
         </Field>
       </div>
@@ -217,6 +218,7 @@ function BenchmarkSettings({ run, disabled, onStarted }) {
 export default function BenchmarkView({ runId, onDeleted }) {
   const { run, setRun, error, reload } = useRun(runId)
   const [actionError, setActionError] = useState(null)
+  const [confirm, confirmDialog] = useConfirm()
   const [busy, setBusy] = useState(null)
 
   if (!run) return <div className="p-4"><ErrorText>{error}</ErrorText></div>
@@ -239,6 +241,7 @@ export default function BenchmarkView({ runId, onDeleted }) {
 
   return (
     <div className="space-y-4" data-testid="benchmark-view">
+      {confirmDialog}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-base font-semibold" style={{ color: 'var(--color-text-primary)' }}>
@@ -257,8 +260,8 @@ export default function BenchmarkView({ runId, onDeleted }) {
             </Button>
           ) : (
             <Button variant="ghost" size="sm" loading={busy === 'delete'}
-              onClick={() => {
-                if (!window.confirm('Delete this benchmark and its results?')) return
+              onClick={async () => {
+                if (!await confirm({ title: 'Delete this benchmark?', description: "Its results are deleted too. This can't be undone.", actionLabel: 'Delete benchmark', destructive: true })) return
                 act('delete', async () => { await deleteResearchRun(run.run_id); onDeleted?.(run.run_id) })
               }}>
               Delete

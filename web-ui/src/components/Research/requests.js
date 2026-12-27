@@ -3,13 +3,7 @@ import { appendFields, compactFields } from '../../utils/llmRequestFields'
 // Request bodies for the research and benchmark endpoints. Option names match
 // the CLI flags so a run means the same thing whichever path started it.
 
-export const inputStyle = {
-  backgroundColor: 'var(--color-bg-primary)',
-  color: 'var(--color-text-primary)',
-  border: '1px solid var(--color-border)',
-}
-
-export const inputClass = 'w-full px-3 py-2 text-sm rounded-lg focus:outline-none focus:ring-2'
+export const inputClass = 'rc-input'
 
 export const DEFAULT_RESEARCH_OPTIONS = {
   noLlm: false,

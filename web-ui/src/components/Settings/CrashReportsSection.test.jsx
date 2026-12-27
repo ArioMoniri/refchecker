@@ -42,7 +42,6 @@ describe('CrashReportsSection', () => {
     mocks.deleteCrashReport.mockResolvedValue({ data: { deleted: 1 } })
     mocks.deleteAllCrashReports.mockResolvedValue({ data: { deleted: 2 } })
     Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => {}) } })
-    window.confirm = vi.fn(() => true)
   })
 
   it('lists reports with time, source, error and count', async () => {
@@ -78,6 +77,8 @@ describe('CrashReportsSection', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1])
     await waitFor(() => expect(mocks.deleteCrashReport).toHaveBeenCalledWith('r2'))
     fireEvent.click(screen.getByRole('button', { name: 'Delete all' }))
+    expect(mocks.deleteAllCrashReports).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete reports' }))
     await waitFor(() => expect(mocks.deleteAllCrashReports).toHaveBeenCalled())
     expect(mocks.getCrashReports.mock.calls.length).toBeGreaterThanOrEqual(3)
   })

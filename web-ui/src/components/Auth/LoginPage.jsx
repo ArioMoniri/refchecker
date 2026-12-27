@@ -1,5 +1,8 @@
 import { useState } from 'react'
 import { useAuthStore } from '../../stores/useAuthStore'
+import { GitHubLogo } from '../common/BrandIcons'
+import { LogoMark, Spinner } from '../common/Icon'
+import Notice from '../common/Notice'
 
 /**
  * Login page shown when the user is not authenticated.
@@ -35,97 +38,36 @@ export default function LoginPage() {
   }
 
   return (
-    <div
-      className="flex flex-col items-center justify-center min-h-screen"
-      style={{ backgroundColor: 'var(--color-bg-primary)' }}
-    >
-      {/* Card */}
-      <div
-        className="w-full max-w-lg rounded-2xl shadow-xl p-8 flex flex-col items-stretch gap-6"
-        style={{
-          backgroundColor: 'var(--color-bg-secondary)',
-          border: '1px solid var(--color-border)',
-        }}
-      >
-        {/* Logo + title — brand header stays centered; body text below is left-aligned. */}
-        <div className="flex flex-col items-center gap-3 self-center">
-          <svg className="w-14 h-14" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-            <rect width="100" height="100" rx="15" fill="#3b82f6" />
-            <path d="M25 30h50M25 50h40M25 70h30" stroke="white" strokeWidth="8" strokeLinecap="round" />
-            <circle cx="75" cy="70" r="12" fill="#10b981" />
-            <path
-              d="M70 70l4 4 8-8"
-              stroke="white"
-              strokeWidth="3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              fill="none"
-            />
-          </svg>
-          <h1
-            className="text-2xl font-bold"
-            style={{ color: 'var(--color-text-primary)' }}
-          >
-            RefChecker
-          </h1>
-          <p
-            className="text-sm text-center"
-            style={{ color: 'var(--color-text-secondary)' }}
-          >
-            Sign in to check paper references
-          </p>
+    <main className="flex items-center justify-center min-h-screen p-4" style={{ backgroundColor: 'var(--color-bg-primary)' }}>
+      <div className="w-full rc-card p-8 flex flex-col gap-5" style={{ maxWidth: 432 }}>
+        <div className="flex items-center gap-3">
+          <LogoMark size={40} />
+          <div>
+            <h1 className="rc-paper-title">RefChecker</h1>
+            <p className="text-[13px]" style={{ color: 'var(--color-text-secondary)' }}>Sign in to check paper references</p>
+          </div>
         </div>
 
-        <div className="w-full space-y-3 text-left">
-          <h2
-            className="text-lg font-semibold"
-            style={{ color: 'var(--color-text-primary)' }}
-          >
-            Verify citations against real sources
-          </h2>
-          <p
-            className="text-sm leading-6"
-            style={{ color: 'var(--color-text-secondary)' }}
-          >
+        <div className="space-y-2 text-[13px]" style={{ color: 'var(--color-text-secondary)' }}>
+          <h2 className="rc-section-title">Verify citations against real sources</h2>
+          <p>
             RefChecker helps researchers inspect paper references, compare citations with
             authoritative sources, and spot missing, broken, or potentially hallucinated
             references before publication or review.
           </p>
-          <p
-            className="text-sm leading-6"
-            style={{ color: 'var(--color-text-secondary)' }}
-          >
+          <p>
             It supports URL, arXiv, file, and pasted-text workflows and uses configurable
             LLM backends to assist with parsing and verification.
           </p>
-          <a
-            href="https://github.com/markrussinovich/refchecker"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 text-sm font-medium hover:underline"
-            style={{ color: 'var(--color-link)' }}
-          >
-            <GitHubIcon />
-            <span>View the project on GitHub</span>
+          <a href="https://github.com/markrussinovich/refchecker" target="_blank" rel="noopener noreferrer" className="inline-block">
+            View the project on GitHub
           </a>
         </div>
 
-        {/* Error banner */}
-        {error && (
-          <div
-            className="w-full rounded-lg px-4 py-3 text-sm"
-            style={{
-              backgroundColor: 'var(--color-error-bg)',
-              color: 'var(--color-error)',
-              border: '1px solid var(--color-error-border)',
-            }}
-          >
-            {error}
-          </div>
-        )}
+        {error && <Notice tone="error">{error}</Notice>}
 
         {/* Sign-in buttons */}
-        <div className="w-full flex flex-col gap-3">
+        <div className="flex flex-col gap-2">
           {providers.length === 0 ? (
             <p className="text-sm text-left" style={{ color: 'var(--color-text-secondary)' }}>
               No OAuth providers are configured. Contact your administrator.
@@ -147,7 +89,7 @@ export default function LoginPage() {
                   loading={isRedirecting && redirectTarget === 'github'}
                   disabled={isRedirecting}
                   label="Continue with GitHub"
-                  icon={<GitHubIcon />}
+                  icon={<GitHubLogo size={18} />}
                 />
               )}
               {providers.includes('microsoft') && (
@@ -177,29 +119,26 @@ export default function LoginPage() {
             looking like an existing-account-only flow (R26). */}
         {providers.length > 0 && (
           <p
-            className="w-full text-xs text-left"
-            style={{ color: 'var(--color-text-secondary)' }}
+            className="rc-hint"
           >
             New here? Continue with any provider above — your account is created automatically on first sign-in.
           </p>
         )}
 
         <p
-          className="w-full text-xs text-left"
-          style={{ color: 'var(--color-text-tertiary)' }}
+          className="rc-hint"
         >
           By signing in you agree to use this service for research purposes.
         </p>
 
         <p
-          className="w-full text-xs text-left italic leading-5"
-          style={{ color: 'var(--color-text-muted)' }}
+          className="rc-hint"
         >
           Note: any LLM keys you enter are retrieved from the encrypted browser cache and only kept in
           memory on the server while handling requests; they are not stored in the local database or on the server.
         </p>
       </div>
-    </div>
+    </main>
   )
 }
 
@@ -209,48 +148,16 @@ export default function LoginPage() {
 
 function SignInButton({ onClick, loading, disabled, label, icon }) {
   return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      className="rc-btn rc-btn-form rc-btn-outline rc-control w-full"
-      onMouseEnter={(e) => {
-        if (!disabled) {
-          e.currentTarget.style.backgroundColor = 'var(--color-bg-hover)'
-          e.currentTarget.style.borderColor = 'var(--color-accent)'
-        }
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.backgroundColor = 'var(--color-bg-primary)'
-        e.currentTarget.style.borderColor = 'var(--color-border)'
-      }}
-    >
-      {loading ? (
-        <svg className="animate-spin w-5 h-5" viewBox="0 0 24 24" fill="none">
-          <circle
-            className="opacity-25"
-            cx="12"
-            cy="12"
-            r="10"
-            stroke="currentColor"
-            strokeWidth="4"
-          />
-          <path
-            className="opacity-75"
-            fill="currentColor"
-            d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-          />
-        </svg>
-      ) : (
-        icon
-      )}
-      <span>{loading ? 'Redirecting…' : label}</span>
+    <button type="button" onClick={onClick} disabled={disabled} className="rc-btn rc-btn-form rc-btn-outline rc-control w-full" style={{ height: 40 }}>
+      {loading ? <Spinner /> : icon}
+      <span>{loading ? 'Redirecting' : label}</span>
     </button>
   )
 }
 
 function GoogleIcon() {
   return (
-    <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24">
+    <svg className="w-[18px] h-[18px] flex-shrink-0" viewBox="0 0 24 24">
       <path
         d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
         fill="#4285F4"
@@ -273,23 +180,11 @@ function GoogleIcon() {
 
 function MicrosoftIcon() {
   return (
-    <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24">
+    <svg className="w-[18px] h-[18px] flex-shrink-0" viewBox="0 0 24 24">
       <path d="M11.4 2H2v9.4h9.4V2z" fill="#F25022" />
       <path d="M22 2h-9.4v9.4H22V2z" fill="#7FBA00" />
       <path d="M11.4 12.6H2V22h9.4v-9.4z" fill="#00A4EF" />
       <path d="M22 12.6h-9.4V22H22v-9.4z" fill="#FFB900" />
-    </svg>
-  )
-}
-
-function GitHubIcon() {
-  return (
-    <svg className="w-5 h-5 flex-shrink-0" fill="currentColor" viewBox="0 0 24 24">
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
-      />
     </svg>
   )
 }

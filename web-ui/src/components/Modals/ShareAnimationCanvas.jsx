@@ -116,7 +116,13 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
       ctx.beginPath(); ctx.rect(PAD, titleY - 22, W - PAD * 2, 30); ctx.clip()
       ctx.fillStyle = C.fg; ctx.globalAlpha = s1
       ctx.font = '600 22px -apple-system,Segoe UI,Roboto,sans-serif'
-      ctx.fillText((title || 'Reference report').slice(0, 52), PAD, titleY - (1 - s1) * 10)
+      let heading = title || 'Reference report'
+      const fits = (text) => !ctx.measureText || ctx.measureText(text).width <= W - PAD * 2
+      if (!fits(heading)) {
+        while (heading.length > 1 && !fits(`${heading}…`)) heading = heading.slice(0, -1)
+        heading = `${heading.trimEnd()}…`
+      }
+      ctx.fillText(heading, PAD, titleY - (1 - s1) * 10)
       ctx.restore()
       ctx.globalAlpha = 1
 

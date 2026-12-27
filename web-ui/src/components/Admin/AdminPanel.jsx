@@ -257,16 +257,16 @@ function OverviewTab({ overview }) {
         <Stat
           label="Likely hallucinated"
           value={num(t.hallucinations)}
-          sub={`${pct(t.hallucination_rate)} of refs`}
+          sub={typeof t.hallucination_rate === 'number' ? `${pct(t.hallucination_rate)} of refs` : null}
           tone="var(--color-hallucination)"
         />
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <Stat label="Verified" value={num(t.references_verified)} sub={pct(t.verified_rate)} tone="var(--color-success)" />
+        <Stat label="Verified" value={num(t.references_verified)} sub={typeof t.verified_rate === 'number' ? pct(t.verified_rate) : null} tone="var(--color-success)" />
         <Stat label="Errors" value={num(t.errors)} tone="var(--color-error)" />
         <Stat label="Warnings" value={num(t.warnings)} tone="var(--color-warning)" />
-        <Stat label="Avg duration" value={formatMs(t.avg_duration_ms)} />
+        <Stat label="Avg duration" value={t.avg_duration_ms ? formatMs(t.avg_duration_ms) : 'No data'} />
       </div>
 
       <div>

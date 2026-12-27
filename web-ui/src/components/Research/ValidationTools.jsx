@@ -3,7 +3,7 @@ import Button from '../common/Button'
 import { makeValidationSample, scoreRunValidation, scoreValidationUpload } from '../../utils/api'
 import { apiError, formatCount, formatInterval, formatPercent, formatStat } from './format'
 import { Card, ErrorText, Field, SectionTitle, Stat } from './ui'
-import { inputClass, inputStyle } from './requests'
+import { inputClass } from './requests'
 
 const MAX_SHEETS = 10
 
@@ -48,27 +48,27 @@ export function MakeValidationSheet({ run, onDone, disabled }) {
       </p>
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="N references" htmlFor="validation-n">
-          <input id="validation-n" type="number" min={1} className={inputClass} style={inputStyle}
+          <input id="validation-n" type="number" min={1} className={inputClass}
             value={n} onChange={(e) => setN(e.target.value)} />
         </Field>
         <Field label="Flagged fraction" htmlFor="validation-fraction">
           <input id="validation-fraction" type="number" min={0} max={1} step={0.05} className={inputClass}
-            style={inputStyle} value={fraction} onChange={(e) => setFraction(e.target.value)} />
+            value={fraction} onChange={(e) => setFraction(e.target.value)} />
         </Field>
         <Field label="Seed" htmlFor="validation-seed">
-          <input id="validation-seed" type="number" className={inputClass} style={inputStyle}
+          <input id="validation-seed" type="number" className={inputClass}
             value={seed} onChange={(e) => setSeed(e.target.value)} />
         </Field>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Strata (optional)" htmlFor="validation-strata"
           hint="flagged, indeterminate, metadata_discrepancy, unflagged_verified; counts as flagged=100,... Empty: flagged and unflagged verified.">
-          <input id="validation-strata" className={inputClass} style={inputStyle} value={strata}
+          <input id="validation-strata" className={inputClass} value={strata}
             onChange={(e) => setStrata(e.target.value)} placeholder="flagged,unflagged_verified" />
         </Field>
         <Field label="Split strata by column (optional)" htmlFor="validation-by"
           hint="For example paper_year, or a paper-list column such as period. Inclusion probabilities are recorded per cell.">
-          <input id="validation-by" className={inputClass} style={inputStyle} value={by}
+          <input id="validation-by" className={inputClass} value={by}
             onChange={(e) => setBy(e.target.value)} placeholder="paper_year" />
         </Field>
       </div>

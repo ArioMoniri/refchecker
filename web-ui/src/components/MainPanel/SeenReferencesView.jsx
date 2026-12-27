@@ -1,9 +1,16 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { listSeenReferences, clearSeenReferences, backfillSeenReferences } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
 import { useHistoryStore } from '../../stores/useHistoryStore'
+import { useViewStore } from '../../stores/useViewStore'
+import EmptyState from '../common/EmptyState'
+import Icon, { Spinner } from '../common/Icon'
+import Notice from '../common/Notice'
+import StatusMark from '../common/StatusMark'
+import lazyPanel from '../common/lazyPanel'
+import { useConfirm } from '../common/useConfirm'
 
-const GraphLibraryView = lazy(() => import('./GraphLibraryView'))
+const GraphLibraryView = lazyPanel(() => import('./GraphLibraryView'), { overlay: true })
 
 /**
  * "Seen References" — a single global view of every reference RefChecker
@@ -36,6 +43,7 @@ export default function SeenReferencesView() {
   const [showGraph, setShowGraph] = useState(false)
   const PAGE = 100
   const debounceRef = useRef(null)
+  const [confirm, confirmDialog] = useConfirm()
 
   const load = useCallback(async (override = {}) => {
     setLoading(true); setError(null)
@@ -64,13 +72,19 @@ export default function SeenReferencesView() {
   }, [load])
 
   const handleClearCache = async () => {
-    if (!window.confirm('Clear the entire Seen References cache? This cannot be undone.')) return
+    const ok = await confirm({
+      title: 'Clear all seen references?',
+      description: "Every saved verification is removed. This can't be undone.",
+      actionLabel: 'Clear references',
+      destructive: true,
+    })
+    if (!ok) return
     try {
       await clearSeenReferences()
       await load({ offset: 0 })
       setOffset(0)
     } catch (e) {
-      alert(e?.response?.data?.detail || e?.message || 'Clear failed')
+      setError(`Couldn't clear the references. ${e?.response?.data?.detail || e?.message || ''}`.trim())
     }
   }
 
@@ -80,18 +94,20 @@ export default function SeenReferencesView() {
   // but inserted is 0, the upsert path is hitting ON CONFLICT every
   // time → the identity-key cascade is collapsing too aggressively.
   const handleBackfill = async () => {
-    if (!window.confirm(
-      'Re-scan all completed checks and add their references to the Seen library? '
-      + 'This is safe — duplicates are merged.'
-    )) return
+    const ok = await confirm({
+      title: 'Add references from past checks?',
+      description: 'Every completed check is read again and its references are added here. Duplicates are merged.',
+      actionLabel: 'Add references',
+    })
+    if (!ok) return
     setBackfillBusy(true)
-    setBackfillStatus('Backfilling…')
+    setBackfillStatus('Reading past checks')
     try {
       const res = await backfillSeenReferences()
       const d = res?.data || {}
       setBackfillStatus(
-        `Backfill complete: walked ${d.walked_checks ?? 0} checks `
-        + `(${d.walked_refs ?? 0} refs) → +${d.inserted ?? 0} new, `
+        `Done. Read ${d.walked_checks ?? 0} checks `
+        + `(${d.walked_refs ?? 0} refs): ${d.inserted ?? 0} new, `
         + `${d.updated ?? 0} already known, ${d.skipped_no_identity ?? 0} skipped (no identity)`
         + (d.duration_seconds != null ? ` · ${d.duration_seconds}s` : '')
       )
@@ -99,7 +115,7 @@ export default function SeenReferencesView() {
       setOffset(0)
     } catch (e) {
       setBackfillStatus(
-        'Backfill failed: ' + (e?.response?.data?.detail || e?.message || 'unknown error')
+        'Could not read past checks: ' + (e?.response?.data?.detail || e?.message || 'unknown error')
       )
     } finally {
       setBackfillBusy(false)
@@ -145,23 +161,22 @@ export default function SeenReferencesView() {
   // if the row has no last_seen_check_id (older rows or pre-v0.7.27
   // upserts) the chip is hidden.
   const selectCheck = useHistoryStore(s => s.selectCheck)
+  const setView = useViewStore(s => s.setView)
   const openSourceCheck = (checkId) => {
     if (!checkId) return
     try { selectCheck?.(checkId, { force: true }) } catch { /* */ }
     // Bounce the user out of Seen Refs back to Current check view.
-    window.dispatchEvent(new CustomEvent('refchecker:switch-to-current'))
+    setView('check')
   }
 
   return (
     <div className="space-y-3">
-      <div
-        className="p-3 rounded-lg border flex items-center justify-between gap-2 flex-wrap"
-        style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
-      >
+      {confirmDialog}
+      <div className="rc-card p-4 flex items-center justify-between gap-3 flex-wrap">
         <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-          <strong style={{ color: 'var(--color-text-primary)' }}>{total}</strong> unique references seen
+          <strong style={{ color: 'var(--color-text-primary)', fontWeight: 500 }}>{total}</strong> unique references seen
           {q ? ` (filtered: ${items.length} shown)` : items.length < total ? ` (showing ${items.length})` : ''}
-          {' · '}<span style={{ color: 'var(--color-success)' }}>{verifiedCount} verified on this page</span>
+          {' · '}<span>{verifiedCount} verified on this page</span>
           {/* v0.7.69: growth chip — answers "is this counter actually
               moving?" without digging through backend logs. If a user
               just ran a 100-paper batch and last_24h is 0, the upstream
@@ -171,7 +186,7 @@ export default function SeenReferencesView() {
               {' · '}
               <span
                 title={`${recentGrowth.last_24_hours} new in last 24h, ${recentGrowth.last_7_days} new in last 7 days`}
-                style={{ color: 'var(--color-accent)' }}
+                
               >
                 +{recentGrowth.last_24_hours} in 24h · +{recentGrowth.last_7_days} in 7d
               </span>
@@ -186,17 +201,19 @@ export default function SeenReferencesView() {
         <div className="flex items-center gap-2 flex-wrap">
           <input
             type="text"
-            placeholder="Search by title, author, or DOI…"
+            aria-label="Search seen references"
+            placeholder="Search by title, author, or DOI"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            className="rc-input" style={{ minWidth: '260px' }}
+            className="rc-input" style={{ width: 260, height: 28 }}
           />
           <button
             onClick={() => load({ offset: 0 })}
-            className="rc-btn rc-btn-outline rc-control"
+            className="rc-iconbtn rc-control"
+            aria-label="Refresh"
             title="Refresh from server"
           >
-            ↻
+            <Icon name="refresh" />
           </button>
           <button
             onClick={() => setShowGraph(true)}
@@ -216,7 +233,7 @@ export default function SeenReferencesView() {
             className="rc-btn rc-btn-outline rc-control"
             title="Re-walk every completed check and re-upsert its refs (idempotent — safe to repeat)"
           >
-            {backfillBusy ? 'Backfilling…' : 'Backfill from history'}
+            {backfillBusy ? 'Adding' : 'Add from past checks'}
           </button>
           <button
             onClick={handleClearCache}
@@ -228,63 +245,30 @@ export default function SeenReferencesView() {
         </div>
       </div>
 
-      {backfillStatus && (
-        <div
-          className="text-xs px-2 py-1 rounded"
-          style={{
-            backgroundColor: 'var(--color-bg-secondary)',
-            color: 'var(--color-text-secondary)',
-            border: '1px solid var(--color-border)',
-          }}
-        >
-          {backfillStatus}
-        </div>
-      )}
-
-      {error && (
-        <div className="text-xs p-2 rounded" style={{ backgroundColor: 'rgba(239,68,68,0.08)', color: 'var(--color-error)' }}>
-          {error}
-        </div>
-      )}
+      {backfillStatus && <Notice onDismiss={backfillBusy ? undefined : () => setBackfillStatus(null)}>{backfillStatus}</Notice>}
+      {error && <Notice tone="error" onDismiss={() => setError(null)}>{error}</Notice>}
 
       {loading && items.length === 0 ? (
-        <div className="rounded-lg border p-6 text-center text-sm" style={{
-          borderColor: 'var(--color-border)',
-          backgroundColor: 'var(--color-bg-secondary)',
-          color: 'var(--color-text-secondary)',
-        }}>Loading…</div>
+        <div className="rc-card p-4 flex items-center gap-2" role="status" style={{ color: 'var(--color-text-secondary)' }}><Spinner /> Loading</div>
       ) : items.length === 0 ? (
-        <div className="rounded-lg border p-6 text-center text-sm" style={{
-          borderColor: 'var(--color-border)',
-          backgroundColor: 'var(--color-bg-secondary)',
-          color: 'var(--color-text-secondary)',
-        }}>
+        <div className="rc-card">
           {q
-            ? 'No verified references match this search.'
-            : 'No references seen yet — run a check and the verified ones will collect here.'}
+            ? <EmptyState title="No seen reference matches this search" />
+            : <EmptyState title="No references seen yet">Run a check, and the references it verifies are collected here.</EmptyState>}
         </div>
       ) : (
-        <div className="space-y-1">
+        <div className="rc-card divide-y">
           {items.map((it) => {
             const url = renderUrl(it)
             return (
               <div
                 key={it.identity_key}
-                className="rounded border p-2 flex items-center gap-3 text-sm"
-                style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
+                className="px-4 py-2 flex items-center gap-3 text-[13px]"
               >
-                <span
-                  className="text-xs px-1.5 py-0.5 rounded-full flex-shrink-0"
-                  style={{
-                    backgroundColor: it.status === 'verified' ? 'var(--color-success)' : 'var(--color-text-muted)',
-                    color: 'white',
-                  }}
-                >
-                  {it.status || 'unknown'}
-                </span>
+                <StatusMark status={it.status} size={16} />
                 <div className="flex-1 min-w-0">
                   <div className="font-medium truncate" style={{ color: 'var(--color-text-primary)' }}>
-                    {it.title || '(no title)'}
+                    {it.title || 'No title on record'}
                   </div>
                   <div className="text-xs truncate" style={{ color: 'var(--color-text-secondary)' }}>
                     {parseAuthors(it.authors)}
@@ -294,7 +278,7 @@ export default function SeenReferencesView() {
                   </div>
                 </div>
                 <div className="text-xs flex-shrink-0 text-right" style={{ color: 'var(--color-text-muted)' }}>
-                  seen <strong style={{ color: 'var(--color-text-primary)' }}>{it.times_seen}×</strong>
+                  seen {it.times_seen}×
                   {it.last_seen_check_id && (
                     <div className="mt-0.5">
                       <button
@@ -303,8 +287,7 @@ export default function SeenReferencesView() {
                         title={it.last_seen_paper_title
                           ? `Open the check this ref was last seen in: "${it.last_seen_paper_title}"`
                           : 'Open the check this ref was last seen in'}
-                        className="underline hover:no-underline"
-                        style={{ color: 'var(--color-accent)' }}
+                        className="rc-text-btn"
                       >
                         in: {it.last_seen_paper_title
                           ? (it.last_seen_paper_title.length > 28 ? it.last_seen_paper_title.slice(0, 28) + '…' : it.last_seen_paper_title)
@@ -324,14 +307,8 @@ export default function SeenReferencesView() {
                       openExternal(url)
                     }
                   }}
-                  className="text-xs px-2 py-0.5 rounded border flex-shrink-0"
-                  style={{
-                    backgroundColor: 'var(--color-bg-primary)',
-                    borderColor: 'var(--color-border)',
-                    color: url ? 'var(--color-accent)' : 'var(--color-text-muted)',
-                    cursor: url ? 'pointer' : 'not-allowed',
-                    opacity: url ? 1 : 0.5,
-                  }}
+                  aria-disabled={!url || undefined}
+                  className="text-xs flex-shrink-0"
                   title={url ? 'Open external link' : 'No outbound URL — ref has no DOI / arXiv ID and no title to search by'}
                 >Open</a>
               </div>
@@ -361,9 +338,7 @@ export default function SeenReferencesView() {
         </div>
       )}
       {showGraph && (
-        <Suspense fallback={null}>
-          <GraphLibraryView onClose={() => setShowGraph(false)} />
-        </Suspense>
+        <GraphLibraryView onClose={() => setShowGraph(false)} />
       )}
     </div>
   )
