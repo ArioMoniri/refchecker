@@ -110,8 +110,7 @@ export default function WatermarkSettings({ canManage = true }) {
             </p>
             <button
               type="button"
-              className="mt-1 text-xs px-2 py-1 rounded"
-              style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: (wm.busy || !draft.trim()) ? 0.5 : 1 }}
+              className="rc-btn rc-btn-primary rc-control mt-1"
               disabled={wm.busy || !draft.trim()}
               onClick={submit}
             >

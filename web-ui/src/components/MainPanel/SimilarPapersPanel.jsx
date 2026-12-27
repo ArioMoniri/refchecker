@@ -249,8 +249,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
         <button
           onClick={load}
           disabled={loading}
-          className="px-3 py-1 rounded text-xs font-medium"
-          style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: loading ? 0.5 : 1 }}
+          className="rc-btn rc-btn-primary rc-control"
           type="button"
         >
           {loading
@@ -475,14 +474,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                         return (
                           <button
                             onClick={() => setExpandedShared(expandedShared === rowKey ? null : rowKey)}
-                            className="px-1.5 py-0.5 rounded"
-                            style={{
-                              background: 'var(--color-accent-muted)',
-                              color: 'var(--color-accent)',
-                              fontSize: '0.7rem',
-                              border: '1px solid rgba(59,130,246,0.35)',
-                              cursor: 'pointer',
-                            }}
+                            className="rc-btn rc-btn-form rc-btn-outline rc-control"
                             title={`Click to see which references are shared. Cites ${sharedN} of the input paper's references` +
                               (candRefs ? ` (out of ${candRefs} total in this paper)` : '')}
                             type="button"
@@ -667,16 +659,14 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                           window.open(target, '_blank', 'noopener,noreferrer')
                         }
                       }}
-                      className="text-xs px-2 py-0.5 rounded border"
-                      style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-accent)' }}
+                      className="rc-btn rc-btn-outline rc-control"
                       type="button"
                     >Open</button>
                   )}
                   {onCheckPaper && (c.arxiv_id || c.doi) && (
                     <button
                       onClick={() => onCheckPaper(c.arxiv_id ? c.arxiv_id : `https://doi.org/${c.doi}`)}
-                      className="text-xs px-2 py-0.5 rounded"
-                      style={{ backgroundColor: 'var(--color-accent)', color: 'var(--color-on-accent)' }}
+                      className="rc-btn rc-btn-primary rc-control"
                       type="button"
                     >Check this too</button>
                   )}

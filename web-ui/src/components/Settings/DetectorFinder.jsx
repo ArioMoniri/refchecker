@@ -26,7 +26,6 @@ export default function DetectorFinder() {
   const [added, setAdded] = useState(null)
 
   const known = new Set((detectors || []).map((d) => d.key))
-  const accent = 'var(--color-accent)'
   const inputStyle = {
     borderColor: 'var(--color-border)',
     backgroundColor: 'var(--color-bg-secondary)',
@@ -65,14 +64,13 @@ export default function DetectorFinder() {
           aria-label="Search Hugging Face for detectors"
           placeholder="Search Hugging Face, e.g. ai text detector"
           onChange={(e) => setQuery(e.target.value)}
-          className="flex-1 min-w-0 px-2 py-1.5 rounded border text-sm"
+          className="rc-input flex-1 min-w-0"
           style={inputStyle}
         />
         <button
           type="submit"
           disabled={hubBusy || !query.trim()}
-          className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-          style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)', opacity: (hubBusy || !query.trim()) ? 0.5 : 1 }}
+          className="rc-btn rc-btn-form rc-btn-outline rc-control"
         >
           {hubBusy ? 'Searching…' : 'Search'}
         </button>
@@ -107,8 +105,7 @@ export default function DetectorFinder() {
                   type="button"
                   disabled={addBusy}
                   onClick={() => add(r.key)}
-                  className="px-2 py-1 rounded text-xs font-medium flex-shrink-0"
-                  style={{ backgroundColor: accent, color: 'white', opacity: addBusy ? 0.5 : 1 }}
+                  className="rc-btn rc-btn-secondary rc-control flex-shrink-0"
                 >
                   Add
                 </button>
@@ -128,7 +125,7 @@ export default function DetectorFinder() {
           aria-label="Hugging Face model id"
           placeholder="hf:owner/model or owner/model@revision"
           onChange={(e) => setSpec(e.target.value)}
-          className="flex-1 min-w-0 px-2 py-1.5 rounded border text-sm"
+          className="rc-input flex-1 min-w-0"
           style={inputStyle}
         />
         <input
@@ -139,14 +136,13 @@ export default function DetectorFinder() {
           title="Which output class means AI-generated. Only needed when the model's labels do not say; check its model card."
           placeholder="AI class #"
           onChange={(e) => setAiIndex(e.target.value)}
-          className="w-24 px-2 py-1.5 rounded border text-sm"
+          className="rc-input w-24"
           style={inputStyle}
         />
         <button
           type="submit"
           disabled={addBusy || !spec.trim()}
-          className="px-3 py-1.5 rounded-lg text-sm font-medium"
-          style={{ backgroundColor: accent, color: 'white', opacity: (addBusy || !spec.trim()) ? 0.5 : 1 }}
+          className="rc-btn rc-btn-form rc-btn-secondary rc-control"
         >
           {addBusy ? 'Checking…' : 'Add by id'}
         </button>

@@ -85,10 +85,10 @@ export default function EnableAccountsForm({ accent, repoUrl }) {
             {configured[p.key] && <span className="text-xs" style={{ color: 'var(--color-success)' }}>✓ configured</span>}
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <input className="text-sm rounded px-2 py-1.5 min-w-0" style={fld}
+            <input className="rc-input min-w-0" style={fld}
               placeholder={configured[p.key] ? 'Client ID (set — blank keeps it)' : `${p.label} Client ID`}
               value={fields[p.idField] || ''} onChange={(e) => setField(p.idField, e.target.value)} />
-            <input type="password" className="text-sm rounded px-2 py-1.5 min-w-0" style={fld}
+            <input type="password" className="rc-input min-w-0" style={fld}
               placeholder={p.optionalSecret ? 'Client Secret (if issued)' : configured[p.key] ? 'Secret (set — blank keeps it)' : `${p.label} Client Secret`}
               value={fields[p.secretField] || ''} onChange={(e) => setField(p.secretField, e.target.value)} />
           </div>
@@ -96,7 +96,7 @@ export default function EnableAccountsForm({ accent, repoUrl }) {
             <div className="mt-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
               Register an identity-only OpenAI client for this deployment; hosted sign-in requires OpenAI approval.
               This is separate from connecting a ChatGPT plan in LLM settings.
-              <input className="mt-2 w-full rounded px-2 py-1.5" style={fld}
+              <input className="rc-input mt-2" style={fld}
                 placeholder="Registered callback URL (optional)"
                 value={fields.chatgpt_redirect_uri || ''}
                 onChange={(e) => setField('chatgpt_redirect_uri', e.target.value)} />
@@ -109,8 +109,7 @@ export default function EnableAccountsForm({ accent, repoUrl }) {
 
       <div className="flex items-center gap-2">
         <button type="button" onClick={apply} disabled={busy}
-          className="text-sm rounded-md px-3 py-1.5 font-medium disabled:opacity-50"
-          style={{ background: accent, color: '#fff' }}>
+          className="rc-btn rc-btn-form rc-btn-secondary rc-control">
           {busy ? 'Applying…' : multiuser ? 'Apply & restart' : 'Save (keep single-user)'}
         </button>
         {cfg?.multiuser_active && <span className="text-xs" style={{ color: 'var(--color-success)' }}>accounts currently ON</span>}

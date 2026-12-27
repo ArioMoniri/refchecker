@@ -274,15 +274,14 @@ export default function BatchSummaryView() {
     return (
       <div className="p-6 text-center text-sm flex flex-col items-center gap-3" style={{ color: 'var(--color-text-secondary)' }}>
         <svg className="w-10 h-10 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
         </svg>
         <p style={{ color: 'var(--color-text-primary)' }}>Couldn’t load this batch</p>
         <p className="text-xs max-w-xs">{batchError}</p>
         <button
           type="button"
           onClick={() => selectedBatchId && selectBatch(selectedBatchId)}
-          className="px-3 py-1.5 rounded-md border text-xs transition-colors"
-          style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', background: 'var(--color-bg-tertiary)' }}
+          className="rc-btn rc-btn-outline rc-control"
         >
           Retry
         </button>
@@ -317,15 +316,14 @@ export default function BatchSummaryView() {
               live. Hidden unless the user belongs to at least one team. */}
           {myTeams.length > 0 && (
             <label className="inline-flex items-center gap-1.5 text-xs" style={{ color: 'var(--color-text-secondary)' }} title="Share this batch with a team — members can open it and collaborate live">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a4 4 0 00-3-3.87M9 20H4v-2a4 4 0 013-3.87m6-1.13a4 4 0 10-4-4 4 4 0 004 4z" />
               </svg>
               <select
                 value={sharedTeamId ?? ''}
                 onChange={(e) => handleShareWithTeam(e.target.value)}
                 disabled={shareBusy}
-                className="text-xs rounded-md px-1.5 py-1"
-                style={{ backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+                className="rc-select rc-select-sm"
                 aria-label="Share batch with team"
               >
                 <option value="">Not shared</option>
@@ -338,12 +336,11 @@ export default function BatchSummaryView() {
           {agg.completed > 0 && (
             <button
               onClick={() => setShowShare(true)}
-              className="px-3 py-1 rounded text-xs font-semibold inline-flex items-center gap-1.5"
-              style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none' }}
+              className="rc-btn rc-btn-primary rc-control"
               type="button"
               title="Export one report for this batch — overview plus each paper (HTML, PDF, Markdown or Word)"
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
                 <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
               </svg>
@@ -354,13 +351,7 @@ export default function BatchSummaryView() {
             <button
               onClick={handleCancelAll}
               disabled={isCancelling}
-              className="px-3 py-1 rounded text-xs font-medium border"
-              style={{
-                backgroundColor: 'var(--color-error-bg)',
-                color: 'var(--color-error)',
-                borderColor: 'var(--color-error)',
-                opacity: isCancelling ? 0.5 : 1,
-              }}
+              className="rc-btn rc-btn-danger rc-control"
               type="button"
               title="Stop the in-progress papers. Completed checks stay."
             >
@@ -370,13 +361,7 @@ export default function BatchSummaryView() {
           <button
             onClick={handleCancelAndDelete}
             disabled={isCancelling}
-            className="px-3 py-1 rounded text-xs font-medium border"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              color: 'var(--color-error)',
-              borderColor: 'var(--color-error)',
-              opacity: isCancelling ? 0.5 : 1,
-            }}
+            className="rc-btn rc-btn-danger rc-control"
             type="button"
             title={agg.inProgress > 0
               ? 'Cancel any in-progress AND delete every paper in this batch from history.'
@@ -563,12 +548,7 @@ export default function BatchSummaryView() {
                 {typeof c.paper_source === 'string' && /^https?:\/\//.test(c.paper_source) && (
                   <button
                     onClick={() => openExternal(c.paper_source)}
-                    className="text-xs px-2 py-1 rounded border flex-shrink-0"
-                    style={{
-                      background: 'var(--color-bg-primary)',
-                      borderColor: 'var(--color-border)',
-                      color: 'var(--color-text-secondary)',
-                    }}
+                    className="rc-btn rc-btn-outline rc-control flex-shrink-0"
                     title={`Open source URL in browser: ${c.paper_source}`}
                   >
                     ↗ Source
@@ -576,12 +556,7 @@ export default function BatchSummaryView() {
                 )}
                 <button
                   onClick={() => openBatchChild(c.id)}
-                  className="text-xs px-3 py-1 rounded border flex-shrink-0"
-                  style={{
-                    background: 'var(--color-bg-primary)',
-                    borderColor: 'var(--color-border)',
-                    color: 'var(--color-text-primary)',
-                  }}
+                  className="rc-btn rc-btn-outline rc-control flex-shrink-0"
                   disabled={c.status === 'in_progress' && (c.total_refs || 0) === 0}
                   title="Open this paper's standard check view (back navigation preserved)"
                 >

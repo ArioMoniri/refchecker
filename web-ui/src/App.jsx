@@ -152,7 +152,7 @@ function App() {
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="header-iconbtn no-hover-fx lg:hidden"
+              className="header-iconbtn no-hover-fx rc-menu-button"
               aria-label="Open menu"
               title="Open menu"
             >

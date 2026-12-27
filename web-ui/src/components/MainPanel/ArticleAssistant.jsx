@@ -12,10 +12,10 @@ import LabelSizer from '../common/LabelSizer'
 import Markdown from '../common/Markdown'
 
 const CHAT_ICON = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
 )
 const CLOSE_ICON = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
 )
 
 // macOS-native segmented tab with the MANDATED hidden-bold sizer
@@ -402,7 +402,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
   )
 
   const panel = (
-    <div className="rounded-lg p-3 text-sm" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+    <div className="rc-card p-3 text-sm">
           {/* macOS-native segmented control — active state is a filled segment
               (a moving background), never an added border, so Summarize↔Chat
               never reflows (BUTTON_DESIGN §3.4b). */}
@@ -441,7 +441,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
               {summary && !summaryNone && (
                 <div>
                   <div className="flex items-center gap-2 mb-1.5">
-                    <span style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>Summary</span>
+                    <span style={{ fontWeight: 500, color: 'var(--color-text-primary)' }}>Summary</span>
                     {!isRefMode && <SourceBadge source={summary.source} />}
                   </div>
                   {!isRefMode && <SourceBanner source={summary.source} />}
@@ -470,11 +470,11 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
                 {messages.map((m, i) => (
                   <div key={i} className="text-sm rounded-md px-2.5 py-1.5"
                     style={{
-                      background: m.role === 'user' ? 'var(--color-bg-tertiary)' : 'var(--color-bg-primary)',
+                      background: m.role === 'user' ? 'var(--color-bg-tertiary)' : 'transparent',
                       color: 'var(--color-text-primary)',
                       border: '1px solid var(--color-border)',
                     }}>
-                    <span style={{ fontWeight: 700, color: 'var(--color-text-secondary)' }}>
+                    <span style={{ fontWeight: 500, color: 'var(--color-text-secondary)' }}>
                       {m.role === 'user' ? 'You' : (isRefMode ? 'Reference' : 'Article')}:
                     </span>{' '}
                     {m.role === 'user'
@@ -533,5 +533,5 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
   }
 
   // Legacy / reference-card layout (unchanged): pill OR the expanded panel.
-  return <div>{!isOpen ? triggerPill : panel}</div>
+  return <div data-open={isOpen || undefined}>{!isOpen ? triggerPill : panel}</div>
 }

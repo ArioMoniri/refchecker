@@ -189,22 +189,11 @@ export default function SeenReferencesView() {
             placeholder="Search by title, author, or DOI…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            className="px-3 py-1.5 rounded border text-xs"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-              minWidth: '260px',
-            }}
+            className="rc-input" style={{ minWidth: '260px' }}
           />
           <button
             onClick={() => load({ offset: 0 })}
-            className="px-2 py-1 rounded text-xs"
-            style={{
-              border: '1px solid var(--color-border)',
-              background: 'var(--color-bg-tertiary)',
-              color: 'var(--color-text-secondary)',
-            }}
+            className="rc-btn rc-btn-outline rc-control"
             title="Refresh from server"
           >
             ↻
@@ -212,17 +201,10 @@ export default function SeenReferencesView() {
           <button
             onClick={() => setShowGraph(true)}
             disabled={total === 0}
-            className="px-2 py-1 rounded text-xs inline-flex items-center gap-1"
-            style={{
-              border: '1px solid var(--color-border)',
-              background: 'transparent',
-              color: 'var(--color-text-secondary)',
-              opacity: total === 0 ? 0.5 : 1,
-              cursor: total === 0 ? 'not-allowed' : 'pointer',
-            }}
+            className="rc-btn rc-btn-outline rc-control"
             title="Explore the whole library as a 3D graph (nodes sized by times seen, edges = shared authors/venue)"
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
               <circle cx="5" cy="6" r="2" /><circle cx="19" cy="7" r="2" /><circle cx="12" cy="18" r="2" />
               <line x1="6.7" y1="7" x2="10.5" y2="16.5" /><line x1="17.5" y1="8.5" x2="13.3" y2="16.7" /><line x1="7" y1="6.3" x2="17" y2="6.8" />
             </svg>
@@ -231,26 +213,14 @@ export default function SeenReferencesView() {
           <button
             onClick={handleBackfill}
             disabled={backfillBusy}
-            className="px-2 py-1 rounded text-xs"
-            style={{
-              border: '1px solid var(--color-border)',
-              background: 'transparent',
-              color: 'var(--color-text-secondary)',
-              opacity: backfillBusy ? 0.5 : 1,
-              cursor: backfillBusy ? 'wait' : 'pointer',
-            }}
+            className="rc-btn rc-btn-outline rc-control"
             title="Re-walk every completed check and re-upsert its refs (idempotent — safe to repeat)"
           >
             {backfillBusy ? 'Backfilling…' : 'Backfill from history'}
           </button>
           <button
             onClick={handleClearCache}
-            className="px-2 py-1 rounded text-xs"
-            style={{
-              border: '1px solid var(--color-border)',
-              background: 'transparent',
-              color: 'var(--color-error)',
-            }}
+            className="rc-btn rc-btn-danger rc-control"
             title="Delete every cached entry"
           >
             Clear cache
@@ -376,13 +346,7 @@ export default function SeenReferencesView() {
           <button
             disabled={offset === 0}
             onClick={() => { const o = Math.max(0, offset - PAGE); setOffset(o); load({ offset: o }) }}
-            className="px-3 py-1 rounded border text-xs"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-              opacity: offset === 0 ? 0.5 : 1,
-            }}
+            className="rc-btn rc-btn-outline rc-control"
             type="button"
           >Prev</button>
           <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
@@ -391,13 +355,7 @@ export default function SeenReferencesView() {
           <button
             disabled={offset + items.length >= total}
             onClick={() => { const o = offset + PAGE; setOffset(o); load({ offset: o }) }}
-            className="px-3 py-1 rounded border text-xs"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-              opacity: offset + items.length >= total ? 0.5 : 1,
-            }}
+            className="rc-btn rc-btn-outline rc-control"
             type="button"
           >Next</button>
         </div>

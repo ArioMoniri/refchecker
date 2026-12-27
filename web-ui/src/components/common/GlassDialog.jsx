@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import GlassSurface from './GlassSurface'
 import Icon from './Icon'
 import { useEscapeLayer, useFocusTrap } from './layers'
@@ -52,7 +53,8 @@ export default function GlassDialog({
 
   if (!open) return null
 
-  return (
+  // Portalled so no ancestor can clip it or become its containing block.
+  return createPortal(
     <div
       className="rc-dialog-scrim"
       onClick={(event) => {
@@ -92,6 +94,7 @@ export default function GlassDialog({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

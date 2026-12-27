@@ -76,8 +76,7 @@ function DetectorComparison({
               value={exportFmt}
               onChange={(e) => onExportFmtChange?.(e.target.value)}
               aria-label="Export format"
-              className="text-xs rounded border px-1.5 py-1"
-              style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)' }}
+              className="rc-select rc-select-sm"
             >
               <option value="md">MD</option>
               <option value="csv">CSV</option>
@@ -433,7 +432,7 @@ export default function AIDetectionVisuals({
           <>
           <div className="flex items-center gap-1.5 mb-2">
             <button type="button" onClick={() => setTab('ai')}
-              className="text-xs px-2.5 py-1 rounded-full border transition-colors"
+              className="rc-btn rc-btn-outline rc-control"
               style={tab === 'ai'
                 ? { background: 'var(--color-text-primary)', color: 'var(--color-bg-primary)', borderColor: 'var(--color-text-primary)' }
                 : { background: 'transparent', color: 'var(--color-text-secondary)', borderColor: 'var(--color-border)' }}>
@@ -441,7 +440,7 @@ export default function AIDetectionVisuals({
               Top AI sentences
             </button>
             <button type="button" onClick={() => setTab('human')}
-              className="text-xs px-2.5 py-1 rounded-full border transition-colors"
+              className="rc-btn rc-btn-outline rc-control"
               style={tab === 'human'
                 ? { background: 'var(--color-text-primary)', color: 'var(--color-bg-primary)', borderColor: 'var(--color-text-primary)' }
                 : { background: 'transparent', color: 'var(--color-text-secondary)', borderColor: 'var(--color-border)' }}>

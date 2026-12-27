@@ -325,7 +325,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
                 key={m.id}
                 type="button"
                 onClick={() => { if (m.id !== mode) { setMode(m.id); setSelected(null) } }}
-                className="px-2.5 py-1 text-xs"
+                className="rc-btn rc-btn-ghost rc-control"
                 style={mode === m.id
                   ? { background: 'var(--color-accent)', color: 'var(--color-on-accent)' }
                   : { background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}
@@ -346,16 +346,14 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
             type="button"
             onClick={() => load(mode)}
             disabled={loading || !refsForRequest.length}
-            className="px-3 py-1 rounded-md"
-            style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', opacity: (loading || !refsForRequest.length) ? 0.5 : 1 }}
+            className="rc-btn rc-btn-form rc-btn-primary rc-control"
           >
             {loading ? 'Building…' : 'Refresh'}
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1 rounded-md"
-            style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+            className="rc-btn rc-btn-form rc-btn-outline rc-control"
           >
             Close
           </button>

@@ -696,6 +696,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
         {/* Display-ready enrichment from OpenAlex / Crossref / S2. Renders
             nothing when no enrichment data is available. */}
         <ReferenceEnrichmentStrip enrichment={reference.enrichment} />
+        <div className="rc-ref-extras">
         {/* Additional Info: abstract / claim / preprint / full text + library */}
         <AdditionalInfoBar reference={reference} checkId={activeCheckId} />
 
@@ -706,14 +707,13 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             last_seen_check_id — the latter is unset for the current article's
             freshly-checked refs, which wrongly hid the button. */}
         {activeCheckId > 0 && (
-          <div className="mt-2">
-            <ArticleAssistant
-              checkId={activeCheckId}
-              reference={reference}
-              label="Chat about this reference"
-            />
-          </div>
+          <ArticleAssistant
+            checkId={activeCheckId}
+            reference={reference}
+            label="Chat about this reference"
+          />
         )}
+        </div>
       </div>
     </article>
   )
@@ -1054,7 +1054,7 @@ function ProfileLinkIcon({ icon }) {
   if (icon === 'semanticscholar') {
     // Semantic Scholar — the open-book "S" mark, simplified to a clean monogram.
     return (
-      <svg {...common} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <svg {...common} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
         <path d="M16 7.5c-1.2-1.3-2.8-2-4.5-2C8.5 5.5 7 7 7 9c0 4.5 9 2.5 9 6.5 0 2-1.8 3-4 3-1.8 0-3.4-.8-4.5-2" />
       </svg>
     )
@@ -1077,7 +1077,7 @@ function ProfileLinkIcon({ icon }) {
   }
   // OpenAlex — a simple ring/node glyph (matches its open-graph branding).
   return (
-    <svg {...common} fill="none" stroke="currentColor" strokeWidth="2">
+    <svg {...common} fill="none" stroke="currentColor" strokeWidth="1.75">
       <circle cx="12" cy="12" r="7" />
       <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
     </svg>

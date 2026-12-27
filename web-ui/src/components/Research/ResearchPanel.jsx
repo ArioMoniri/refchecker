@@ -6,6 +6,9 @@ import ResearchRunView from './ResearchRunView'
 import BenchmarkView, { BenchmarkUpload } from './BenchmarkView'
 import { ScoreRaterSheets } from './ValidationTools'
 import { ACTIVE_STATUSES, apiError, formatCount, formatTimestamp } from './format'
+import GlassDialog from '../common/GlassDialog'
+import Icon from '../common/Icon'
+import SegmentedControl from '../common/SegmentedControl'
 import { Card, ErrorText, SectionTitle, StatusBadge } from './ui'
 
 const TABS = [
@@ -18,16 +21,9 @@ const LIST_REFRESH_MS = 5000
 function RunList({ runs, selectedRunId, onSelect, newLabel }) {
   return (
     <nav className="flex flex-col gap-1" aria-label="Runs">
-      <button
-        type="button"
-        onClick={() => onSelect(null)}
-        className="text-left px-3 py-2 rounded-md text-sm font-medium transition-colors hover:bg-[var(--color-bg-tertiary)]"
-        style={{
-          color: 'var(--color-accent)',
-          backgroundColor: selectedRunId === null ? 'var(--color-bg-tertiary)' : 'transparent',
-        }}
-      >
-        + {newLabel}
+      <button type="button" onClick={() => onSelect(null)} className="rc-nav-item" aria-current={selectedRunId === null ? 'page' : undefined}>
+        <Icon name="plus" size={16} />
+        {newLabel}
       </button>
       {runs.map((run) => {
         const progress = run.progress || {}
@@ -37,10 +33,10 @@ function RunList({ runs, selectedRunId, onSelect, newLabel }) {
             key={run.run_id}
             type="button"
             onClick={() => onSelect(run.run_id)}
-            className="text-left px-3 py-2 rounded-md transition-colors hover:bg-[var(--color-bg-tertiary)]"
-            style={{ backgroundColor: selectedRunId === run.run_id ? 'var(--color-bg-tertiary)' : 'transparent' }}
+            className="rc-run-item"
+            aria-current={selectedRunId === run.run_id ? 'page' : undefined}
           >
-            <div className="text-sm truncate" style={{ color: 'var(--color-text-primary)' }}>
+            <div className="text-[13px] truncate" style={{ color: 'var(--color-text-primary)' }}>
               {run.label || run.run_id.slice(0, 8)}
             </div>
             <div className="flex items-center gap-2 mt-0.5 text-xs" style={{ color: 'var(--color-text-muted)' }}>
@@ -89,15 +85,6 @@ export default function ResearchPanel() {
     return () => clearInterval(timer)
   }, [isOpen, anyActive, load])
 
-  useEffect(() => {
-    if (!isOpen) return undefined
-    const onKey = (event) => {
-      if (event.key === 'Escape') close()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [isOpen, close])
-
   if (!isOpen) return null
 
   const onCreated = (run) => {
@@ -110,70 +97,36 @@ export default function ResearchPanel() {
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.6)' }}
-      onClick={close}
+    <GlassDialog
+      open
+      onOpenChange={(next) => { if (!next) close() }}
+      closeOnBackdropClick
+      size="xl"
+      height={760}
+      title="Research & Benchmark"
+      closeLabel="Close research panel"
+      headerExtra={(
+        <SegmentedControl
+          semantics="tabs"
+          aria-label="Tool"
+          size="sm"
+          value={tab}
+          onValueChange={setTab}
+          items={TABS.map((t) => ({ value: t.id, label: t.label }))}
+        />
+      )}
+      nav={(
+        <>
+          <RunList
+            runs={runs}
+            selectedRunId={selectedRunId}
+            onSelect={selectRun}
+            newLabel={tab === 'research' ? 'New research export' : 'New benchmark'}
+          />
+          <ErrorText>{error}</ErrorText>
+        </>
+      )}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Research and benchmark"
-        className="rounded-2xl shadow-2xl overflow-hidden flex flex-col"
-        style={{
-          backgroundColor: 'var(--color-bg-secondary)',
-          width: '1040px',
-          maxWidth: '95vw',
-          height: '760px',
-          maxHeight: '95vh',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-5 py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-          <h2 className="text-base font-semibold" style={{ color: 'var(--color-text-primary)' }}>
-            Research &amp; Benchmark
-          </h2>
-          <button
-            type="button"
-            onClick={close}
-            aria-label="Close research panel"
-            className="text-sm px-2 py-1 rounded-lg transition-colors hover:bg-[var(--color-bg-tertiary)]"
-            style={{ color: 'var(--color-text-secondary)' }}
-          >
-            ✕
-          </button>
-        </div>
-
-        <div className="flex gap-1 px-5 pt-3" role="tablist">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              onClick={() => setTab(t.id)}
-              className="px-3 py-1.5 text-sm rounded-lg transition-colors"
-              style={{
-                backgroundColor: tab === t.id ? 'var(--color-accent)' : 'transparent',
-                color: tab === t.id ? 'var(--color-on-accent)' : 'var(--color-text-secondary)',
-              }}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-1 min-h-0 gap-4 px-5 py-4">
-          <div className="w-56 flex-shrink-0 overflow-y-auto">
-            <RunList
-              runs={runs}
-              selectedRunId={selectedRunId}
-              onSelect={selectRun}
-              newLabel={tab === 'research' ? 'New research export' : 'New benchmark'}
-            />
-            <ErrorText>{error}</ErrorText>
-          </div>
-          <div className="flex-1 min-w-0 overflow-y-auto pr-1">
             {tab === 'research' && selectedRunId && (
               <ResearchRunView key={selectedRunId} runId={selectedRunId} onDeleted={onDeleted} />
             )}
@@ -190,9 +143,6 @@ export default function ResearchPanel() {
               <BenchmarkView key={selectedRunId} runId={selectedRunId} onDeleted={onDeleted} />
             )}
             {tab === 'benchmark' && !selectedRunId && <BenchmarkUpload onCreated={onCreated} />}
-          </div>
-        </div>
-      </div>
-    </div>
+    </GlassDialog>
   )
 }

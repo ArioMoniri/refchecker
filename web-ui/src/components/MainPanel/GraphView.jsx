@@ -764,8 +764,7 @@ export default function GraphView({ references, paperTitle }) {
         >
           <div className="flex items-start justify-between gap-2">
             <div className="font-semibold mb-1">{selected.label}</div>
-            <button onClick={() => setSelected(null)} className="text-xs px-2 py-0.5 rounded border"
-              style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}>×</button>
+            <button onClick={() => setSelected(null)} className="rc-btn rc-btn-outline rc-control">×</button>
           </div>
           {selected.ref && (
             <div style={{ color: 'var(--color-text-secondary)' }}>

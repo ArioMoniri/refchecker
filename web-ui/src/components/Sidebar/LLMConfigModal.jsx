@@ -477,12 +477,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
             name="provider"
             value={formData.provider}
             onChange={handleProviderChange}
-            className="w-full px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
-            style={{
-              backgroundColor: 'var(--color-bg-secondary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-            }}
+            className="rc-select"
           >
             {availableProviders.map(p => (
               <option key={p.id} value={p.id}>{p.name}</option>
@@ -595,12 +590,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
               onChange={handleChange}
               onBlur={handleCredentialBlur}
               placeholder={editConfig ? '••••••••' : hasReusableProviderKey ? 'Reuse existing provider key' : 'Enter API key'}
-              className="w-full px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
-              style={{
-                backgroundColor: 'var(--color-bg-secondary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
+              className="rc-input"
             />
             <p 
               className="mt-1 text-xs"
@@ -647,12 +637,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
               onChange={handleChange}
               onBlur={handleCredentialBlur}
               placeholder={formData.provider === 'vllm' ? 'http://localhost:8000' : formData.provider === 'litellm' ? 'Only for self-hosted or Azure models' : 'https://your-resource.openai.azure.com'}
-              className="w-full px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
-              style={{
-                backgroundColor: 'var(--color-bg-secondary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
+              className="rc-input"
             />
           </div>
         )}

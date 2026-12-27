@@ -196,7 +196,7 @@ export default function AdditionalInfoBar({ reference, checkId }) {
   if (badges.length === 0 && actions.length === 0) return null
 
   return (
-    <div className="mt-2">
+    <div data-open={panel || undefined}>
       <div className="flex flex-wrap items-center gap-1.5">
         {badges.length > 0 && (
           <span className="text-xs font-medium mr-0.5" style={{ color: 'var(--color-text-muted)' }}>Additional info:</span>

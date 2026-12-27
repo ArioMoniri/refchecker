@@ -8,6 +8,10 @@ import {
 } from '../../utils/api'
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
 import { plural } from '../../utils/formatters'
+import GlassDialog from '../common/GlassDialog'
+import Icon from '../common/Icon'
+import SegmentedControl from '../common/SegmentedControl'
+import StatusMark from '../common/StatusMark'
 
 /**
  * Admin analytics dashboard.
@@ -42,51 +46,34 @@ const num = (n) => (typeof n === 'number' ? n.toLocaleString() : '0')
 
 // The API already returns percentages (see admin_insights._rate), so this must
 // not scale again.
-const pct = (rate) => (typeof rate === 'number' ? `${rate.toFixed(1)}%` : '—')
+const pct = (rate) => (typeof rate === 'number' ? `${rate.toFixed(1)}%` : 'not available')
 const formatDuration = (seconds) => {
-  if (seconds === null || seconds === undefined) return '—'
+  if (seconds === null || seconds === undefined) return 'not available'
   if (seconds < 60) return `${seconds}s`
   const m = Math.floor(seconds / 60)
   if (m < 60) return `${m}m ${seconds % 60}s`
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
-const formatMs = (ms) => (ms ? `${(ms / 1000).toFixed(1)}s` : '—')
+const formatMs = (ms) => (ms ? `${(ms / 1000).toFixed(1)}s` : 'not available')
 
 const formatTime = (ts) => {
-  if (!ts) return '—'
+  if (!ts) return 'not available'
   // Timestamps are stored as naive UTC ("YYYY-MM-DD HH:MM:SS").
   const parsed = new Date(ts.includes('T') ? ts : `${ts.replace(' ', 'T')}Z`)
   return Number.isNaN(parsed.getTime()) ? ts : parsed.toLocaleString()
 }
 
-// Status colours mirror ReferenceCard.getStatusColor so a reference looks the
-// same here as it does everywhere else. Hallucination has its own hue (orange)
-// and must not be shown as a plain error.
-const STATUS_ICONS = {
-  hallucination: { icon: '🚫', label: 'Hallucinated', color: 'var(--color-hallucination)' },
-  error: { icon: '❌', label: 'Error', color: 'var(--color-error)' },
-  warning: { icon: '⚠️', label: 'Warning', color: 'var(--color-warning)' },
-  suggestion: { icon: '💡', label: 'Suggestion', color: 'var(--color-suggestion)' },
-  verified: { icon: '✅', label: 'Verified', color: 'var(--color-success)' },
-  unverified: { icon: '❔', label: 'Unverified', color: 'var(--color-text-muted)' },
-  checking: { icon: '⏳', label: 'Checking', color: 'var(--color-accent)' },
-}
-
 function Stat({ label, value, sub, tone }) {
   return (
     <div
-      className="rounded-xl px-4 py-3"
-      style={{
-        backgroundColor: 'var(--color-bg-primary)',
-        border: '1px solid var(--color-border)',
-      }}
+      className="rc-card px-4 py-3"
     >
       <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
         {label}
       </div>
       <div
-        className="text-2xl font-semibold mt-1"
+        className="text-xl font-medium mt-1 tabular-nums"
         style={{ color: tone || 'var(--color-text-primary)' }}
       >
         {value}
@@ -183,7 +170,7 @@ function DailyChart({ daily }) {
             height={h}
             fill="var(--color-accent)"
           >
-            <title>{`${d.day}: ${d.checks} ${plural(d.checks, 'check')}, ${d.references_checked} ${plural(d.references_checked, 'ref')}, ${d.hallucinations} hallucinated`}</title>
+            <title>{`${d.day}: ${d.checks} ${plural(d.checks, 'check')}, ${d.references_checked} ${plural(d.references_checked, 'ref')}, ${d.hallucinations} likely hallucinated`}</title>
           </rect>
         )
       })}
@@ -225,7 +212,7 @@ function Breakdown({ title, rows }) {
   return (
     <div>
       <h4
-        className="text-xs font-semibold mb-2"
+        className="text-xs font-medium mb-2"
         style={{ color: 'var(--color-text-secondary)' }}
       >
         {title}
@@ -268,7 +255,7 @@ function OverviewTab({ overview }) {
           sub={t.avg_references_per_check ? `${t.avg_references_per_check} avg/check` : null}
         />
         <Stat
-          label="Hallucinated"
+          label="Likely hallucinated"
           value={num(t.hallucinations)}
           sub={`${pct(t.hallucination_rate)} of refs`}
           tone="var(--color-hallucination)"
@@ -284,7 +271,7 @@ function OverviewTab({ overview }) {
 
       <div>
         <h4
-          className="text-xs font-semibold mb-2"
+          className="text-xs font-medium mb-2"
           style={{ color: 'var(--color-text-secondary)' }}
         >
           Checks per day
@@ -327,8 +314,7 @@ function UsersTab({ data, onSelectUser, showInactive, onToggleInactive }) {
           <button
             type="button"
             onClick={onToggleInactive}
-            className="text-xs px-2 py-1 rounded-lg transition-colors shrink-0"
-            style={{ color: 'var(--color-accent)' }}
+            className="rc-btn rc-btn-ghost rc-control"
           >
             {showInactive ? 'Hide' : 'Show'} {num(inactive.length)} inactive
           </button>
@@ -353,17 +339,12 @@ function UsersTab({ data, onSelectUser, showInactive, onToggleInactive }) {
           key={u.id}
           type="button"
           onClick={() => onSelectUser(u)}
-          className="w-full text-left rounded-xl px-4 py-3 transition-colors"
-          style={{
-            backgroundColor: 'var(--color-bg-primary)',
-            border: '1px solid var(--color-border)',
-            opacity: u.checks ? 1 : 0.65,
-          }}
+          className="rc-card block w-full px-4 py-3 text-left"
         >
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div
-                className="text-sm font-semibold truncate"
+                className="text-sm font-medium truncate"
                 style={{ color: 'var(--color-text-primary)' }}
               >
                 {u.name || u.email || `User ${u.id}`}
@@ -392,7 +373,7 @@ function UsersTab({ data, onSelectUser, showInactive, onToggleInactive }) {
                   <>
                     {num(u.references_checked)} {plural(u.references_checked, 'ref')} ·{' '}
                     <span style={{ color: 'var(--color-hallucination)' }}>
-                      {num(u.hallucinations)} hallucinated
+                      {num(u.hallucinations)} likely hallucinated
                     </span>
                   </>
                 ) : u.never_checked ? (
@@ -435,18 +416,14 @@ function PapersTab({ data, onSelectCheck }) {
       {papers.map((p) => (
         <div
           key={p.paper_id}
-          className="rounded-xl px-4 py-3"
-          style={{
-            backgroundColor: 'var(--color-bg-primary)',
-            border: '1px solid var(--color-border)',
-          }}
+          className="rc-card px-4 py-3"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => onSelectCheck(p.latest_check_id)}
-                className="text-sm font-semibold text-left truncate w-full transition-colors"
+                className="text-sm font-medium text-left truncate w-full transition-colors"
                 style={{ color: 'var(--color-text-primary)' }}
                 title={p.title || 'Untitled'}
               >
@@ -482,7 +459,7 @@ function PapersTab({ data, onSelectCheck }) {
                     )}
                     {p.hallucinations > 0 && (
                       <span style={{ color: 'var(--color-hallucination)' }}>
-                        {num(p.hallucinations)} hallucinated
+                        {num(p.hallucinations)} likely hallucinated
                       </span>
                     )}
                   </>
@@ -501,14 +478,13 @@ function PapersTab({ data, onSelectCheck }) {
                   style={{ color: 'var(--color-accent)' }}
                   title={p.url}
                 >
-                  source ↗
+                  source
                 </a>
               )}
               <button
                 type="button"
                 onClick={() => onSelectCheck(p.latest_check_id)}
-                className="text-xs px-2 py-1 rounded-lg transition-colors"
-                style={{ color: 'var(--color-accent)' }}
+                className="rc-btn rc-btn-ghost rc-control"
               >
                 details
               </button>
@@ -526,13 +502,12 @@ function SessionsTab({ sessions, loading, onSelectCheck, onBack, user }) {
       <button
         type="button"
         onClick={onBack}
-        className="text-xs px-2 py-1 -ml-2 rounded-lg transition-colors"
-        style={{ color: 'var(--color-accent)' }}
+        className="rc-btn rc-btn-ghost rc-control"
       >
-        ← Back to users
+        <Icon name="arrow-left" size={14} /> Back to users
       </button>
       <div>
-        <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text-primary)' }}>
+        <h3 className="text-sm font-medium" style={{ color: 'var(--color-text-primary)' }}>
           {user?.name || user?.email || `User ${user?.id}`}
         </h3>
         <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
@@ -555,11 +530,7 @@ function SessionsTab({ sessions, loading, onSelectCheck, onBack, user }) {
       {sessions?.map((s, i) => (
         <div
           key={`${s.started_at}-${i}`}
-          className="rounded-xl p-3"
-          style={{
-            backgroundColor: 'var(--color-bg-primary)',
-            border: '1px solid var(--color-border)',
-          }}
+          className="rc-card p-3"
         >
           <div className="flex items-center justify-between gap-3 mb-2">
             <div className="text-sm font-medium" style={{ color: 'var(--color-text-primary)' }}>
@@ -569,7 +540,7 @@ function SessionsTab({ sessions, loading, onSelectCheck, onBack, user }) {
               {formatDuration(s.duration_seconds)} · {num(s.checks)} {plural(s.checks, 'paper')} ·{' '}
               {num(s.references_checked)} {plural(s.references_checked, 'ref')} ·{' '}
               <span style={{ color: 'var(--color-hallucination)' }}>
-                {num(s.hallucinations)} hallucinated
+                {num(s.hallucinations)} likely hallucinated
               </span>
             </div>
           </div>
@@ -579,8 +550,7 @@ function SessionsTab({ sessions, loading, onSelectCheck, onBack, user }) {
                 key={c.id}
                 type="button"
                 onClick={() => onSelectCheck(c.id)}
-                className="w-full text-left px-2 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors"
-                style={{ color: 'var(--color-text-primary)' }}
+                className="rc-btn rc-btn-ghost rc-control w-full text-left justify-between"
               >
                 <span className="truncate">
                   {c.paper_title || c.paper_source || `Check ${c.id}`}
@@ -590,7 +560,7 @@ function SessionsTab({ sessions, loading, onSelectCheck, onBack, user }) {
                   {c.hallucination_count > 0 && (
                     <span style={{ color: 'var(--color-hallucination)' }}>
                       {' '}
-                      · {num(c.hallucination_count)} hallucinated
+                      · {num(c.hallucination_count)} likely hallucinated
                     </span>
                   )}
                 </span>
@@ -641,10 +611,9 @@ function CheckTab({ check, loading, onBack, origin = 'sessions' }) {
       <button
         type="button"
         onClick={onBack}
-        className="text-xs px-2 py-1 -ml-2 rounded-lg transition-colors"
-        style={{ color: 'var(--color-accent)' }}
+        className="rc-btn rc-btn-ghost rc-control"
       >
-        ← Back to {origin}
+        <Icon name="arrow-left" size={14} /> Back to {origin}
       </button>
 
       {loading && (
@@ -656,7 +625,7 @@ function CheckTab({ check, loading, onBack, origin = 'sessions' }) {
       {!loading && check && (
         <>
           <div>
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text-primary)' }}>
+            <h3 className="text-sm font-medium" style={{ color: 'var(--color-text-primary)' }}>
               {check.paper_title || check.paper_source}
             </h3>
             <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
@@ -671,7 +640,7 @@ function CheckTab({ check, loading, onBack, origin = 'sessions' }) {
             <Stat label="Verified" value={num(check.refs_verified)} tone="var(--color-success)" />
             <Stat label="Errors" value={num(check.errors_count)} tone="var(--color-error)" />
             <Stat
-              label="Hallucinated"
+              label="Likely hallucinated"
               value={num(check.hallucination_count)}
               tone="var(--color-hallucination)"
             />
@@ -680,22 +649,11 @@ function CheckTab({ check, loading, onBack, origin = 'sessions' }) {
           <div className="space-y-1">
             {(check.references || []).map((ref, i) => {
               const status = getEffectiveReferenceStatus(ref, true)
-              const meta = STATUS_ICONS[status] || STATUS_ICONS.unverified
               return (
-                <div
-                  key={i}
-                  className="flex items-start gap-2 px-2 py-1.5 rounded-lg text-xs"
-                  style={{
-                    backgroundColor: 'var(--color-bg-primary)',
-                    border: '1px solid var(--color-border)',
-                    borderLeft: `3px solid ${meta.color}`,
-                  }}
-                >
-                  <span title={meta.label} aria-label={meta.label}>
-                    {meta.icon}
-                  </span>
+                <div key={i} className="flex items-start gap-2 px-2 py-1.5 border-b text-xs">
+                  <StatusMark status={status} size={14} style={{ marginTop: 2 }} />
                   <span className="flex-1 min-w-0" style={{ color: 'var(--color-text-primary)' }}>
-                    <span className="block truncate">{ref.title || '(untitled reference)'}</span>
+                    <span className="block truncate">{ref.title || 'No title extracted'}</span>
                     {ref.authors && (
                       <span
                         className="block truncate"
@@ -825,98 +783,56 @@ export default function AdminPanel({ open, onClose }) {
     tab === 'users' || tab === 'sessions' || (tab === 'check' && checkOrigin === 'sessions')
   const papersTabActive = tab === 'papers' || (tab === 'check' && checkOrigin === 'papers')
   const TABS = [
-    { id: 'overview', label: 'overview', active: tab === 'overview' },
-    { id: 'users', label: 'users', active: usersTabActive },
-    { id: 'papers', label: 'papers', active: papersTabActive },
+    { id: 'overview', label: 'Overview', active: tab === 'overview' },
+    { id: 'users', label: 'Users', active: usersTabActive },
+    { id: 'papers', label: 'Papers', active: papersTabActive },
   ]
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.6)' }}
-      onClick={onClose}
+    <GlassDialog
+      open
+      onOpenChange={(next) => { if (!next) onClose() }}
+      closeOnBackdropClick
+      size="full"
+      height={720}
+      title="Admin dashboard"
+      closeLabel="Close admin dashboard"
+      headerExtra={(
+        <div className="flex items-center gap-2 ml-auto">
+          <LastUpdated at={updatedAt} refreshing={refreshing} />
+          <button
+            type="button"
+            onClick={() => load({ quiet: true })}
+            disabled={refreshing || loading}
+            aria-label="Refresh admin data"
+            title="Refresh now"
+            className="rc-iconbtn rc-control"
+          >
+            <Icon name="refresh" />
+          </button>
+          <select
+            value={days}
+            onChange={(e) => setDays(Number(e.target.value))}
+            className="rc-select rc-select-sm"
+            aria-label="Time window"
+          >
+            {WINDOWS.map((w) => (
+              <option key={w.value} value={w.value}>
+                {w.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
     >
-      <div
-        className="rounded-2xl shadow-2xl overflow-hidden flex flex-col"
-        style={{
-          backgroundColor: 'var(--color-bg-secondary)',
-          width: '860px',
-          maxWidth: '95vw',
-          height: '680px',
-          maxHeight: '95vh',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div
-          className="flex items-center justify-between px-5 py-3 border-b"
-          style={{ borderColor: 'var(--color-border)' }}
-        >
-          <h2 className="text-base font-semibold" style={{ color: 'var(--color-text-primary)' }}>
-            Admin dashboard
-          </h2>
-          <div className="flex items-center gap-2">
-            <LastUpdated at={updatedAt} refreshing={refreshing} />
-            <button
-              type="button"
-              onClick={() => load({ quiet: true })}
-              disabled={refreshing || loading}
-              aria-label="Refresh admin data"
-              title="Refresh now"
-              className="text-xs px-2 py-1 rounded-lg transition-colors"
-              style={{ color: 'var(--color-accent)' }}
-            >
-              ↻
-            </button>
-            <select
-              value={days}
-              onChange={(e) => setDays(Number(e.target.value))}
-              className="text-xs rounded-lg px-2 py-1"
-              aria-label="Time window"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                color: 'var(--color-text-primary)',
-                border: '1px solid var(--color-border)',
-              }}
-            >
-              {WINDOWS.map((w) => (
-                <option key={w.value} value={w.value}>
-                  {w.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close admin dashboard"
-              className="text-sm px-2 py-1 rounded-lg transition-colors"
-              style={{ color: 'var(--color-text-secondary)' }}
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-
-        <div className="flex gap-1 px-5 pt-3">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              aria-pressed={t.active}
-              className={`text-xs px-3 py-1.5 rounded-lg capitalize transition-colors ${
-                t.active ? 'font-semibold' : ''
-              }`}
-              style={{
-                backgroundColor: t.active ? 'var(--color-bg-tertiary)' : 'transparent',
-                color: t.active ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
-              }}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+      <SegmentedControl
+        aria-label="View"
+        size="sm"
+        className="mb-4"
+        value={TABS.find((t) => t.active)?.id}
+        onValueChange={setTab}
+        items={TABS.map((t) => ({ value: t.id, label: t.label }))}
+      />
           {error && (
             <p className="text-sm mb-3" style={{ color: 'var(--color-error)' }}>
               {error}
@@ -956,8 +872,6 @@ export default function AdminPanel({ open, onClose }) {
               onBack={() => setTab(checkOrigin)}
             />
           )}
-        </div>
-      </div>
-    </div>
+    </GlassDialog>
   )
 }

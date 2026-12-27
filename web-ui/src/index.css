@@ -614,7 +614,7 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   z-index: var(--z-topbar);
   border-bottom: 1px solid var(--color-border);
 }
-.rc-glass-bar-top .rc-glass { box-shadow: none; }
+.rc-glass-bar-top .rc-glass, .rc-dialog-header .rc-glass, .rc-dialog-footer .rc-glass { --lg-rim-shine: 0; box-shadow: none; }
 .rc-glass-bar-sticky {
   position: sticky; top: calc(var(--topbar-h) + 8px);
   z-index: var(--z-toolbar);
@@ -739,7 +739,6 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   min-height: 52px; padding: 8px 12px 8px 20px;
   border-bottom: 1px solid var(--color-border);
 }
-.rc-dialog-header .rc-glass, .rc-dialog-footer .rc-glass { box-shadow: none; }
 .rc-dialog-title { font-size: 16px; line-height: 24px; font-weight: 600; min-width: 0; }
 .rc-dialog-header-extra { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .rc-dialog-body { flex: 1 0 auto; padding: 16px 20px 20px; }
@@ -829,8 +828,8 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   box-shadow: var(--shadow-float), 0 0 0 1px var(--color-border);
 }
 
-.rc-skip-link { position: absolute; left: 8px; top: -48px; z-index: var(--z-tooltip); padding: 8px 12px; border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); box-shadow: var(--shadow-float); }
-.rc-skip-link:focus { top: 8px; }
+.rc-skip-link { position: absolute; left: 8px; top: -48px; z-index: var(--z-tooltip); padding: 8px 12px; border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); }
+.rc-skip-link:focus { top: 8px; box-shadow: var(--shadow-float); }
 
 /* ── Preferences ── */
 @media (prefers-reduced-motion: reduce) {
@@ -898,7 +897,16 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   contain-intrinsic-size: auto 190px;
 }
 /* The proof mark: only references that need attention carry it. */
-.rc-ref-flagged::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--verdict); }
+.rc-reference-list > div { position: relative; }
+.rc-reference-list > div:has(> .rc-ref-flagged)::before { content: ""; position: absolute; z-index: 1; left: 0; top: 0; bottom: 0; width: 2px; background: var(--proof); }
+.rc-reference-list > div:has(> .rc-ref[data-status="hallucination"]) { --proof: var(--color-hallucination); }
+.rc-reference-list > div:has(> .rc-ref[data-status="error"]) { --proof: var(--color-error); }
+.rc-reference-list > div:has(> .rc-ref[data-status="warning"]) { --proof: var(--color-warning); }
+.rc-reference-list > div:has(> .rc-ref[data-status="suggestion"]) { --proof: var(--color-suggestion); }
+.rc-ref-extras { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; margin-top: 8px; }
+.rc-ref-extras:empty { display: none; }
+.rc-ref-extras > [data-open] { flex: 1 0 100%; }
+.rc-ref-extras > div:not([data-open]) > .rc-control { height: var(--control-h-sm) !important; min-height: var(--control-h-sm) !important; padding: 0 9px !important; }
 .rc-ref-mark { margin-top: 1px; }
 .rc-ref-number { text-align: right; color: var(--color-text-muted); font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; }
 .rc-ref-body { min-width: 0; }
@@ -1005,3 +1013,10 @@ summary.rc-text-btn { display: list-item; width: fit-content; cursor: pointer; }
 .rc-setup-step summary::after { content: "Why"; margin-left: 4px; color: var(--color-text-muted); font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
 .rc-setup-step details[open] > summary::after { content: "Hide"; }
 .rc-setup-step details > p { padding-left: 4px; }
+
+.rc-menu-button { display: none; }
+@media (max-width: 1023px) { .rc-menu-button { display: inline-flex; } }
+
+.rc-nav-item[aria-current], .rc-run-item[aria-current] { background: var(--color-surface); color: var(--color-text-primary); box-shadow: 0 0 0 1px var(--color-border); }
+.dark .rc-nav-item[aria-current], .dark .rc-run-item[aria-current] { background: var(--color-bg-tertiary); }
+.rc-run-item { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; }

@@ -113,8 +113,7 @@ export default function SemanticScholarConfig() {
           </div>
           <button
             onClick={() => setIsEditing(true)}
-            className="text-sm px-2 py-1 rounded transition-colors cursor-pointer"
-            style={{ color: 'var(--color-accent)' }}
+            className="rc-btn rc-btn-form rc-btn-ghost rc-control"
           >
             {hasKey('semantic_scholar') ? 'Edit' : 'Add'}
           </button>
@@ -131,12 +130,7 @@ export default function SemanticScholarConfig() {
               e.stopPropagation()
             }}
             placeholder={hasKey('semantic_scholar') ? "Enter new key..." : "Enter API key..."}
-            className="w-full px-3 py-2 text-sm rounded border"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: error ? 'var(--color-error)' : 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-            }}
+            className="rc-input" aria-invalid={!!(error)}
             disabled={isSaving || isValidating}
             autoFocus
             onKeyDown={(e) => {
@@ -158,12 +152,7 @@ export default function SemanticScholarConfig() {
             <button
               onClick={handleSave}
               disabled={isSaving || isValidating || !apiKey.trim()}
-              className="flex-1 px-3 py-1.5 text-sm rounded"
-              style={{
-                backgroundColor: 'var(--color-accent)',
-                color: 'var(--color-on-accent)',
-                opacity: isSaving || isValidating || !apiKey.trim() ? 0.5 : 1,
-              }}
+              className="rc-btn rc-btn-form rc-btn-primary rc-control flex-1"
             >
               {isValidating ? 'Validating...' : isSaving ? 'Saving...' : 'Save'}
             </button>
@@ -171,12 +160,7 @@ export default function SemanticScholarConfig() {
               <button
                 onClick={handleDelete}
                 disabled={isSaving || isValidating}
-                className="px-3 py-1.5 text-sm rounded"
-                style={{
-                  backgroundColor: 'var(--color-error-bg)',
-                  color: 'var(--color-error)',
-                  opacity: isSaving || isValidating ? 0.5 : 1,
-                }}
+                className="rc-btn rc-btn-form rc-btn-danger rc-control"
               >
                 Delete
               </button>
@@ -184,11 +168,7 @@ export default function SemanticScholarConfig() {
             <button
               onClick={handleCancel}
               disabled={isSaving || isValidating}
-              className="px-3 py-1.5 text-sm rounded border"
-              style={{
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-secondary)',
-              }}
+              className="rc-btn rc-btn-form rc-btn-outline rc-control"
             >
               Cancel
             </button>

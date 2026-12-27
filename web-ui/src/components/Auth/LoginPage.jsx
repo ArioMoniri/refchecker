@@ -212,12 +212,7 @@ function SignInButton({ onClick, loading, disabled, label, icon }) {
     <button
       onClick={onClick}
       disabled={disabled}
-      className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-lg font-medium text-sm transition-colors duration-150 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
-      style={{
-        backgroundColor: 'var(--color-bg-primary)',
-        color: 'var(--color-text-primary)',
-        border: '1px solid var(--color-border)',
-      }}
+      className="rc-btn rc-btn-form rc-btn-outline rc-control w-full"
       onMouseEnter={(e) => {
         if (!disabled) {
           e.currentTarget.style.backgroundColor = 'var(--color-bg-hover)'

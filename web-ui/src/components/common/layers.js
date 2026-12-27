@@ -25,12 +25,12 @@ export function useEscapeLayer(open, onEscape, enabled = true) {
   })
   useEffect(() => {
     if (!open) return undefined
-    if (stack.length === 0) document.addEventListener('keydown', onKeyDown)
+    if (stack.length === 0) window.addEventListener('keydown', onKeyDown)
     stack.push(entry)
     return () => {
       const at = stack.indexOf(entry)
       if (at >= 0) stack.splice(at, 1)
-      if (stack.length === 0) document.removeEventListener('keydown', onKeyDown)
+      if (stack.length === 0) window.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
 }

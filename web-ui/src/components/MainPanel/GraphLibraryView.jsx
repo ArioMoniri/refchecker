@@ -323,7 +323,7 @@ export default function GraphLibraryView({ onClose }) {
           <div className="inline-flex rounded-md overflow-hidden" style={{ border: '1px solid var(--color-border)' }}>
             {['3d', 'radial'].map((mode) => (
               <button key={mode} type="button" onClick={() => setViewMode(mode)}
-                className="px-2.5 py-1 text-xs"
+                className="rc-btn rc-btn-ghost rc-control"
                 style={viewMode === mode
                   ? { background: 'var(--color-accent)', color: 'var(--color-on-accent)' }
                   : { background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}>
@@ -343,8 +343,7 @@ export default function GraphLibraryView({ onClose }) {
           <select
             value={edgeStrategy}
             onChange={(e) => setEdgeStrategy(e.target.value)}
-            className="px-2 py-1 rounded-md"
-            style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+            className="rc-select" style={{ width: 'auto' }}
           >
             <option value="shared-authors">Shared authors</option>
             <option value="shared-venue">Shared venue</option>
@@ -354,16 +353,14 @@ export default function GraphLibraryView({ onClose }) {
           <select
             value={minSeen}
             onChange={(e) => setMinSeen(Number(e.target.value))}
-            className="px-2 py-1 rounded-md"
-            style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+            className="rc-select" style={{ width: 'auto' }}
           >
             {[1, 2, 3, 5].map((n) => <option key={n} value={n}>{n}+</option>)}
           </select>
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1 rounded-md"
-            style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+            className="rc-btn rc-btn-form rc-btn-outline rc-control"
           >
             Close
           </button>
