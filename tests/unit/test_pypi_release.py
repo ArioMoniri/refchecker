@@ -155,3 +155,24 @@ def test_hand_made_minor_bump_is_released_as_is(tmp_path):
     values = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
     assert values["new_version"] == "3.3.0"
     assert values["current_version"] == "3.2.1"
+
+
+def test_release_tag_is_created_at_the_released_commit_and_checked():
+    """Without --target GitHub tags the default branch, so `pip install git+...@vX.Y.Z` got another version."""
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8'))
+    steps = [step for job in workflow['jobs'].values() for step in job.get('steps', [])]
+    by_name = {step.get('name'): step for step in steps}
+    bump = by_name['Commit version bump']['run']
+    assert 'release_sha=$(git rev-parse HEAD)' in bump
+    create = by_name['Create GitHub Release']
+    assert '--target "$RELEASE_SHA"' in create['run']
+    assert create['env']['RELEASE_SHA'] == '${{ steps.commit_version.outputs.release_sha }}'
+    names = [step.get('name') for step in steps]
+    check = by_name['Check the tag installs the released version']
+    assert names.index('Check the tag installs the released version') == names.index('Create GitHub Release') + 1
+    assert '$tag_version' in check['run'] and 'exit 1' in check['run']
