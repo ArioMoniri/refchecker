@@ -56,7 +56,7 @@ export default function DatasetsView({ wide }) {
     <span className="relative" onKeyDown={(e) => { if (e.key === 'Escape' && popover) { e.stopPropagation(); setPopover(false) } }}>
       <Button type="button" size="sm" variant="outline" aria-expanded={popover} onClick={() => setPopover(!popover)}>Runs</Button>
       {popover && (
-        <span className="absolute left-0 mt-1 rounded-lg shadow-xl overflow-y-auto block" style={{ width: 280, maxHeight: '60vh', zIndex: 10, backgroundColor: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>{list}</span>
+        <span className="absolute left-0 mt-1 rounded-lg shadow-xl overflow-y-auto block curator-reveal" style={{ width: 280, maxHeight: '60vh', zIndex: 10, backgroundColor: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>{list}</span>
       )}
     </span>
   )

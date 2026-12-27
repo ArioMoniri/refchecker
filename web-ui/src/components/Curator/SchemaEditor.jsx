@@ -7,6 +7,7 @@ import { proposeSchema } from '../../utils/api'
 import { compactFields, collectLlmRequestFields } from '../../utils/llmRequestFields'
 import { downloadBlob } from '../../utils/download'
 import { StatusText } from './CellStatus'
+import { useMoveMotion } from './useMoveMotion'
 import { FIELD_TYPES, buildSchema, columnName, fieldsFromSchema, newField } from './model'
 
 const small = { ...inputStyle, minHeight: 34 }
@@ -31,7 +32,7 @@ function FieldRow({ item, index, count, errors, onChange, onMove, onRemove }) {
   const allowedErrors = errorOf('allowed_values')
 
   return (
-    <li className="rounded-lg p-3 space-y-2" style={{ border: '1px solid var(--color-border)' }}
+    <li data-move-id={item.id} className="relative rounded-lg p-3 space-y-2" style={{ backgroundColor: 'var(--color-bg-primary)', border: '1px solid var(--color-border)' }}
       onKeyDown={(e) => {
         if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); onMove(e.key === 'ArrowUp' ? -1 : 1) }
       }}>
@@ -86,6 +87,7 @@ export default function SchemaEditor({ table, setTable, errors }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const fileInput = useRef(null)
+  const [fieldList, captureOrder] = useMoveMotion()
   const { fields } = table
   const setFields = (next) => setTable({ ...table, fields: next })
 
@@ -125,6 +127,7 @@ export default function SchemaEditor({ table, setTable, errors }) {
   const move = (index, step) => {
     const target = index + step
     if (target < 0 || target >= fields.length) return
+    captureOrder()
     const next = [...fields]
     ;[next[index], next[target]] = [next[target], next[index]]
     setFields(next)
@@ -164,7 +167,7 @@ export default function SchemaEditor({ table, setTable, errors }) {
         )}>Fields</SectionTitle>
         <input ref={fileInput} type="file" hidden accept=".json" aria-label="Import fields"
           onChange={(e) => { if (e.target.files?.[0]) importFile(e.target.files[0]); e.target.value = '' }} />
-        <ol className="space-y-3">
+        <ol ref={fieldList} className="space-y-3">
           {fields.map((item, index) => (
             <FieldRow key={item.id} item={item} index={index} count={fields.length} errors={errors}
               onChange={(next) => setFields(fields.map((f, i) => (i === index ? next : f)))}

@@ -160,6 +160,31 @@ describe('CuratorWorkspace', () => {
     expect(JSON.parse(form.get('papers'))).toEqual([{ spec: '10.5555/x', files: [] }])
   })
 
+  it('keeps focus on a moved field and slides it only when motion is allowed', async () => {
+    const animate = vi.fn()
+    const original = Element.prototype.animate
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function top() {
+      return { top: this.dataset.moveId ? Array.from(this.parentElement.children).indexOf(this) * 100 : 0 }
+    })
+    Element.prototype.animate = animate
+    const reduce = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false })
+    try {
+      await open({ draft: { schema: RUN.schema } })
+      const down = screen.getByLabelText('Move field 1 down')
+      down.focus()
+      fireEvent.click(down)
+      expect(animate).toHaveBeenCalledTimes(2)
+      expect(document.activeElement.closest('[data-move-id]').querySelector('input').value).toBe('arm')
+      reduce.mockReturnValue({ matches: true })
+      fireEvent.click(screen.getByLabelText('Move field 1 down'))
+      expect(animate).toHaveBeenCalledTimes(2)
+    } finally {
+      rect.mockRestore()
+      reduce.mockRestore()
+      Element.prototype.animate = original
+    }
+  })
+
   it('moves through the table by keyboard and opens the source of a cell', async () => {
     await open({ datasetRunId: RUN.run_id })
     const first = await screen.findByRole('gridcell', { name: 'arm, A, Found in source' })

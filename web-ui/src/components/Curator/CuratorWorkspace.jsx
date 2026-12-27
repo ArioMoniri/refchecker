@@ -4,6 +4,7 @@ import { useCuratorStore } from '../../stores/useCuratorStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import DatasetsView from './DatasetsView'
 import FullTextFinder from './FullTextFinder'
+import './curator.css'
 
 const TABS = [{ id: 'fulltext', label: 'Full text' }, { id: 'datasets', label: 'Datasets' }]
 const WIDE = 1200

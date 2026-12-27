@@ -229,7 +229,9 @@ export default function FullTextFinder() {
                         <tr style={{ backgroundColor: 'var(--color-bg-secondary)' }}>
                           <td />
                           <td colSpan={6} className="p-3">
-                            <RetrievalTrace trace={paper.trace} supplements={paper.supplements} warnings={paper.warnings} notice={main ? paper.notice : ''} />
+                            <div className="curator-reveal">
+                              <RetrievalTrace trace={paper.trace} supplements={paper.supplements} warnings={paper.warnings} notice={main ? paper.notice : ''} />
+                            </div>
                           </td>
                         </tr>
                       )}

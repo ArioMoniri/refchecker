@@ -478,11 +478,16 @@ export default function NativePdfViewer({
   // a single fixed timeout. Re-runs on SCALE (zoom) change so re-centering
   // tracks pinch / focus-zoom. No retry loop — one rAF pass is enough now that
   // geometry is layout-driven, not image-load-driven.
+  const lastZoom = useRef(zoom)
   useEffect(() => {
+    // Zooming keeps the passage centred but does not flash it: nothing new was selected.
+    const zoomed = lastZoom.current !== zoom
+    lastZoom.current = zoom
     if (status !== 'ready' || focusSpanIndex == null) return undefined
     let raf1 = 0
     let raf2 = 0
     let clearFlash = 0
+    let endFlash = null
     const center = (smooth) => {
       const root = containerRef.current
       if (!root) return null
@@ -502,22 +507,25 @@ export default function NativePdfViewer({
     raf1 = requestAnimationFrame(() => {
       // First pass (instant) once the post-scale layout has settled.
       center(false)
-      if (prefersReducedMotion()) return
+      if (zoomed || prefersReducedMotion()) return
       raf2 = requestAnimationFrame(() => {
         // Second pass (smooth) lands it dead-centre + flashes it.
         const el = center(true)
         if (!el) return
         const prev = el.style.boxShadow
         el.style.boxShadow = '0 0 0 3px var(--color-accent, #3b82f6)'
-        clearFlash = setTimeout(() => { el.style.boxShadow = prev }, 1500)
+        endFlash = () => { el.style.boxShadow = prev }
+        clearFlash = setTimeout(endFlash, 1500)
       })
     })
     return () => {
       cancelAnimationFrame(raf1)
       cancelAnimationFrame(raf2)
       clearTimeout(clearFlash)
+      // The highlight element is reused for the next passage, so a cut-short flash must not stay on it.
+      endFlash?.()
     }
-  }, [status, focusSpanIndex, focusPage, pages, SCALE])
+  }, [status, focusSpanIndex, focusPage, pages, SCALE, zoom])
 
   // R42: scroll the ACTIVE find match into view whenever the current index (or
   // the match set) changes. Each match overlay carries `data-find` = its global

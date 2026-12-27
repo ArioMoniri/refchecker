@@ -138,7 +138,7 @@ export default function SourcePane({ runId, cellRef, paper, onStep, onClose, wid
         <Button type="button" size="sm" variant="ghost" onClick={() => onStep(1)}>Next</Button>
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>Close</Button>
       </div>
-      <div className="p-3 text-sm space-y-2 overflow-y-auto border-b" style={{ maxHeight: '40%', minHeight: 120, borderColor: 'var(--color-border)', opacity: stale ? 0.5 : 1 }}>
+      <div className="p-3 text-sm space-y-2 overflow-y-auto border-b curator-stale" style={{ maxHeight: '40%', minHeight: 120, borderColor: 'var(--color-border)', opacity: stale ? 0.5 : 1 }}>
         <ErrorText>{error}</ErrorText>
         {!evidence && !error && <p style={secondary}>Loading the source</p>}
         {cell && (
