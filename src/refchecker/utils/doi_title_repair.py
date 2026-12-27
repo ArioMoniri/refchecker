@@ -22,7 +22,8 @@ would accept another article.
 
 Every word that differs between a similar stretch and the record is reported
 as a title warning (:func:`wording_differences`), also when the general wording
-check would take it for a spelling variant.
+check would take it for a plural or an inflection. British/American spelling
+and "&" for "and" are not differences.
 
 After a repair the reference's title is the record's title, so comparing the
 two again gives 1.0 by construction. That is not independent evidence. For a
@@ -213,11 +214,29 @@ def _align_ends(raw_words: Sequence[str], title_words: Sequence[str], found: Tup
 
 
 def wording_differences(cited: str, record: str) -> List[Tuple[str, str]]:
-    """``(cited, record)`` words that differ, spacing and hyphenation aside."""
-    left, right = [word.text for word in _words(cited)], [word.text for word in _words(record)]
-    pairs = [(left[a1:a2], right[b1:b2])
-             for tag, a1, a2, b1, b2 in SequenceMatcher(None, left, right, autojunk=False).get_opcodes() if tag != 'equal']
-    return [(' '.join(a), ' '.join(b)) for a, b in pairs if ''.join(a) != ''.join(b)]
+    """``(cited, record)`` words that differ.
+
+    Spacing, hyphenation, "&" for "and" and British/American spelling are not
+    differences. Every other word is one, a plural included.
+    """
+    left, right = ([word.text for word in _words(re.sub(r'&(?:amp;)?', ' and ', text or ''))] for text in (cited, record))
+    differences = []
+    for tag, a1, a2, b1, b2 in SequenceMatcher(None, left, right, autojunk=False).get_opcodes():
+        first, second = left[a1:a2], right[b1:b2]
+        if tag == 'equal' or ''.join(first) == ''.join(second):
+            continue
+        if len(first) == len(second):
+            changed = [(a, b) for a, b in zip(first, second) if a != b and not _same_word_spelled_otherwise(a, b)]
+            first, second = [a for a, _b in changed], [b for _a, b in changed]
+        if first or second:
+            differences.append((' '.join(first), ' '.join(second)))
+    return differences
+
+
+def _same_word_spelled_otherwise(first: str, second: str) -> bool:
+    """'tumour' / 'tumor'. Short words are left out: 'four' is not 'for'."""
+    from refchecker.utils.error_utils import is_spelling_only_title_difference
+    return min(len(first), len(second)) >= 4 and is_spelling_only_title_difference(first, second)
 
 
 _PART_RE = re.compile(

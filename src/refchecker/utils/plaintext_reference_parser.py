@@ -1015,6 +1015,8 @@ _BRACKET_NUM_RE = re.compile(r'(?m)^[ \t]*\[(\d{1,4})\][ \t]*')
 _BRACKET_ALPHA_RE = re.compile(r'(?m)^[ \t]*\[([A-Za-z][A-Za-zÀ-ɏ+\-]{0,12}\d{2,4}[a-z]?)\][ \t]*')
 _DOT_NUM_RE = re.compile(r'(?m)^[ \t]*(\d{1,4})\.[ \t]+(?=\S)')
 
+_PAREN_NUM_RE = re.compile(r'(?m)^[ \t]*\(?(\d{1,4})\)[ \t]+(?=\S)')
+
 _HEADING_RE = re.compile(r'^\s*(?:references|bibliography|references and notes|literature cited|works cited)\s*:?\s*$', re.I)
 
 
@@ -1058,6 +1060,29 @@ def _sequential_subset(matches) -> list:
             kept.append(match)
             expected = number + 1
     return kept
+
+
+def _consecutive_labels(matches, text: str) -> list:
+    """Labels n, n+1, ... of a list whose first entry opens *text*, else [].
+
+    Two labels need more, since a wrapped line of one citation can start with
+    a number ("... phase\\n2. A trial in ..."): each entry has a year of its
+    own, the second one opens with authors, or the list starts at 1 and its
+    first entry ends as a sentence does.
+    """
+    if not matches or text[:matches[0].start()].strip():
+        return []
+    kept = [matches[0]]
+    for match in matches[1:]:
+        if int(match.group(1)) == int(kept[-1].group(1)) + 1:
+            kept.append(match)
+    if len(kept) != 2:
+        return kept if len(kept) > 2 else []
+    first, second = text[kept[0].end():kept[1].start()].strip(), text[kept[1].end():].strip()
+    if (re.search(_YEAR, first) and re.search(_YEAR, second)) or _looks_like_author_start(second.split('\n')[0]) \
+            or (int(kept[0].group(1)) == 1 and first.endswith(('.', ')', ']'))):
+        return kept
+    return []
 
 
 def _looks_like_author_start(line: str) -> bool:
@@ -1148,7 +1173,8 @@ def split_reference_entries(bibliography_text: str) -> Tuple[List[str], str]:
     """Split a plain-text bibliography into single-reference strings.
 
     Returns ``(entries, style)`` where ``style`` is one of ``'numeric-bracket'``,
-    ``'alpha-bracket'``, ``'numeric-dot'``, ``'author-year'`` or ``''``.
+    ``'alpha-bracket'``, ``'numeric-dot'``, ``'numeric-paren'``, ``'author-year'``
+    or ``''``.
     """
     if not bibliography_text or not bibliography_text.strip():
         return [], ''
@@ -1172,12 +1198,14 @@ def split_reference_entries(bibliography_text: str) -> Tuple[List[str], str]:
     if len(alpha) >= 2:
         return _split_by_matches(text, alpha), 'alpha-bracket'
 
-    dotted = _sequential_subset(list(_DOT_NUM_RE.finditer(text)))
-    # Two labels are a list only when the text starts with "1." and goes on
-    # with "2.": a wrapped line of one citation can start with a number too.
-    if len(dotted) >= 3 or (len(dotted) == 2 and not text[:dotted[0].start()].strip()
-                            and [int(match.group(1)) for match in dotted] == [1, 2]):
-        return _split_by_matches(text, dotted), 'numeric-dot'
+    # "1. ... 2. ..." and "1) ... 2) ...". Labels of one list have one style.
+    for pattern, style in ((_DOT_NUM_RE, 'numeric-dot'), (_PAREN_NUM_RE, 'numeric-paren')):
+        labels = list(pattern.finditer(text))
+        numbered = _sequential_subset(labels)
+        if len(numbered) < 3:
+            numbered = _consecutive_labels(labels, text)
+        if numbered:
+            return _split_by_matches(text, numbered), style
 
     entries = _split_author_year(text)
     if len(entries) >= 2:

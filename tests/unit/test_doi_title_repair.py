@@ -8,7 +8,7 @@ from refchecker.checkers.crossref import CrossRefReferenceChecker
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
 from refchecker.core import research_export as rx
 from refchecker.utils.doi_title_repair import (
-    MIN_SIMILARITY, NOTE_TEXT, SequenceMatcher, find_title_repair, restore_parsed_fields,
+    MIN_SIMILARITY, NOTE_TEXT, SequenceMatcher, find_title_repair, restore_parsed_fields, wording_differences,
 )
 
 DOI = '10.5555/example.1'
@@ -282,3 +282,21 @@ def test_no_repair_when_the_doi_lookup_fails():
     assert data is None and reference['title'] == 'Alder B, Birch C'
     row = rx.build_reference_row({}, 1, reference, errors, None, data, reference['_source_trace'])
     assert row['outcome'] == 'indeterminate'
+
+
+@pytest.mark.parametrize('cited,record,differ', [
+    ('randomised care of a tumour', 'randomized care of a tumor', []),
+    ('placement & care', 'placement and care', []), ('placement and care', 'placement &amp; care', []),
+    ('randomised male rats', 'randomized female rats', [('male', 'female')]),
+    ('shunt', 'shunts', [('shunt', 'shunts')]), ('four rats', 'for rats', [('four', 'for')]),
+    ('shunts and care', 'shunts care', [('and', '')]),
+])
+def test_spelling_variants_are_not_wording_differences(cited, record, differ):
+    assert wording_differences(cited, record) == differ
+
+
+def test_a_repair_reports_no_spelling_variant():
+    cited = 'Outcomes of randomised imaginary shunt placement & care in a fictional tumour cohort'
+    record = 'Outcomes of randomized imaginary shunt placement and care in a fictional tumor cohort'
+    _data, errors, _url = _hybrid(_record(title=[record])).verify_reference(_reference(raw_text=RAW.replace(TITLE, cited)))
+    assert _codes(errors) == ['title_repaired_from_doi']
