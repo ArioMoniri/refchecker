@@ -159,11 +159,16 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
   }, [select])
 
   // Bring the selected sentence into view. A sentence that was not located leaves the document where it is.
+  // Zooming or switching panes puts the same sentence back in place without travelling to it.
   const sentenceId = selected?.sentence_id
+  const landed = useRef({ pane })
   useEffect(() => {
     if (!sentenceId || pdf !== 'ready' || origin === 'document') return undefined
     const frame = requestAnimationFrame(() => {
-      documentScroll.current?.querySelector(`[data-mark="${sentenceId}"]`)?.scrollIntoView?.({ block: 'center', behavior: scrollBehavior() })
+      const mark = documentScroll.current?.querySelector(`[data-mark="${sentenceId}"]`)
+      const moved = landed.current.sentenceId !== sentenceId && landed.current.pane === pane
+      landed.current = { sentenceId, pane }
+      mark?.scrollIntoView?.({ block: 'center', behavior: moved ? scrollBehavior(mark, documentScroll.current) : 'auto' })
     })
     return () => cancelAnimationFrame(frame)
   }, [sentenceId, selectedId, pdf, origin, zoom, pane])
@@ -320,7 +325,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
     if (view === 'evidence' && selected) {
       const sentence = sentences.get(selected.sentence_id)
       return (
-        <EvidenceView
+        <div className="cc-clip"><EvidenceView
           claim={selected} sentence={sentence} reference={data.references.find((row) => row.ref_id === selected.ref_id)}
           group={claims.filter((claim) => claim.group_id === selected.group_id && claim.text === selected.text)}
           vocabulary={data.vocabulary} reviews={reviews} located={pdf === 'none' || Boolean(sentence?.rects?.length)}
@@ -329,7 +334,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
           onBack={backToList} onReview={review} onUpload={upload} onRemoveUpload={removeUpload} onStored={uploadProps.onStored}
           onShowReference={() => { setOpenReference(selected.ref_id); setTab('references') }}
           onSelectClaim={(id) => select(id)} onShowDocument={narrow && pdf === 'ready' ? () => { setOrigin('panel'); setPane('document') } : null}
-        />
+        /></div>
       )
     }
     if (!shown.length) {
@@ -344,7 +349,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
       <>
         <ClaimList
           claims={shown} sentences={run.sentences} references={data.references} reviews={reviews} bases={data.vocabulary.bases}
-          selectedId={selectedId} onSelect={select} onOpen={() => setView('evidence')} listRef={list} scrollToSelection
+          selectedId={selectedId} onSelect={select} onOpen={() => setView('evidence')} listRef={list} scrollToSelection live={active}
         />
         {notCovered(run) && <p className="cc-section cc-small cc-secondary">{notCovered(run)}</p>}
         {run.unresolved?.length > 0 && (
@@ -459,7 +464,7 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
             </div>
           )}
           {messages.map((message) => (
-            <div key={message.key} className="cc-note cc-alert" role={message.alert ? 'alert' : undefined}>
+            <div key={message.key} className="cc-note cc-alert cc-fade" role={message.alert ? 'alert' : undefined}>
               <span className="cc-grow">{message.text}</span>
               {message.action && (message.alert && message.key !== 'state' ? true : data?.can_edit) && (
                 <button type="button" className="cc-button" disabled={starting} onClick={message.action[1]}>{message.action[0]}</button>

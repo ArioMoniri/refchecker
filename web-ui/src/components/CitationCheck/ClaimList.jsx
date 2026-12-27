@@ -5,20 +5,26 @@ import { SHORT_LABELS, groupBySentence, isReviewed, scrollBehavior, verdictOf } 
 const optionId = (claimId) => `cc-claim-${claimId}`
 
 /** The review queue. One tab stop; the active row follows the selection. */
-export default function ClaimList({ claims, sentences, references, reviews, bases, selectedId, onSelect, onOpen, listRef, scrollToSelection }) {
+export default function ClaimList({ claims, sentences, references, reviews, bases, selectedId, onSelect, onOpen, listRef, scrollToSelection, live = false }) {
   const own = useRef(null)
   const list = listRef || own
   const byRef = new Map(references.map((row) => [row.ref_id, row]))
 
+  // Coming back to the list lands on the selected row at once; only a step within the list scrolls.
+  const shownBefore = useRef(false)
   useEffect(() => {
+    const smooth = shownBefore.current
+    shownBefore.current = true
     if (!selectedId || !scrollToSelection) return
-    list.current?.querySelector(`#${optionId(selectedId)}`)?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() })
+    const row = list.current?.querySelector(`#${optionId(selectedId)}`)
+    row?.scrollIntoView?.({ block: 'nearest', behavior: smooth ? scrollBehavior(row, list.current.closest('.cc-scroll')) : 'auto' })
   }, [selectedId, scrollToSelection, list])
 
   return (
     <div
       ref={list}
-      className="cc-list"
+      className="cc-list cc-fade"
+      data-live={live || undefined}
       role="listbox"
       tabIndex={0}
       aria-label="Claims"
@@ -49,6 +55,7 @@ export default function ClaimList({ claims, sentences, references, reviews, base
                 aria-selected={claim.id === selectedId}
                 aria-label={`${SHORT_LABELS[verdict]}. ${claim.text}. ${details.join('. ')}.`}
                 className="cc-row"
+                data-verdict={verdict}
                 onClick={() => { onSelect(claim.id); onOpen() }}
               >
                 <span style={{ paddingTop: 1 }}><VerdictIcon verdict={verdict} /></span>

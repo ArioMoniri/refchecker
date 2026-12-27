@@ -189,6 +189,37 @@
 
 .cc-launcher { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 16px; border: 1px solid var(--color-border); border-radius: var(--radius-lg, 14px); background: var(--color-bg-primary); }
 
+/* --- motion ---
+   Each movement answers one question: where did this come from, what is selected,
+   what just finished. Everything plays once; nothing loops. Leaving is instant. */
+@media (prefers-reduced-motion: no-preference) {
+  .cc-button, .cc-tab, .cc-option, .cc-row, .cc-reference > button, .cc-drop, .cc-divider { transition: var(--control-transition); }
+  .cc-rect { transition: background-color var(--dur-2, 180ms) var(--ease, ease-out), opacity var(--dur-2, 180ms) var(--ease, ease-out); }
+  .cc-badge { transition: border-color var(--dur-1, 120ms) var(--ease, ease-out), opacity var(--dur-2, 180ms) var(--ease, ease-out); }
+  .cc-chevron { transition: transform var(--dur-1, 120ms) var(--ease, ease-out); }
+
+  .cc-root { animation: cc-fade var(--dur-2, 180ms) var(--ease, ease-out); }
+  .cc-fade { animation: cc-fade var(--dur-2, 180ms) var(--ease, ease-out); }
+  .cc-menu-panel, .cc-from-above { animation: cc-from-above var(--dur-1, 120ms) var(--ease, ease-out); }
+  .cc-from-right { animation: cc-from-right var(--dur-2, 180ms) var(--ease, ease-out); }
+
+  /* The selected sentence: the ring fades in and its badge settles once. */
+  .cc-rect[data-selected='true'] { animation: cc-ring var(--dur-2, 180ms) var(--ease, ease-out); }
+  .cc-badge[data-selected='true'] { animation: cc-settle var(--dur-2, 180ms) var(--ease, ease-out); }
+
+  /* During a run, a row whose result has just arrived. */
+  .cc-list[data-live] .cc-row:not([data-verdict='waiting']) svg { animation: cc-arrive var(--dur-2, 180ms) var(--ease, ease-out); }
+}
+.cc-chevron { transform-origin: center; }
+[aria-expanded='true'] > .cc-chevron { transform: rotate(180deg); }
+.cc-clip { overflow-x: clip; } /* the entering view must not add a scrollbar */
+@keyframes cc-fade { from { opacity: 0; } }
+@keyframes cc-from-above { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes cc-from-right { from { opacity: 0; transform: translateX(12px); } }
+@keyframes cc-ring { from { outline-color: transparent; } }
+@keyframes cc-settle { from { transform: scale(1.25); } }
+@keyframes cc-arrive { from { opacity: 0; transform: scale(0.8); } }
+
 @media (max-width: 1100px) {
   .cc-wide-only { display: none; }
 }

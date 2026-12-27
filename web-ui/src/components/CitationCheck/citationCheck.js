@@ -191,5 +191,13 @@ export function savePreference(key, value) {
   }
 }
 
-export const scrollBehavior = () =>
-  window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'auto' : 'smooth'
+/**
+ * A short scroll shows which way the selection moved. A long one is only a blur of pages, so it jumps.
+ * People who asked for less motion always get the jump.
+ */
+export function scrollBehavior(element, scroller) {
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return 'auto'
+  if (!element || !scroller) return 'smooth'
+  const distance = Math.abs(element.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
+  return distance > 2 * scroller.clientHeight ? 'auto' : 'smooth'
+}

@@ -29,7 +29,7 @@ vi.mock('../MainPanel/NativePdfViewer', async () => {
 
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
 import CitationCheckLauncher from './CitationCheckLauncher'
-import { EMPTY_FILTERS, countsLine, filterClaims, placeBadges, runMessage, sentenceMarks, usageLine } from './citationCheck'
+import { EMPTY_FILTERS, countsLine, filterClaims, placeBadges, runMessage, sentenceMarks, usageLine, scrollBehavior } from './citationCheck'
 
 const rect = (page, y0, x0 = 0.1) => ({ page, x0, y0, x1: 0.9, y1: y0 + 0.02 })
 const claim = (id, sentence, verdict, extra = {}) => ({
@@ -174,6 +174,26 @@ describe('workspace', () => {
     expect(Element.prototype.scrollIntoView.mock.contexts).not.toContain(badge)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Previous' }))
     expect(Element.prototype.scrollIntoView.mock.contexts.some((item) => item.dataset?.mark === 's1')).toBe(true)
+  })
+
+  it('travels to a new sentence, but jumps back into place when only the zoom changed', async () => {
+    const dialog = await open()
+    fireEvent.click(within(dialog).getByRole('option', { name: /Claim c/ }))
+    const calls = () => Element.prototype.scrollIntoView.mock.calls
+      .filter((_, index) => Element.prototype.scrollIntoView.mock.contexts[index].dataset?.mark).map(([options]) => options.behavior)
+    expect(calls().at(-1)).toBe('smooth')
+    Element.prototype.scrollIntoView.mockClear()
+    key(dialog, '+', { ctrlKey: true })
+    expect(calls()).toEqual(['auto'])
+  })
+
+  it('jumps when the target is far away or less motion was asked for', () => {
+    const at = (top, clientHeight = 500) => ({ clientHeight, getBoundingClientRect: () => ({ top }) })
+    expect(scrollBehavior(at(600), at(0))).toBe('smooth')
+    expect(scrollBehavior(at(-1600), at(0))).toBe('auto')
+    const before = window.matchMedia
+    window.matchMedia = () => ({ matches: true })
+    try { expect(scrollBehavior(at(600), at(0))).toBe('auto') } finally { window.matchMedia = before }
   })
 
   it('says when a sentence was not located and highlights nothing in its place', async () => {

@@ -41,7 +41,7 @@ function Reference({ row, open, onToggle, claimCount, onShowClaims, onOpenCorrec
         </span>
       </button>
       {open && (
-        <div style={{ display: 'grid', gap: 12, padding: '0 12px 14px 40px' }}>
+        <div className="cc-from-above" style={{ display: 'grid', gap: 12, padding: '0 12px 14px 40px' }}>
           {row.corrected ? <Diff cited={row.corrected.cited_text} corrected={row.corrected.text} /> : <p style={{ margin: 0, overflowWrap: 'anywhere' }}>{row.cited_text}</p>}
           {row.issues.length > 0 && (
             <ul style={{ margin: 0, paddingLeft: 18 }}>

@@ -62,7 +62,7 @@ export default function EvidenceView({
   }
 
   return (
-    <article aria-label="Claim">
+    <article aria-label="Claim" className="cc-from-right">
       <div className="cc-section" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', padding: '8px 16px' }}>
         <button type="button" className="cc-link" onClick={onBack}>Back to claims</button>
         {onShowDocument && <button type="button" className="cc-link" onClick={onShowDocument}>Show in document</button>}

@@ -28,7 +28,7 @@ export default function Menu({ label, children, align = 'right', buttonRef, disa
     >
       <button ref={button} type="button" className="cc-button" aria-expanded={open} disabled={disabled} onClick={() => setOpen((value) => !value)}>
         {label}
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true"><path d="m5 9 7 7 7-7" /></svg>
+        <svg className="cc-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true"><path d="m5 9 7 7 7-7" /></svg>
       </button>
       {open && (
         <div className={`cc-menu-panel ${align === 'left' ? 'cc-menu-left' : ''}`}>
