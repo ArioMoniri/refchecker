@@ -366,8 +366,8 @@ refchecker-webui --port 9000        # custom port
 **Key features:**
 
 - **Single check** — paste an ArXiv URL/ID or upload a PDF/BibTeX/LaTeX file
-- **Bulk check** — upload multiple files (up to 50) or a single ZIP archive; papers are grouped into a batch with a progress bar
-- **Bulk URL list** — paste up to 50 URLs or ArXiv IDs (one per line) to check in a single batch
+- **Bulk check** — upload multiple files (up to 1000) or a single ZIP archive; papers are grouped into a batch with a progress bar
+- **Bulk URL list** — paste up to 1000 URLs or ArXiv IDs (one per line) to check in a single batch
 - **Status dashboard** — filterable badge counts for errors, warnings, unverified, and hallucinated references
 - **Reference cards** — per-reference details with corrections, source links (Semantic Scholar, ArXiv, DOI), and hallucination assessment
 - **Export** — download corrections as Markdown, plain text, or BibTeX
@@ -808,7 +808,7 @@ In the web UI: **Settings → AI Detection → Watermark & provenance**. The res
 
 ### Web UI
 
-Upload multiple files or a ZIP archive to check up to 50 papers in a single batch. Alternatively, paste a list of URLs or ArXiv IDs (one per line). Batches track progress per paper and appear as a group in the history sidebar.
+Upload multiple files or a ZIP archive to check up to 1000 papers in a single batch. Alternatively, paste a list of URLs or ArXiv IDs (one per line). Batches track progress per paper and appear as a group in the history sidebar.
 
 Supported file types: **PDF, TXT, TEX, BIB, BBL, ZIP**.
 

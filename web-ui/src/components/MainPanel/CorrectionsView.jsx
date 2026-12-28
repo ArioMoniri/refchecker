@@ -17,9 +17,12 @@ import {
   verifyReferenceInCheck,
 } from '../../utils/api'
 import { useStyleStore } from '../../stores/useStyleStore'
+import useCopy from '../../hooks/useCopy'
 import useReferenceActions, { failureReason, patchReferenceRow } from '../../hooks/useReferenceActions'
 import { useRecheckStore, useRunningRechecks } from '../../stores/useRecheckStore'
 import NoReferences from './NoReferences'
+import { AddReferencePanel } from './ReferenceActionsBar'
+import RemovedRefsStrip from './RemovedRefsStrip'
 import { wordDiff } from '../../utils/wordDiff'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { applyStatusFilter, computeReferenceStats, correctionTags, getEffectiveReferenceStatus, titleOrLabel } from '../../utils/referenceStatus'
@@ -129,7 +132,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
   const setFormat = useStyleStore(s => s.setFormat)
   const styleOptions = useStyleStore(s => s.styleOptions)
   const setStyleOptions = useStyleStore(s => s.setStyleOptions)
-  const [copiedKey, setCopiedKey] = useState(null)
+  const { copy, label: copyLabel } = useCopy()
   const [showDiff, setShowDiff] = useState(true)
   const [styleError, setStyleError] = useState(null)
   const [confirm, confirmDialog] = useConfirm()
@@ -260,7 +263,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
     return d && (!d.titles || d.titles.includes(ref.title)) ? d : undefined
   }
   const render = (ref, i) => {
-    try { return exportReferenceAsStyle(ref, format, i, effectiveOptions) } catch { return 'This style could not be rendered' }
+    try { return exportReferenceAsStyle(ref, format, refNumber(ref, i) - 1, effectiveOptions) } catch { return 'This style could not be rendered' }
   }
   const renderCorrected = (ref, i) => {
     const d = decisionFor(ref, i)
@@ -417,14 +420,6 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
 
   const acceptedText = acceptedRefs.map(({ ref, i }) => renderCorrected(ref, i)).join('\n\n')
 
-  const copy = async (key, text) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopiedKey(key)
-      setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1500)
-    } catch { /* clipboard may be unavailable in some WebView contexts */ }
-  }
-
   const exportChangedList = () => {
     if (acceptedRefs.length === 0) return
     const { ext, mime } = STYLE_EXT[format] || STYLE_EXT.plaintext
@@ -477,7 +472,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
             {' · '}
             <span>{rejectedCount} rejected</span>
             {summaryActive && (
-              <span className="ml-1">· filtered by {statusFilter.join(', ')} in the Summary</span>
+              <span className="ml-1">· filtered by {statusFilter.map(f => getVerdict(f).label.toLowerCase()).join(', ')} in the Summary</span>
             )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -610,10 +605,10 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
             className="rc-btn rc-control rc-btn-outline"
             type="button"
           >Reset decisions</button>
-          <button onClick={() => copy('__applied__', acceptedText)} disabled={appliedCount === 0}
+          <button onClick={() => copy(acceptedText, '__applied__')} disabled={appliedCount === 0}
             className="rc-btn rc-control rc-btn-outline"
             type="button"
-          >{copiedKey === '__applied__' ? 'Copied' : 'Copy applied'}</button>
+          >{copyLabel('Copy applied', '__applied__')}</button>
           <button onClick={exportChangedList} disabled={appliedCount === 0}
             className="rc-btn rc-control rc-btn-outline"
             type="button"
@@ -622,81 +617,21 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
           <button onClick={() => setShowAdd(v => !v)} disabled={!selectedCheckId}
             className="rc-btn rc-control rc-btn-outline"
             type="button"
-            title="Add a new reference to this check"
-          ><Icon name="plus" size={14} /> Add reference</button>
+            aria-expanded={showAdd}
+            title="Add a missing reference and verify it"
+          >{showAdd ? 'Close form' : <><Icon name="plus" size={14} /> Add reference</>}</button>
         </div>
       </div>
 
       {showAdd && (
-        <div className="p-3 rc-card space-y-2">
-          <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            The reference is added to this check and verified right away.
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            <input type="text" aria-label="Title" placeholder="Title" value={newRef.title} onChange={(e) => setNewRef({ ...newRef, title: e.target.value })} className="rc-input" />
-            <input type="text" aria-label="Authors" placeholder="Authors (comma-separated)" value={newRef.authors} onChange={(e) => setNewRef({ ...newRef, authors: e.target.value })} className="rc-input" />
-            <input type="number" aria-label="Year" placeholder="Year" value={newRef.year} onChange={(e) => setNewRef({ ...newRef, year: e.target.value })} className="rc-input" />
-            <input type="text" aria-label="DOI" placeholder="DOI (10.xxxx/xxxx)" value={newRef.doi} onChange={(e) => setNewRef({ ...newRef, doi: e.target.value })} className="rc-input" />
-            <input type="text" aria-label="arXiv ID" placeholder="arXiv ID" value={newRef.arxiv_id} onChange={(e) => setNewRef({ ...newRef, arxiv_id: e.target.value })} className="rc-input" />
-          </div>
-          <div className="flex gap-2">
-            <button onClick={() => handleAddRef()} disabled={busyKey === '__add__'}
-              className="rc-btn rc-control rc-btn-primary"
-              type="button"
-            >{busyKey === '__add__' ? 'Adding…' : 'Save reference'}</button>
-            <button onClick={() => setShowAdd(false)} className="rc-btn rc-btn-outline rc-control" type="button"
-            >Cancel</button>
-          </div>
+        <div className="rc-card overflow-hidden">
+          <AddReferencePanel newRef={newRef} setNewRef={setNewRef} busyKey={busyKey} onSave={handleAddRef} onCancel={() => setShowAdd(false)} />
         </div>
       )}
 
-      {/* Undo strip — appears after the user removes a ref from this
-          tab. Mirrors the strip in the References tab so the same
-          stash is visible regardless of which view did the remove. */}
-      {removedRefs && removedRefs.length > 0 && (
-        <div
-          className="px-3 py-2 rounded-lg border text-xs flex items-center gap-2 flex-wrap"
-          style={{
-            borderColor: 'var(--color-border)',
-            background: 'var(--color-bg-tertiary)',
-            color: 'var(--color-text-secondary)',
-          }}
-        >
-          <span style={{ fontWeight: 500 }}>
-            Removed ({removedRefs.length})
-          </span>
-          <span style={{ color: 'var(--color-text-muted)' }}>
-            Choose one to put it back and verify it again.
-          </span>
-          <div className="flex flex-wrap gap-1.5 ml-auto">
-            {removedRefs.slice(0, 6).map(snap => {
-              const label = (snap.title || snap.doi || snap.arxiv_id || '(untitled)').toString()
-              const short = label.length > 48 ? `${label.slice(0, 48)}…` : label
-              return (
-                <button
-                  key={snap._stashKey}
-                  onClick={() => handleRestoreRef(snap)}
-                  disabled={!!globalBusy}
-                  className="rc-btn rc-btn-sm rc-btn-outline rc-control"
-                  title={`Undo remove: ${label}`}
-                >
-                  <Icon name="undo" size={12} /> {short}
-                </button>
-              )
-            })}
-            {removedRefs.length > 6 && (
-              <span style={{ color: 'var(--color-text-muted)' }}>
-                +{removedRefs.length - 6} more
-              </span>
-            )}
-            <button
-              onClick={clearRemovedRefs}
-              className="rc-btn rc-btn-sm rc-btn-ghost rc-control"
-              title="Discard the undo list"
-            >
-              Clear
-            </button>
-          </div>
+      {removedRefs.length > 0 && (
+        <div className="rc-card overflow-hidden">
+          <RemovedRefsStrip removedRefs={removedRefs} busy={!!globalBusy} onRestore={handleRestoreRef} onClear={clearRemovedRefs} />
         </div>
       )}
 
@@ -763,10 +698,10 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
                     className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={editingKey === key}
                     type="button"
                   >Edit</button>
-                  <button onClick={() => copy(key, correctedStr)}
+                  <button onClick={() => copy(correctedStr, key)}
                     className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                     type="button"
-                  >{copiedKey === key ? 'Copied' : 'Copy'}</button>
+                  >{copyLabel('Copy', key)}</button>
                   {(decision?.status === 'applied' || decision?.status === 'edited') && (
                     <button onClick={() => restoreOriginal(ref, i)} disabled={checking}
                       className="rc-btn rc-btn-sm rc-btn-outline rc-control"

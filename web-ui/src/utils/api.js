@@ -312,6 +312,9 @@ export const listSeenReferences = (limit = 200, offset = 0, q = null) =>
 // global Seen-References cache. Idempotent; returns {added, times_seen}.
 export const addSeenReference = (reference, checkId = null, paperTitle = null) =>
   api.post('/references/seen', { reference, check_id: checkId, paper_title: paperTitle })
+// Whether the library holds this reference: { in_library, times_seen }.
+export const lookupSeenReference = (reference) =>
+  api.post('/references/seen/lookup', { reference })
 // Journal/venue metadata for the venue-name hover (OpenAlex /sources + DOAJ
 // guidelines). Soft-fails to { available: false }; never fabricates.
 export const getVenueProfile = ({ venue_id = null, issn = null, venue_name = null } = {}) =>

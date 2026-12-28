@@ -9,7 +9,6 @@ import {
   exportReferenceAsStyle,
   CITATION_STYLES,
   CITATION_STYLE_DEFAULTS,
-  copyToClipboard,
   displayReferenceValue,
   countLabel,
 } from '../../utils/formatters'
@@ -37,6 +36,7 @@ import VerdictBlock from './VerdictBlock'
 import ReferenceKindBadge from './ReferenceKindBadge'
 import ReferenceNotes from './ReferenceNotes'
 import ArticleAssistant from '../MainPanel/ArticleAssistant'
+import useCopy from '../../hooks/useCopy'
 import GlassMenu, { MenuItem, MenuLabel } from '../common/GlassMenu'
 import Icon from '../common/Icon'
 import StatusMark from '../common/StatusMark'
@@ -235,8 +235,10 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   // multiple times; expands inline on click. Persists nothing — every
   // tab switch or re-render starts collapsed again.
   const [contextOpen, setContextOpen] = useState(false)
+  const [allContexts, setAllContexts] = useState(false)
 
   // Handle export for this single reference
+  const { copy, label: copyLabel, last: copied } = useCopy()
   const handleExport = async (format) => {
     let content
     switch (format) {
@@ -247,12 +249,12 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
         content = exportReferenceAsPlainText(reference)
         break
       case 'bibtex':
-        content = exportReferenceAsBibtex(reference)
+        content = exportReferenceAsBibtex(reference, numberToShow ?? 0)
         break
       default:
         content = exportReferenceAsMarkdown(reference)
     }
-    await copyToClipboard(content)
+    await copy(content)
   }
 
   // Format URL type for display
@@ -368,8 +370,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           <GlassMenu
             label="Copy corrected reference"
             trigger={(props) => (
-              <button type="button" className="rc-iconbtn rc-iconbtn-sm rc-control" title="Copy corrected reference" aria-label="Copy corrected reference" {...props}>
-                <Icon name="copy" size={14} />
+              <button type="button" className="rc-iconbtn rc-iconbtn-sm rc-control" title={copyLabel('Copy corrected reference')} aria-label="Copy corrected reference" {...props}>
+                <Icon name={copied?.ok ? 'check' : 'copy'} size={14} />
               </button>
             )}
           >
@@ -382,6 +384,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               </>
             )}
           </GlassMenu>
+          <span role="status" className={copied && !copied.ok ? 'text-xs' : 'sr-only'}>{copied ? copyLabel('') : ''}</span>
         </div>
 
         {/* When a non-default citation style is picked, render the reference
@@ -555,7 +558,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                     {
                       reference.citation_contexts?.length > 0 ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          {reference.citation_contexts.slice(0, 3).map((ctx, i) => {
+                          {reference.citation_contexts.slice(0, allContexts ? undefined : 3).map((ctx, i) => {
                             // Split sentence at marker for inline bold
                             // without dangerouslySetInnerHTML.
                             const marker = ctx.marker || ''
@@ -633,6 +636,11 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                               </div>
                             )
                           })}
+                          {reference.citation_contexts.length > 3 && (
+                            <button type="button" className="rc-text-btn" style={{ alignSelf: 'flex-start' }} onClick={() => setAllContexts((v) => !v)}>
+                              {allContexts ? 'Show the first 3 excerpts' : `Show all ${reference.citation_contexts.length} excerpts`}
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <span
@@ -1156,7 +1164,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
     // publishes no i10-index, so OpenAlex is queried alongside it rather than
     // only when S2 is missing.
     const key = s2 || oa ? `${s2 || ''}|${oa || ''}` : null
-    if (!key || profile) return
+    if (!key || (profile && !profile.failed)) return
     if (_authorProfileCache.has(key)) { setProfile(_authorProfileCache.get(key)); return }
     fetchAuthorProfile({ author_id: s2 || null, openalex_id: oa || null })
       .then(res => {
@@ -1164,7 +1172,8 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
         _authorProfileCache.set(key, data)
         setProfile(data)
       })
-      .catch(() => { /* keep basic card */ })
+      // Keep the basic card. Nothing is cached, so opening it again retries.
+      .catch(() => { setProfile({ available: false, failed: true }) })
   }
 
   // Name/title resolution against OpenAlex, which is what surfaces an ORCID for
@@ -1191,7 +1200,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
         if (data.available) { setFoundProfile(data); setFindState('found') }
         else setFindState('miss')
       })
-      .catch(() => { setFindState('miss') })
+      .catch(() => { setFindState('failed') })
   }
 
   // 250ms hover delay so brushing past names doesn't flash the popover. The
@@ -1255,7 +1264,11 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       const inPop = isEventInside(ev, popoverRef.current)
       if (!inAnchor && !inPop) closeCard()
     }
-    const onKey = (ev) => { if (ev.key === 'Escape') closeCard() }
+    const onKey = (ev) => {
+      if (ev.key !== 'Escape') return
+      if (popoverRef.current?.contains(document.activeElement)) wrapperRef.current?.querySelector('a')?.focus()
+      closeCard()
+    }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
     return () => {
@@ -1369,6 +1382,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       ref={wrapperRef}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
+      {...keyboardCard(onEnter, onLeave, popoverRef)}
       style={{ position: 'relative', display: 'inline-block' }}
     >
       {preferredHref ? (
@@ -1546,6 +1560,9 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
               {findState === 'loading' && (
                 <span style={{ color: 'var(--color-text-muted)' }}>Searching for a confident match…</span>
               )}
+              {findState === 'failed' && (
+                <span style={{ color: 'var(--color-text-secondary)' }}>The lookup did not finish. Open this card again to retry.</span>
+              )}
               {findState === 'miss' && (
                 <span style={{ color: 'var(--color-text-muted)' }} title="No author on a matching work corroborated this name — nothing was guessed.">
                   No confident match
@@ -1592,6 +1609,9 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             </div>
           )}
 
+          {profile?.failed && (
+            <div className="px-3 pb-2.5" style={{ color: 'var(--color-text-secondary)' }}>The profile could not be loaded. Open this card again to retry.</div>
+          )}
           {loading && (
             <div className="px-3 pb-2.5" style={{ color: 'var(--color-text-muted)' }}>Loading profile…</div>
           )}
@@ -1627,6 +1647,23 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
   )
 }
 
+/**
+ * The hover cards, for the keyboard: Tab to the name opens the card, the Down
+ * arrow moves into its links, and leaving both closes it.
+ */
+function keyboardCard(open, close, card) {
+  const byKeyboard = (el) => { try { return el.matches(':focus-visible') } catch { return true } }
+  return {
+    onFocus: (ev) => { if (card.current?.contains(ev.target) || byKeyboard(ev.target)) open() },
+    onBlur: () => close(),
+    onKeyDown: (ev) => {
+      if (ev.key !== 'ArrowDown' || !card.current || card.current.contains(ev.target)) return
+      const first = card.current.querySelector('a, button')
+      if (first) { ev.preventDefault(); first.focus() }
+    },
+  }
+}
+
 const venuePopover = {
   position: 'fixed', zIndex: 'var(--z-tooltip)', width: 'max-content', maxWidth: 360, maxHeight: '60vh', overflowY: 'auto',
   padding: '12px', borderRadius: 'var(--radius-lg)', whiteSpace: 'normal',
@@ -1646,13 +1683,15 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
   const [vp, setVp] = useState(null)
   const vpEnter = useRef(null)
   const vpAnchor = useRef(null)
+  const vpCard = useRef(null)
   const [vpPlace, setVpPlace] = useState({ left: 0, top: 0 })
   const vpLeave = useRef(null)
   const loadVenue = () => {
-    if (vp) return
+    if (vp && !vp.failed) return
+    setVp(null)
     getVenueProfile({ venue_id: venueOpenalexId || null, venue_name: venue || null })
       .then((res) => setVp(res?.data || { available: false }))
-      .catch(() => setVp({ available: false }))
+      .catch(() => setVp({ available: false, failed: true }))
   }
   const vpOnEnter = () => {
     if (vpLeave.current) { clearTimeout(vpLeave.current); vpLeave.current = null }
@@ -1683,6 +1722,16 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
       setVpOpen(false)
     }, 150)
   }
+  useEffect(() => {
+    if (!vpOpen) return undefined
+    const onKey = (ev) => {
+      if (ev.key !== 'Escape') return
+      if (vpCard.current?.contains(document.activeElement)) vpAnchor.current?.querySelector('a')?.focus()
+      setVpOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [vpOpen])
   useEffect(() => () => {
     if (vpEnter.current) clearTimeout(vpEnter.current)
     if (vpLeave.current) clearTimeout(vpLeave.current)
@@ -1747,7 +1796,7 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
     openExternal(href)
   }
   return (
-    <div ref={vpAnchor} onMouseEnter={vpOnEnter} onMouseLeave={vpOnLeave} title={nativeTitle}
+    <div ref={vpAnchor} onMouseEnter={vpOnEnter} onMouseLeave={vpOnLeave} {...keyboardCard(vpOnEnter, vpOnLeave, vpCard)} title={nativeTitle}
       style={{ color: 'var(--color-text-secondary)', position: 'relative', display: 'inline-block' }}>
       {href ? (
         <a
@@ -1774,7 +1823,7 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
         </span>
       )}
       {vpOpen && vp && vp.available && createPortal(
-        <div role="tooltip" className="text-xs"
+        <div ref={vpCard} role="tooltip" className="text-xs"
           style={{ ...venuePopover, ...vpPlace }}>
           <div style={{ fontWeight: 500, marginBottom: 3 }}>{vp.display_name}</div>
           {vp.publisher && <div style={{ color: 'var(--color-text-muted)' }}>Publisher: {vp.publisher}</div>}
@@ -1809,7 +1858,7 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
       {vpOpen && vp && vp.available === false && createPortal(
         <div role="tooltip" className="text-xs"
           style={{ ...venuePopover, ...vpPlace, color: 'var(--color-text-secondary)' }}>
-          No additional journal metadata found for this venue.
+          {vp.failed ? 'Journal details could not be loaded. Point here again to retry.' : 'No additional journal metadata found for this venue.'}
         </div>,
         document.body,
       )}

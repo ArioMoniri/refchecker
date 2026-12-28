@@ -788,3 +788,29 @@ def test_multiuser_rejects_server_side_paperclip_key_storage(auth_db, monkeypatc
         _run(api_main.set_paperclip_key(api_main.PaperclipKeyUpdate(api_key="pc-key"), owner))
     assert exc.value.status_code == 410
     assert _run(db.has_setting("paperclip_api_key")) is False
+
+
+def test_the_shared_library_names_no_other_users_paper_and_only_an_admin_empties_it(auth_db):
+    api_main, db = auth_db
+    owner, other = (_run(_create_user(api_main, db, name)) for name in ("owner", "other"))
+    check = _run(db.create_pending_check(paper_title="Unpublished draft", paper_source="draft.pdf", source_type="file", user_id=owner.id))
+    ref = {"title": "Example study", "authors": ["Jane Roe"], "status": "verified", "doi": "10.5555/a"}
+    _run(db.upsert_verified_reference(ref, check_id=check, paper_title="Unpublished draft"))
+
+    def listed(user, q=None):
+        return _run(api_main.list_seen_references(limit=10, offset=0, q=q, current_user=user))
+
+    assert listed(owner)["items"][0]["last_seen_paper_title"] == "Unpublished draft"
+    page = listed(other)
+    assert (page["items"][0]["last_seen_check_id"], page["items"][0]["last_seen_paper_title"], page["db_path"]) == (None, None, "")
+    assert (page["shared"], page["can_manage"]) == (True, False)
+    assert (listed(other, "no such work")["total"], listed(other, "no such work")["matching"]) == (1, 0)
+
+    request = api_main._RemoveSeenReferenceRequest(reference=ref)
+    assert _run(api_main.lookup_seen_reference(request, other)) == {"in_library": True, "times_seen": 1}
+    for refused in (api_main.clear_seen_references(other), api_main.remove_seen_reference_by_body(request, other)):
+        with pytest.raises(HTTPException) as exc:
+            _run(refused)
+        assert exc.value.status_code == 403
+    other.is_admin = True
+    assert _run(api_main.remove_seen_reference_by_body(request, other))["removed"] is True

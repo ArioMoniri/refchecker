@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
 // The author popover is lazy — mock api.js so the profile fetch is
@@ -7,6 +7,7 @@ const fetchAuthorProfile = vi.hoisted(() => vi.fn())
 vi.mock('../../utils/api', () => ({
   getVenueProfile: vi.fn().mockResolvedValue({ data: { available: false } }),
   fetchAuthorProfile,
+  findAuthorProfile: vi.fn().mockResolvedValue({ data: { available: false } }),
   addSeenReference: vi.fn(),
 }))
 vi.mock('../../utils/tauriBridge', () => ({ openExternal: vi.fn(), isTauri: () => false }))
@@ -114,5 +115,30 @@ describe('ReferenceCard author popover — dismissal', () => {
       fireEvent.mouseMove(document.body)
       expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     }, { timeout: 1500, interval: 50 })
+  })
+})
+
+describe('ReferenceCard author card from the keyboard', () => {
+  it('opens on focus, lets the Down arrow reach its links, and Escape returns to the name', async () => {
+    render(<ReferenceCard reference={REF} index={0} />)
+    const { matches } = Element.prototype
+    vi.spyOn(Element.prototype, 'matches').mockImplementation(function (s) { return s === ':focus-visible' || matches.call(this, s) })
+    act(() => authorEl().focus())
+    const card = await screen.findByRole('tooltip', {}, { timeout: 1500 })
+    fireEvent.keyDown(authorEl(), { key: 'ArrowDown' })
+    expect(card.contains(document.activeElement)).toBe(true)
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(authorEl()).toHaveFocus()
+    Element.prototype.matches.mockRestore()
+  })
+
+  it('says the profile could not be loaded, instead of loading for ever, and retries', async () => {
+    fetchAuthorProfile.mockRejectedValue(new Error('no network'))
+    const ref = { ...REF, enrichment: { authors: [{ name: 'Per Buchwald', openalex_id: 'A999' }] } }
+    render(<ReferenceCard reference={ref} index={0} />)
+    fireEvent.mouseEnter(authorEl())
+    expect(await screen.findByText(/could not be loaded/, {}, { timeout: 1500 })).toBeInTheDocument()
+    expect(screen.queryByText('Loading profile…')).toBeNull()
   })
 })

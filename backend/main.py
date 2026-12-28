@@ -1122,6 +1122,16 @@ def _require_admin(current_user: UserInfo) -> None:
         raise HTTPException(status_code=403, detail="Admin required")
 
 
+def _require_library_manager(current_user: UserInfo) -> None:
+    """The library is one list for the whole server, so with accounts only an
+    administrator may take entries out of it."""
+    if is_multiuser_mode() and not current_user.is_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Everyone on this server shares this library, so only an administrator can change what it holds.",
+        )
+
+
 async def _save_upload_file(upload: UploadFile, dest_path: Path, max_bytes: int) -> int:
     """Persist an uploaded file with a hard byte cap enforced while streaming."""
     total_bytes = 0
@@ -7544,6 +7554,14 @@ class _AddReferenceRequest(BaseModel):
     insert_at_index: Optional[int] = None
     # "Undo Remove" sends the uid the reference had, so it stays the same one.
     uid: Optional[str] = Field(default=None, pattern=r"^[a-z0-9]{1,40}$")
+    # And what the paper says about it (_FROM_THE_PAPER), which verifying the
+    # reference again cannot bring back.
+    from_paper: Optional[Dict[str, Any]] = None
+
+
+# Read from the document, not from a database: kept when a reference is
+# verified again or put back.
+_FROM_THE_PAPER = ("cited_before_fix", "original_reference", "citation_contexts", "citation_context", "citation_count")
 
 
 async def _resolve_doi_via_crossref(doi: str) -> Optional[Dict[str, Any]]:
@@ -7783,8 +7801,9 @@ async def add_reference_to_check(
     incoming_doi = _normalize_doi(payload.doi)
     incoming_arxiv = _norm_arxiv(payload.arxiv_id)
     incoming_title = _norm_title(payload.title)
-    if incoming_doi or incoming_arxiv or incoming_title:
-        for r in refs:
+    # Undo puts back a reference this check already had, a duplicate included.
+    if not payload.uid and (incoming_doi or incoming_arxiv or incoming_title):
+        for position, r in enumerate(refs, 1):
             if not isinstance(r, dict):
                 continue
             existing_doi = _normalize_doi(r.get("doi") or r.get("verified_doi"))
@@ -7805,8 +7824,9 @@ async def add_reference_to_check(
                     status_code=409,
                     content={
                         "duplicate": True,
-                        "existing_index": r.get("index"),
-                        "message": f"Already reference [{r.get('index')}] in this check.",
+                        # The number on screen; the stored one has gaps after a removal.
+                        "existing_index": position,
+                        "message": f"Already reference [{position}] in this check.",
                     },
                 )
 
@@ -7844,8 +7864,11 @@ async def add_reference_to_check(
         "status": "pending",
         "errors": [],
         "warnings": [],
-        "suggestions": [{"message": "Added manually — re-run the check or click Verify to validate.", "error_type": "manual"}],
+        "suggestions": [],
+        **{field: (payload.from_paper or {})[field] for field in _FROM_THE_PAPER if (payload.from_paper or {}).get(field)},
     }
+    if not payload.uid:
+        new_ref["suggestions"].append({"message": "Added by hand and not verified yet. Use Re-verify to check it.", "error_type": "manual"})
     # Snapshot the existing printed indices BEFORE any renumber, so we can
     # return a real before/after renumber map (drives the "document changes"
     # preview in the UI — no PDF is mutated; this is the list-level diff only).
@@ -8036,13 +8059,13 @@ async def verify_single_reference(
         if _cited_values(target["cited_before_fix"]) == _cited_values(target):
             del target["cited_before_fix"]
 
-    # Try the global identity cache first — same shortcut the live pipeline
-    # uses. If we hit, we skip the network call entirely. Not after an edit: the
-    # key is the work's identity, so a corrected venue or author list would get
-    # the verdict of the uncorrected citation, and its old values, back.
+    # A reference just added may take its first result from the library, as a
+    # check does. One that has a result may not: the library holds that same
+    # result, so asking to verify again would change nothing. Nor may an edited
+    # one, which would get the verdict of the uncorrected citation back.
     metadata_changed = bool(body and (body.apply_correction or body.overrides))
     cached = None
-    if not metadata_changed:
+    if not metadata_changed and target.get("status") == "pending":
         try:
             cached = await db.lookup_verified_reference(target)
         except Exception:
@@ -8087,7 +8110,7 @@ async def verify_single_reference(
         updated = dict(cached["result"])
         updated["id"] = target.get("id")
         # What belongs to this check's own row, not to the shared library.
-        for k in ("cited_before_fix", "original_reference", "citation_contexts", "citation_context", "citation_count"):
+        for k in _FROM_THE_PAPER:
             if k in target:
                 updated[k] = target[k]
         updated["from_cache"] = True
@@ -8143,6 +8166,12 @@ async def verify_single_reference(
     from refchecker.utils.error_utils import apply_reference_updates, result_remarks
     apply_reference_updates(updated, errors)
     updated.update(result_remarks(errors))
+    # No model is asked here, so an earlier "likely hallucinated" stands while
+    # the same citation still leads to no matching work, and only then.
+    if target.get("status") == "hallucination" and status in ("unverified", "error") and not metadata_changed:
+        status = "hallucination"
+    elif target.get("hallucination_assessment"):
+        updated.pop("hallucination_assessment")
     updated["status"] = status
     updated["errors"] = ref_errors
     updated["warnings"] = ref_warnings
@@ -10344,7 +10373,8 @@ async def list_seen_references(
     title/authors/doi when supplied."""
     limit = max(1, min(1000, int(limit or 200)))
     offset = max(0, int(offset or 0))
-    rows = await db.list_verified_references(limit=limit, offset=offset, q=q)
+    shared = is_multiuser_mode()
+    rows = await db.list_verified_references(limit=limit, offset=offset, q=q, user_id=get_user_id_filter(current_user))
     total = await db.count_verified_references()
     # v0.7.69: surface recent-growth so the FE chip can answer "is the
     # count actually stuck or just an old snapshot?" without forcing
@@ -10352,12 +10382,16 @@ async def list_seen_references(
     recent_growth = await db.verified_references_recent_growth()
     return {
         "total": total,
+        # How many the search lists, which is what the pages count.
+        "matching": await db.count_verified_references(q) if q else total,
         "limit": limit,
         "offset": offset,
         "items": rows,
+        "shared": shared,
+        "can_manage": not shared or bool(current_user.is_admin),
         # Expose where the cache lives so users can spot a path mismatch
         # between an old install's cache_dir and the new install.
-        "db_path": str(getattr(db, "db_path", "")),
+        "db_path": "" if shared else str(getattr(db, "db_path", "")),
         "recent_growth": recent_growth,
     }
 
@@ -10380,8 +10414,7 @@ async def add_seen_reference(req: _AddSeenReferenceRequest,
         ident = await db.upsert_verified_reference(ref, check_id=req.check_id, paper_title=req.paper_title)
         if not ident:
             return {"added": False, "times_seen": 0, "reason": "no identity key"}
-        row = await db.lookup_verified_reference(ref)
-        return {"added": True, "times_seen": (row or {}).get("times_seen") or 1}
+        return {"added": True, "times_seen": await db.times_reference_seen(ref) or 1}
     except HTTPException:
         raise
     except Exception as e:
@@ -10393,6 +10426,7 @@ async def add_seen_reference(req: _AddSeenReferenceRequest,
 async def clear_seen_references(current_user: UserInfo = Depends(require_user)):
     """Wipe the entire Seen References cache. Powers the 'Clear cache'
     button on the Seen Refs tab."""
+    _require_library_manager(current_user)
     removed = await db.clear_verified_references()
     return {"removed": removed}
 
@@ -10413,8 +10447,17 @@ async def remove_seen_reference(identity_key: str,
     whole-cache wipe above. Idempotent: returns {removed: False} when no
     matching row exists. Same auth gating as the other /references/seen
     endpoints."""
+    _require_library_manager(current_user)
     removed = await db.delete_verified_reference((identity_key or "").strip())
     return {"removed": removed}
+
+
+@app.post("/api/references/seen/lookup")
+async def lookup_seen_reference(req: _RemoveSeenReferenceRequest,
+                                current_user: UserInfo = Depends(require_user)):
+    """Whether the library holds this reference. Changes nothing."""
+    times_seen = await db.times_reference_seen(req.reference or {})
+    return {"in_library": times_seen > 0, "times_seen": times_seen}
 
 
 @app.post("/api/references/seen/remove")
@@ -10426,6 +10469,7 @@ async def remove_seen_reference_by_body(req: _RemoveSeenReferenceRequest,
     Returns {removed: bool}; removed=False when the ref yields no safe
     identity key or no matching row exists. Same auth gating as the other
     /references/seen endpoints."""
+    _require_library_manager(current_user)
     ref = req.reference if isinstance(req.reference, dict) else {}
     ident = db.reference_identity_key(ref)
     if not ident:
@@ -10554,6 +10598,7 @@ async def backfill_seen_references(current_user: UserInfo = Depends(require_user
     bug), and as a diagnostic: the response reports how many NEW vs
     DUPLICATE rows landed, so the user can see whether their recent
     checks actually produce new identity keys."""
+    _require_library_manager(current_user)
     result = await db.backfill_seen_references()
     return result
 
