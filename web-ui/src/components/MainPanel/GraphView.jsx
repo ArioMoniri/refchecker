@@ -1,5 +1,7 @@
 import { useMemo, useRef, useEffect, useState, lazy, Suspense } from 'react'
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
+import { applyStyleToReference } from '../../utils/styleIssues'
+import { useStyleStore } from '../../stores/useStyleStore'
 import { fetchCitationGraph, expandPaper } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
 import Icon from '../common/Icon'
@@ -70,6 +72,7 @@ function graphToCanvasPoint(transform, x, y) {
 export default function GraphView({ references, paperTitle }) {
   const containerRef = useRef(null)
   const fgRef = useRef(null)
+  const activeStyle = useStyleStore(s => s.format)
   const autoFittingRef = useRef(false)
   const lastNodeClickRef = useRef({ id: null, at: 0 })
   const [dims, setDims] = useState({ w: 800, h: 560 })
@@ -154,7 +157,8 @@ export default function GraphView({ references, paperTitle }) {
   }, [references, paperTitle, aiGenMode])
 
   const graphData = useMemo(() => {
-    const refs = (references || []).filter(Boolean)
+    // The citation style is applied first, as in the list and the Summary.
+    const refs = (references || []).filter(Boolean).map(r => applyStyleToReference(r, activeStyle))
     const nodes = [{
       id: '__source__',
       label: paperTitle || '(source paper)',
@@ -271,7 +275,7 @@ export default function GraphView({ references, paperTitle }) {
     }
 
     return { nodes, links: edges }
-  }, [references, paperTitle, serverGraph, expandedNodes, hideSourceSpokes])
+  }, [references, activeStyle, paperTitle, serverGraph, expandedNodes, hideSourceSpokes])
 
   // Tune the force-graph engine: orphans (refs with no co-citation
   // edges) should drift outward so they cluster at the rim — that's the

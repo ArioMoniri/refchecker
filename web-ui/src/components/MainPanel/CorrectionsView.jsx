@@ -22,7 +22,7 @@ import { useRecheckStore, useRunningRechecks } from '../../stores/useRecheckStor
 import NoReferences from './NoReferences'
 import { wordDiff } from '../../utils/wordDiff'
 import { useCheckStore } from '../../stores/useCheckStore'
-import { computeReferenceStats, getEffectiveReferenceStatus, isFinalUnverified, titleOrLabel } from '../../utils/referenceStatus'
+import { applyStatusFilter, computeReferenceStats, correctionTags, getEffectiveReferenceStatus, titleOrLabel } from '../../utils/referenceStatus'
 import { applyStyleToReference } from '../../utils/styleIssues'
 import { refNumber, refRequestId } from '../../utils/referenceIdentity'
 import { VERDICTS, getVerdict } from '../../utils/verdicts'
@@ -31,34 +31,6 @@ import Icon from '../common/Icon'
 import Notice from '../common/Notice'
 import StatusMark from '../common/StatusMark'
 import { useConfirm } from '../common/useConfirm'
-
-/**
- * The verdicts the Summary panel can filter by.
- * Used only for per-row badges — the actual selected filter set lives
- * in useCheckStore.statusFilter so the Summary chips drive both tabs.
- */
-const CATEGORIES = ['error', 'warning', 'unverified', 'hallucination', 'suggestion']
-
-function classifyReference(ref, isCheckComplete) {
-  // Use the same single-category resolver the References list and the
-  // Summary chip counts use, so a ref with both an error and a warning
-  // is counted as an error in both places — not as both. The Set return
-  // type stays for backward compatibility with the filter/badge code.
-  const tags = new Set()
-  const status = getEffectiveReferenceStatus(ref, isCheckComplete)
-  if (status === 'error') tags.add('error')
-  else if (status === 'warning') tags.add('warning')
-  else if (status === 'suggestion') tags.add('suggestion')
-  else if (status === 'unverified' && !isFinalUnverified(ref)) tags.add('unverified')
-  else if (status === 'hallucinated' || status === 'hallucination') tags.add('hallucination')
-  // Hallucination is an extra signal that can co-exist with errors when the
-  // verifier confirms it — keep both tags so the filter can find it via
-  // either chip.
-  if (ref.hallucination_assessment?.verdict?.toUpperCase?.() === 'LIKELY') {
-    tags.add('hallucination')
-  }
-  return tags
-}
 
 function DiffSide({ ops, side, fontFamily }) {
   return (
@@ -246,7 +218,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
   // Pre-filter each ref's errors/warnings against the user's selected
   // citation style — author-count "mismatches" that just reflect the
   // style's own et-al rules aren't real corrections (#19, #21). The
-  // filtered refs then flow into classifyReference + the renderer so a
+  // filtered refs then flow into correctionTags + the renderer so a
   // ref whose only "issue" was style-conforming et-al drops out of the
   // Corrections list entirely.
   const styleFilteredRefs = useMemo(() => {
@@ -256,7 +228,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
   const categorized = useMemo(() => {
     return (styleFilteredRefs || [])
       .map((ref, i) => {
-        return { ref, tags: classifyReference(ref, isCheckComplete), _decisionKey: refRequestId(ref, i) }
+        return { ref, tags: correctionTags(ref, isCheckComplete), _decisionKey: refRequestId(ref, i) }
       })
       // Keep the row visible if EITHER the ref still has flagged tags OR
       // the user has already recorded a decision (applied / edited /
@@ -275,11 +247,9 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
 
   const filtered = useMemo(() => {
     if (!summaryActive) return categorized
-    return categorized.filter(({ tags }) => {
-      for (const t of tags) if (statusFilter.includes(t)) return true
-      return false
-    })
-  }, [categorized, statusFilter, summaryActive])
+    const shown = new Set(applyStatusFilter(categorized.map(({ ref }) => ref), statusFilter, isCheckComplete))
+    return categorized.filter(({ ref }) => shown.has(ref))
+  }, [categorized, statusFilter, summaryActive, isCheckComplete])
 
   const keyFor = refRequestId
 
@@ -740,7 +710,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
           const correctedStr = renderCorrected(ref, i)
           const citedStr = renderCited(ref, i)
           const ops = showDiff && decision?.status !== 'edited' ? wordDiff(citedStr, correctedStr) : null
-          const tagBadges = CATEGORIES.filter(id => tags.has(id))
+          const tagBadges = [...tags]
 
           const decisionTint =
             decision?.status === 'applied' ? 'var(--color-success-bg)' :

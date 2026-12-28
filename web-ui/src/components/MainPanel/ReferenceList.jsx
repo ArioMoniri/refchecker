@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import ReferenceCard from '../ReferenceCard/ReferenceCard'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { applyStatusFilter } from '../../utils/referenceStatus'
+import { getVerdict } from '../../utils/verdicts'
 import { applyStyleToReference } from '../../utils/styleIssues'
 import { refNumber, refRequestId } from '../../utils/referenceIdentity'
 import useReferenceActions from '../../hooks/useReferenceActions'
@@ -96,7 +97,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
         </h3>
         {statusFilter.length > 0 && (
           <span className="rc-hint">
-            Showing {filteredReferences.length} ({statusFilter.join(', ')})
+            Showing {filteredReferences.length} ({statusFilter.map(f => getVerdict(f).label.toLowerCase()).join(', ')})
           </span>
         )}
         {selectedCheckId && (

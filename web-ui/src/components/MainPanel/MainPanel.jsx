@@ -21,8 +21,9 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { useShallow } from 'zustand/react/shallow'
-import { applyStatusFilter, computeReferenceStats, getEffectiveReferenceStatus, isFinalUnverified } from '../../utils/referenceStatus'
-import { filterIssuesForStyle, CITATION_STYLES, listCustomCitationStyles } from '../../utils/formatters'
+import { applyStatusFilter, computeReferenceStats, correctionTags } from '../../utils/referenceStatus'
+import { applyStyleToReference } from '../../utils/styleIssues'
+import { CITATION_STYLES, listCustomCitationStyles } from '../../utils/formatters'
 import { useViewStore } from '../../stores/useViewStore'
 import CitationCheckLauncher from '../CitationCheck/CitationCheckLauncher'
 import GlassBar from '../common/GlassBar'
@@ -295,19 +296,15 @@ export default function MainPanel({ banner = null }) {
   // style-suppressed venue mismatch shows as "Corrections 1" while the view
   // reads "No corrections needed".
   const tabItems = useMemo(() => {
-    const refsForCount = (statusFilter || []).length
-      ? applyStatusFilter(displayRefs, statusFilter, hasEnded)
-      : (displayRefs || [])
-    const correctionsCount = refsForCount.filter(r => !(isFinalUnverified(r) && getEffectiveReferenceStatus(r, hasEnded) === 'unverified') && (
-      (filterIssuesForStyle(r.errors, r, activeStyle) || []).length ||
-      (filterIssuesForStyle(r.warnings, r, activeStyle) || []).length ||
-      r.status === 'unverified' ||
-      r.status === 'hallucinated'
-    )).length
+    const refsForCount = applyStatusFilter(
+      (displayRefs || []).map(r => applyStyleToReference(r, activeStyle)), statusFilter, hasEnded,
+    )
+    const correctionsCount = refsForCount.filter(r => correctionTags(r, hasEnded).size > 0).length
     return [
       { value: 'references', label: 'References', count: refsForCount.length },
       { value: 'corrections', label: 'Corrections', count: correctionsCount },
-      { value: 'graph', label: 'Graph', count: refsForCount.length },
+      // The graph always draws the whole bibliography.
+      { value: 'graph', label: 'Graph', count: (displayRefs || []).length },
       { value: 'similar', label: 'Similar Papers', count: null },
     ]
   }, [displayRefs, statusFilter, hasEnded, activeStyle])
