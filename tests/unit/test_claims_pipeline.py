@@ -272,6 +272,12 @@ def test_a_quote_cut_after_its_negation_supports_nothing():
      'reduce hospital admissions in screened adults', 'inconclusive'),
     ('Reductions in hospital admissions with gamma screening were seen in no age group.',
      'Reductions in hospital admissions with gamma screening', 'inconclusive'),
+    ('Gamma screening reduced hospital admissions in no age group.', 'Gamma screening reduced hospital admissions', 'inconclusive'),
+    ('Gamma screening reduced hospital admissions in none of the age groups studied.', 'Gamma screening reduced hospital admissions', 'inconclusive'),
+    ('Evidence that gamma screening reduced hospital admissions in adults is lacking.',
+     'gamma screening reduced hospital admissions in adults', 'inconclusive'),
+    ('Gamma screening was ineffective in reducing hospital admissions in adults.', 'reducing hospital admissions in adults', 'inconclusive'),
+    ('Gamma screening reduced hospital admissions with no increase in harm.', 'Gamma screening reduced hospital admissions', 'supported'),
     ('Gamma screening reduced hospital admissions in adults, but not in children.',
      'Gamma screening reduced hospital admissions in adults', 'supported'),
     ('Gamma screening reduced hospital admissions in adults who did not smoke.',
@@ -294,6 +300,18 @@ def test_a_longer_title_in_capitals_is_not_judged():
     longer = text.replace(cs.TITLES[2], cs.TITLES[2].title() + ' With Epsilon').replace('10.5555/example.3', '10.5555/other.3')
     claim = only(check(fetch=cs.fetcher({**cs.SOURCES, 3: longer})), 3)
     assert (claim['verdict'], claim['reason']) == ('not_checked', 'source_identity_mismatch')
+
+
+@pytest.mark.parametrize('heading, same', [
+    ('{} (Part 2)\nMax Poe', False), ('{} (With Diabetes)\nMax Poe', False), ('{}: Results in Diabetes\nMax Poe', False),
+    ('{}\nAuthors: {}', True), ('{}\nDr {}', True), ('{}\nAuthor links open overlay panel\n{}', True), ('Title: {}\nAuthors: {}', True),
+])
+def test_only_the_cited_work_is_judged(heading, same):
+    ref = cs.references()[2]
+    text = cs.source_text(3, 'Gamma screening did not reduce hospital admissions in any age group.')
+    document = heading.format(ref['title'].title(), ref['authors'][0]) + text[text.index('\n\nAbstract'):]
+    claim = only(check(fetch=cs.fetcher({**cs.SOURCES, 3: document})), 3)
+    assert (claim['verdict'], claim['source']['identity']) == (('contradicted', 'title') if same else ('not_checked', 'mismatch'))
 
 
 def test_notes_on_weak_evidence_are_shown_with_the_verdict():
@@ -438,6 +456,30 @@ def test_a_negation_outside_the_chosen_words_cannot_be_dropped():
     ('Alpha not only lowered mortality but also cut costs [1].', 'cut costs', 'Alpha cut costs', True),
     ('Alpha (not approved in 2001) lowered mortality [1].', 'lowered mortality', 'Alpha lowered mortality', True),
     ('Alpha lowered mortality, whereas beta did not [1].', 'Alpha lowered mortality', 'Alpha did not lower mortality', False),
+    # A "no" after a complete clause.
+    ('Alpha reduced mortality in none of the trials, and it was costly [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('Alpha reduced mortality in no age group, and it was costly [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('Alpha reduced mortality in adults under no condition [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('Alpha reduced mortality compared with placebo in very few trials [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('Alpha reduced mortality with no dose [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('Alpha reduced mortality with no increase in harm [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', True),
+    ('Alpha reduced mortality with no effect on stay [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', True),
+    ('Alpha reduced mortality compared with no treatment [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', True),
+    ('Alpha reduced mortality in patients with no history of diabetes [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', True),
+    ('Alpha reduced mortality and showed no effect on stay [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', True),
+    ('Alpha reduced mortality in a few trials [1].', 'Alpha reduced mortality', 'Alpha reduced mortality', True),
+    # What the sentence says about a clause that is its subject.
+    ('Evidence that alpha reduced mortality is lacking, and it was costly [1].', 'alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('Evidence that alpha improved sleep and reduced mortality is lacking [1].', 'reduced mortality', 'Alpha reduced mortality', False),
+    ('The claim that alpha reduced mortality is controversial [1].', 'alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('Whether alpha reduced mortality is unclear [1].', 'alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('Evidence that alpha reduced mortality is strong [1].', 'alpha reduced mortality', 'Alpha reduced mortality', True),
+    ('Trials confirm that alpha reduced mortality and stay was short [1].', 'alpha reduced mortality', 'Alpha reduced mortality', True),
+    ('Few trials found that alpha reduced mortality [1].', 'alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('A few trials found that alpha reduced mortality [1].', 'alpha reduced mortality', 'Alpha reduced mortality', True),
+    ('Alpha was ineffective in reducing mortality [1].', 'reducing mortality', 'Alpha reduced mortality', False),
+    ('Alpha was ineffective [1].', 'Alpha was ineffective', 'Alpha was ineffective.', True),
+    ('Alpha did little to reduce mortality [1].', 'reduce mortality', 'Alpha reduced mortality', False),
 ])
 def test_the_reach_of_a_negation(sentence, words, claim, accepted):
     from refchecker.claims.llm_json import unfaithful_part

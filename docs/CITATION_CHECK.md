@@ -46,7 +46,8 @@ so the icon and the tier agree.
    Paywalls and access checks are never bypassed. The machine-written one-sentence summary some databases offer is never used as a source.
    - The text must say that it is the cited work: its own DOI or arXiv id, or the title where a title stands. A mention in running text does
      not count. An erratum, a comment, a reply, a protocol, and a title that differs by a word or runs on ("in Adults With Diabetes") are other works. The title
-     must be followed by a cited author, a subtitle, or something that is not part of a title. If the text prints another DOI, a subtitle is not
+     must be followed by a cited author, a subtitle or bracket that only gives
+     the kind of study (with no unknown author after it), or something that is not part of a title. If the text prints another DOI, a subtitle is not
      accepted either. Otherwise the claim is not checked, and an
      uploaded file needs your confirmation.
    - Nothing is fetched for a reference in the tiers "Major inconsistency" or "Could not check", because the text could be from another
