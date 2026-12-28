@@ -1855,12 +1855,13 @@ class Database:
         if model is not None:
             updates.append("model = ?")
             params.append(model)
+        # An empty endpoint or key clears the stored one.
         if endpoint is not None:
             updates.append("endpoint = ?")
-            params.append(endpoint)
+            params.append(endpoint or None)
         if api_key is not None:
             updates.append("api_key_encrypted = ?")
-            params.append(encrypt_secret(api_key))
+            params.append(encrypt_secret(api_key) if api_key else None)
 
         if not updates:
             return False
@@ -1908,8 +1909,12 @@ class Database:
                     "UPDATE llm_configs SET is_default = 1 WHERE id = ?",
                     (config_id,)
                 )
+            if not cursor.rowcount:
+                # Unknown id: keep the previous default.
+                await db.rollback()
+                return False
             await db.commit()
-            return cursor.rowcount > 0
+            return True
 
     async def get_default_llm_config(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Get the default LLM configuration, optionally filtered by user."""

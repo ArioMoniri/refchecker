@@ -5110,6 +5110,24 @@ class ArxivReferenceChecker:
                 f"Only {len(processed_references)} of {expected_numbered_count} numbered references could be read."]
         return processed_references
 
+    def extract_references_llm_only(self, bibliography_text):
+        """References from the LLM when the LLM-only extraction mode is on, else [].
+
+        An empty result means that the built-in parser should read the list.
+        """
+        from refchecker.config.settings import llm_only_extraction
+        if not self.llm_extractor or not llm_only_extraction():
+            return []
+        try:
+            references = self.extract_references_with_llm(bibliography_text)
+        except Exception as e:
+            from refchecker.llm.errors import log_text
+            logger.warning('LLM-only extraction failed, using the built-in parser: %s', log_text(e))
+            return []
+        if references:
+            self.last_bibliography_extraction_method = 'llm'
+        return references
+
     def _extractor_problems(self):
         return list(getattr(self.llm_extractor, 'problems', None) or [])
 
@@ -5127,6 +5145,9 @@ class ArxivReferenceChecker:
 
         from refchecker.utils.bibtex_parser import detect_bibtex_format
         if detect_bibtex_format(bibliography_text):
+            references = self.extract_references_llm_only(bibliography_text)
+            if references:
+                return references
             logger.info("Detected BibTeX format, using deterministic BibTeX parser")
             return self._parse_bibtex_references(bibliography_text)
 
@@ -6717,7 +6738,9 @@ class ArxivReferenceChecker:
             # Check if this is a compiled LaTeX bibliography (thebibliography /
             # \bibitem list or a biblatex datalist, e.g. from .bbl files)
             from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
-            if is_compiled_latex_bibliography(bibtex_content):
+            compiled_latex = is_compiled_latex_bibliography(bibtex_content)
+            references = self.extract_references_llm_only(bibtex_content) if compiled_latex else []
+            if compiled_latex and not references:
                 logger.info("Detected compiled LaTeX bibliography, using extract_latex_references")
                 self.last_bibliography_extraction_method = 'bbl'
                 # Use None for file_path since this is content from .bbl files

@@ -31,7 +31,7 @@ import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from refchecker.config.settings import resolve_api_key, resolve_endpoint, DEFAULT_WEB_SEARCH_MODELS
+from refchecker.config.settings import endpoint_for_key, resolve_api_key, DEFAULT_WEB_SEARCH_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +179,7 @@ class OpenAISearchProvider(WebSearchProvider):
 
     def __init__(self, api_key: Optional[str] = None, endpoint: Optional[str] = None):
         self.api_key = resolve_api_key('openai', override=api_key)
-        self.endpoint = resolve_endpoint('openai', override=endpoint)
+        self.endpoint = endpoint_for_key('openai', api_key, endpoint)
         self._client = None
 
         if self.api_key:

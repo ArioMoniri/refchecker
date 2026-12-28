@@ -21,7 +21,7 @@ from . import model_compat
 from .clients import azure_api_version, clean_endpoint, openai_client, vllm_root  # noqa: F401 - azure_api_version is used through this module
 from .errors import log_text
 from .untrusted import MARKER_LINE, fence_untrusted
-from refchecker.config.settings import resolve_api_key, resolve_endpoint, DEFAULT_EXTRACTION_MODELS
+from refchecker.config.settings import endpoint_for_key, resolve_api_key, resolve_endpoint, DEFAULT_EXTRACTION_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -669,9 +669,7 @@ class OpenAIProvider(LLMProviderMixin, LLMProvider):
         super().__init__(config)
         own_key = config.get("api_key")
         self.api_key = own_key or resolve_api_key('openai')
-        # OPENAI_CHAT_ENDPOINT belongs to the key in the environment. It does
-        # not redirect a key the user saved for another endpoint.
-        self.endpoint = config.get("endpoint") or (None if own_key else resolve_endpoint('openai'))
+        self.endpoint = endpoint_for_key('openai', own_key, config.get("endpoint"))
         self.client = None
         
         if self.api_key:

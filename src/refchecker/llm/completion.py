@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from refchecker.config.settings import DEFAULT_EXTRACTION_MODELS
 from refchecker.llm import model_compat, usage_tracker
@@ -34,6 +34,23 @@ class LLMReply:
     cost_usd: Optional[float] = None
     #: 'sent' value, or why the temperature was not sent.
     temperature: str = ''
+
+
+#: A single request, or the turns of a chat as ``{'role', 'content'}``.
+Conversation = Union[str, List[Dict[str, str]]]
+
+
+def _messages(user: Conversation) -> List[Dict[str, str]]:
+    return [{'role': 'user', 'content': user}] if isinstance(user, str) else list(user)
+
+
+def _as_text(user: Conversation) -> str:
+    """The turns as one text, for calls that take a single input."""
+    if isinstance(user, str):
+        return user
+    if len(user) == 1:
+        return user[0]['content']
+    return '\n\n'.join(f"{turn['role'].upper()}: {turn['content']}" for turn in user)
 
 
 class ProviderUnavailable(RuntimeError):
@@ -63,16 +80,16 @@ def _temperature_note(provider: str, model: str, params: dict, value: float) -> 
     return f'{value:g}' if 'temperature' in kept else 'not accepted by the model'
 
 
-def _openai_reply(provider: Any, name: str, model: str, system: str, user: str, max_tokens: int, temperature: float,
+def _openai_reply(provider: Any, name: str, model: str, system: str, user: Conversation, max_tokens: int, temperature: float,
                   timeout: float) -> LLMReply:
     response = p.openai_chat_completion(
         provider.client, name, model,
-        [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
+        [{'role': 'system', 'content': system}, *_messages(user)],
         max_tokens, temperature, timeout=timeout)
     p._record_provider_usage(name, model, response, usage_tracker.get_current_flow())
     p._track_openai_usage(response, model)
     choice = response.choices[0]
-    finish = _finish(choice.finish_reason)
+    finish = _finish(getattr(choice, 'finish_reason', None))
     if getattr(choice.message, 'refusal', None):
         finish = REFUSAL
     usage = getattr(response, 'usage', None)
@@ -82,11 +99,11 @@ def _openai_reply(provider: Any, name: str, model: str, system: str, user: str, 
         temperature=_temperature_note(name, model, model_compat.openai_chat_params(model, max_tokens, temperature), temperature))
 
 
-def _anthropic_reply(provider: Any, model: str, system: str, user: str, max_tokens: int, temperature: float,
+def _anthropic_reply(provider: Any, model: str, system: str, user: Conversation, max_tokens: int, temperature: float,
                      timeout: float) -> LLMReply:
     response = p.anthropic_message(
         provider.client, model, max_tokens, temperature, system=system,
-        messages=[{'role': 'user', 'content': user}], timeout=timeout)
+        messages=_messages(user), timeout=timeout)
     p._record_provider_usage('anthropic', model, response, usage_tracker.get_current_flow())
     p._track_anthropic_usage(response, model)
     usage = getattr(response, 'usage', None)
@@ -97,11 +114,11 @@ def _anthropic_reply(provider: Any, model: str, system: str, user: str, max_toke
         temperature=_temperature_note('anthropic', model, model_compat.anthropic_optional_params(model, temperature), temperature))
 
 
-def _google_reply(provider: Any, model: str, system: str, user: str, max_tokens: int, temperature: float) -> LLMReply:
+def _google_reply(provider: Any, model: str, system: str, user: Conversation, max_tokens: int, temperature: float) -> LLMReply:
     from refchecker.llm.google_retry import extract_google_response_text
 
     params = {'max_output_tokens': max_tokens, 'temperature': temperature}
-    response = p.google_generate_content(provider.client, model, user, {'system_instruction': system}, params)
+    response = p.google_generate_content(provider.client, model, _as_text(user), {'system_instruction': system}, params)
     p._record_provider_usage('google', model, response, usage_tracker.get_current_flow())
     p._track_google_usage(response, model)
     candidates = getattr(response, 'candidates', None) or []
@@ -114,10 +131,10 @@ def _google_reply(provider: Any, model: str, system: str, user: str, max_tokens:
         temperature=_temperature_note('google', model, params, temperature))
 
 
-def _litellm_reply(provider: Any, model: str, system: str, user: str, max_tokens: int, temperature: float,
+def _litellm_reply(provider: Any, model: str, system: str, user: Conversation, max_tokens: int, temperature: float,
                    timeout: float) -> LLMReply:
     response = provider.client.completion(
-        messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
+        messages=[{'role': 'system', 'content': system}, *_messages(user)],
         max_tokens=model_compat.litellm_token_budget(model, max_tokens), temperature=temperature, timeout=timeout,
         **p.litellm_call_kwargs(model, provider.api_key, provider.endpoint))
     p._record_provider_usage('litellm', model, response, usage_tracker.get_current_flow())
@@ -125,19 +142,19 @@ def _litellm_reply(provider: Any, model: str, system: str, user: str, max_tokens
     choice = response.choices[0]
     usage = getattr(response, 'usage', None)
     return LLMReply(
-        choice.message.content or '', _finish(choice.finish_reason), _tokens(usage, 'prompt_tokens'),
+        choice.message.content or '', _finish(getattr(choice, 'finish_reason', None)), _tokens(usage, 'prompt_tokens'),
         _tokens(usage, 'completion_tokens'), str(getattr(response, 'model', '') or model),
         cost_usd=p._litellm_response_cost(response),
         temperature=f'{temperature:g}, dropped by LiteLLM if the model rejects it')
 
 
-def _chatgpt_reply(provider: Any, model: str, system: str, user: str) -> LLMReply:
+def _chatgpt_reply(provider: Any, model: str, system: str, user: Conversation) -> LLMReply:
     from refchecker.llm.chatgpt_auth import get_access_token, stream_responses_call
 
     provider.api_key = get_access_token(provider.credential_owner)
     provider.client.api_key = provider.api_key
     # Raises when the stream ends early, so a returned answer is complete.
-    text, response, _urls = stream_responses_call(provider.client, model=model, instructions=system, input_text=user)
+    text, response, _urls = stream_responses_call(provider.client, model=model, instructions=system, input_text=_as_text(user))
     p._record_provider_usage('chatgpt', model, response, usage_tracker.get_current_flow())
     p._track_openai_usage(response, model)
     usage = getattr(response, 'usage', None)
@@ -145,7 +162,7 @@ def _chatgpt_reply(provider: Any, model: str, system: str, user: str) -> LLMRepl
                     str(getattr(response, 'model', '') or model), temperature='not sent')
 
 
-def complete(provider: Any, system: str, user: str, *, max_tokens: int = 8000, temperature: float = 0.0,
+def complete(provider: Any, system: str, user: Conversation, *, max_tokens: int = 8000, temperature: float = 0.0,
              timeout: float = 300.0, flow: str = 'curation') -> LLMReply:
     """Send one request with its own instructions. Provider errors are raised unchanged."""
     custom = getattr(provider, 'complete', None)

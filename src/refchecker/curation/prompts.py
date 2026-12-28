@@ -231,7 +231,7 @@ def parse_sheet_map(text: str, schema: Schema) -> SheetMap:
 
 def schema_prompt(request: str, tag: str) -> Tuple[str, str]:
     marker = f'DOC-{tag}'
-    text = re.sub(r'DOC-[0-9a-f]{4,}', '[removed]', request.strip()[:MAX_REQUEST_CHARS], flags=re.IGNORECASE)
+    text = re.sub(r'DOC-[0-9a-f]{4,}', '[removed]', request.strip(), flags=re.IGNORECASE)
     return SCHEMA_SYSTEM.format(tag=marker, types=', '.join(TYPES)), f'{marker}\n{text}\nEND-{marker}'
 
 

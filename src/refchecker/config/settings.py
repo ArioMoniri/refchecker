@@ -52,6 +52,50 @@ def resolve_endpoint(provider: str, override: Optional[str] = None) -> Optional[
     return None
 
 
+def endpoint_for_key(provider: str, api_key: Optional[str], endpoint: Optional[str] = None) -> Optional[str]:
+    """*endpoint*, or the one from the environment if it belongs to *api_key*.
+
+    ``OPENAI_CHAT_ENDPOINT`` belongs to the OpenAI key in the environment. A
+    different key that a user entered must not be sent there.
+    """
+    if endpoint:
+        return endpoint
+    if provider == 'openai' and api_key and api_key != resolve_api_key(provider):
+        return None
+    return resolve_endpoint(provider)
+
+
+def llm_only_extraction() -> bool:
+    """Whether BibTeX and LaTeX reference lists go to the LLM instead of the parser.
+
+    ``REFCHECKER_EXTRACTION_MODE=llm-only``; the web app sets it from its settings.
+    """
+    return os.getenv('REFCHECKER_EXTRACTION_MODE', '').strip().lower() == 'llm-only'
+
+
+_PROVIDER_PACKAGES = {
+    'openai': 'openai', 'chatgpt': 'openai', 'azure': 'openai', 'vllm': 'openai',
+    'anthropic': 'anthropic', 'google': 'google-genai', 'litellm': 'litellm',
+}
+
+
+def provider_requirements(provider: str) -> str:
+    """What *provider* needs before it can be used, for error messages."""
+    package = _PROVIDER_PACKAGES.get(provider)
+    if not package:
+        return 'It is not a supported provider.'
+    install = f"the Python package '{package}'"
+    if provider == 'vllm':
+        return f'It needs a running server at the endpoint that serves the model, and {install}.'
+    if provider == 'azure':
+        return f'It needs an API key, the endpoint of your resource and {install}.'
+    if provider == 'litellm':
+        return f"It needs {install} (pip install 'academic-refchecker[litellm]')."
+    if provider == 'chatgpt':
+        return f'It needs a connected ChatGPT account and {install}.'
+    return f'It needs an API key and {install}.'
+
+
 # ── Default models per provider ───────────────────────────────────────
 # Single source of truth for all model names used across the codebase.
 #

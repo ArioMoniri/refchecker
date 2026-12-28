@@ -884,6 +884,8 @@ def propose_schema(provider: Any, request: str) -> Tuple[Schema, Dict[str, Any]]
     """
     if not request.strip():
         raise RunError('Describe the table first.')
+    if len(request.strip()) > prompts.MAX_REQUEST_CHARS:
+        raise RunError(f'The description is longer than {prompts.MAX_REQUEST_CHARS} characters. Shorten it.')
     system, user = prompts.schema_prompt(request, secrets.token_hex(6))
     question, reason = user, ''
     replies = []

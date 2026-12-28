@@ -21,7 +21,7 @@ import logging
 import re
 from typing import Any, List, Optional, Tuple
 
-from refchecker.config.settings import resolve_api_key, resolve_endpoint, DEFAULT_HALLUCINATION_MODELS
+from refchecker.config.settings import endpoint_for_key, resolve_api_key, DEFAULT_HALLUCINATION_MODELS
 from refchecker.llm.google_retry import call_google_with_retry, extract_google_response_text
 
 from .base import (
@@ -109,7 +109,7 @@ class LLMJudgeBackend(DetectionBackend):
         self.check_id = check_id
         self.provider = (provider or "anthropic").lower()
         self.api_key = api_key or resolve_api_key(self.provider)
-        self.endpoint = endpoint or resolve_endpoint(self.provider)
+        self.endpoint = endpoint_for_key(self.provider, api_key, endpoint)
         self.model = model or self._DEFAULT_MODELS.get(
             self.provider, self._DEFAULT_MODELS["openai"]
         )

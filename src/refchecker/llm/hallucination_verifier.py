@@ -23,7 +23,7 @@ from refchecker.llm import model_compat
 from refchecker.llm.clients import azure_v1_client, openai_client
 from refchecker.llm.errors import BAD_REQUEST, MODEL_NOT_FOUND, OTHER, classify, log_text
 from refchecker.llm.untrusted import fence_untrusted, one_line
-from refchecker.config.settings import resolve_api_key, resolve_endpoint, DEFAULT_HALLUCINATION_MODELS
+from refchecker.config.settings import endpoint_for_key, resolve_api_key, DEFAULT_HALLUCINATION_MODELS
 from refchecker.llm.google_retry import call_google_with_retry, extract_google_response_text
 
 logger = logging.getLogger(__name__)
@@ -433,7 +433,7 @@ class LLMHallucinationVerifier:
             except Exception as exc:
                 logger.debug('ChatGPT account is not connected: %s', exc)
         self.endpoint = None if self.provider == 'chatgpt' else (
-            endpoint or resolve_endpoint(self.provider)
+            endpoint_for_key(self.provider, api_key, endpoint)
         )
         self.model = model or self._DEFAULT_MODELS.get(self.provider, DEFAULT_HALLUCINATION_MODELS['openai'])
         self.client = None

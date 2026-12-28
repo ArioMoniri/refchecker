@@ -1685,6 +1685,9 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
     # are parsed deterministically, exactly as the CLI path does.
     latex_references: List[Dict[str, Any]] = []
     if is_compiled_latex_bibliography(bibliography_text):
+        references = checker.extract_references_llm_only(bibliography_text)
+        if references:
+            return references
         try:
             latex_references = extract_latex_references(bibliography_text, None) or []
         except Exception as exc:
@@ -1696,7 +1699,7 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
                 return latex_references
 
     if detect_bibtex_format(bibliography_text):
-        # As in the CLI and WebUI: BibTeX is parsed, never sent to a model.
+        # As in the CLI and WebUI: BibTeX goes to a model only in the LLM-only mode.
         references = checker.parse_references(bibliography_text)
         if references:
             return references

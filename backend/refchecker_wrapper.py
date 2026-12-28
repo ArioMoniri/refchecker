@@ -137,6 +137,7 @@ def _make_cli_checker(llm_provider):
     cli_checker.used_unreliable_extraction = False
     cli_checker.fatal_error = False
     cli_checker.fatal_error_message = None
+    cli_checker.last_bibliography_extraction_method = None
     return cli_checker
 
 
@@ -1754,74 +1755,19 @@ class ProgressRefChecker:
         if not missed:
             return 0
 
-        # Cap the LLM payload — full paper text would blow the context.
-        # Take the body up to a generous limit; the prompt only needs
-        # the prose around citation markers, not appendix detail.
-        max_chars = 60_000
-        paper_excerpt = paper_text[:max_chars]
-        # Cap refs too — beyond 60 refs the response shape gets
-        # impractical and the cost stops being worth it.
-        missed = missed[:60]
+        from refchecker.llm import usage_tracker as _ut
+        from refchecker.llm.side_tasks import find_citing_sentences
 
-        prompt = (
-            "You are extracting inline citation contexts from an "
-            "academic paper. Given the paper body and a list of cited "
-            "references (by ref_id, title, first author, year), find "
-            "up to 3 sentences in the paper where each reference is "
-            "cited. Return STRICT JSON: an array of objects with "
-            "{ref_id: string, sentences: [string]}. Skip refs you "
-            "can't find. Do not include refs with no matches.\n\n"
-            "PAPER BODY:\n"
-            f"{paper_excerpt}\n\n"
-            "REFERENCES TO LOCATE:\n"
-            + "\n".join(
-                f"- ref_id={m['ref_id']} | {m['first_author']} ({m['year']}) | {m['title']}"
-                for m in missed
-            )
-            + "\n\nRespond with ONLY the JSON array, no prose."
-        )
+        def _find_on_worker_thread():
+            # The usage meter keeps the check id per thread.
+            if self.check_id is not None:
+                _ut.set_current_check(str(self.check_id))
+            return find_citing_sentences(self.llm, paper_text, missed)
 
         try:
-            # FlowScope uses threading.local. asyncio.to_thread runs
-            # the callable on a different thread, so a `with` on the
-            # event-loop thread is INVISIBLE inside the worker — every
-            # context-extraction token used to land under "other".
-            # Set the scope INSIDE the worker function instead.
-            # (v0.7.54 fix per ML review.)
-            from refchecker.llm import usage_tracker as _ut
-            _cid = self.check_id
-            def _call_with_scope():
-                # Re-bind check_id INSIDE the worker thread — threading.local
-                # doesn't cross asyncio.to_thread boundaries, so without this
-                # the LLM cost lands in the "default" bucket and the $ badge
-                # silently under-counts (root cause of "API account shows $2
-                # but app shows $0.01" reports).
-                if _cid is not None:
-                    _ut.set_current_check(str(_cid))
-                with _ut.FlowScope("context"):
-                    return self.llm._call_llm(prompt)
-            raw = await asyncio.to_thread(_call_with_scope)
+            located = await asyncio.to_thread(_find_on_worker_thread)
         except Exception as e:
-            logger.debug("LLM context call failed: %s", e)
-            return 0
-
-        if not raw:
-            return 0
-
-        import json as _json
-        import re as _re
-
-        # Strip code fences / prose around the JSON.
-        text = raw.strip()
-        m = _re.search(r"\[.*\]", text, _re.DOTALL)
-        if m:
-            text = m.group(0)
-        try:
-            parsed = _json.loads(text)
-        except Exception as e:
-            logger.debug("LLM context JSON parse failed: %s", e)
-            return 0
-        if not isinstance(parsed, list):
+            logger.warning("Citing sentences could not be located: %s", log_text(e))
             return 0
 
         # Build a refs-by-index map for fast assignment.
@@ -1835,18 +1781,9 @@ class ProgressRefChecker:
                 refs_by_index[idx] = ref
 
         added_refs = 0
-        for item in parsed:
-            if not isinstance(item, dict):
-                continue
-            try:
-                ref_idx = int(item.get("ref_id"))
-            except (TypeError, ValueError):
-                continue
-            ref = refs_by_index.get(ref_idx)
+        for ref_id, sentences in located.items():
+            ref = refs_by_index.get(int(ref_id))
             if not ref:
-                continue
-            sentences = item.get("sentences") or []
-            if not isinstance(sentences, list):
                 continue
             contexts = []
             # v0.7.67 (Issue 5): same page-header noise pattern used by
@@ -1861,11 +1798,8 @@ class ProgressRefChecker:
                 r"|\b(?:bmc|plos|nature|frontiers|jama|lancet|cell|science|"
                 r"european|american|british|international|annals)\b[^.]{0,80}\(\d{4}\)\s*\d+[:;\(]"
             )
-            for s in sentences[:3]:
-                if not isinstance(s, str) or not s.strip():
-                    continue
-                clean = s.strip()
-                if len(clean) >= 12 and _hdr_re.search(clean):
+            for clean in sentences:
+                if _hdr_re.search(clean):
                     continue
                 contexts.append({
                     "sentence": clean[:420],
@@ -3426,7 +3360,6 @@ class ProgressRefChecker:
         """
         try:
             cli_checker = _make_cli_checker(self.llm)
-            extraction_mode = (os.environ.get('REFCHECKER_EXTRACTION_MODE') or 'cascade').lower()
             # Capture check_id + bind FlowScope("extract") inside each
             # to_thread worker so per-check $ badge attribution doesn't
             # drop on bibtex/bbl extraction paths. The threading.local
@@ -3443,18 +3376,21 @@ class ProgressRefChecker:
                     self.extraction_problems.extend(cli_checker.llm_extractor.problems)
                     return refs
 
-            if extraction_mode == 'llm-only' and self.llm:
-                logger.info("extraction_mode=llm-only: bypassing deterministic bibtex/bbl parser")
-                try:
-                    llm_refs = await asyncio.to_thread(_bib_llm_extract, bibtex_content)
-                    if llm_refs:
-                        processed = await asyncio.to_thread(cli_checker._process_llm_extracted_references, llm_refs)
-                        return processed, 'llm'
-                except Exception as e:
-                    logger.warning(f"llm-only extraction failed, falling back to cascade: {e}")
-            
+            def _with_usage(parse):
+                if _check_id_for_bib is not None:
+                    _usage_tracker_bib.set_current_check(str(_check_id_for_bib))
+                with _usage_tracker_bib.FlowScope("extract"):
+                    return parse(bibtex_content)
+
+            compiled_latex = is_compiled_latex_bibliography(bibtex_content)
+            if compiled_latex:
+                refs = await asyncio.to_thread(_with_usage, cli_checker.extract_references_llm_only)
+                if refs:
+                    self.extraction_problems.extend(cli_checker.extraction_problems)
+                    return [_normalize_reference_fields(ref) for ref in refs], 'llm'
+
             # Check if this is LaTeX thebibliography format (e.g., from .bbl files)
-            if is_compiled_latex_bibliography(bibtex_content):
+            if compiled_latex:
                 logger.info("Detected LaTeX thebibliography format from .bbl file")
                 # Use extract_latex_references for .bbl format
                 refs = await asyncio.to_thread(extract_latex_references, bibtex_content, None)
@@ -3497,15 +3433,16 @@ class ProgressRefChecker:
             else:
                 # Parse as BibTeX format
                 logger.info("Detected BibTeX format from .bib file")
-                refs = await asyncio.to_thread(cli_checker.parse_references, bibtex_content)
+                refs = await asyncio.to_thread(_with_usage, cli_checker.parse_references)
                 if cli_checker.fatal_error:
                     logger.error("BibTeX parsing failed")
                     return ([], None)
                 if refs:
                     logger.info(f"Extracted {len(refs)} references from .bib content")
+                    self.extraction_problems.extend(cli_checker.extraction_problems)
                     # Normalize field names (journal -> venue)
                     refs = [_normalize_reference_fields(ref) for ref in refs]
-                    return (refs, 'bib')
+                    return (refs, cli_checker.last_bibliography_extraction_method or 'bib')
             
             return ([], None)
         except Exception as e:
