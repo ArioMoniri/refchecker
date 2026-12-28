@@ -26,6 +26,7 @@ from refchecker.core.hallucination_policy import (
     should_defer_likely_to_llm,
 )
 from refchecker.utils.arxiv_utils import get_bibtex_content
+from refchecker.utils.bibtex_parser import detect_bibtex_format
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
 from refchecker.utils.error_utils import is_note
 from refchecker.utils.extraction_status import is_extraction_failure_record
@@ -194,6 +195,7 @@ class BulkPaperResult:
     fatal_error_message: Optional[str] = None
     used_regex_extraction: bool = False
     used_unreliable_extraction: bool = False
+    extraction_problems: List[str] = field(default_factory=list)
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -253,13 +255,9 @@ class BulkLLMExtractionBatcher:
         self.enabled = enabled
 
     def extract_references(self, checker: Any, bibliography_text: str) -> List[Dict[str, Any]]:
-        extractor = checker.llm_extractor
-        if not extractor:
+        if not checker.llm_extractor:
             return []
-        references = extractor.extract_references(bibliography_text)
-        if not references:
-            return []
-        return checker._process_llm_extracted_references(references)
+        return checker.extract_references_with_llm(bibliography_text)
 
     def close(self) -> None:
         """Nothing to shut down."""
@@ -444,6 +442,8 @@ class BulkProgressReporter:
                     f'{flag_note} '
                     f'({elapsed})'
                 )
+                for problem in result.extraction_problems:
+                    _safe_print(f'   ⚠️  Reference extraction: {problem}')
 
                 # ── Show all references with errors/warnings ──
                 for ref_idx, error_entry in enumerate(result.errors, 1):
@@ -1007,7 +1007,8 @@ def _process_bulk_paper_job(
             checker.extraction_method = 'bibliography_cache'
         else:
             bibliography = extract_bibliography_bulk(checker, paper, debug_mode=debug_mode, extraction_batcher=extraction_batcher)
-            cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
+            cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity,
+                               problems=checker.extraction_problems)
             phase_times['extract_bib'] = time.perf_counter() - _t
         if checker.fatal_error or not bibliography:
             # No references for this paper: record it explicitly (shared record
@@ -1340,7 +1341,8 @@ def _research_paper_context(checker: Any, job: BulkPaperJob, paper: Any, researc
         'paper_venue': strata.get('venue') or venue,
         'paper_url': checker._get_source_paper_url(paper) if paper is not None and hasattr(checker, '_get_source_paper_url') else job.input_spec,
         'extraction_method': getattr(checker, 'extraction_method', '') or '',
-        'extraction_notes': '; '.join(getattr(checker, '_research_extraction_notes', []) or []),
+        'extraction_notes': '; '.join([*(getattr(checker, '_research_extraction_notes', None) or []),
+                                       *(getattr(checker, 'extraction_problems', None) or [])]),
         'n_duplicates_removed': getattr(checker, '_research_duplicates_removed', 0),
         'strata': strata,
     }
@@ -1473,6 +1475,7 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
         fatal_error_message=checker.fatal_error_message,
         used_regex_extraction=checker.used_regex_extraction,
         used_unreliable_extraction=checker.used_unreliable_extraction,
+        extraction_problems=list(checker.extraction_problems),
     )
 
 
@@ -1490,6 +1493,7 @@ def _record_bulk_extraction_failure(checker: Any, paper: Any, job: BulkPaperJob)
 
 def _reset_worker_state(checker: Any) -> None:
     checker.extraction_failures = []
+    checker.extraction_problems = []
     checker.last_bibliography_extraction_method = None
     checker.fatal_error = False
     checker.fatal_error_message = None
@@ -1690,6 +1694,12 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
             validation = validate_parsed_references(latex_references)
             if validation['is_valid'] or not checker.llm_extractor:
                 return latex_references
+
+    if detect_bibtex_format(bibliography_text):
+        # As in the CLI and WebUI: BibTeX is parsed, never sent to a model.
+        references = checker.parse_references(bibliography_text)
+        if references:
+            return references
 
     if checker.llm_extractor:
         references = extraction_batcher.extract_references(checker, bibliography_text)
@@ -2284,6 +2294,10 @@ def _apply_bulk_results(root_checker: Any, results: Sequence[BulkPaperResult]) -
         root_checker.errors.extend(result.errors)
     root_checker.extraction_failures = [
         entry for entry in root_checker.errors if is_extraction_failure_record(entry)
+    ]
+    root_checker.incomplete_extractions = [
+        {'source': result.input_spec, 'problems': list(result.extraction_problems)}
+        for result in results if result.extraction_problems
     ]
     root_checker.single_paper_mode = False
     root_checker.current_paper_info = None

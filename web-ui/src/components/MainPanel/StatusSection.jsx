@@ -1393,6 +1393,15 @@ export default function StatusSection() {
             {runIcon}
             <span>{displayMessage}</span>
           </p>
+          {isCompleted && selectedCheck?.extraction_note && (
+            <p
+              role="note"
+              className="text-[13px] mt-1"
+              style={{ color: 'var(--color-warning)', overflowWrap: 'anywhere' }}
+            >
+              The reference list may be incomplete. {selectedCheck.extraction_note}
+            </p>
+          )}
         </div>
         {canCancel && (
           /* In-progress Cancel control — shared pill primitive (BUTTON_DESIGN

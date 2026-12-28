@@ -3147,6 +3147,7 @@ async def run_check(
             bibliography_source_kind=bibliography_source_kind,
             ai_detection=result.get("ai_detection"),
             watermark=result.get("watermark"),
+            extraction_note=" ".join(result.get("extraction_problems") or []) or None,
         )
 
         await _log_usage_event_safe(

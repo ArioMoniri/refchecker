@@ -46,6 +46,7 @@ class _DiagnosticChecker:
 
 
 def test_bulk_sends_one_reference_list_per_request_through_the_shared_extractor():
+    from refchecker.core.refchecker import ArxivReferenceChecker
     from refchecker.llm.base import ReferenceExtractor
     from refchecker.llm.providers import OpenAIProvider
 
@@ -59,14 +60,13 @@ def test_bulk_sends_one_reference_list_per_request_through_the_shared_extractor(
             self.prompts.append(prompt)
             return 'A Roe*et al.#Example paper one#Example Journal#2024#https://one.example'
 
-    checker = SimpleNamespace(
-        llm_extractor=ReferenceExtractor(_Provider({'api_key': 'test-key'})),
-        _process_llm_extracted_references=lambda references: [{'raw': reference} for reference in references],
-    )
+    checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
+    checker.llm_extractor = ReferenceExtractor(_Provider({'api_key': 'test-key'}))
     text = 'Roe A, et al. Example paper one. Example Journal. 2024.'
-    alone = checker.llm_extractor.extract_references(text)
+    alone = checker.parse_references(text)
+    assert alone[0]['title'] == 'Example paper one'
     bulk = [BulkLLMExtractionBatcher().extract_references(checker, text) for _ in range(2)]
-    assert bulk == [[{'raw': reference} for reference in alone]] * 2
+    assert bulk == [alone] * 2
     assert len(set(_Provider.prompts)) == 1
 
 
@@ -141,10 +141,12 @@ def test_bulk_progress_reporter_prints_timestamped_completion(capsys):
             total_info_found=0,
             total_unverified_refs=3,
             errors=[],
+            extraction_problems=['1 of 4 parts of the reference list could not be read.'],
         )
     )
 
     output = capsys.readouterr().out.strip()
+    assert 'Reference extraction: 1 of 4 parts' in output
     assert '1/3' in output
     assert 'paper-1' in output
     assert 'refs=10' in output

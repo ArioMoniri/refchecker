@@ -650,6 +650,8 @@ class Database:
             await db.execute("ALTER TABLE check_history ADD COLUMN refs_verified INTEGER DEFAULT 0")
         if "extraction_method" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN extraction_method TEXT")
+        if "extraction_note" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN extraction_note TEXT")
         if "thumbnail_path" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN thumbnail_path TEXT")
         if "bibliography_source_path" not in columns:
@@ -1289,7 +1291,8 @@ class Database:
                                     failure_class: Optional[str] = None,
                                     refs_with_suggestions_only: int = 0,
                                     ai_detection: Optional[Dict[str, Any]] = None,
-                                    watermark: Optional[Dict[str, Any]] = None) -> bool:
+                                    watermark: Optional[Dict[str, Any]] = None,
+                                    extraction_note: Optional[str] = None) -> bool:
         """Update a check with its results. If paper_title is None, don't update it."""
         async with aiosqlite.connect(self.db_path) as db:
             updates = []
@@ -1313,6 +1316,7 @@ class Database:
                 "results_json = ?",
                 "status = ?",
                 "extraction_method = ?",
+                "extraction_note = ?",
             ])
             params.extend([
                 total_refs,
@@ -1328,6 +1332,7 @@ class Database:
                 json.dumps(with_reference_uids(results)),
                 status,
                 extraction_method,
+                extraction_note,
             ])
 
             if completed_at is not None:

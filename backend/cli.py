@@ -929,6 +929,7 @@ async def _analyze_paper(args):
         "paper_source": result.get("paper_source") or paper_source,
         "source_type": source_type,
         "extraction_method": result.get("extraction_method"),
+        "extraction_problems": result.get("extraction_problems") or [],
         "summary": result.get("summary", {}),
         "references": refs,
     }
