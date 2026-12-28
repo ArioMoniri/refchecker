@@ -64,7 +64,8 @@ from refchecker.utils.url_utils import (
 )
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.cli_support import (
-    CliParser, ResultStream, database_path_error, leave, output_path_error, positive_int, print_error, save_stdin_document, write_file_atomically,
+    CliParser, ResultStream, database_path_error, leave, output_path_error, positive_int,
+    print_error, provider_package_error, save_stdin_document, write_file_atomically,
 )
 from refchecker.utils.config_validator import ConfigValidator
 from refchecker.utils.text_files import read_text_file
@@ -7808,7 +7809,8 @@ def _output_option_error(args):
         if getattr(args, name) and not any(getattr(args, option) for option in needed):
             choices = ' or '.join(f"--{option.replace('_', '-')}" for option in needed)
             return f"--{name.replace('_', '-')} has no effect without {choices}"
-    problem = None if args.update_databases else database_path_error(args)
+    problem = provider_package_error(args.llm_provider, args.hallucination_provider) or (
+        None if args.update_databases else database_path_error(args))
     if problem:
         return problem
     if args.openalex_since:

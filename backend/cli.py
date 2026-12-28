@@ -39,7 +39,8 @@ from refchecker.utils.extraction_status import (
     EXIT_CODE_ERROR, EXIT_CODE_EXTRACTION_FAILED, EXIT_CODE_INTERRUPTED, EXIT_CODE_OK, EXTRACTION_FAILED_STATUS,
 )
 from refchecker.utils.cli_support import (
-    CliParser, database_path_error, leave, output_path_error, positive_float, positive_int, print_error, save_stdin_document, write_file_atomically,
+    CliParser, database_path_error, leave, output_path_error, positive_float, positive_int,
+    print_error, provider_package_error, save_stdin_document, write_file_atomically,
 )
 
 
@@ -1367,6 +1368,9 @@ def run_check(args):
     except (ValueError, OSError) as e:
         # The paper itself could not be fetched or read: the same exit code as academic-refchecker.
         return _failed(args, getattr(args, "_reported", None) or e, EXIT_CODE_EXTRACTION_FAILED)
+    except ModuleNotFoundError as e:
+        return _failed(args, f"the {e.name} package is not installed. "
+                             "Install it with: pip install 'academic-refchecker[webui]'", EXIT_CODE_ERROR)
     except Exception as e:  # noqa: BLE001
         # Same shared crash report + one-line notice as academic-refchecker.
         from refchecker.utils.crash_report import print_crash_notice, record_crash
@@ -1411,7 +1415,8 @@ def _prepare_check(args):
             return "--check-hallucinations with --no-llm needs --hallucination-provider"
     if args.corrections and not args.export:
         return "--corrections has no effect without --export"
-    problem = database_path_error(args)
+    problem = (None if args.no_llm else provider_package_error(args.llm_provider)) \
+        or provider_package_error(args.hallucination_provider) or database_path_error(args)
     if problem:
         return problem
     for path in args.export or []:

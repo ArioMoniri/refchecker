@@ -266,3 +266,10 @@ def test_a_doi_whose_sources_are_down_is_a_failed_check(cli, capsys, monkeypatch
     report = json.loads(capsys.readouterr().out)
     assert report['records'][0]['error_type'] == 'extraction_failed'
     assert 'Crossref did not answer' in report['records'][0]['error_details']
+
+
+def test_a_provider_without_its_package_stops_with_the_install_command(cli, capsys, monkeypatch):
+    from refchecker.utils import cli_support
+    monkeypatch.setitem(cli_support._PROVIDER_PACKAGES, 'openai', ('not_installed_anywhere', 'llm'))
+    assert cli('--paper', 'refs.bib', '--llm-provider', 'openai', '--llm-api-key', 'k') == 1
+    assert "pip install 'academic-refchecker[llm]'" in capsys.readouterr().err

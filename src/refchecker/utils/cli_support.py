@@ -8,6 +8,7 @@ some papers of a research run failed.
 import argparse
 import atexit
 import contextlib
+import importlib.util
 import os
 import shutil
 import sys
@@ -66,6 +67,29 @@ def database_path_error(args: Any) -> Optional[str]:
         if path and not os.path.exists(os.path.expanduser(path)):
             return (f"--{name.replace('_', '-')} {path}: no such file. "
                     'academic-refchecker --update-databases creates it')
+    return None
+
+
+#: The package each model provider is called through, and the extra that installs it.
+_PROVIDER_PACKAGES = {
+    'openai': ('openai', 'llm'), 'chatgpt': ('openai', 'llm'), 'azure': ('openai', 'llm'), 'vllm': ('openai', 'llm'),
+    'anthropic': ('anthropic', 'llm'), 'google': ('google.genai', 'llm'), 'litellm': ('litellm', 'litellm'),
+}
+
+
+def provider_package_error(*providers: Optional[str]) -> Optional[str]:
+    """How to install the package a chosen provider needs, or None when it is there."""
+    for provider in providers:
+        package, extra = _PROVIDER_PACKAGES.get(provider or '', (None, None))
+        if package is None or package in sys.modules:
+            continue
+        try:
+            found = importlib.util.find_spec(package) is not None
+        except (ImportError, ValueError):
+            found = False
+        if not found:
+            return (f"the {provider} provider needs the {package.replace('.', '-')} package. "
+                    f"Install it with: pip install 'academic-refchecker[{extra}]'")
     return None
 
 
