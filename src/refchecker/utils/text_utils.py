@@ -6655,6 +6655,11 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
         allowed = r'[^a-z0-9\ufffd]' if keep_unknown else r'[^a-z0-9]'
         return re.sub(allowed, '', folded.lower())
 
+    venue1, venue2 = _html.unescape(str(venue1)), _html.unescape(str(venue2))
+    # Indexes name a workshop by a code ('WMT@EACL'), which cannot be compared with its name.
+    for _code, _name in ((venue1, venue2), (venue2, venue1)):
+        if re.fullmatch(r'[A-Z][\w\-/]*@[A-Z][\w\-/]*(?:\s+\d{4})?', _code.strip()) and re.search(r'\bworkshop\b', _name, re.I):
+            return False
     _letters1, _letters2 = _venue_letters(venue1), _venue_letters(venue2)
     if _letters1 and _letters1 == _letters2:
         return False
