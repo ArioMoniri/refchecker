@@ -18,7 +18,7 @@ import sys
 import tempfile
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Form, HTTPException, Body, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -3561,12 +3561,27 @@ def _slice_abstract(text: str) -> str:
     return abstract.strip()
 
 
-async def _resolve_chat_grounding(check_id: int, check: Dict[str, Any]) -> tuple[str, str]:
+class _ReferenceDocument(BaseModel):
+    """What is known of one cited work: its open full text, or else its record."""
+    text: str
+    source: Literal["pdf", "abstract", "claim", "title"]
+
+
+async def _resolve_chat_grounding(
+    check_id: int, check: Dict[str, Any], reference: Optional[_ReferenceDocument] = None,
+) -> tuple[str, str]:
     """Resolve (grounding_text, source) for chat/summarize. Real data only.
 
     source is one of: 'pdf' (full body), 'abstract' (only an abstract is
     available), 'none' (nothing to ground on — caller disables the feature).
     """
+    if reference is not None:
+        # The reader asked about a cited work, not about the paper that cites it.
+        text = reference.text.strip()
+        return (text, reference.source) if text else ("", "none")
+    # A bibliography file is a list of other works, not the text of an article.
+    if str(check.get("paper_source") or "").lower().endswith((".bib", ".bbl", ".ris", ".nbib", ".enw")):
+        return "", "none"
     text = (await _extract_paper_text_for_check(check_id, check)) or ""
     text = text.strip()
     if len(text) >= _CHAT_PDF_BODY_MIN_CHARS:
@@ -3586,6 +3601,8 @@ class _ArticleSummaryRequest(BaseModel):
     provider: Optional[str] = None
     model: Optional[str] = None
     api_key: Optional[str] = None
+    # Set when the question is about a cited reference; it replaces the paper.
+    reference: Optional[_ReferenceDocument] = None
 
 
 class _ArticleChatRequest(_ArticleSummaryRequest):
@@ -3627,7 +3644,7 @@ async def summarize_article(
     the feature is disabled and no LLM is called."""
     try:
         check = await _get_owned_check_or_404(check_id, current_user)
-        grounding, source = await _resolve_chat_grounding(check_id, check)
+        grounding, source = await _resolve_chat_grounding(check_id, check, req.reference)
         if source == "none":
             return {"summary": None, "source": "none",
                     "detail": "No article text is available to summarize."}
@@ -3656,7 +3673,7 @@ async def chat_article(
     When no paper text is available (source='none') the feature is disabled."""
     try:
         check = await _get_owned_check_or_404(check_id, current_user)
-        grounding, source = await _resolve_chat_grounding(check_id, check)
+        grounding, source = await _resolve_chat_grounding(check_id, check, req.reference)
         if source == "none":
             return {"answer": None, "source": "none",
                     "detail": "No article text is available to chat about."}
@@ -8604,12 +8621,9 @@ async def find_similar_papers(req: _SimilarPapersRequest, current_user: UserInfo
     except HTTPException:
         raise
     except Exception as e:
+        # An empty list here would read as "no similar papers exist".
         logger.exception("find_similar_papers crashed")
-        return {
-            "source_paper": req.paper_title,
-            "candidates": [],
-            "error": f"Similar Papers lookup failed: {e}",
-        }
+        raise HTTPException(status_code=500, detail="The search for similar papers failed. Try again.") from e
 
 
 async def _cites_refs_papers_impl(req: _SimilarPapersRequest) -> Dict[str, Any]:
@@ -8629,15 +8643,18 @@ async def _cites_refs_papers_impl(req: _SimilarPapersRequest) -> Dict[str, Any]:
     limit = max(1, min(20, int(req.limit or 5)))
     resolved_mode = _normalize_overlap_mode(req.mode)
     timeout = 12.0
+    asked = {"answered": 0, "unanswered": 0}
 
     async with httpx.AsyncClient() as client:
         async def _fetch(url: str, params: Optional[dict] = None) -> Optional[dict]:
             try:
                 r = await client.get(url, params=params, timeout=timeout)
-                if r.status_code == 200:
-                    return r.json()
+                if r.status_code in (200, 404):
+                    asked["answered"] += 1
+                    return r.json() if r.status_code == 200 else None
             except Exception as e:  # noqa: BLE001
                 logger.debug("OpenAlex cites/refs fetch failed for %s: %s", url, e)
+            asked["unanswered"] += 1
             return None
 
         result = await fetch_cites_and_refs(
@@ -8648,6 +8665,8 @@ async def _cites_refs_papers_impl(req: _SimilarPapersRequest) -> Dict[str, Any]:
             limit=limit,
             mode=resolved_mode,
         )
+    if asked["unanswered"] and not asked["answered"]:
+        raise HTTPException(status_code=502, detail="OpenAlex did not answer, so no similar papers could be looked for. Check your connection and try again.")
 
     candidates = _shape_cites_refs_candidates(result.get("candidates", []))
     # R20 — populate REAL verification status (pre_verified / was_verified /
@@ -8671,6 +8690,8 @@ async def _cites_refs_papers_impl(req: _SimilarPapersRequest) -> Dict[str, Any]:
         "total_candidates": len(candidates),
         "mode": resolved_mode,
         "source_work": result.get("source_work"),
+        # Requests OpenAlex left without an answer: the list may be incomplete.
+        "unanswered": asked["unanswered"],
     }
 
 
@@ -9483,13 +9504,19 @@ async def citation_graph(req: _CitationGraphRequest, current_user: UserInfo = De
             return f"arXiv:{ref['arxiv_id']}"
         return None
 
+    unanswered = 0  # lookups Semantic Scholar did not answer; 404 is an answer
+
     async def _fetch(client, url, params=None):
+        nonlocal unanswered
         try:
             r = await client.get(url, params=params, headers=headers, timeout=timeout)
             if r.status_code == 200:
                 return r.json()
+            if r.status_code == 404:
+                return None
         except Exception as e:
             logger.debug("S2 fetch failed for %s: %s", url, e)
+        unanswered += 1
         return None
 
     want_ai = bool(getattr(req, "ai_detection", False))
@@ -9612,7 +9639,8 @@ async def citation_graph(req: _CitationGraphRequest, current_user: UserInfo = De
         except Exception as e:
             logger.debug("Graph AI-gen (first-degree) skipped: %s", e)
 
-    return {"nodes": nodes_out, "edges": edges, "ai_detection": want_ai}
+    return {"nodes": nodes_out, "edges": edges, "ai_detection": want_ai,
+            "looked_up": len(refs), "unanswered": unanswered}
 
 
 class _ExpandRequest(BaseModel):

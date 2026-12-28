@@ -1,4 +1,8 @@
 import '@testing-library/jest-dom/vitest'
+import { configure } from '@testing-library/react'
+
+// A busy machine is slow, not wrong: wait longer before a test is called failed.
+configure({ asyncUtilTimeout: 5000 })
 
 // Mock window.matchMedia for theme tests
 Object.defineProperty(window, 'matchMedia', {

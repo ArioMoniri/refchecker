@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getCheckRetractions } from '../../utils/api'
+import { errorText } from '../../utils/errorText'
+import { countLabel } from '../../utils/formatters'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import Button from '../common/Button'
 import LabelSizer from '../common/LabelSizer'
@@ -13,7 +15,8 @@ const GRID_ID = 'retractions'
 const RETRACTION_LABELS = [
   'Check for retractions',
   'Checking retractions…',
-  'No retractions — re-check',
+  'None retracted — re-check',
+  'Not checked — try again',
   '99 retracted — re-check',
 ]
 
@@ -46,7 +49,7 @@ export default function RetractionCheck({ checkId, references }) {
       const res = await getCheckRetractions(checkId)
       setState({ loading: false, data: res.data, error: null })
     } catch (e) {
-      setState({ loading: false, data: null, error: e?.response?.data?.detail || e?.message || 'Retraction check failed' })
+      setState({ loading: false, data: null, error: errorText(e) })
     }
   }
 
@@ -54,25 +57,34 @@ export default function RetractionCheck({ checkId, references }) {
   const results = Array.isArray(d?.results) ? d.results : []
   const retracted = results.filter((r) => r.status === 'retracted')
   const noDoi = results.filter((r) => r.status === 'no_doi').length
-  const unknown = results.filter((r) => r.status === 'unknown').length
-  const withDoi = (typeof d?.with_doi === 'number') ? d.with_doi : results.filter((r) => r.doi).length
+  // Not answered is not the same as not in OpenAlex, and neither is "not retracted".
+  const unanswered = results.filter((r) => r.lookup_failed).length
+  const unknown = results.filter((r) => r.status === 'unknown' && !r.lookup_failed).length
+  const answered = results.filter((r) => r.status === 'clean' || r.status === 'retracted').length
+  const coverage = [
+    unanswered > 0 && `OpenAlex did not answer for ${unanswered}; check again.`,
+    unknown > 0 && `${countLabel(unknown, 'DOI')} not in OpenAlex.`,
+    noDoi > 0 && `${countLabel(noDoi, 'reference')} without a DOI, not checked.`,
+  ].filter(Boolean).join(' ')
   const doiLink = (doi) => `https://doi.org/${doi}`
 
   const checked = !!d
-  const clean = checked && retracted.length === 0
+  const clean = checked && retracted.length === 0 && answered > 0 && unanswered === 0
   // The button stays clickable after a check so you can re-run it (each click
   // re-queries OpenAlex live). Its colour itself reports the status: green on a
   // clean result, red if any retraction was found — routed through the shared
   // status-* variants so border/fill come from tokens and geometry never changes
   // across rest/clean/retracted/loading (BUTTON_DESIGN §3.1, R52).
-  const variant = !checked ? 'outline' : clean ? 'status-success' : 'status-error'
+  const variant = !checked ? 'outline' : retracted.length ? 'status-error' : clean ? 'status-success' : 'outline'
   const btnLabel = state.loading
     ? 'Checking retractions…'
     : !checked
       ? 'Check for retractions'
-      : clean
-        ? 'No retractions — re-check'
-        : `${retracted.length} retracted — re-check`
+      : retracted.length
+          ? `${retracted.length} retracted — re-check`
+          : answered > 0
+            ? 'None retracted — re-check'
+            : 'Not checked — try again'
 
   // In the 2×2 action grid, clicking the pill runs the check AND opens this
   // panel's details in the shared full-width region below the grid.
@@ -106,16 +118,14 @@ export default function RetractionCheck({ checkId, references }) {
               </li>
             ))}
           </ul>
-          <div className="text-xs mt-1.5" style={{ color: 'var(--color-text-muted)' }}>Source: OpenAlex. Verify on the publisher page before acting.</div>
+          <div className="text-xs mt-1.5" style={{ color: 'var(--color-text-muted)' }}>Source: OpenAlex. Verify on the publisher page before acting. {coverage}</div>
         </div>
       )}
       {d && retracted.length === 0 && (
         /* The clean-state line is a caption (BUTTON_DESIGN §2.2): plain muted
            text directly under the pill, no border/background card. */
         <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-          No retractions found in OpenAlex for the {withDoi} reference{withDoi === 1 ? '' : 's'} with a DOI
-          {noDoi > 0 ? ` · ${noDoi} had no DOI to check` : ''}
-          {unknown > 0 ? ` · ${unknown} not indexed by OpenAlex` : ''}.
+          {answered > 0 ? `OpenAlex lists ${answered === 1 ? 'the 1 reference' : `none of the ${answered} references`} it has a record for as ${answered === 1 ? 'not retracted' : 'retracted'}. ` : 'No reference could be checked. '}{coverage}
         </div>
       )}
     </>

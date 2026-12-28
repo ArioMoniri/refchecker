@@ -141,7 +141,9 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
         {filteredReferences.map((ref, displayIndex) => {
           const ident = refRequestId(ref, displayIndex)
           return (
-            <div key={`ref-${ref.index ?? displayIndex}-${displayIndex}`} data-reference-row>
+            // By identity: what is open or typed in a card stays with its reference
+            // when the list is filtered or one is removed.
+            <div key={ident} data-reference-row>
               <CardBoundary number={refNumber(ref, displayIndex)} title={ref.title} resetOn={ref}>
                 <ReferenceCard
                   reference={ref}

@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { errorText } from '../../utils/errorText'
 import { findSimilarPapers } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
 import { logger } from '../../utils/logger'
@@ -205,6 +206,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
   const [error, setError] = useState(null)
   const [candidates, setCandidates] = useState([])
   const [loaded, setLoaded] = useState(false)
+  const [knowsPaper, setKnowsPaper] = useState(true)
   const [selected, setSelected] = useState(null)
 
   const paperId = deriveSourceId(paperSource)
@@ -238,10 +240,11 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
         mode: m,
       })
       setCandidates(res.data?.candidates || [])
+      setKnowsPaper(res.data?.source_work !== null)
       setLoaded(true)
     } catch (e) {
       logger.error?.('ExploreGraph', 'fetch failed', e)
-      setError(e?.response?.data?.detail || e?.message || 'Could not build the explore graph.')
+      setError(errorText(e))
     } finally {
       setLoading(false)
     }
@@ -353,7 +356,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
         )}
         {refsForRequest.length > 0 && loading && (
           <div className="w-full h-full flex items-center justify-center text-sm" style={{ color: 'var(--color-text-muted)' }}>
-            Querying real sources (Semantic Scholar / OpenAlex)…
+            Asking OpenAlex…
           </div>
         )}
         {refsForRequest.length > 0 && !loading && error && (
@@ -361,7 +364,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
         )}
         {refsForRequest.length > 0 && !loading && !error && loaded && graphData.nodes.length <= 1 && (
           <div className="w-full h-full flex items-center justify-center text-sm text-center px-6" style={{ color: 'var(--color-text-muted)' }}>
-            No related papers surfaced from any source for this check.
+            {knowsPaper ? 'OpenAlex lists no paper that overlaps with this one in this way.' : 'OpenAlex has no record of this paper under its title or identifier, so there is nothing to draw.'}
           </div>
         )}
         {refsForRequest.length > 0 && !loading && !error && graphData.nodes.length > 1 && (

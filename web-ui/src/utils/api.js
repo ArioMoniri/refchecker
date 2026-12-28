@@ -420,7 +420,7 @@ export const publishCheck = (checkId, { adapter = 'github_gist', token = '', pub
   api.post(`/export/${checkId}/publish`, {
     adapter, token, public: isPublic, include, corrections, summary,
     filtered_refs: Array.isArray(filteredRefs) && filteredRefs.length ? filteredRefs : undefined,
-  }, { timeout: 30000 })
+  }, { timeout: 90000 })
 // Citation health + retraction (real signals).
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
 export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { timeout: 45000 })

@@ -27,11 +27,14 @@ def _short_id(oa_id: str) -> str:
 
 
 def _default_fetch_refs(dois: List[str]) -> Dict[str, Dict[str, Any]]:
-    """{doi: {id, referenced_works}} for each bibliography DOI OpenAlex answered for."""
+    """{doi: {id, referenced_works}}, and {doi: {error: reason}} where OpenAlex did not answer."""
     fields = "id,doi,referenced_works"
     result = lookup_dois(dois, lambda chunk: openalex_records(chunk, fields), single=lambda doi: openalex_record(doi, fields))
-    return {doi: {"id": work.get("id"), "referenced_works": work.get("referenced_works") or []}
-            for doi, work in result.found.items()}
+    out: Dict[str, Dict[str, Any]] = {
+        doi: {"id": work.get("id"), "referenced_works": work.get("referenced_works") or []}
+        for doi, work in result.found.items()}
+    out.update({doi: {"error": reason} for doi, reason in result.failed.items()})
+    return out
 
 
 def _default_fetch_titles(ids: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -75,7 +78,8 @@ def find_gaps(references: Any,
         return {"checked": 0, "analyzed": 0, "suggestions": [], "source": "openalex",
                 "note": "No DOIs in the bibliography to analyze."}
 
-    meta = fetch_refs(dois)
+    answers = fetch_refs(dois)
+    meta = {doi: m for doi, m in answers.items() if "error" not in m}
     own_ids = {m["id"] for m in meta.values() if m.get("id")}
     counter: Counter = Counter()
     for m in meta.values():
@@ -106,4 +110,6 @@ def find_gaps(references: Any,
         })
 
     return {"checked": len(dois), "analyzed": len(meta),
+            # Not answered, or found without a title: the list may be incomplete.
+            "lookup_failed": len(answers) - len(meta), "untitled": len(top) - len(suggestions),
             "suggestions": suggestions, "source": "openalex"}

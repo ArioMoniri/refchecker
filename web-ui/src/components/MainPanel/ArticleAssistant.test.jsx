@@ -267,10 +267,31 @@ describe('ArticleAssistant — per-reference full-text grounding (R43)', () => {
     fireEvent.change(screen.getByPlaceholderText(/Ask about this reference/i), { target: { value: 'How many heads?' } })
     fireEvent.click(screen.getByRole('button', { name: /^Send$/i }))
     await waitFor(() => expect(postArticleChat).toHaveBeenCalled())
-    // The wired chat messages carry the fetched FULL TEXT as the grounding turn.
-    const sentMessages = postArticleChat.mock.calls[0][1]
-    const joined = sentMessages.map((m) => m.content).join('\n')
-    expect(joined).toContain('full text of the reference')
-    expect(joined).toContain(FULL)
+    // The server answers from this text, not from the paper that cites it.
+    const [, sent, options] = postArticleChat.mock.calls[0]
+    expect(sent).toEqual([{ role: 'user', content: 'How many heads?' }])
+    expect(options.reference).toEqual({ text: FULL, source: 'pdf' })
+  })
+
+  it('summarizes the reference, and says what it holds when there is no full text', async () => {
+    postReferenceFulltext.mockResolvedValue({ data: { source: 'tldr', grounding: null } })
+    getArticleSummary.mockResolvedValue({ data: { source: 'abstract', summary: 'A summary.' } })
+    openRef()
+    await screen.findByText(/full text isn’t available here/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Summarize this reference' }))
+    await screen.findByText('A summary.')
+    const { reference } = getArticleSummary.mock.calls[0][1]
+    expect(['abstract', 'claim', 'title']).toContain(reference.source)
+    expect(reference.text).toContain(REF.title)
+  })
+
+  it('asks for the full text again when it was closed before the answer', async () => {
+    postReferenceFulltext.mockReturnValueOnce(new Promise(() => {}))
+    openRef()
+    await screen.findByText(/Fetching full text/)
+    fireEvent.click(screen.getByRole('button', { name: 'Close assistant' }))
+    postReferenceFulltext.mockResolvedValue({ data: { source: 'pdf', grounding: 'REAL TEXT' } })
+    fireEvent.click(screen.getByRole('button', { name: /about this reference/i }))
+    expect(await screen.findByText(/Grounded in the full text of this reference/i)).toBeInTheDocument()
   })
 })

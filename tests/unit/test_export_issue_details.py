@@ -161,3 +161,34 @@ class TestReferenceNumbering:
         text = _text(body, fmt)
         assert '. Unnumbered Reference' not in text
         assert 'Unnumbered Reference' in text
+
+
+class TestFindingsMatchTheCard:
+    CHECK = {'paper_title': 'Old title', 'custom_label': 'Renamed check', 'results': [
+        {'index': 1, 'title': 'Not found', 'status': 'unverified',
+         'errors': [{'error_type': 'unverified', 'error_details': 'No source has it'}]},
+        {'index': 2, 'title': 'Invented', 'status': 'hallucination',
+         'errors': [{'error_type': 'unverified', 'error_details': 'No source has it'}],
+         'hallucination_assessment': {'verdict': 'LIKELY', 'explanation': 'No such author list.'}},
+        {'index': 3, 'title': 'Off by one', 'status': 'error', 'errors': [
+            {'error_type': 'title', 'error_details': 'Title mismatch:\n cited: One\n actual: Two'}]},
+        {'index': 4, 'title': 'Fine', 'status': 'suggestion', 'errors': [], 'warnings': [],
+         'suggestions': [{'suggestion_details': 'Could include the DOI'}]},
+    ]}
+
+    @pytest.mark.parametrize('fmt', ['html', 'md', 'docx'])
+    def test_reasons_suggestions_and_label_are_in_the_report(self, fmt):
+        content, _, _ = export.render_export(self.CHECK, fmt)
+        if fmt == 'docx':
+            content = zipfile.ZipFile(io.BytesIO(content)).read('word/document.xml')
+        text = content if isinstance(content, str) else content.decode()
+        for expected in ('Renamed check', 'Likely hallucinated: No such author list.',
+                         'Could not verify: No source has it', 'Suggestion: Could include the DOI',
+                         'Title mismatch: cited: One actual: Two'):
+            assert expected in text
+
+    def test_not_found_is_not_called_an_error(self):
+        md = export.serialize_check_to_markdown(self.CHECK)
+        assert '**[UNVERIFIED] 1. Not found**' in md
+        assert '**[LIKELY HALLUCINATED] 2. Invented**' in md
+        assert 'error: No source has it' not in md

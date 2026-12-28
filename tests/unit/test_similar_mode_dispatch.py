@@ -33,6 +33,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import pytest
 
 from backend.cites_refs import fetch_cites_and_refs, normalize_mode
 
@@ -445,17 +446,23 @@ def test_similar_legacy_path_is_guarded_and_unchanged():
     assert "mode" not in out  # the legacy path doesn't stamp a mode key
 
 
-def test_dispatch_swallows_errors_into_safe_envelope():
-    """Any impl error is caught and returned as an empty, non-crashing envelope
-    (the dispatcher's try/except contract) — never a 500 bubbling to the user."""
+def test_a_crash_is_an_error_not_an_empty_list():
+    """An empty list would tell the reader that no similar papers exist."""
 
     async def _boom(req, user):
         raise RuntimeError("pipeline exploded")
 
-    out = _call(_Req(paper_title="Boom Paper", mode="similar"), similar_impl=_boom)
-    assert out["candidates"] == []
-    assert out["source_paper"] == "Boom Paper"
-    assert "error" in out and "exploded" in out["error"]
+    with pytest.raises(Exception) as caught:
+        _call(_Req(paper_title="Boom Paper", mode="similar"), similar_impl=_boom)
+    assert caught.value.status_code == 500
+    assert "exploded" not in caught.value.detail
+
+
+def test_no_answer_from_openalex_is_an_error_not_an_empty_list():
+    with pytest.raises(Exception) as caught:
+        _call(_Req(paper_title="Example study", mode="both"), handler=lambda request: httpx.Response(503))
+    assert caught.value.status_code == 502
+    assert "did not answer" in caught.value.detail
 
 
 # --------------------------------------------------------------------------- #

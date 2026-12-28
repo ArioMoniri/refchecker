@@ -3,6 +3,8 @@ import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
 import { applyStyleToReference } from '../../utils/styleIssues'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { fetchCitationGraph, expandPaper } from '../../utils/api'
+import { errorText } from '../../utils/errorText'
+import { countLabel } from '../../utils/formatters'
 import { openExternal } from '../../utils/tauriBridge'
 import Icon from '../common/Icon'
 import SegmentedControl from '../common/SegmentedControl'
@@ -80,6 +82,9 @@ export default function GraphView({ references, paperTitle }) {
   const [hovered, setHovered] = useState(null)
   const [serverGraph, setServerGraph] = useState(null) // { byId: {local_id: {paperId, citationCount}}, edges: [{source,target}] }
   const [loadingGraph, setLoadingGraph] = useState(false)
+  const [graphProblem, setGraphProblem] = useState(null) // why links are missing
+  const [attempt, setAttempt] = useState(0)
+  const [expandNote, setExpandNote] = useState(null)
   const [expandedNodes, setExpandedNodes] = useState([]) // [{id, paperId, title, authors, year, citationCount, parent}]
   const [expanding, setExpanding] = useState(null)
   const [hasUserNavigated, setHasUserNavigated] = useState(false)
@@ -136,6 +141,7 @@ export default function GraphView({ references, paperTitle }) {
     if (!refs.length) { setServerGraph(null); return }
     let cancelled = false
     setLoadingGraph(true)
+    setGraphProblem(null)
     const payload = refs.map((r, i) => ({
       id: String(r.id ?? r.index ?? `ref-${i}`),
       title: r.title,
@@ -150,11 +156,18 @@ export default function GraphView({ references, paperTitle }) {
           byId[n.id] = n
         }
         setServerGraph({ byId, edges: res.data?.edges || [] })
+        const { unanswered = 0, looked_up: lookedUp = payload.length } = res.data || {}
+        setGraphProblem([
+          unanswered > 0 && (unanswered === lookedUp
+            ? 'Semantic Scholar did not answer, so no citations between references are drawn.'
+            : `Semantic Scholar did not answer for ${countLabel(unanswered, 'reference')}; links may be missing.`),
+          lookedUp < payload.length && `Links are looked up for the first ${lookedUp} references only.`,
+        ].filter(Boolean).join(' ') || null)
       })
-      .catch(() => { if (!cancelled) setServerGraph(null) })
+      .catch((e) => { if (!cancelled) { setServerGraph(null); setGraphProblem(`The citations between references could not be loaded. ${errorText(e)}`) } })
       .finally(() => { if (!cancelled) setLoadingGraph(false) })
     return () => { cancelled = true }
-  }, [references, paperTitle, aiGenMode])
+  }, [references, paperTitle, aiGenMode, attempt])
 
   const graphData = useMemo(() => {
     // The citation style is applied first, as in the list and the Summary.
@@ -320,45 +333,49 @@ export default function GraphView({ references, paperTitle }) {
     return () => timers.forEach(clearTimeout)
   }, [graphData, dims.w, dims.h, expandedNodes.length, hasUserNavigated])
 
+  /** Add the works a paper cites as nodes; returns how many came back. */
+  const addExpanded = (node, data) => {
+    const additions = (data?.items || []).filter(it => it.paperId).map(it => ({
+      id: `exp:${node.id}:${it.paperId}`,
+      parent: node.id,
+      paperId: it.paperId,
+      title: it.title,
+      year: it.year,
+      authors: it.authors,
+      citationCount: it.citationCount,
+      doi: it.doi,
+      arxiv_id: it.arxiv_id,
+      ai_detection_band: it.ai_detection_band,
+      ai_detection_score: it.ai_detection_score,
+      verified_status: it.verified_status || 'unknown',
+      pre_verified: !!it.pre_verified,
+      times_seen: it.times_seen || 0,
+      verified_url: it.doi ? `https://doi.org/${it.doi}` : (it.arxiv_id ? `https://arxiv.org/abs/${it.arxiv_id}` : `https://www.semanticscholar.org/paper/${it.paperId}`),
+    }))
+    setExpandedNodes(prev => {
+      const seen = new Set(prev.map(p => p.id))
+      return [...prev, ...additions.filter(a => !seen.has(a.id))]
+    })
+    return additions.length
+  }
+
   const handleExpand = async (node) => {
     if (!node || !node.paperId) return
     if (expanding) return
     setExpanding(node.id)
+    setExpandNote(null)
     try {
       // Pass title so the backend can fall back to title-search when
       // the DOI/arXiv-keyed /references lookup returns empty.
       const refTitle = node.ref?.title || node.label || null
       const res = await expandPaper({ paper_id: node.paperId, limit: 6, title: refTitle, ai_detection: aiGenMode })
-      const items = res.data?.items || []
-      const additions = items
-        .filter(it => it.paperId)
-        .map(it => ({
-          id: `exp:${node.id}:${it.paperId}`,
-          parent: node.id,
-          paperId: it.paperId,
-          title: it.title,
-          year: it.year,
-          authors: it.authors,
-          citationCount: it.citationCount,
-          doi: it.doi,
-          arxiv_id: it.arxiv_id,
-          ai_detection_band: it.ai_detection_band,
-          ai_detection_score: it.ai_detection_score,
-          // 2nd-degree verify status (from Seen-Refs cache probe on the
-          // backend). Lets the graph colour expanded nodes by their
-          // verification result instead of a uniform cyan.
-          verified_status: it.verified_status || 'unknown',
-          pre_verified: !!it.pre_verified,
-          times_seen: it.times_seen || 0,
-          verified_url: it.doi ? `https://doi.org/${it.doi}` : (it.arxiv_id ? `https://arxiv.org/abs/${it.arxiv_id}` : `https://www.semanticscholar.org/paper/${it.paperId}`),
-        }))
-      // Dedup against existing expanded entries
-      setExpandedNodes(prev => {
-        const seen = new Set(prev.map(p => p.id))
-        return [...prev, ...additions.filter(a => !seen.has(a.id))]
-      })
-    } catch {
-      // swallow — graph is best-effort
+      if (addExpanded(node, res.data) === 0) {
+        setExpandNote(res.data?.rate_limited
+          ? 'Semantic Scholar did not answer. Wait a minute, then expand again.'
+          : 'Semantic Scholar lists no references for this paper.')
+      }
+    } catch (e) {
+      setExpandNote(`This reference could not be expanded. ${errorText(e)}`)
     } finally {
       setExpanding(null)
     }
@@ -383,6 +400,7 @@ export default function GraphView({ references, paperTitle }) {
   // an explicit toggle.
   const [autoExpanding, setAutoExpanding] = useState(false)
   const [autoExpanded, setAutoExpanded] = useState(false)
+  const [expandProgress, setExpandProgress] = useState({ done: 0, of: 0 })
   // (aiGenMode is declared near the top so the citation-graph fetch effect
   // can depend on it — toggling it re-fetches first-degree AI bands.)
   // Eligible-for-expansion: prefer serverGraph nodes (already paperId-
@@ -434,6 +452,10 @@ export default function GraphView({ references, paperTitle }) {
       // pause between each call per worker — slower but completes
       // reliably without rate-limit storms.
       const queue = eligibleNodes.slice(0, 60)
+      const asked = queue.length
+      let unanswered = 0
+      setExpandProgress({ done: 0, of: asked })
+      setExpandNote(null)
       const sleep = (ms) => new Promise(r => setTimeout(r, ms))
       const worker = async () => {
         while (queue.length) {
@@ -442,35 +464,10 @@ export default function GraphView({ references, paperTitle }) {
             // Pass title so the backend can fall back to title-search
             // when /references comes back empty for this DOI/arXiv.
             const res = await expandPaper({ paper_id: node.paperId, limit: 8, title: node.title, ai_detection: aiGenMode })
-            const items = res.data?.items || []
-            const additions = items
-              .filter(it => it.paperId)
-              .map(it => ({
-                id: `exp:${node.id}:${it.paperId}`,
-                parent: node.id,
-                paperId: it.paperId,
-                title: it.title,
-                year: it.year,
-                authors: it.authors,
-                citationCount: it.citationCount,
-                doi: it.doi,
-                arxiv_id: it.arxiv_id,
-                ai_detection_band: it.ai_detection_band,
-                ai_detection_score: it.ai_detection_score,
-                // 2nd-degree verify status carried over from the backend
-                // Seen-Refs probe — without this, auto-expanded nodes
-                // rendered uniformly cyan and masked the verification
-                // signal the single-node expand path already shows.
-                verified_status: it.verified_status || 'unknown',
-                pre_verified: !!it.pre_verified,
-                times_seen: it.times_seen || 0,
-                verified_url: it.doi ? `https://doi.org/${it.doi}` : (it.arxiv_id ? `https://arxiv.org/abs/${it.arxiv_id}` : `https://www.semanticscholar.org/paper/${it.paperId}`),
-              }))
-            setExpandedNodes(prev => {
-              const seen = new Set(prev.map(p => p.id))
-              return [...prev, ...additions.filter(a => !seen.has(a.id))]
-            })
-          } catch { /* skip this one */ }
+            if (res.data?.rate_limited) unanswered += 1
+            addExpanded(node, res.data)
+          } catch { unanswered += 1 }
+          setExpandProgress(p => ({ ...p, done: p.done + 1 }))
           // Pace requests to stay under S2's per-IP rate limit. With
           // 2 workers running, this gives ~5-6 req/s sustained — well
           // under the 100 req/5min anonymous limit and tolerated by
@@ -482,7 +479,11 @@ export default function GraphView({ references, paperTitle }) {
       // Backend already retries on 429 with backoff, so any single
       // burst that slips through still recovers.
       await Promise.all([worker(), worker()])
-      setAutoExpanded(true)
+      setAutoExpanded(unanswered < asked)
+      setExpandNote([
+        unanswered > 0 && `Semantic Scholar did not answer for ${countLabel(unanswered, 'reference')}.`,
+        eligibleNodes.length > asked && `Only the first ${asked} of ${eligibleNodes.length} references were expanded.`,
+      ].filter(Boolean).join(' ') || null)
     } finally {
       setAutoExpanding(false)
     }
@@ -491,14 +492,14 @@ export default function GraphView({ references, paperTitle }) {
   const colorOf = (node) => (node.verdict ? paint[node.verdict] : graphTheme.text)
 
   const graphHint = loadingGraph
-    ? 'Fetching S2 citation graph…'
+    ? 'Asking Semantic Scholar which references cite each other…'
     : hovered
       ? hovered.paperId
-        ? 'Double-click this node to expand one hop'
-        : 'This node cannot expand: no DOI, arXiv ID, or Semantic Scholar paperId'
+        ? 'Double-click to add the works this reference cites'
+        : 'This one cannot be expanded: it has no DOI or arXiv ID'
       : eligibleNodes.length > 0
-        ? `Double-click expandable nodes (${eligibleNodes.length} with DOI/arXiv/S2 IDs)`
-        : 'No expandable nodes: expansion needs DOI, arXiv, or Semantic Scholar IDs'
+        ? `Double-click a reference to add the works it cites (${eligibleNodes.length} can be expanded)`
+        : 'No reference can be expanded: that needs a DOI or arXiv ID'
 
   return (
     <div ref={containerRef} className="rounded-lg border overflow-hidden relative"
@@ -525,10 +526,10 @@ export default function GraphView({ references, paperTitle }) {
           disabled={autoExpanding || eligibleNodes.length === 0}
           className="rc-btn rc-btn-sm rc-btn-outline rc-control"
           title={eligibleNodes.length === 0
-            ? '2nd-degree expansion needs refs with a DOI, arXiv ID, or Semantic Scholar paperId. None of the refs in this paper carry one.'
-            : `Pull each ref's own bibliography (2nd-degree). ${eligibleNodes.length} refs eligible. Each new node is coloured by its check status (verified / unverified / hallucinated).`}
+            ? 'Expanding needs references with a DOI or arXiv ID. None here has one.'
+            : `Add the most cited works in the reference list of each of ${countLabel(eligibleNodes.length, 'reference')}`}
         >
-          {autoExpanding ? 'Expanding…' : autoExpanded ? 'Showing 2nd-degree refs' : 'Show 2nd-degree refs + status'}
+          {autoExpanding ? `Expanding ${expandProgress.done} of ${expandProgress.of}` : autoExpanded ? 'Expand again' : 'Expand all references'}
         </button>
         {/* 2nd-degree mode: reference check only vs also AI-gen status. AI-gen
             on expanded refs is computed locally from each article's abstract
@@ -545,12 +546,18 @@ export default function GraphView({ references, paperTitle }) {
         />
         {expandedNodes.length > 0 && (
           <button
-            onClick={() => setExpandedNodes([])}
+            onClick={() => { setExpandedNodes([]); setAutoExpanded(false); setExpandNote(null); setSelected(sel => (sel?.type === 'expanded' ? null : sel)) }}
             type="button"
             className="rc-text-btn"
           >
             Clear expanded ({expandedNodes.length})
           </button>
+        )}
+        {(graphProblem || expandNote) && !loadingGraph && (
+          <span role="status" className="basis-full" style={{ color: 'var(--color-text-primary)' }}>
+            {[graphProblem, expandNote].filter(Boolean).join(' ')}{' '}
+            {graphProblem && <button type="button" className="rc-text-btn" onClick={() => setAttempt(n => n + 1)}>Try again</button>}
+          </span>
         )}
       </div>
 
@@ -746,7 +753,7 @@ export default function GraphView({ references, paperTitle }) {
               {selected.ref.authors ? <div>{Array.isArray(selected.ref.authors) ? selected.ref.authors.join(', ') : selected.ref.authors}</div> : null}
               {selected.ref.year ? <div>{selected.ref.year}{selected.ref.venue ? ` · ${selected.ref.venue}` : ''}</div> : null}
               {typeof selected.inDegree === 'number' && selected.inDegree > 0 && (
-                <div>Cited by {selected.inDegree} other ref{selected.inDegree === 1 ? '' : 's'} in this paper</div>
+                <div>Cited by {selected.inDegree} other {selected.inDegree === 1 ? 'reference' : 'references'} in this paper</div>
               )}
               {typeof selected.citationCount === 'number' && selected.citationCount > 0 && (
                 <div style={{ opacity: 0.7 }}>{selected.citationCount.toLocaleString()} total citations on Semantic Scholar</div>
@@ -787,7 +794,7 @@ export default function GraphView({ references, paperTitle }) {
                   className="mt-1 underline text-xs"
                   style={{ color: 'var(--color-accent)' }}
                 >
-                  {expanding === selected.id ? 'Expanding…' : 'Expand one hop'}
+                  {expanding === selected.id ? 'Adding…' : 'Add the works it cites'}
                 </button>
               )}
             </div>

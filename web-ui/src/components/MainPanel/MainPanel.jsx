@@ -498,7 +498,8 @@ export default function MainPanel({ banner = null }) {
               />
             </div>
             <div style={{ display: resultsTab === 'graph' ? 'block' : 'none' }}>
-              {visitedTabs.graph && <GraphView references={displayRefs} paperTitle={displayPaperTitle} />}
+              {/* Keyed: added nodes and the selection belong to one check. */}
+              {visitedTabs.graph && <GraphView key={`graph-${selectedCheckId}`} references={displayRefs} paperTitle={displayPaperTitle} />}
             </div>
             <div style={{ display: resultsTab === 'similar' ? 'block' : 'none' }}>
               {/* ResearchRabbit-style Explore graph entry (#68): opens a

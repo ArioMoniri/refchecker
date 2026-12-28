@@ -5,6 +5,7 @@ import { useActionGrid } from './ActionPanelGrid'
 import { getArticleSummary, postArticleChat, postReferenceFulltext } from '../../utils/api'
 import { useConfigStore } from '../../stores/useConfigStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
+import { errorText } from '../../utils/errorText'
 import Button from '../common/Button'
 import IconButton from '../common/IconButton'
 import LabelSizer from '../common/LabelSizer'
@@ -245,7 +246,11 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
         // Honest fallback: keep the TL;DR disclaimer verbatim, never fabricate.
         if (!cancelled) setRefFullText({ fetching: false, fullText: null, done: true })
       })
-    return () => { cancelled = true }
+    // Closed before the answer: the next opening asks again.
+    return () => {
+      cancelled = true
+      setRefFullText(prev => (prev.done ? prev : { fetching: false, fullText: null, done: false }))
+    }
     // refIdentityKey changes only when the reference itself changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isRefMode, checkId, refIdentityKey])
@@ -270,61 +275,21 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
 
   // Whether we have the reference's REAL fetched full text to ground on (R43).
   const hasRefFullText = isRefMode && !!refFullText.fullText
-  // The effective per-reference grounding source for the badge/summary:
-  // 'pdf' when full text was fetched, else the metadata grounding we hold.
-  const refGroundingSource = hasRefFullText
-    ? 'pdf'
-    : (refContext?.grounding === 'abstract' ? 'abstract' : 'pdf')
+  // What the server is to answer from when the question is about this reference:
+  // its open full text if one was found, else what the check holds about it.
+  // Without it the server answers from the paper that cites the reference.
+  const aboutReference = isRefMode && refContext
+    ? { reference: hasRefFullText ? { text: refFullText.fullText, source: 'pdf' } : { text: refContext.text, source: refContext.grounding } }
+    : {}
 
-  // In reference mode, lead the conversation with the reference's own real
-  // context as a user turn so the grounded assistant has the reference text to
-  // work from (the grounded backend otherwise grounds on the host paper). When
-  // we fetched the reference's real full text (R43), use THAT as the grounding;
-  // otherwise fall back to the reference's real metadata. No fabrication: only
-  // text we actually hold/fetched is included.
-  const groundingPreamble = () => {
-    if (!isRefMode || !refContext) return []
-    if (hasRefFullText) {
-      return [{
-        role: 'user',
-        content:
-          'Here is the full text of the reference I want to ask about. Use ONLY ' +
-          'this text; if a detail is not present here, say it is not stated ' +
-          'rather than guessing.\n\n' + refFullText.fullText,
-      }]
-    }
-    return [{
-      role: 'user',
-      content:
-        'Here is the reference I want to ask about. Use ONLY this text; if a ' +
-        'detail is not present here, say it is not stated rather than guessing.\n\n' +
-        refContext.text,
-    }]
-  }
 
   const runSummary = async () => {
     setSum({ loading: true, data: null, error: null })
     try {
-      if (isRefMode) {
-        // Summarize via chat in reference mode: the /summarize endpoint grounds
-        // on the host paper, so for a single reference we ask the grounded chat
-        // to summarize the reference text we supplied — keeping it honest.
-        const msgs = [...groundingPreamble(), {
-          role: 'user',
-          content:
-            'Summarize this reference in 3-5 sentences for a researcher: what it ' +
-            'addresses, its approach, and its key findings. Use ONLY the text above; ' +
-            'omit anything not stated rather than guessing.',
-        }]
-        const res = await postArticleChat(checkId, msgs, summaryConfigPayload())
-        const d = res.data || {}
-        setSum({ loading: false, data: { summary: d.answer || '', source: refGroundingSource }, error: null })
-        return
-      }
-      const res = await getArticleSummary(checkId, summaryConfigPayload())
+      const res = await getArticleSummary(checkId, { ...summaryConfigPayload(), ...aboutReference })
       setSum({ loading: false, data: res.data, error: null })
     } catch (e) {
-      setSum({ loading: false, data: null, error: e?.response?.data?.detail || e?.message || 'Summarize failed' })
+      setSum({ loading: false, data: null, error: errorText(e) })
     } finally {
       // Summarize spends LLM tokens — nudge the live LLM usage badge to refresh
       // immediately instead of waiting for its next poll (R47).
@@ -343,8 +308,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
       // Reference mode prepends the reference's own real context as a leading
       // turn (not shown in the visible thread) so the grounded assistant has
       // the reference text to answer from.
-      const wireMessages = isRefMode ? [...groundingPreamble(), ...nextMessages] : nextMessages
-      const res = await postArticleChat(checkId, wireMessages, chatConfigPayload())
+      const res = await postArticleChat(checkId, nextMessages, { ...chatConfigPayload(), ...aboutReference })
       const d = res.data || {}
       setChatSource(d.source || null)
       if (d.source === 'none') {
@@ -356,7 +320,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
       setMessages([...nextMessages, { role: 'assistant', content: d.answer || '' }])
       setChat({ loading: false, error: null })
     } catch (e) {
-      setChat({ loading: false, error: e?.response?.data?.detail || e?.message || 'Chat failed' })
+      setChat({ loading: false, error: errorText(e) })
     } finally {
       // Chat spends LLM tokens — refresh the live LLM usage badge right away
       // so the per-flow breakdown ticks up during follow-ups (R47).
@@ -393,7 +357,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
               {isRefMode && hasChatModel && <ReferenceGroundingBanner grounding={refContext.grounding} fetching={refFullText.fetching} hasFullText={hasRefFullText} />}
               {!hasChatModel && <NoModelEmptyState verb="summarize" />}
               {hasChatModel && !summary && (
-                <Button size="pill" variant="outline" onClick={runSummary} loading={sum.loading}>
+                <Button size="pill" variant="outline" onClick={runSummary} loading={sum.loading} disabled={refFullText.fetching}>
                   <LabelSizer candidates={[
                     'Summarizing…',
                     isRefMode ? 'Summarize this reference' : 'Summarize this article',
@@ -482,7 +446,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
                     resize Send; the spinner shows in its icon slot while sending,
                     and the label width is reserved (BUTTON_DESIGN §3.4d). */}
                 <Button size="pill" variant="primary" onClick={sendChat} loading={chat.loading}
-                  disabled={!input.trim() || !hasChatModel}
+                  disabled={!input.trim() || !hasChatModel || refFullText.fetching}
                   style={{ minWidth: 64 }}>
                   <LabelSizer candidates={['Send', 'Sending…']}>{chat.loading ? 'Sending…' : 'Send'}</LabelSizer>
                 </Button>

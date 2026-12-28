@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getCitationIntegrity } from '../../utils/api'
+import { errorText } from '../../utils/errorText'
+import { countLabel } from '../../utils/formatters'
 import Button from '../common/Button'
 import SplitButton from '../common/SplitButton'
 import LabelSizer from '../common/LabelSizer'
@@ -70,7 +72,7 @@ export default function CitationIntegrity({ checkId }) {
       const res = await getCitationIntegrity(checkId)
       setState({ loading: false, data: res.data, error: null })
     } catch (e) {
-      setState({ loading: false, data: null, error: e?.response?.data?.detail || e?.message || 'Citation check failed' })
+      setState({ loading: false, data: null, error: errorText(e) })
     }
   }
 
@@ -165,7 +167,7 @@ export default function CitationIntegrity({ checkId }) {
             </div>
           ) : issues.length === 0 ? (
             <div className="text-xs mt-1.5" style={{ color: 'var(--color-success)' }}>
-              No numbering issues found across {d?.counts?.total_markers ?? 0} inline citations.
+              No numbering issues found across {countLabel(d?.counts?.total_markers ?? 0, 'inline citation')}.
             </div>
           ) : (
             <ul className="mt-2 space-y-1.5">
