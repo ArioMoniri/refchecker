@@ -32,8 +32,8 @@ from .prompts import judge_prompt, repair_prompt, split_prompt
 from .quotes import normalise
 from .sources import Source, fetch_source, utc_now
 from .tiers import citation_line, existence_row, tier_counts
-from .versions import (JUDGE_PROMPT_VERSION, NORMALISER_VERSION, RETRIEVAL_VERSION, SEGMENT_VERSION, SPLIT_PROMPT_VERSION,
-                       versions)
+from .versions import (JUDGE_PROMPT_VERSION, NORMALISER_VERSION, RETRIEVAL_VERSION, RULES_VERSION, SEGMENT_VERSION,
+                       SPLIT_PROMPT_VERSION, versions)
 
 logger = logging.getLogger(__name__)
 
@@ -527,7 +527,7 @@ class CitationCheck:
         if not cites:
             return self._whole(unit), None
         context = f'{sentence.before} {sentence.after}'
-        key = make_key('split', {**self._model_key(), 'prompt': SPLIT_PROMPT_VERSION, 'input': SEGMENT_VERSION,
+        key = make_key('split', {**self._model_key(), 'prompt': SPLIT_PROMPT_VERSION, 'input': SEGMENT_VERSION, 'rules': RULES_VERSION,
                                  'sentence': normalise(sentence.text)[0], 'context': _sha(context),
                                  'cites': [[cite, unit.mentions[index].marker] for cite, index in cites.items()]})
         cached = self.cache.get(key) if self.options.use_cache else None
@@ -742,7 +742,7 @@ class CitationCheck:
                 raise AnswerError('a quote was not found word for word in the passage, or was shorter than 5 words.')
             if answer['verdict'] != L.INCONCLUSIVE and cuts_negation(found, source.document):
                 kept.append(answer)
-                raise AnswerError('a quote left out a "not" that stands before it in the sentence. Copy the whole sentence.')
+                raise AnswerError('a quote left out a "not" that belongs to it in the sentence. Copy the whole sentence.')
             return answer
 
         try:

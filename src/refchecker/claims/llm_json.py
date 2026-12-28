@@ -11,6 +11,7 @@ import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .labels import CONTRADICTED, MODEL_VERDICTS, PARTLY_SUPPORTED, SUPPORTED
+from .negation import around, has_negation, reverses, taken_back
 from .prompts import EVIDENCE_ROLES, SPLIT_KINDS
 from .quotes import LONE_SURROGATE, normalise, word_count
 
@@ -55,7 +56,6 @@ _UNIT_WORDS = ('mg', 'g', 'kg', '\u00b5g', '\u03bcg', 'mcg', 'ng', 'ml', 'l', 'd
                'nm', 'hz', 'khz', 'mhz', 'ghz', 's', 'ms', 'min', 'h', 'hours', 'hour', 'days', 'day', 'weeks', 'week', 'months',
                'month', 'years', 'year', 'percent', 'points', 'fold', '\u00b0c', 'mmhg', 'kcal', 'kj', 'iu')
 _UNIT = re.compile(r'\d\s*(%%|%s)(?![\w])' % '|'.join(sorted((re.escape(u) for u in _UNIT_WORDS), key=len, reverse=True)), re.I)
-_NEGATION = re.compile(r"\b(?:no|not(?!\s+only\b)|never|neither|nor|none|without|cannot|unable|failed|fails|fail|lack(?:s|ed|ing)?|absence)\b|n['\u2019]t\b|\bnon-", re.I)
 HEDGES = ('may', 'might', 'could', 'can', 'suggest', 'suggests', 'suggested', 'appear', 'appears', 'appeared', 'seem', 'seems',
           'seemed', 'possible', 'possibly', 'potential', 'potentially', 'probably', 'likely', 'perhaps', 'preliminary', 'some',
           'associated', 'association', 'correlated', 'correlation', 'in mice', 'in rats', 'in vitro', 'in animals',
@@ -79,51 +79,51 @@ def numbers_in(text: str) -> Set[str]:
     return found
 
 
+_ORDERED = re.compile(r'(?<![A-Za-z\d.])(-?\d+(?:[.,]\d+)*)\s*(%%|per\s?cent\b|(?:%s)(?!\w))?' % '|'.join(
+    sorted((re.escape(unit) for unit in _UNIT_WORDS), key=len, reverse=True)), re.I)
+_SAME_KIND = re.compile(r'\s*(?:,|and|or|to|vs\.?|versus|-)\s*(?:and\s+)?', re.I)
+
+
+def _number_series(text: str) -> Dict[str, List[str]]:
+    """Numbers in reading order, by what they count. "12 and 18%" are two percentages."""
+    plain, _ = normalise(text)
+    found = [[match.group(1).replace(',', ''), re.sub(r'per\s?cent', '%', (match.group(2) or '').lower()), match.start(), match.end()]
+             for match in _ORDERED.finditer(plain)]
+    for index in range(len(found) - 2, -1, -1):
+        if not found[index][1] and _SAME_KIND.fullmatch(plain, found[index][3], found[index + 1][2]):
+            found[index][1] = found[index + 1][1]
+    series: Dict[str, List[str]] = {}
+    for value, kind, _start, _end in found:
+        series.setdefault(kind, []).append(value)
+    return series
+
+
+def numbers_reordered(claim: str, sentence: str) -> bool:
+    """*claim* gives numbers of one kind in another order: "18% with alpha and 12% with placebo" for "12% ... 18%"."""
+    printed = _number_series(sentence)
+    for kind, values in _number_series(claim).items():
+        known = [value for value in values if value in printed.get(kind, ())]
+        rest = iter(printed.get(kind, ()))
+        if len(set(known)) > 1 and not all(value in rest for value in known):
+            return True
+    return False
+
+
 def _units(text: str) -> Set[str]:
     return {match.group(1).lower().replace('\u03bc', '\u00b5') for match in _UNIT.finditer(text or '')}
 
 
-def _negations(text: str) -> int:
-    return len(_NEGATION.findall(text or ''))
-
-
-def has_negation(text: str) -> bool:
-    return bool(_NEGATION.search(text or ''))
-
-
-#: Where the reach of a "not" ends: a semicolon, a contrast, an opening subordinate clause, or "and" before a new verb.
-_FINITE = r'(?:is|are|was|were|has|have|had|may|might|could|can|will|did|does|do|shows?|rose|fell|grew|led|\w{2,}ed)'
-_CLAUSE_EDGE = re.compile(
-    r'^\W*(?:although|though|even\s+though|while|whereas|unlike)\b[^,;]*,|[;:](?=\s)|'
-    r'\b(?:but(?!\s+(?:not|also)\b)|whereas|while|although|though|however|yet)\b|'
-    r'\b(?:and|or)\b(?=(?:\s+[^\s,;]+){0,4}?\s+%s\b)' % _FINITE, re.I)
-_ASIDE = re.compile(r',\s*(?:which|who|whose)\b[^,;]*,|\([^()]*\)', re.I)
-
-
-def around(sentence: str, start: int, end: int) -> Tuple[str, str]:
-    """The words of the clause before and after ``sentence[start:end]``, without asides.
-
-    A quote or span can leave out the "not" that governs it. The clause says
-    whether it did.
-    """
-    low, high = 0, len(sentence)
-    for match in _CLAUSE_EDGE.finditer(sentence):
-        if match.end() <= start:
-            low = match.end()
-        elif match.start() >= end:
-            high = match.start()
-            break
-    return _ASIDE.sub(' ', sentence[low:start]), _ASIDE.sub(' ', sentence[end:high])
-
-
 def dropped_negation(claim: str, sentence: str, start: int, end: int) -> bool:
-    """*claim* states without a "not" what the clause of ``sentence[start:end]`` negates."""
-    return bool(_negations(around(sentence, start, end)[0] + ' ' + sentence[start:end])) and not _negations(claim)
+    """*claim* states without a "not" what the clause of ``sentence[start:end]`` negates, before or after those words."""
+    governing = f'{around(sentence, start, end)[0]} {sentence[start:end]}'
+    if reverses(governing) or taken_back(sentence, start, end):
+        return not reverses(claim)             # "adults without diabetes" does not stand in for a lost "not"
+    return has_negation(governing) and not has_negation(claim)
 
 
 def negation_outside(claim: str, sentence: str, start: int, end: int) -> bool:
     """The sentence has a "not" elsewhere, which the claim leaves out. Worth reading, not an error."""
-    return bool(_negations(sentence[:start] + ' ' + sentence[end:])) and not _negations(claim)
+    return has_negation(sentence[:start] + ' ' + sentence[end:]) and not has_negation(claim)
 
 
 def unfaithful_part(claim: str, sentence: str, context: str, start: int, end: int) -> Optional[str]:
@@ -140,8 +140,10 @@ def unfaithful_part(claim: str, sentence: str, context: str, start: int, end: in
     for symbol in _COMPARATOR.findall(claim):
         if symbol.replace('<=', '\u2264').replace('>=', '\u2265') not in normalised:
             return 'the statement has a comparison sign that is not in the sentence.'
+    if numbers_reordered(claim, sentence):
+        return 'the statement has the numbers in another order than the sentence. Keep their order.'
     before, after = around(sentence, start, end)
-    if _negations(claim) and not _negations(f'{before} {sentence[start:end]} {after}'):
+    if has_negation(claim) and not has_negation(f'{before} {sentence[start:end]} {after}'):
         return 'the statement has a negation that is not in this part of the sentence.'
     if dropped_negation(claim, sentence, start, end):
         return 'the statement dropped a negation. Keep every "not" of the sentence part it comes from.'

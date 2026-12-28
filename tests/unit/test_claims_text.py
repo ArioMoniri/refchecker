@@ -157,13 +157,15 @@ def test_hostile_text_is_read_in_linear_time():
                  '\\documentclass{a}\\begin{document}' + '\\section{' * 20000, 'Mortality fell strongly [1]. ' * 10000):
         document = document_from_text(text)
         build_sentences(document, [(m.start, m.end) for m in find_mentions(document, REFS).mentions])
+    document = document_from_text('Mortality fell strongly [1]. ' * 80000)     # 13 seconds or more when each sentence copied the rest
+    assert len(build_sentences(document)) == 80000
     assert time.monotonic() - started < 20       # each took more than 10 seconds before, some minutes
 
 
 # --- the cited work --------------------------------------------------------
 
 WORK = {'title': 'Synthetic trial of alpha treatment in adults', 'authors': ['Jane Roe'], 'doi': '10.5555/example.1'}
-BODY = '\nMax Doe\n\nAbstract\nWe describe a synthetic study.\n\nIntroduction\n' + 'Filler text about nothing. ' * 40
+BODY = '\nJane Roe, Max Doe\n\nAbstract\nWe describe a synthetic study.\n\nIntroduction\n' + 'Filler text about nothing. ' * 40
 
 
 @pytest.mark.parametrize('opening, expected', [
@@ -177,6 +179,27 @@ BODY = '\nMax Doe\n\nAbstract\nWe describe a synthetic study.\n\nIntroduction\n'
     ('Synthetic trial of beta treatment in adults\ndoi:10.5555/other.9', (False, 'mismatch')),
     ('Synthetic trial of beta treatment in adults', (False, 'mismatch')),
     ('Synthetic trial of alpha treatment in adults with diabetes', (False, 'mismatch')),
+    # Letter case and line breaks do not make a longer title the same one.
+    ('Synthetic Trial of Alpha Treatment in Adults With Diabetes', (False, 'mismatch')),
+    ('Synthetic Trial of Alpha Treatment in Adults\nWith Diabetes', (False, 'mismatch')),
+    ('Synthetic Trial of Alpha Treatment in Adults\n\nWith Diabetes\n', (False, 'mismatch')),
+    ('SYNTHETIC TRIAL OF ALPHA TREATMENT IN ADULTS WITH DIABETES', (False, 'mismatch')),
+    ('Synthetic Trial of Alpha Treatment in Adults With Diabetes\ndoi:10.5555/other.9', (False, 'mismatch')),
+    ('Synthetic Trial of Alpha Treatment in Adults and Children', (False, 'mismatch')),
+    ('Synthetic Trial of Alpha Treatment in Adults Treated Early', (False, 'mismatch')),
+    ('Synthetic trial of alpha treatment in adults Part II', (False, 'mismatch')),
+    ('Synthetic trial of alpha treatment in adults II', (False, 'mismatch')),
+    ('Synthetic trial of alpha treatment in adults 2', (False, 'mismatch')),
+    ('Cost Analysis: Synthetic Trial of Alpha Treatment in Adults', (False, 'mismatch')),
+    ('Synthetic trial of alpha treatment in adults: study protocol', (False, 'mismatch')),
+    ('Synthetic trial of alpha treatment in adults\nKim Poe', (False, 'mismatch')),
+    # What does end a title.
+    ('Synthetic Trial of Alpha Treatment in Adults Jane Roe1, Max Doe2', (True, 'title')),
+    ('Synthetic trial of alpha treatment in adults\u2020', (True, 'title')),
+    ('Synthetic trial of alpha treatment in adults: a randomised study', (True, 'title')),
+    ('Synthetic Trial of Alpha Treatment in Adults\nA Randomized Clinical Trial', (True, 'title')),
+    ('Original article: Synthetic trial of alpha treatment in adults', (True, 'title')),
+    ('Synthetic trial of alpha treatment in adults\nReceived 3 May 2020', (True, 'title')),
     ('Erratum: Synthetic trial of alpha treatment in adults', (False, 'mismatch')),
     ('Correction\nSynthetic trial of alpha treatment in adults\nThis corrects the article DOI: 10.5555/example.1', (False, 'mismatch')),
     ('Comment on "Synthetic trial of alpha treatment in adults"', (False, 'mismatch')),
@@ -194,6 +217,13 @@ def test_the_cited_work_mentioned_in_an_abstract_is_not_the_document():
         text = f'Unrelated synthetic paper on epsilon\nMax Doe\n\nAbstract\n{mention}\n' + BODY
         assert check_identity(WORK, text)[0] is False
     assert 'different_version' in check_identity(WORK, 'Synthetic trial of alpha treatment in adults\ndoi:10.5555/preprint.9' + BODY)[2]
+
+
+def test_another_identifier_needs_the_title_to_end_where_the_cited_one_does():
+    from refchecker.claims.sources import check_identity
+    own = '\nJane Roe\ndoi:10.5555/other.9' + BODY
+    assert check_identity(WORK, 'Synthetic trial of alpha treatment in adults' + own) == (True, 'title', ['different_version'])
+    assert check_identity(WORK, 'Synthetic trial of alpha treatment in adults: a randomised study' + own)[0] is False
 
 
 # --- sentences and geometry ------------------------------------------------

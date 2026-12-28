@@ -14,7 +14,8 @@ from .document import Document
 from .labels import (BASIS_ABSTRACT, CONTRADICTED, INCONCLUSIVE, PARTLY_SUPPORTED, R_ABSTRACT_ONLY, R_MIXED_EVIDENCE,
                      R_NO_QUOTE_GIVEN, R_NOT_ADDRESSED, R_QUOTE_CUTS_NEGATION, R_QUOTE_NOT_VERIFIED, R_QUOTE_OTHER_KIND,
                      R_TEXT_TRUNCATED, SUPPORTED)
-from .llm_json import around, has_negation, numbers_in
+from .llm_json import numbers_in
+from .negation import has_negation, leaves_out_negation
 from .passages import Passage, content_words
 from .quotes import find_quote
 
@@ -87,11 +88,10 @@ def _sentence_around(document: Document, start: int, end: int) -> str:
 
 
 def _negation_left_out(document: Document, start: int, end: int) -> Tuple[bool, bool]:
-    """Whether the clause has a "not" before the quote, and whether the sentence has one elsewhere."""
+    """Whether the clause has a "not" that reverses the quoted words, and whether the sentence has one elsewhere."""
     low, high = _bounds(document, start, end)
     sentence = document.text[low:high]
-    before, _after = around(sentence, start - low, end - low)
-    return has_negation(before), has_negation(document.text[low:start] + ' ' + document.text[end:high])
+    return leaves_out_negation(sentence, start - low, end - low), has_negation(document.text[low:start] + ' ' + document.text[end:high])
 
 
 def cuts_negation(found: Sequence[Dict[str, Any]], document: Document) -> bool:

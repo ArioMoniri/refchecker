@@ -567,13 +567,21 @@ _TERMINATOR = re.compile(
     r'(?=\s|$)' % (_SUP, _SUP))
 
 
+_NON_SPACE = re.compile(r'\S')
+_LOOSE_MARK = re.compile(r'\s\[[\d,;\s\u2010-\u2015-]+\](?=\s+["\u201c(]?[A-Z]|\s*$)')
+
+
+def _next_char(text: str, position: int) -> str:
+    """The next character that is not a space. Reads in place: a copy of the rest per sentence is quadratic."""
+    found = _NON_SPACE.search(text, position)
+    return found.group(0) if found else ''
+
+
 def _is_boundary(text: str, match: 're.Match[str]') -> bool:
     if text[match.start()] != '.':
-        following = text[match.end():].lstrip()
-        return not following[:1].islower()
+        return not _next_char(text, match.end()).islower()
     before = re.search(r'([A-Za-z](?:[A-Za-z.]*[A-Za-z])?)$', text[max(0, match.start() - 24):match.start()])
-    following = text[match.end():].lstrip()
-    if following[:1].islower():
+    if _next_char(text, match.end()).islower():
         return False
     word = before.group(1) if before else ''
     if word:
@@ -608,9 +616,9 @@ def sentence_spans(text: str, protected: Sequence[Tuple[int, int]] = ()) -> List
                 continue
             end = match.end()
             # "well. [3] The next": a lone marker before a capital closes this sentence.
-            loose = re.match(r'\s\[[\d,;\s\u2010-\u2015-]+\](?=\s+["\u201c(]?[A-Z]|\s*$)', part[end:])
+            loose = _LOOSE_MARK.match(part, end)
             if loose:
-                end += loose.end()
+                end = loose.end()
             if part[start:end].strip():
                 lead = len(part[start:end]) - len(part[start:end].lstrip())
                 spans.append((offset + start + lead, offset + end, paragraph))

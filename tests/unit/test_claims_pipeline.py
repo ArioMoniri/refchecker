@@ -265,6 +265,37 @@ def test_a_quote_cut_after_its_negation_supports_nothing():
     assert claim['verdict'] == 'contradicted'
 
 
+@pytest.mark.parametrize('sentence, quote, verdict', [
+    ('A reduction in hospital admissions with gamma screening was not observed in any age group.',
+     'reduction in hospital admissions with gamma screening', 'inconclusive'),
+    ('Gamma screening did not shorten stay or reduce hospital admissions in screened adults.',
+     'reduce hospital admissions in screened adults', 'inconclusive'),
+    ('Reductions in hospital admissions with gamma screening were seen in no age group.',
+     'Reductions in hospital admissions with gamma screening', 'inconclusive'),
+    ('Gamma screening reduced hospital admissions in adults, but not in children.',
+     'Gamma screening reduced hospital admissions in adults', 'supported'),
+    ('Gamma screening reduced hospital admissions in adults who did not smoke.',
+     'Gamma screening reduced hospital admissions in adults', 'supported'),
+    ('Gamma screening reduced hospital admissions, whereas stay was not affected.',
+     'Gamma screening reduced hospital admissions', 'supported'),
+])
+def test_a_negation_counts_on_either_side_of_the_quote(sentence, quote, verdict):
+    judge = lambda prompt: cs.judgement('supported', quote) if cs.part(prompt, 'claim').startswith('Gamma') else cs.scripted_judge(prompt)
+    claim = only(check(judge, fetch=cs.fetcher({**cs.SOURCES, 3: cs.source_text(3, sentence)})), 3)
+    assert claim['verdict'] == verdict
+    if verdict == 'inconclusive':
+        assert claim['reason'] == 'quote_leaves_out_negation'
+    else:
+        assert 'negation_outside_quote' in claim['flags']
+
+
+def test_a_longer_title_in_capitals_is_not_judged():
+    text = cs.source_text(3, 'Gamma screening did not reduce hospital admissions in any age group.')
+    longer = text.replace(cs.TITLES[2], cs.TITLES[2].title() + ' With Epsilon').replace('10.5555/example.3', '10.5555/other.3')
+    claim = only(check(fetch=cs.fetcher({**cs.SOURCES, 3: longer})), 3)
+    assert (claim['verdict'], claim['reason']) == ('not_checked', 'source_identity_mismatch')
+
+
 def test_notes_on_weak_evidence_are_shown_with_the_verdict():
     both = json.dumps({'verdict': 'partly_supported', 'not_covered': 'x', 'note': '', 'evidence': [
         {'passage': 'P1', 'role': 'contradicts', 'quote': 'Mortality at 30 days was 12% with alpha'}, {'passage': 'P1', 'role': 'qualifies', 'quote': GOOD}]})
@@ -381,7 +412,28 @@ def test_a_negation_outside_the_chosen_words_cannot_be_dropped():
 
 @pytest.mark.parametrize('sentence, words, claim, accepted', [
     ('Alpha did not lower mortality or length of stay [1].', 'length of stay', 'Alpha lowered length of stay', False),
-    ('Alpha did not lower mortality and improved sleep [1].', 'improved sleep', 'Alpha improved sleep', True),
+    ('Alpha did not lower mortality and improved sleep [1].', 'improved sleep', 'Alpha improved sleep', False),      # "improved" may be an adjective
+    ('Alpha did not reduce mortality or improve symptoms in hospitalized patients, and it was costly [1].',
+     'improve symptoms in hospitalized patients', 'Alpha improved symptoms in hospitalized patients', False),
+    ('A reduction in mortality with alpha was not observed in adults, and costs rose [1].', 'A reduction in mortality with alpha',
+     'Alpha reduced mortality', False),
+    ('A reduction in mortality with alpha was not observed in adults, and costs rose [1].', 'costs rose', 'Costs rose', True),
+    ('A reduction in mortality was expected but not observed [1].', 'A reduction in mortality', 'Alpha reduced mortality', False),
+    ('Alpha rarely reduced mortality in adults [1].', 'reduced mortality in adults', 'Alpha reduced mortality in adults', False),
+    ('It is unlikely that alpha reduced mortality [1].', 'alpha reduced mortality', 'Alpha reduced mortality', False),
+    ('Alpha did not, however, reduce mortality [1].', 'reduce mortality', 'Alpha reduced mortality', False),
+    ('Alpha did not, although it was well tolerated, reduce mortality [1].', 'reduce mortality', 'Alpha reduced mortality', False),
+    ('No reduction in mortality and length of stay was seen [1].', 'length of stay', 'Length of stay was reduced', False),
+    ('There was no evidence that alpha lowered mortality and was safe [1].', 'was safe', 'Alpha was safe', False),
+    ('Alpha did not lower mortality in adults without diabetes [1].', 'lower mortality in adults without diabetes',
+     'Alpha lowered mortality in adults without diabetes', False),
+    ('Alpha did not lower mortality, and beta shortened sleep [1].', 'beta shortened sleep', 'Beta shortened sleep', True),
+    ('Alpha did not lower mortality and was costly [1].', 'was costly', 'Alpha was costly', True),
+    ('Mortality was lower with alpha, not with beta [1].', 'Mortality was lower with alpha', 'Mortality was lower with alpha', True),
+    ('Mortality was 12% with alpha and 18% with placebo [1].', 'Mortality was 12% with alpha and 18% with placebo',
+     'Mortality was 18% with alpha and 12% with placebo', False),
+    ('At 30 days, mortality was 12% with alpha and 18% with placebo [1].', 'mortality was 12% with alpha and 18% with placebo',
+     'Mortality was 12% with alpha and 18% with placebo at 30 days', True),
     ('Although alpha did not lower mortality, beta shortened sleep [1].', 'beta shortened sleep', 'Beta shortened sleep', True),
     ('Alpha not only lowered mortality but also cut costs [1].', 'cut costs', 'Alpha cut costs', True),
     ('Alpha (not approved in 2001) lowered mortality [1].', 'lowered mortality', 'Alpha lowered mortality', True),

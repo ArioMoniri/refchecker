@@ -38,13 +38,16 @@ so the icon and the tier agree.
    checker holds, only recognised entries are linked, or none. If the printed list cannot be compared, numbers are matched by position, and the
    result says so. Captions, tables and text after the reference list are not covered.
 2. **Split** each cited sentence into short claims, one set per citation. Simple sentences are used as they are. Longer ones are
-   split by the model. Code rejects a split that adds a number, unit, comparison sign or negation, or that drops a negation from
-   the clause it was taken from. It asks once more, and then reports the claim as not checked. A dropped hedge ("may", "in mice") is flagged, and
+   split by the model. Code rejects a split that adds a number, unit, comparison sign or negation, that gives numbers of one kind in another
+   order, or that drops a negation from the clause it was taken from, whether the "not" stands before or after those words. "Rarely", "hardly" and
+   "unlikely" count as negations. When it is unclear how far a "not" reaches, the split is rejected. It asks once more, and then reports the claim as not checked. A dropped hedge ("may", "in mice") is flagged, and
    so is a "not" elsewhere in the sentence. A sentence whose references all lack a usable text is not split, and no model is asked about it.
 3. **Read the cited work.** Open-access full text is used when it is available, else the stored abstract. You can supply a PDF.
    Paywalls and access checks are never bypassed. The machine-written one-sentence summary some databases offer is never used as a source.
    - The text must say that it is the cited work: its own DOI or arXiv id, or the title where a title stands. A mention in running text does
-     not count. An erratum, a comment, a reply and a title that differs by a word are other works. Otherwise the claim is not checked, and an
+     not count. An erratum, a comment, a reply, a protocol, and a title that differs by a word or runs on ("in Adults With Diabetes") are other works. The title
+     must be followed by a cited author, a subtitle, or something that is not part of a title. If the text prints another DOI, a subtitle is not
+     accepted either. Otherwise the claim is not checked, and an
      uploaded file needs your confirmation.
    - Nothing is fetched for a reference in the tiers "Major inconsistency" or "Could not check", because the text could be from another
      work. Upload the PDF to check it.
@@ -73,7 +76,7 @@ Supported means the cited text states the claim. It does not settle whether the 
 Rules applied by code after the model has answered:
 
 - Supported, partly supported and contradicted need a verified quote of the matching kind.
-- If the clause in the source has a "not" before the quote, the quoted words say the reverse of the sentence. The model is asked once more, and
+- If the clause in the source has a "not" that applies to the quote, before it or after it ("... was not observed"), the quoted words say the reverse of the sentence. The model is asked once more, and
   then the claim is inconclusive.
 - "Supported" with a part the passages do not state becomes partly supported.
 - A contradiction needs a second reading by the same model. If that does not confirm it, the claim is inconclusive. This catches
@@ -160,6 +163,8 @@ your machine. Logs hold counts and error types, not text.
 - Text in languages other than English is untested.
 - A quote proves that the words are in the source. It does not prove that they were interpreted correctly.
 - The model errs in both directions.
+- The rules for negation and number order read word patterns, not grammar. They can refuse a good split or quote, and an unusual sentence can still
+  get past them. Two values that swap places are noticed only when they are of the same kind, such as two percentages.
 - Text hidden in a source could sway a verdict. The quote check proves only that the quoted words are in the source, and hidden text is in the
   source too. Read the passage around the quote.
 - Superscript citations that a PDF draws without a smaller or raised font are not recognised.

@@ -12,15 +12,15 @@ import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 
 from .document import MAX_PDF_PAGES, Document, PdfReaderMissing, TooManyPages, document_from_pdf, document_from_text
 from .labels import (BASIS_ABSTRACT, BASIS_FULL, BASIS_TRUNCATED, BASIS_UPLOAD, R_NO_SOURCE_TEXT,
                      R_SOURCE_IDENTITY, R_SOURCE_PAYWALLED, R_SOURCE_REFUSED, R_SOURCE_TOO_SHORT,
                      R_SOURCE_UNAVAILABLE, R_SOURCE_UNREADABLE)
-from .markers import cited_fields, fold
+from .markers import _surnames, cited_fields, fold
 from .passages import PassageIndex, content_words
-from .versions import SEGMENT_VERSION
+from .versions import RULES_VERSION, SEGMENT_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,105 @@ def _is_notice(front: str, cited_title: str) -> bool:
     return any(_NOTICE.match(line) for line in lines[:12])
 
 
-def _find_title(title: str, front: str) -> Optional[str]:
+#: What may stand between a title and the text: journal, dates, identifiers, places, headings.
+_AFTER_TITLE = re.compile(
+    r'(?:doi|https?|www|arxiv|issn|pmid|received|accepted|published|submitted|revised|available\s+online|correspond\w*|copyright|cite\s+this|'
+    r'j|journal\s+of|keywords?|abstract|summary|introduction|background|(?:department|dept|institute|university|faculty|school|division)\b\.?\s+(?:of|for))\b', re.I)
+#: The same on a line of its own; inside a line these can be words of a longer title.
+_NEXT_LINE = re.compile(r'(?:journal|vol|volume|issue|page|open|original|research|article|review|preprint|version|citation|department|dept|institute|'
+                        r'university|faculty|school|division|hospital|cent(?:er|re))\b[^\n]{0,60}(?:\n|$)', re.I)
+#: "Title | A randomised trial": the kind of study as a subtitle.
+_SUBTITLE = re.compile(r'(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,6}?(?:trial|study|review|meta-analys[ie]s|analysis|cohort|survey|experiment)\b', re.I)
+#: Papers that carry the title of another one.
+_COMPANION = re.compile(r'\b(?:protocol|rationale\s+and\s+design|design\s+and\s+rationale|statistical\s+analysis\s+plan|follow-?\s?up|secondary\s+analysis|'
+                        r'sub-?study|cost\W?effectiveness|cost\s+analysis|part\s+(?:\d|[ivx]+\b|one|two|three|four)|update|supplement\w*)\b', re.I)
+#: Words that carry a title on. A name does not begin with one.
+_CARRY_ON = frozenset('a an the and or of in on to for from with without by at as versus vs via per among amongst between during after before under '
+                      'over through using undergoing receiving following part phase ii iii iv vi vii viii ix aged who that which is are not'.split())
+_LABELS = frozenset('title article original research paper report review open access study preprint short communication brief full text'.split())
+
+
+@dataclass
+class _Authors:
+    """Names of the cited authors, folded, to recognise an author line."""
+    surnames: Collection[str] = ()
+    names: Collection[str] = ()
+
+    @classmethod
+    def of(cls, reference: Dict[str, Any]) -> '_Authors':
+        authors = cited_fields(reference).get('authors') or []
+        authors = [authors] if isinstance(authors, str) else authors
+        text = ' '.join(str(author.get('name') or '') if isinstance(author, dict) else str(author) for author in authors)
+        return cls(set(_surnames(reference)), set(fold(text).split()))
+
+    def begin(self, text: str) -> bool:
+        """*text* starts with a cited author. "Treated Early | Jane Roe" does not."""
+        words = [(match.start(), fold(match.group(0))) for match in re.finditer(r'[^\W\d_]+', text[:120])][:8]
+        if words and words[0][1] == 'by':
+            words = words[1:]
+        surname = next((position for position, word in words if word in self.surnames), None)
+        if not words or surname is None:
+            return False
+        first = words[0][1]
+        given = first in self.names or len(first) == 1 or first[0] in {name for name in self.names if len(name) == 1}
+        # Another author may be printed first: "Ann Poe, Jane Roe".
+        listed = ',' in text[:surname] and '\n' not in text[:surname]
+        return (given or listed) and not any(word in _CARRY_ON and len(word) > 1 for _position, word in words if _position < surname
+                                             and word not in self.names)
+
+
+def _title_ends(rest: str, authors: _Authors, exactly: bool) -> bool:
+    """Whether the title is over where *rest* begins, or runs on and names another work.
+
+    Letter case and line breaks say nothing: "in Adults | With Diabetes" is a
+    longer title. Unless what follows is known to end a title, the answer is
+    no. *exactly*: a subtitle is not accepted either.
+    """
+    rest = re.sub(r'^(?:[ \t]*(?:[*\u2020\u2021\u00a7\u00b6#\u00b9\u00b2\u00b3\u2070-\u2079]+|(?<!\s)\d(?!\d)))+', '', rest)
+    if not rest.strip():
+        return True
+    if _NOTICE_AFTER.match(rest):
+        return False
+    subtitle = re.match(r'\s*[:\u2013\u2014-]\s*', rest)
+    new_paragraph = bool(re.match(r'[^\S\n]*\n\s*\n', rest))
+    line = re.split(r'\n\s*\n', rest.strip())[0][:200]
+    if subtitle:
+        return not exactly and not _COMPANION.search(line)
+    text = re.sub(r'^[\s.,;|?!]+', '', rest)
+    if not text or not re.match(r'[^\W_]', text) or re.match(r'\d{4}\b|\d+\s*[;:(]|10\.\d{4}', text):
+        return True                                # a date, a volume, an identifier or a symbol
+    if re.match(r'\d', text):
+        return False                               # "... in adults 2"
+    own_line = '\n' in rest[:len(rest) - len(text)]
+    if authors.begin(text) or _AFTER_TITLE.match(text) or own_line and _NEXT_LINE.match(text):
+        return True
+    kind = _SUBTITLE.match(text)
+    if kind and (own_line or re.match(r'an?\s', text, re.I)) and not set(fold(kind.group(0)).split()[1:]) & _CARRY_ON \
+            and fold(kind.group(0)).split()[0] not in _CARRY_ON - {'a', 'an', 'the'}:
+        return not exactly and not _COMPANION.search(line)
+    first = fold(re.match(r'[^\W_]+', text).group(0))
+    if new_paragraph:
+        # Running text without a heading, or the rest of a title set apart ("With Diabetes").
+        if first in _CARRY_ON and re.match(r'\w+\W+[A-Z]', text):
+            return False
+        return len(line) >= 120 or (not authors.surnames and first not in _CARRY_ON)
+    # Names of people, when the reference does not say who wrote the work.
+    names = re.findall(r'[^\W\d_]+', text.split('\n')[0])
+    return not authors.surnames and len(names) >= 2 and all(name[0].isupper() for name in names) \
+        and not any(fold(name) in _CARRY_ON and len(name) > 1 for name in names)
+
+
+def _title_begins(before: str) -> bool:
+    """Nothing in front of the title makes it part of a sentence or of a longer title."""
+    line = re.split(r'\n\s*\n|(?<=[.;!?])\s', before)[-1]
+    words = re.findall(r'[^\W\d_]+', line.lower())
+    if words and words[-1] in _PROSE or re.search(r'["\u201c\u2018\u00ab]\s*$', before):
+        return False
+    label = re.search(r'([^\n]*)[:\u2013\u2014-]\s*$', line)      # "Cost analysis: Synthetic trial ..."
+    return not label or all(word in _LABELS for word in re.findall(r'[^\W\d_]+', label.group(1).lower()))
+
+
+def _find_title(title: str, front: str, authors: _Authors = _Authors(), exactly: bool = False) -> Optional[str]:
     """``exact`` or ``words`` when *title* stands where a title stands, else None."""
     wanted = fold(title)
     compact = wanted.replace(' ', '')
@@ -163,16 +261,7 @@ def _find_title(title: str, front: str) -> Optional[str]:
         return 'exact' if any(fold(line) == wanted for line in front.split('\n')) else None
 
     def stands_alone(start: int, end: int) -> bool:
-        before = re.split(r'\n\s*\n|(?<=[.:;!?])\s', front[max(0, start - 200):start])[-1]
-        last = re.findall(r'[^\W\d_]+', before.lower())
-        if last and last[-1] in _PROSE or re.search(r'["\u201c\u2018\u00ab]\s*$', before):
-            return False
-        rest = front[end:end + 80]
-        if _NOTICE_AFTER.match(rest):
-            return False
-        # "... in adults | with diabetes" is a longer title, so another work.
-        following = re.match(r'\s+([a-z]{2,})\b', rest)
-        return not following or following.group(1) in ('by', 'et', 'and', 'doi', 'http', 'https', 'www', 'arxiv', 'received', 'published')
+        return _title_begins(front[max(0, start - 200):start]) and _title_ends(front[end:end + 400], authors, exactly)
 
     # Offsets of the comparison form back to the text.
     plain, offsets = [], []
@@ -207,7 +296,7 @@ def check_identity(reference: Dict[str, Any], text: str) -> Tuple[bool, str, Lis
 
     The document has to say what it is: its own identifier, or the title where
     a title stands. A mention of the cited work in running text, an erratum, a
-    comment, and a title that differs by a word are other works.
+    comment, and a title that differs by a word or runs on are other works.
     """
     title = str(cited_fields(reference).get('title') or reference.get('title') or '')
     heading = next((match for match in _FRONT_HEADING.finditer(text[:6000]) if match.start() > 40), None)
@@ -222,7 +311,7 @@ def check_identity(reference: Dict[str, Any], text: str) -> Tuple[bool, str, Lis
         return True, 'identifier', []
     same_kind = {value.startswith('10.') for value in identifiers} & {value.startswith('10.') for value in own}
     flags = ['different_version'] if same_kind else []
-    how = _find_title(title, front)
+    how = _find_title(title, front, _Authors.of(reference), exactly=bool(flags))
     if how == 'exact' or (how and not flags):
         return True, 'title', flags
     return False, 'mismatch', flags
@@ -285,16 +374,20 @@ def source_from_upload(reference: Dict[str, Any], data: bytes, *, confirmed: boo
     return _finish(source, reference, document)
 
 
+#: The reading of the file and the check that it is the cited work; an upload kept by another version is read again.
+_READER = f'{SEGMENT_VERSION}/{RULES_VERSION}'
+
+
 def upload_record(source: Source) -> Dict[str, Any]:
     """What to keep of an accepted upload, so that the PDF is not read again for every run."""
     assert source.document is not None
-    return {'reader': SEGMENT_VERSION, 'text': source.document.text, 'pages': source.pages, 'sections': source.document.sections,
+    return {'reader': _READER, 'text': source.document.text, 'pages': source.pages, 'sections': source.document.sections,
             'identity': source.identity, 'flags': source.flags, 'retrieved_at': source.retrieved_at}
 
 
 def source_from_record(record: Any) -> Optional[Source]:
     """The source kept by :func:`upload_record`, or None when it was made by another version of the reader."""
-    if not isinstance(record, dict) or record.get('reader') != SEGMENT_VERSION or not record.get('text'):
+    if not isinstance(record, dict) or record.get('reader') != _READER or not record.get('text'):
         return None
     document = Document(text=record['text'], kind='pdf', pages=record.get('pages'),
                         sections=[(int(start), str(name)) for start, name in record.get('sections') or []])
