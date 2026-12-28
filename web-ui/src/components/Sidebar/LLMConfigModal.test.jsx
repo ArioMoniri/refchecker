@@ -279,7 +279,6 @@ describe('LLMConfigModal', () => {
   it('does not show the test result of other values', async () => {
     mocks.validateLLMConfig.mockRejectedValue({ response: { data: { detail: 'Invalid API key' } } })
     const azure = { id: 4, provider: 'azure', model: 'deployment', endpoint: 'https://a.example', has_key: true }
-    mocks.configs = [azure]
     const { rerender } = render(<LLMConfigModal isOpen={true} onClose={vi.fn()} editConfig={azure} />)
     fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
     expect(await screen.findByText('Invalid API key')).toBeInTheDocument()

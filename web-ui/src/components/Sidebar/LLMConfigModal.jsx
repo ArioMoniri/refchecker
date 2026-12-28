@@ -275,7 +275,8 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
   // without persisting. Lets users iterate on model+key before committing.
   const handleTestConnection = async () => {
     setTestResult(null)
-    if (selectedProvider?.requiresKey && !formData.api_key.trim() && !hasReusableProviderKey) {
+    const keySaved = editConfig?.has_key && editConfig.provider === formData.provider
+    if (selectedProvider?.requiresKey && !formData.api_key.trim() && !hasReusableProviderKey && !keySaved) {
       setTestResult({ ok: false, message: 'Enter an API key first.' })
       return
     }
