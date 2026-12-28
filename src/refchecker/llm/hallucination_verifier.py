@@ -951,7 +951,6 @@ class LLMHallucinationVerifier:
     def assess(
         self,
         error_entry: Dict[str, Any],
-        web_searcher: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Assess whether a reference is likely hallucinated.
 
@@ -959,8 +958,6 @@ class LLMHallucinationVerifier:
         ----------
         error_entry : dict
             Consolidated error entry with reference metadata and errors.
-        web_searcher : optional
-            Web search checker; used only if the LLM recommends a search.
 
         Returns
         -------
@@ -1051,93 +1048,6 @@ class LLMHallucinationVerifier:
             # Note: we do NOT auto-override LIKELY just because web search
             # returned URLs. The URLs may point to similar-but-different
             # papers. The LLM's verdict already accounts for web results.
-
-        # Fallback: use separate web searcher if the LLM didn't do its own
-        # web search (e.g. non-OpenAI endpoint) and verdict is ambiguous
-        if not web_urls and web_searcher and web_searcher.available and verdict != 'UNLIKELY':
-            if self._should_web_search(error_entry):
-                try:
-                    web_result = web_searcher.check_reference_exists(error_entry)
-                    # Let web search influence the verdict — grounded URL
-                    # evidence is stronger than an LLM guess.
-                    web_verdict = web_result.get('verdict', '')
-                    if web_verdict == 'EXISTS' and verdict in ('UNCERTAIN', 'LIKELY'):
-                        verdict = 'UNLIKELY'
-                        explanation += ' (Web search found the paper.)'
-                    elif web_verdict == 'NOT_FOUND' and verdict == 'UNCERTAIN':
-                        # v0.7.59: don't promote UNCERTAIN→LIKELY when
-                        # the venue is a non-English-indexed journal
-                        # (Chinese / Japanese / Korean / Russian /
-                        # Arabic / etc). S2/Crossref/PMC + web search
-                        # all skew toward English-indexed content;
-                        # "not found anywhere" for these venues is
-                        # poor evidence of hallucination. User example
-                        # that broke before this guard: a real paper
-                        # in "Chin J Orthop Trauma" got LIKELY because
-                        # the Chinese-language journal isn't in any
-                        # English index.
-                        venue_text = (
-                            (error_entry.get('ref_venue') or '')
-                            + ' '
-                            + (error_entry.get('ref_venue_correct') or '')
-                        ).lower()
-                        _non_english_markers = (
-                            'chin j', 'chinese j', 'zhonghua', 'zhongguo',
-                            'jpn j', 'japanese j', 'nihon', 'nippon',
-                            'korean j', 'kor j', 'taehan',
-                            'russ j', 'russian j', 'rossii',
-                            'arab j', 'farsi', 'persian',
-                            'rev port', 'rev esp', 'cirugia',  # PT/ES
-                            'rev bras',  # Brazilian Portuguese journals
-                            'turk', 'türk',
-                            'kafkas',  # Turkic-zone titles
-                        )
-                        non_english_venue = any(
-                            marker in venue_text for marker in _non_english_markers
-                        )
-                        # Also detect raw CJK / Cyrillic / Arabic chars
-                        # in venue/title (titles + venues with native
-                        # script almost certainly aren't English-indexed).
-                        title_text = (error_entry.get('ref_title') or '')
-                        scan_text = venue_text + ' ' + title_text
-                        has_non_latin = any(
-                            (
-                                # CJK
-                                0x2E80 <= ord(ch) <= 0x9FFF
-                                # Hiragana/Katakana
-                                or 0x3040 <= ord(ch) <= 0x30FF
-                                # Hangul
-                                or 0xAC00 <= ord(ch) <= 0xD7A3
-                                # Cyrillic
-                                or 0x0400 <= ord(ch) <= 0x04FF
-                                # Arabic
-                                or 0x0600 <= ord(ch) <= 0x06FF
-                                # Hebrew
-                                or 0x0590 <= ord(ch) <= 0x05FF
-                            )
-                            for ch in scan_text
-                        )
-                        if non_english_venue or has_non_latin:
-                            logger.debug(
-                                'Holding UNCERTAIN — venue/title looks '
-                                'non-English-indexed (%r); web NOT_FOUND '
-                                'is poor evidence here',
-                                venue_text.strip()[:60],
-                            )
-                            explanation += (
-                                ' (Note: this looks like a non-English-indexed '
-                                'journal; absence from S2/Crossref/PMC isn\'t '
-                                'reliable evidence of hallucination. Manual '
-                                'review recommended.)'
-                            )
-                            # Leave verdict at UNCERTAIN, which falls
-                            # through to "unverified" downstream rather
-                            # than "hallucinated".
-                        else:
-                            verdict = 'LIKELY'
-                            explanation += ' (Web search also found no evidence this paper exists.)'
-                except Exception as exc:
-                    logger.debug(f'Web search during assessment failed: {exc}')
 
         # Post-hoc consistency check: only override LIKELY if the
         # explanation explicitly confirms the EXACT paper was found with
@@ -1466,22 +1376,6 @@ class LLMHallucinationVerifier:
     def _build_validation_summary(self, error_entry: Dict[str, Any]) -> str:
         """Build a human-readable summary of validation errors for the prompt."""
         return _build_validation_summary_static(error_entry)
-
-    def _should_web_search(self, error_entry: Dict[str, Any]) -> bool:
-        """Decide if a web search would provide useful signal.
-
-        Skip searches for minor mismatches (author formatting, year off-by-one).
-        """
-        error_type = (error_entry.get('error_type') or '').lower()
-        if error_type == 'unverified':
-            return True
-        if error_type in ('doi', 'arxiv_id', 'arxiv'):
-            return True
-        if error_type == 'multiple':
-            details = (error_entry.get('error_details') or '').lower()
-            if 'title' in details or 'not found' in details:
-                return True
-        return False
 
     @staticmethod
     def _apply_verified_safety_net(

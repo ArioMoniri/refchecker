@@ -39,6 +39,46 @@ _MAX_REDIRECTS = 5
 _NAT64 = ipaddress.ip_network('64:ff9b::/96')
 
 
+#: Publishers, preprint servers and indexes of scholarly works.
+ACADEMIC_DOMAINS = frozenset({
+    'arxiv.org',
+    'semanticscholar.org',
+    'scholar.google.com',
+    'openreview.net',
+    'aclanthology.org',
+    'proceedings.mlr.press',
+    'papers.nips.cc',
+    'proceedings.neurips.cc',
+    'ieee.org',
+    'ieeexplore.ieee.org',
+    'acm.org',
+    'dl.acm.org',
+    'springer.com',
+    'link.springer.com',
+    'sciencedirect.com',
+    'nature.com',
+    'wiley.com',
+    'onlinelibrary.wiley.com',
+    'plos.org',
+    'biorxiv.org',
+    'medrxiv.org',
+    'dblp.org',
+    'researchgate.net',
+    'academic.oup.com',
+    'pubmed.ncbi.nlm.nih.gov',
+})
+
+
+def is_academic_url(url: str) -> bool:
+    """Return True when *url* belongs to a known academic domain."""
+    try:
+        domain = urlparse(url).hostname or ''
+        domain = re.sub(r'^www\.', '', domain).lower()
+        return any(domain == d or domain.endswith('.' + d) for d in ACADEMIC_DOMAINS)
+    except Exception:
+        return False
+
+
 def _ensure_public_ip(ip_text: str) -> None:
     ip_obj = ipaddress.ip_address(ip_text)
     if ip_obj.version == 6 and ip_obj in _NAT64:

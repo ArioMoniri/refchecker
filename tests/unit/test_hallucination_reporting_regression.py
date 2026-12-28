@@ -9,7 +9,7 @@ def test_inline_hallucination_assessment_updates_target_record_only():
     """Regression: inline hallucination results must be written to the
     current reference record, not whichever record was appended last."""
     checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
-    checker.report_builder = SimpleNamespace(llm_verifier=object(), web_searcher=None)
+    checker.report_builder = SimpleNamespace(llm_verifier=object())
 
     target_record = {
         'error_type': 'unverified',

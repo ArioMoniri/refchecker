@@ -3658,7 +3658,6 @@ class ProgressRefChecker:
                 reference=reference,
                 standard_refchecker=self._standard_refcheck_for_hallucination,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
             return ('resolved', updated)
         elif outcome == 'skip':
@@ -3789,7 +3788,6 @@ class ProgressRefChecker:
             assessment = run_hallucination_check(
                 error_entry,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
         if not assessment:
             return result
@@ -3814,7 +3812,6 @@ class ProgressRefChecker:
                 reference=reference,
                 standard_refchecker=self._standard_refcheck_for_hallucination,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
         return result
 

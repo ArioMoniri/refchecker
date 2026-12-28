@@ -135,12 +135,6 @@ DEFAULT_HALLUCINATION_MODELS: Dict[str, str] = {
     'litellm':   'anthropic/claude-sonnet-4-6',
 }
 
-DEFAULT_WEB_SEARCH_MODELS: Dict[str, str] = {
-    'openai':    'gpt-6-luna',
-    'anthropic': 'claude-sonnet-4-6',
-    'google':    'gemini-3.1-flash-lite',
-}
-
 # Small curated list shown ONLY when a provider's live model list cannot be
 # fetched (no key, offline, provider error). Newest first. Results built from
 # it are flagged as a fallback; it is never used to validate a model id.

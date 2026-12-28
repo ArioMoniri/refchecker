@@ -8671,7 +8671,7 @@ def _candidate_key(title: Optional[str], doi: Optional[str], arxiv: Optional[str
 
 @app.post("/api/papers/similar")
 async def find_similar_papers(req: _SimilarPapersRequest, current_user: UserInfo = Depends(require_user)):
-    """Surface up to N papers similar to the current one across four
+    """Surface up to N papers similar to the current one across three
     sources, then actively verify the survivors so each candidate row
     arrives with a known real/fake status, not just metadata.
 
@@ -8683,10 +8683,7 @@ async def find_similar_papers(req: _SimilarPapersRequest, current_user: UserInfo
       2. **OpenAlex** — for each user ref with a DOI we can resolve to
          an OpenAlex Work, query Works that *cite* it; tally overlap
          the same way (true co-citation, OpenAlex side).
-      3. **Web search** — runs the user's configured web-search
-         provider (OpenAI / Anthropic / Gemini) on the paper title
-         plus "related papers"; cited URLs become candidates.
-      4. **LLM** — asks the default LLM "given these references,
+      3. **LLM** — asks the default LLM "given these references,
          suggest 5 papers that build on or sit alongside this work."
 
     After dedup (by DOI / arXiv / normalized title), each candidate is
