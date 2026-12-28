@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import Button from '../common/Button'
 import { Card, Checkbox, ErrorText, Field, ProgressBar } from '../Research/ui'
-import { inputClass, inputStyle } from '../Research/requests'
+import { inputClass, inputStyle } from './inputs'
 import { apiError, formatBytes, formatTimestamp } from '../Research/format'
 import { cancelCurationRun, downloadFullText, downloadFullTextFile, listCurationRuns, searchFullTextAgain, startFullText } from '../../utils/api'
 import { appendFields, compactFields } from '../../utils/llmRequestFields'

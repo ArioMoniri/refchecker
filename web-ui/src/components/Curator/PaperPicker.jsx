@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import Button from '../common/Button'
 import { Card, ErrorText, Field } from '../Research/ui'
-import { inputClass, inputStyle } from '../Research/requests'
+import { inputClass, inputStyle } from './inputs'
 import { formatBytes } from '../Research/format'
 import FilePicker from './FilePicker'
 import { parseIdentifiers, plural, sortFiles } from './model'

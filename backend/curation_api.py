@@ -18,11 +18,13 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -191,7 +193,7 @@ async def delete_run(run_id: str, user: UserInfo = Depends(require_user)):
     from . import main as app_main
 
     directory, _meta = _owned(run_id, user)
-    if run_id in app_main.active_checks:
+    if run_id in app_main.active_checks or run_id in _preparing:
         raise HTTPException(status_code=409, detail='Stop the run before deleting it')
     await asyncio.to_thread(shutil.rmtree, directory, True)
     return {'message': 'Deleted'}
@@ -268,6 +270,25 @@ async def search_paper_again(run_id: str, index: int, body: SearchAgainBody, use
 
     await _launch(app_main, get_user_id_filter(user), run_id, directory, KIND_FULLTEXT, work, delete_on_refusal=False)
     return _fulltext_payload(directory, rr.read_meta(directory))
+
+
+#: Runs a resume request is preparing. A run is in ``active_checks`` only from the moment it is launched.
+_preparing: set = set()
+_preparing_lock = threading.Lock()
+
+
+@contextmanager
+def _reserved(app_main: Any, run_id: str) -> Iterator[None]:
+    """Keep a run for one request until it is launched or refused. Raises 409 when another request has it."""
+    with _preparing_lock:
+        if run_id in _preparing or run_id in app_main.active_checks:
+            raise HTTPException(status_code=409, detail='This run is still in progress')
+        _preparing.add(run_id)
+    try:
+        yield
+    finally:
+        with _preparing_lock:
+            _preparing.discard(run_id)
 
 
 async def _launch(app_main: Any, user_id: Optional[int], run_id: str, directory: Path, kind: str, work: Any,
@@ -510,29 +531,28 @@ async def resume_dataset(run_id: str, body: ResumeBody, user: UserInfo = Depends
     from . import main as app_main
 
     directory, _meta = _owned(run_id, user, KIND_DATASET)
-    if run_id in app_main.active_checks:
-        raise HTTPException(status_code=409, detail='This run is still in progress')
-    user_id = get_user_id_filter(user)
-    provider, _endpoint = await _provider(user_id, body.llm_config_id, body.llm_provider, body.llm_model, body.api_key)
-    config = _folder(directory).config
-    if (completion.provider_id(provider), completion.model_id(provider)) != (config['provider'], config['model']):
-        raise HTTPException(status_code=409, detail=f"This run was started with {config['provider']} {config['model']}. "
-                                                    'Choose that model in Settings, or start a new run.')
-    options = _finder_options(body.contact_email, body.ncbi_api_key, config['options']['supplements'])
+    with _reserved(app_main, run_id):
+        user_id = get_user_id_filter(user)
+        provider, _endpoint = await _provider(user_id, body.llm_config_id, body.llm_provider, body.llm_model, body.api_key)
+        config = _folder(directory).config
+        if (completion.provider_id(provider), completion.model_id(provider)) != (config['provider'], config['model']):
+            raise HTTPException(status_code=409, detail=f"This run was started with {config['provider']} {config['model']}. "
+                                                        'Choose that model in Settings, or start a new run.')
+        options = _finder_options(body.contact_email, body.ncbi_api_key, config['options']['supplements'])
 
-    def prepare() -> None:
-        runner.prepare_resume(
-            _folder(directory), provider, retry_failed=body.retry_failed,
-            choose=(body.choose.paper_id, body.choose.spec) if body.choose else None,
-            limits={'max_tokens_per_run': body.max_tokens_per_run, 'max_usd_per_run': body.max_usd_per_run,
-                    'max_calls_per_paper': body.max_calls_per_paper})
+        def prepare() -> None:
+            runner.prepare_resume(
+                _folder(directory), provider, retry_failed=body.retry_failed,
+                choose=(body.choose.paper_id, body.choose.spec) if body.choose else None,
+                limits={'max_tokens_per_run': body.max_tokens_per_run, 'max_usd_per_run': body.max_usd_per_run,
+                        'max_calls_per_paper': body.max_calls_per_paper})
 
-    try:
-        await asyncio.to_thread(prepare)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    work = _dataset_work(directory, provider, options, body.retry_failed)
-    await _launch(app_main, user_id, run_id, directory, KIND_DATASET, work, delete_on_refusal=False)
+        try:
+            await asyncio.to_thread(prepare)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        work = _dataset_work(directory, provider, options, body.retry_failed)
+        await _launch(app_main, user_id, run_id, directory, KIND_DATASET, work, delete_on_refusal=False)
     return _dataset_payload(directory, rr.read_meta(directory))
 
 

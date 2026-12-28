@@ -545,6 +545,8 @@ class CurationRun:
             record = self._paper(entry)
         except _Stopped:
             reason = self._fatal or self._budget_reached or 'Stopped before this paper was finished.'
+            if 'its limit is' in reason:  # calls under way still add to the count; the run states it once they have ended
+                reason = 'The limit of the run was reached.'
             record = self._record(entry, CANCELLED, reason=reason)
         except Exception as exc:  # one paper must not end the run
             logger.exception('dataset curator: paper %s failed', paper_id)
