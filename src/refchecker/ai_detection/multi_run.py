@@ -126,6 +126,13 @@ def _run_one(key: str, body: str, wc: int, sentences: Sequence[str]) -> Dict:
                   "threshold": threshold, "per_sentence": []})
         return d
 
+    from . import local_backend
+    if local_backend.wrong_language(entry, body):
+        d = make_inconclusive("unsupported_language", key, wc).to_dict()
+        d.update({"key": key, "label": label, "tier": entry.get("tier"),
+                  "threshold": threshold, "per_sentence": []})
+        return d
+
     # Only score windows that independently clear the reliability floors, same
     # rule as LocalDetectorBackend — keeps equation/citation-dense windows out.
     kept = [w for w in iter_windows(body) if should_abstain(w) is None]
@@ -137,11 +144,11 @@ def _run_one(key: str, body: str, wc: int, sentences: Sequence[str]) -> Dict:
         return d
 
     try:
-        from . import local_backend
         engine = local_backend.load(key)
     except Exception as exc:  # noqa: BLE001
         logger.warning("detector %s load failed: %s", key, exc)
-        r = make_unavailable("model_load_failed", key, wc, detail=str(exc)[:300])
+        r = make_unavailable(local_backend.failure_reason(exc, "model_load_failed"), key, wc,
+                             detail=str(exc)[:300])
         d = r.to_dict()
         d.update({"key": key, "label": label, "tier": entry.get("tier"),
                   "threshold": threshold, "per_sentence": []})
@@ -151,7 +158,8 @@ def _run_one(key: str, body: str, wc: int, sentences: Sequence[str]) -> Dict:
         probs = [float(engine.score(w)) for w in kept]
     except Exception as exc:  # noqa: BLE001
         logger.warning("detector %s inference failed: %s", key, exc)
-        r = make_unavailable("inference_failed", key, wc, detail=str(exc)[:300])
+        r = make_unavailable(local_backend.failure_reason(exc, "inference_failed"), key, wc,
+                             detail=str(exc)[:300])
         d = r.to_dict()
         d.update({"key": key, "label": label, "tier": entry.get("tier"),
                   "threshold": threshold, "per_sentence": []})
@@ -217,7 +225,8 @@ def _comparison_summary(results: List[Dict], sentences: List[str]) -> Dict:
 
     # Document-level band agreement.
     doc_bands = {r["key"]: r["band"] for r in scored}
-    band_agreement = len(set(doc_bands.values())) <= 1 if scored else False
+    # One detector cannot agree with itself: None means "nothing to compare".
+    band_agreement = len(set(doc_bands.values())) == 1 if len(scored) > 1 else None
 
     # Per-sentence agreement: align each detector's per-sentence band by text.
     by_text: Dict[str, Dict[str, str]] = {}
