@@ -130,3 +130,26 @@ def test_what_people_say_in_interviews_is_not_strong_evidence():
 def test_a_note_to_self_is_only_worth_a_look():
     traces, _ = ct.find_traces("Widgets are common [cite: 12, 14].")
     assert [t["level"] for t in traces] == ["check"]
+
+
+@pytest.mark.parametrize("text", [
+    # Interviews are printed without quotation marks.
+    "Nurse 4: I don't have access to real-time data when I am on the ward.",
+    "Participant: I cannot access patient-specific information from home.",
+    "As of my last training, nobody had told us about sepsis bundles.",
+    "The registry held 40 entries as of my last update in March.",
+])
+def test_what_people_also_say_is_only_worth_a_look(text):
+    assert ct.check_document(text)["status"] == "check"
+
+
+@pytest.mark.parametrize("text", [
+    "I am a large language model researcher.", "I am an artificial intelligence model developer at a fictional firm.",
+])
+def test_a_profession_is_not_a_trace(text):
+    assert ct.find_traces(text)[0] == []
+
+
+def test_the_note_does_not_overrule_the_doubt_on_a_weak_trace():
+    note = ct.check_document("[Insert your findings here]")["note"]
+    assert "shows that this spot was copied" not in note and "can have another cause" in note

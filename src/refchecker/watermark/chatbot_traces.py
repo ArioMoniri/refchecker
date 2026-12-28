@@ -34,8 +34,8 @@ LEVEL_STRONG = "strong"
 LEVEL_CHECK = "check"
 
 NOTE = (
-    "A trace shows that this spot was copied from a chatbot, or that a chatbot supplied "
-    "the link. It does not show how much of the text a chatbot wrote, or whether that was "
+    "A trace means that this spot was probably copied from a chatbot, or that a chatbot supplied "
+    "the link, unless it says that it can have another cause. It does not show how much of the text a chatbot wrote, or whether that was "
     "allowed. Finding none means nothing, because traces are easily removed."
 )
 
@@ -72,12 +72,17 @@ _RULES: Tuple[Tuple[str, str, "re.Pattern[str]"], ...] = tuple(
         ("phrase", LEVEL_STRONG,
          rf"\bas an? {_AI}(?: language)?(?: model| assistant| chatbot)?(?: developed by \w+)?,? "
          r"I(?:'m| am| do| don't| cannot| can't| can| have| would| must)\b", re.I),
-        ("phrase", LEVEL_STRONG, rf"\bI(?: am|'m) (?:just |only |merely )?an? {_AI}(?: language)? (?:model|assistant)\b", re.I),
+        ("phrase", LEVEL_STRONG, rf"\bI(?: am|'m) (?:just |only |merely )?an? {_AI}(?: language)? (?:model|assistant)\b"
+         r"(?! (?:research|develop|engineer|specialist|expert|user|train(?:er|ing)|compan|vendor)\w*)", re.I),
         ("phrase", LEVEL_STRONG,
-         r"\bas of my (?:last|latest|most recent) (?:knowledge |training )?(?:data )?(?:update|cut-?off|training)\b", re.I),
-        ("phrase", LEVEL_STRONG,
-         r"\bI (?:do not|don't|cannot|can't) (?:have access to|access|browse) (?:the )?"
-         r"(?:real-?time (?:data|information|updates)|current events|patient-specific (?:data|information))\b", re.I),
+         r"\bas of my (?:last|latest|most recent) (?:(?:knowledge |training )(?:data )?(?:update|cut-?off)|cut-?off)\b", re.I),
+        # A nurse can say this of a course, a registrar of a list.
+        ("phrase", LEVEL_CHECK, r"\bas of my (?:last|latest|most recent) (?:data )?(?:update|training)\b", re.I),
+        # Interviewed staff say this too; a chatbot often names itself with it.
+        *(("phrase", level,
+           r"\bI (?:do not|don't|cannot|can't) (?:have access to|access|browse) (?:the )?"
+           r"(?:real-?time (?:data|information|updates)|current events|patient-specific (?:data|information))\b" + named, re.I)
+          for level, named in ((LEVEL_STRONG, r"(?=[^.!?]{0,80}\b(?:AI|language model)\b)"), (LEVEL_CHECK, ""))),
         ("phrase", LEVEL_STRONG,
          r"\bhere(?:'s| is) (?:an?|the|your) (?:\w+ )?(?:revised |polished |rewritten |improved |edited |possible )"
          r"[\w ,]{0,40}?(?:for|of) your (?:topic|text|paragraph|abstract|introduction|section|sentence|manuscript|paper|essay)\b", re.I),
