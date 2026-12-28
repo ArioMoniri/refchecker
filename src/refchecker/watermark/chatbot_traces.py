@@ -62,7 +62,9 @@ _RULES: Tuple[Tuple[str, str, "re.Pattern[str]"], ...] = tuple(
         ("token", LEVEL_STRONG, r":?contentReference ?\[ ?oaicite ?: ?\d+ ?\](?:\{index=\d+\})?|\boaicite:\d+", 0),
         ("token", LEVEL_STRONG, r"(?:\bcite|\b)turn\d{1,3}(?:search|view|news|image|file|fetch|academia|reddit)\d{1,3}\b", 0),
         ("token", LEVEL_STRONG, r"\u3010\d+(?::\d+)?\u2020[^\u3011]{0,80}\u3011", 0),
-        ("token", LEVEL_STRONG, r"\[cite_start\]|\[cite: ?\d+(?:, ?\d+)*\]", 0),
+        ("token", LEVEL_STRONG, r"\[cite_start\]", 0),
+        # Authors also type "[cite: 12]" as a note to themselves.
+        ("token", LEVEL_CHECK, r"\[cite: ?\d+(?:, ?\d+)*\]", 0),
         ("token", LEVEL_STRONG, r"\[attached_file:\d+\]|\bgrok_card\b|\{\"attribution\":\{\"attributableIndex\"", 0),
         ("link", LEVEL_STRONG,
          r"(?:https?://[^\s<>\"]{1,300} ?)?[?&](?:amp;)?(?:utm_ ?source ?= ?(?:chatgpt ?\. ?com|openai|copilot ?\. ?com)"
@@ -75,11 +77,12 @@ _RULES: Tuple[Tuple[str, str, "re.Pattern[str]"], ...] = tuple(
          r"\bas of my (?:last|latest|most recent) (?:knowledge |training )?(?:data )?(?:update|cut-?off|training)\b", re.I),
         ("phrase", LEVEL_STRONG,
          r"\bI (?:do not|don't|cannot|can't) (?:have access to|access|browse) (?:the )?"
-         r"(?:real-?time|internet|current events|patient-specific)\b", re.I),
-        ("phrase", LEVEL_STRONG, r"\b(?:Certainly|Sure|Absolutely|Of course)[!,.]? [Hh]ere(?:'s| is| are) (?:an?|the|your|some|my)\b", 0),
+         r"(?:real-?time (?:data|information|updates)|current events|patient-specific (?:data|information))\b", re.I),
         ("phrase", LEVEL_STRONG,
          r"\bhere(?:'s| is) (?:an?|the|your) (?:\w+ )?(?:revised |polished |rewritten |improved |edited |possible )"
          r"[\w ,]{0,40}?(?:for|of) your (?:topic|text|paragraph|abstract|introduction|section|sentence|manuscript|paper|essay)\b", re.I),
+        # Also said in interviews, which are printed without quotation marks.
+        ("phrase", LEVEL_CHECK, r"\b(?:Certainly|Sure|Absolutely|Of course)[!,.]? [Hh]ere(?:'s| is| are) (?:an?|the|your|some|my)\b", 0),
         ("phrase", LEVEL_STRONG, r"(?:(?<=[.!?:] )|^)Regenerate response(?= [A-Z\d]| ?$)", 0),
         ("phrase", LEVEL_CHECK,
          r"\b(?:Would you like me to|Let me know if you(?:'d| would) like(?: me to| any| more| further))\b", re.I),

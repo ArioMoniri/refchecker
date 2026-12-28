@@ -24,6 +24,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 from importlib import resources
 from typing import Dict, Iterator, List, Optional, Tuple
 
@@ -59,8 +60,9 @@ _AI_SOURCE_TYPES = {
 }
 #: Signers / tools whose credential by itself says an AI service handled the
 #: file. Anthropic's credential carries no digital source type.
-_AI_SERVICES = (("anthropic", "Claude"), ("claude", "Claude"), ("openai", "OpenAI"),
-                ("chatgpt", "OpenAI"))
+_AI_SERVICES = (("anthropic", "Claude"), ("openai", "OpenAI"), ("chatgpt", "OpenAI"))
+#: Counts only as the name of the tool: the signer can be a person called Claude.
+_CLAUDE_TOOL = re.compile(r"claude(?:\b.*\b(?:ai|code|api|cowork)\b|[\s/.\d]*$)", re.IGNORECASE)
 
 
 def library_available() -> bool:
@@ -116,6 +118,8 @@ def _ai_use(manifest: Dict, signer: Optional[str], generator: Optional[str]) -> 
     for marker, label in _AI_SERVICES:
         if marker in names:
             return f"made or processed with {label}"
+    if any(_CLAUDE_TOOL.match(name) for name in (generator, tool) if name):
+        return "made or processed with Claude"
     return None
 
 

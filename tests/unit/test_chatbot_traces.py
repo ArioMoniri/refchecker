@@ -13,7 +13,6 @@ def _kinds(text):
     ("Rates fell citeturn0search4 in 2021.", "token"),
     ("Rates fell turn2view0 in 2021.", "token"),
     ("Rates fell \u301012\u2020source\u3011 in 2021.", "token"),
-    ("Rates fell [cite: 12, 14] in 2021.", "token"),
     ("Roe J. https://example.org/a?utm_source=chatgpt.com Accessed.", "link"),
     ("Roe J. https://example.org/a?id=1&utm_source=openai", "link"),
     ("Roe J. https://example.org/long/path?utm_source=chatgpt.\ncom Accessed.", "link"),
@@ -118,3 +117,16 @@ def test_example_answers_in_a_paper_about_chatbots_are_only_worth_a_look():
     # A copied citation code has no such excuse.
     assert ct.check_document(about + "Rates fell oaicite:2 in 2021.")["status"] == "found"
 
+
+
+def test_what_people_say_in_interviews_is_not_strong_evidence():
+    said = ("Participant 4: I don't have access to the internet at home. "
+            "Participant 5: I do not have access to real-time buses. "
+            "Participant 6: Sure, here is the form I was given.")
+    traces, _ = ct.find_traces(said)
+    assert [t["level"] for t in traces] == ["check"]
+
+
+def test_a_note_to_self_is_only_worth_a_look():
+    traces, _ = ct.find_traces("Widgets are common [cite: 12, 14].")
+    assert [t["level"] for t in traces] == ["check"]

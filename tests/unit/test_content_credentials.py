@@ -99,3 +99,11 @@ def test_reports_carry_the_same_sentence(tmp_path):
     lines = "\n".join(watermark.summary_lines(result))
     assert result["content_credentials"]["items"][0]["text"] in lines
     assert "signature not validated" not in lines
+
+
+def test_a_person_called_claude_is_not_the_ai():
+    from refchecker.watermark.content_credentials import _ai_use
+    assert _ai_use({}, "Claude Roe Photography", "Example Camera") is None
+    assert _ai_use({}, "Claude Roe", "Claude Roe Studio") is None
+    assert _ai_use({}, None, "Claude") == "made or processed with Claude"
+    assert _ai_use({}, "Anthropic, PBC", None) == "made or processed with Claude"
