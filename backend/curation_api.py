@@ -257,7 +257,8 @@ async def search_paper_again(run_id: str, index: int, body: SearchAgainBody, use
     if paper is None:
         raise HTTPException(status_code=404, detail='Paper not found')
     spec = body.spec.strip()
-    if spec not in {paper['requested'], paper.get('searched_as'), *(item['spec'] for item in paper['candidates'])}:
+    if spec not in {paper['requested'], paper.get('searched_as'),
+                    *(item['spec'] for item in paper['candidates'] + paper.get('choices', []))}:
         raise HTTPException(status_code=400, detail='That is not a candidate for this paper. Start a new search for it.')
     options = _finder_options(body.contact_email, body.ncbi_api_key, body.supplements)
 
@@ -401,7 +402,7 @@ def _dataset_payload(directory: Path, meta: Dict[str, Any]) -> Dict[str, Any]:
         main = next((item for item in paper['files'] if item['role'] == 'main'), None)
         papers.append({
             **{key: paper.get(key) for key in ('paper_id', 'spec', 'label', 'title', 'status', 'reason', 'warnings', 'notice',
-                                               'trace', 'supplements', 'candidates', 'parts')},
+                                               'trace', 'supplements', 'candidates', 'parts', 'entered', 'choices')},
             'upload_names': attached[paper['paper_id']], 'rows': len(paper['rows']), 'source': (main or {}).get('source', ''), 'license': (main or {}).get('license', ''),
             'version_note': (main or {}).get('version_note', '')})
     return {
@@ -520,12 +521,11 @@ async def resume_dataset(run_id: str, body: ResumeBody, user: UserInfo = Depends
     options = _finder_options(body.contact_email, body.ncbi_api_key, config['options']['supplements'])
 
     def prepare() -> None:
-        folder = _folder(directory)
-        if body.choose:
-            folder.choose_paper(body.choose.paper_id, body.choose.spec)
-        folder.change_limits(max_tokens_per_run=body.max_tokens_per_run, max_usd_per_run=body.max_usd_per_run,
-                             max_calls_per_paper=body.max_calls_per_paper)
-        runner.CurationRun(folder, provider).plan(retry_failed=body.retry_failed)
+        runner.prepare_resume(
+            _folder(directory), provider, retry_failed=body.retry_failed,
+            choose=(body.choose.paper_id, body.choose.spec) if body.choose else None,
+            limits={'max_tokens_per_run': body.max_tokens_per_run, 'max_usd_per_run': body.max_usd_per_run,
+                    'max_calls_per_paper': body.max_calls_per_paper})
 
     try:
         await asyncio.to_thread(prepare)

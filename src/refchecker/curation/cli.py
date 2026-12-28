@@ -257,8 +257,9 @@ def run_curation(args: Any, ask_key: Callable[[str], Optional[str]]) -> int:
         if not runner.same_papers(config, papers):
             raise ValueError(f'{args.curate_output} holds a run with other papers or files. Choose another --curate-output.')
         print(f'Resuming the run in {args.curate_output}')
-        for change in folder.change_limits(max_tokens_per_run=args.curate_max_tokens, max_usd_per_run=args.curate_max_usd,
-                                           max_calls_per_paper=args.curate_max_calls):
+        limits = {'max_tokens_per_run': args.curate_max_tokens, 'max_usd_per_run': args.curate_max_usd,
+                  'max_calls_per_paper': args.curate_max_calls}
+        for change in runner.prepare_resume(folder, provider, limits=limits, retry_failed=args.curate_retry_failed):
             print(f"New limit, {change['limit'].replace('_', ' ')}: {change['to'] if change['to'] is not None else 'none'}")
         kept = config['options']
         if (kept['max_input_chars'], kept['supplements']) != (args.curate_part_chars, not args.no_supplements):

@@ -249,12 +249,31 @@ def test_a_run_at_its_limit_resumes_with_a_higher_one(tmp_path):
         execute(folder, provider)
     assert folder.state()['status'] == 'budget_reached' and len(provider.calls) == 1
     with pytest.raises(runner.RunError):
-        folder.change_limits(max_tokens_per_run=-1)
-    assert folder.change_limits(max_tokens_per_run=None) == []
-    folder.change_limits(max_tokens_per_run=10_000)
+        runner.prepare_resume(folder, provider, limits={'max_tokens_per_run': -1})
+    before = folder.config
+    with pytest.raises(runner.RunError, match='used 120 tokens and its limit is 110 tokens'):
+        runner.prepare_resume(folder, provider, limits={'max_tokens_per_run': 110})
+    assert folder.config == before  # a refused limit is not recorded
+    runner.prepare_resume(folder, provider, limits={'max_tokens_per_run': 10_000})
     assert execute(folder, provider)['status'] == 'completed' and len(provider.calls) == 3
     change, = export.build(folder)['manifest']['limit_changes']
     assert (change['from'], change['to'], change['limit']) == (100, 10_000, 'max_tokens_per_run') and change['time_utc']
+
+
+def test_the_reason_states_what_the_run_used_when_all_calls_had_ended(tmp_path):
+    both = threading.Barrier(2, timeout=10)
+    papers = [paper(title=f'Synthetic dose study number {i} of compound X') for i in range(6)]
+
+    def answer(user):
+        both.wait()
+        return rows_reply(ARM_A)
+
+    provider = FakeProvider(answer)
+    folder = make_run(tmp_path, papers, provider, max_tokens_per_run=100, paper_workers=4, llm_workers=2)
+    state = execute(folder, provider)
+    # Two calls ran side by side; those that waited for a place were not sent after the limit was reached.
+    assert len(provider.calls) == 2 and 'This run has used 240 tokens' in state['reason']
+    assert export.summary(folder)['usage']['input_tokens'] + export.summary(folder)['usage']['output_tokens'] == 240
 
 
 def test_a_token_limit_needs_token_counts(tmp_path):
@@ -263,7 +282,7 @@ def test_a_token_limit_needs_token_counts(tmp_path):
     folder = make_run(tmp_path, papers, provider, max_tokens_per_run=1_000_000)
     state = execute(folder, provider)
     assert state['status'] == 'budget_reached' and 'does not report token counts' in state['reason'] and len(provider.calls) == 1
-    folder.change_limits(max_tokens_per_run=0)
+    runner.prepare_resume(folder, provider, limits={'max_tokens_per_run': 0})
     assert execute(folder, provider)['status'] == 'completed'
 
 
@@ -397,7 +416,8 @@ def test_a_title_with_candidates_can_be_chosen(tmp_path):
         asked.append(spec)
         if spec.startswith('A synthetic'):
             return rm.FullTextResult(rm.RESULT_NEEDS_CONFIRMATION, 'Candidates found, not confirmed.', rm.PaperIds(spec=spec),
-                                     candidates=[{'spec': 'doi:10.5555/c', 'title': 'A synthetic title'}, {'spec': '10.5555/b', 'title': 'B'}])
+                                     candidates=[{'spec': 'doi:10.5555/c', 'title': 'A synthetic title'}, {'spec': '10.5555/b', 'title': 'B'},
+                                                 {'spec': 'doi:10.5555/d', 'title': 'D'}])
         from refchecker.retrieval import find_full_text
         return find_full_text('', uploads=[UploadedFile('x.pdf', pdf)])
 
@@ -405,10 +425,16 @@ def test_a_title_with_candidates_can_be_chosen(tmp_path):
     assert export.summary(folder)['retryable'] == 0
     for spec, message in (('doi:10.5555/zzz', 'not one of the candidates'), ('10.5555/b', 'already in this dataset')):
         with pytest.raises(runner.RunError, match=message):
-            folder.choose_paper('p0001', spec)
-    folder.choose_paper('p0001', 'doi:10.5555/c')
+            runner.prepare_resume(folder, provider, choose=('p0001', spec))
+    runner.prepare_resume(folder, provider, choose=('p0001', 'doi:10.5555/c'))
     execute(folder, provider, finder=finder)
     assert asked == ['A synthetic title', '10.5555/b', 'doi:10.5555/c'] and folder.paper('p0001')['status'] == 'done'
+    # The other candidates stay, and choosing one reads that paper, not the stored text of the first choice.
+    shown = export.papers_of(folder)[0]
+    assert shown['entered'] == 'A synthetic title' and [item['spec'] for item in shown['choices']] == ['doi:10.5555/c', '10.5555/b', 'doi:10.5555/d']
+    runner.prepare_resume(folder, provider, choose=('p0001', 'doi:10.5555/d'))
+    execute(folder, provider, finder=finder)
+    assert asked[-1] == 'doi:10.5555/d' and folder.paper('p0001')['status'] == 'done'
     assert runner.same_papers(folder.config, [runner.PaperInput('A synthetic title'), runner.PaperInput('10.5555/b')])
 
 

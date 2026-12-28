@@ -273,6 +273,25 @@ def test_preprint_doi_does_not_take_the_journal_articles_identifiers():
 
 # --- what a miss means -----------------------------------------------------
 
+@pytest.mark.parametrize('body', ['"x"', '[]', 'null', '5', '{"message": "x", "resultList": "x", "results": "x", "open_access": "x", '
+                                  '"collection": "x", "records": "x", "authorships": "x", "is_oa": true, "oa_locations": 5}'])
+@pytest.mark.parametrize('spec', [DOI, 'PMC9990001', 'A synthetic title | Roe | 2021', '10.5555/2021.01.02.123456'])
+def test_an_answer_in_an_unexpected_form_does_not_end_the_search(spec, body):
+    answer = FakeResponse(200, body, {'Content-Type': 'application/json'})
+    result, _session = find(spec, {'https://': answer}, options=FinderOptions(contact_email='someone@example.org'))
+    assert result.status == 'could_not_check'
+
+
+def test_later_sources_are_asked_after_an_unusable_answer():
+    pdf = make_pdf(['Two arms were treated.'])
+    record = {'is_oa': True, 'best_oa_location': {'url_for_pdf': 'https://repo.example/a.pdf'}}
+    result, _session = find(DOI, {OPENALEX: FakeResponse(200, '"x"'), EPMC: FakeResponse(200, '"x"'),
+                                  'https://api.unpaywall.org/v2/': json_response(record),
+                                  'https://repo.example/': FakeResponse(200, pdf)}, options=FinderOptions(contact_email='someone@example.org'))
+    assert result.status == 'found'
+    assert [step.status for step in result.trace if step.step == 'europe_pmc'] == ['unavailable']
+
+
 def test_a_miss_and_no_answer_are_different_results():
     result, _session = find(DOI, {EPMC: json_response({'resultList': {'result': []}})})
     assert result.status == m.RESULT_NOT_FOUND

@@ -162,6 +162,8 @@ def search_again(folder: str, index: int, spec: str, *, options: FinderOptions,
         return manifest
     record = write_paper(folder, index, old['requested'], result)
     record['searched_as'] = spec
+    if not record['candidates']:  # keep the works found for the title, so another one can be chosen
+        record['choices'] = old['candidates'] or old.get('choices', [])
     if old['folder'] and old['folder'] != record['folder']:
         shutil.rmtree(os.path.join(folder, old['folder']), ignore_errors=True)
     papers[position] = record

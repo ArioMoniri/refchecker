@@ -225,38 +225,16 @@ class RunFolder:
                 raise RunError('This run is already in progress.') from exc
             yield
 
-    def change_limits(self, **limits: Optional[float]) -> List[Dict[str, Any]]:
-        """Set new limits for a resumed run. None keeps a limit and 0 removes it. Returns the changes made."""
-        config = self.config
-        options = dict(config['options'])
-        changes = []
-        for name in LIMIT_NAMES:
-            value = limits.get(name)
-            if value is None:
-                continue
-            new = None if value == 0 and name != 'max_calls_per_paper' else value
-            if new != options.get(name):
-                changes.append({'time_utc': utc_now(), 'limit': name, 'from': options.get(name), 'to': new})
-                options[name] = new
-        RunOptions(**options).validate()
-        if changes:
-            config['options'] = options
-            config['limit_changes'] = [*config.get('limit_changes', []), *changes]
-            write_json(self._file('run.json'), config)
-        return changes
-
-    def choose_paper(self, paper_id: str, spec: str) -> None:
-        """Replace an unconfirmed title by one of the candidates found for it. The next run reads that paper."""
-        config, record = self.config, self.paper(paper_id)
-        entry = next((item for item in config['papers'] if item['paper_id'] == paper_id), None)
-        if entry is None or record is None or spec not in {item['spec'] for item in record['candidates']}:
-            raise RunError('That paper is not one of the candidates found.')
-        if any(item is not entry and item['spec'].lower() == spec.lower() for item in config['papers']):
-            raise RunError('That paper is already in this dataset.')
-        entry['requested'] = entry.get('requested') or entry['spec']
-        entry['spec'] = spec
+    def write_config(self, config: Dict[str, Any]) -> None:
         write_json(self._file('run.json'), config)
-        os.unlink(self._file('papers', f'{paper_id}.json'))
+
+    def forget_paper(self, paper_id: str) -> None:
+        """Drop the result and the text of one paper. Its model replies stay, so their cost is still counted."""
+        for name in (f'documents/{paper_id}.meta.json', f'documents/{paper_id}.json', f'papers/{paper_id}.json'):
+            try:
+                os.unlink(self._file(*name.split('/')))
+            except FileNotFoundError:
+                pass
 
     def reply_path(self, paper_id: str, key: str, suffix: str = '') -> str:
         return self._file('replies', f'{paper_id}-{key}{suffix}.json')
@@ -264,6 +242,58 @@ class RunFolder:
     def replies(self, paper_id: str) -> List[Dict[str, Any]]:
         found = (_read(path) for path in sorted(glob.glob(glob.escape(self._file('replies')) + f'/{paper_id}-*.json')))
         return [item for item in found if item]
+
+
+def with_limits(config: Dict[str, Any], limits: Dict[str, Optional[float]]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """*config* with new limits, and the changes. None keeps a limit and 0 removes it."""
+    options = dict(config['options'])
+    changes = []
+    for name in LIMIT_NAMES:
+        value = limits.get(name)
+        if value is None:
+            continue
+        new = None if value == 0 and name != 'max_calls_per_paper' else value
+        if new != options.get(name):
+            changes.append({'time_utc': utc_now(), 'limit': name, 'from': options.get(name), 'to': new})
+            options[name] = new
+    RunOptions(**options).validate()
+    if not changes:
+        return config, changes
+    return {**config, 'options': options, 'limit_changes': [*config.get('limit_changes', []), *changes]}, changes
+
+
+def with_choice(config: Dict[str, Any], record: Optional[Dict[str, Any]], paper_id: str, spec: str) -> Dict[str, Any]:
+    """*config* with an unconfirmed title replaced by one of the candidates found for it.
+
+    The candidates stay with the paper, so another one can be chosen later.
+    """
+    entry = next((item for item in config['papers'] if item['paper_id'] == paper_id), None)
+    candidates = (entry or {}).get('candidates') or (record or {}).get('candidates') or []
+    if entry is None or spec not in {item['spec'] for item in candidates}:
+        raise RunError('That paper is not one of the candidates found.')
+    if any(item is not entry and item['spec'].lower() == spec.lower() for item in config['papers']):
+        raise RunError('That paper is already in this dataset.')
+    chosen = {**entry, 'requested': entry.get('requested') or entry['spec'], 'spec': spec, 'candidates': candidates}
+    return {**config, 'papers': [chosen if item is entry else item for item in config['papers']]}
+
+
+def prepare_resume(folder: RunFolder, provider: Any, *, limits: Optional[Dict[str, Optional[float]]] = None,
+                   choose: Optional[Tuple[str, str]] = None, retry_failed: bool = False) -> List[Dict[str, Any]]:
+    """Set new limits, or choose a candidate as ``(paper id, identifier)``, before a run goes on.
+
+    Returns the changed limits. Nothing is saved when the run cannot go on: :class:`RunError` says why.
+    """
+    with folder.lock():
+        config = folder.config
+        if choose:
+            config = with_choice(config, folder.paper(choose[0]), *choose)
+        config, changes = with_limits(config, limits or {})
+        CurationRun(folder, provider, config=config).plan(retry_failed=retry_failed)
+        if choose or changes:
+            folder.write_config(config)
+        if choose:
+            folder.forget_paper(choose[0])
+    return changes
 
 
 def paper_label(entry: Dict[str, Any]) -> str:
@@ -390,14 +420,14 @@ _CONTEXT_LENGTH = re.compile(r'context (?:length|window)|maximum context|too man
 class CurationRun:
     """Runs or resumes the papers of one run folder."""
 
-    def __init__(self, folder: RunFolder, provider: Any, *, finder_options: Optional[FinderOptions] = None,
+    def __init__(self, folder: RunFolder, provider: Any, *, config: Optional[Dict[str, Any]] = None, finder_options: Optional[FinderOptions] = None,
                  on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
                  should_stop: Optional[Callable[[], bool]] = None,
                  finder: Callable[..., FullTextResult] = find_full_text,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self.folder = folder
         self.provider = provider
-        self.config = folder.config
+        self.config = config or folder.config
         self.schema = folder.schema
         self.options = RunOptions(**self.config['options'])
         self.finder_options = finder_options or FinderOptions()
@@ -495,6 +525,8 @@ class CurationRun:
             self._fatal = self._fatal or 'the app stopped'
             self.folder.write_state(status=RUN_FAILED, finished_utc=utc_now(), reason='The run ended unexpectedly.')
             raise
+        if self._budget_reached:  # calls under way have finished since: state what the run used in the end
+            self._budget_reached = limit_reached(self.options, add_usage(list(self._usage.values()))) or self._budget_reached
         status, reason = RUN_COMPLETED, ''
         if self._fatal:
             status, reason = RUN_FAILED, self._fatal
@@ -529,7 +561,7 @@ class CurationRun:
     def _record(self, entry: Dict[str, Any], status: str, *, reason: str = '', **values: Any) -> Dict[str, Any]:
         record = {
             'paper_id': entry['paper_id'], 'spec': entry['spec'], 'label': paper_label(entry), 'status': status,
-            'reason': reason, 'fingerprint': self._fingerprint(entry), 'versions': versions(), 'app_version': __version__,
+            'entered': entry.get('requested', ''), 'reason': reason, 'fingerprint': self._fingerprint(entry), 'versions': versions(), 'app_version': __version__,
             'git_revision': app_revision(), 'finished_utc': utc_now(),
             'schema_version': self.config['schema_version'], 'title': '', 'ids': {}, 'files': [], 'supplements': [],
             'warnings': [], 'notice': '', 'trace': [], 'candidates': [], 'parts': [], 'rows': [], 'raw_rows': None,
@@ -561,7 +593,7 @@ class CurationRun:
         """The stored text when its files are intact, else a new search."""
         paper_id = entry['paper_id']
         meta = _read(os.path.join(self.folder.path, 'documents', f'{paper_id}.meta.json'))
-        document = self.folder.document(paper_id) if meta else None
+        document = self.folder.document(paper_id) if meta and meta.get('spec', entry['spec']) == entry['spec'] else None
         if document is not None and document.text_layer_version == rm.TEXT_LAYER_VERSION and all(
                 self.folder.read_source(info) is not None for info in document.files):
             return document, meta
@@ -576,6 +608,7 @@ class CurationRun:
         payload = result.to_dict(include_document=False)
         meta = {key: payload[key] for key in ('status', 'message', 'trace', 'candidates', 'notice', 'ids', 'warnings',
                                               'supplements', 'files')}
+        meta['spec'] = entry['spec']
         if result.document is None:
             return None, meta
         for info in result.document.files:
@@ -753,10 +786,14 @@ class CurationRun:
         with self._lock:
             if self._calls[paper_id] >= self.options.max_calls_per_paper:
                 raise _PartFailed('skipped', f'the limit of {self.options.max_calls_per_paper} model calls for one paper was reached')
-            self._budget_reached = limit_reached(self.options, add_usage(list(self._usage.values())))
-            if self._budget_reached:
-                raise _Stopped
+            self._check_budget()
             self._calls[paper_id] += 1
+
+    def _check_budget(self) -> None:
+        """Stop when a limit is reached. The caller holds the lock."""
+        self._budget_reached = self._budget_reached or limit_reached(self.options, add_usage(list(self._usage.values())))
+        if self._budget_reached:
+            raise _Stopped
 
     def _call(self, paper_id: str, system: str, user: str, key: str) -> completion.LLMReply:
         for attempt in range(MAX_PROVIDER_ATTEMPTS):
@@ -767,6 +804,8 @@ class CurationRun:
             try:
                 with self._llm_slots:
                     self._check_stop()
+                    with self._lock:  # another call can have used up the limit while this one waited
+                        self._check_budget()
                     reply = completion.complete(self.provider, system, user, max_tokens=self.options.max_output_tokens)
             except _Stopped:
                 raise

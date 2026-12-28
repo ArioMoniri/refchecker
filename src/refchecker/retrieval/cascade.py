@@ -23,7 +23,7 @@ from refchecker.retrieval.fetch import (
     MAX_PDF_BYTES, MAX_SUPPLEMENT_BYTES, MAX_XML_BYTES, Fetcher, FetchError, ResponseCache, public_url, sniff,
     utc_now, web_page_error,
 )
-from refchecker.retrieval.identify import IdentifierConflict, NotIdentified, complete_ids, parse_spec, search_title
+from refchecker.retrieval.identify import MALFORMED, IdentifierConflict, NotIdentified, complete_ids, parse_spec, search_title
 from refchecker.retrieval.models import Document, FullTextResult, PaperIds, SourceFile, StepTrace, Supplement
 
 logger = logging.getLogger(__name__)
@@ -213,7 +213,7 @@ def _step_europe_pmc(context: _Context) -> Document:
         raise _Skip('no DOI, PMID or PMCID for this paper')
     base = 'https://www.ebi.ac.uk/europepmc/webservices/rest/'
     answer = context.fetcher.get(base + 'search', {'query': query, 'resultType': 'core', 'format': 'json', 'pageSize': 1})
-    results = ((answer.json() or {}).get('resultList') or {}).get('result') or []
+    results = (answer.json().get('resultList') or {}).get('result') or []
     if not results:
         raise FetchError(m.NO_RECORD, '', answer.status, answer.url)
     record = context.europe = results[0]
@@ -282,7 +282,7 @@ def _step_unpaywall(context: _Context) -> Document:
         raise FetchError(m.UNAVAILABLE, 'Unpaywall did not accept the contact e-mail or DOI', 422, answer.url)
     if answer.status != 200:
         raise FetchError(m.NO_RECORD, '', answer.status, answer.url)
-    record = answer.json() or {}
+    record = answer.json()
     if not record.get('is_oa'):
         raise FetchError(m.NOT_OPEN_ACCESS, '', answer.status, answer.url)
     context.open_access_stated = True
@@ -326,7 +326,7 @@ def _step_biorxiv(context: _Context) -> Document:
     versions: List[Dict[str, Any]] = []
     for server in servers:
         answer = context.fetcher.get(f'https://api.biorxiv.org/details/{server}/{quote(ids.doi, safe="/")}/na/json')
-        versions = (answer.json() or {}).get('collection') or [] if answer.status == 200 else []
+        versions = answer.json().get('collection') or [] if answer.status == 200 else []
         if versions:
             break
     if not versions:
@@ -358,7 +358,7 @@ def _step_publisher(context: _Context) -> Document:
     answer = context.fetcher.get(f'https://api.crossref.org/works/{quote(context.ids.doi, safe="/")}')
     if answer.status != 200:
         raise FetchError(m.NO_RECORD, '', answer.status, answer.url)
-    message = (answer.json() or {}).get('message') or {}
+    message = answer.json().get('message') or {}
     licenses = [str(item.get('URL') or '') for item in message.get('license') or [] if item.get('content-version') == 'vor']
     links = []
     for link in message.get('link') or []:
@@ -658,6 +658,10 @@ def _find(ids: PaperIds, uploads: Sequence[UploadedFile], options: FinderOptions
             entry.seconds = round(max(0.0, before - fetcher.seconds_left), 2)
             if exc.status == m.CANCELLED:
                 raise
+            continue
+        except MALFORMED:
+            logger.warning('full-text finder: %s gave an answer in an unexpected form', STEP_LABELS[step], exc_info=True)
+            entry.status, entry.reason = m.UNAVAILABLE, 'the source returned data in an unexpected form'
             continue
         answer = document._fetched  # type: ignore[attr-defined]
         del document._fetched  # type: ignore[attr-defined]

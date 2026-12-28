@@ -248,8 +248,13 @@ def test_a_run_is_started_once_and_resumes_with_a_new_limit(model, app, monkeypa
         ('files', (f'{i}.pdf', data)) for i, data in enumerate(other_papers(8))])
     run_id = started.json()['run_id']
     assert request(app, 'GET', f'/datasets/{run_id}').json()['outcome'] == 'budget_reached'
-    refused = request(app, 'POST', f'/datasets/{run_id}/resume', json={'llm_provider': 'openai'})
-    assert refused.status_code == 409 and 'higher limit' in refused.json()['detail']
+    used = request(app, 'GET', f'/datasets/{run_id}').json()['summary']
+    total = used['usage']['input_tokens'] + used['usage']['output_tokens']
+    assert f'has used {total:,} tokens' in used['reason']
+    for limit in (None, total):
+        refused = request(app, 'POST', f'/datasets/{run_id}/resume', json={'llm_provider': 'openai', 'max_tokens_per_run': limit})
+        assert refused.status_code == 409 and 'higher limit' in refused.json()['detail']
+    assert request(app, 'GET', f'/datasets/{run_id}').json()['options']['max_tokens_per_run'] == 100
 
     async def three_at_once():
         transport = httpx.ASGITransport(app=backend_main.app)
@@ -274,7 +279,10 @@ def test_a_full_text_result_is_replaced_in_its_place(app, files, monkeypatch):
             return cascade.find_full_text('', uploads=[cascade.UploadedFile('c.pdf', PAPER)])
         if spec == 'A title':
             return models.FullTextResult(models.RESULT_NEEDS_CONFIRMATION, 'Candidates found.', models.PaperIds(spec=spec), candidates=[
-                {'spec': 'doi:10.5555/c', 'title': 'A title', 'authors': [], 'year': 2021}])
+                {'spec': 'doi:10.5555/c', 'title': 'A title', 'authors': [], 'year': 2021},
+                {'spec': 'doi:10.5555/d', 'title': 'A title', 'authors': [], 'year': 2020}])
+        if spec == 'doi:10.5555/d':
+            return models.FullTextResult(models.RESULT_NOT_FOUND, 'No open copy found.', models.PaperIds(spec=spec))
         raise RuntimeError('a malformed answer')
 
     for name in ('find_many', 'search_again'):
@@ -284,6 +292,10 @@ def test_a_full_text_result_is_replaced_in_its_place(app, files, monkeypatch):
     first, second = request(app, 'GET', url).json()['manifest']['papers']
     assert (first['status'], second['status']) == ('needs_confirmation', 'could_not_check') and 'RuntimeError' in second['message']
     assert request(app, 'POST', f'{url}/papers/1/search', json={'spec': 'doi:10.5555/other'}).status_code == 400
+    # A wrong choice can be replaced: the candidates stay with the paper.
+    assert request(app, 'POST', f'{url}/papers/1/search', wait=True, json={'spec': 'doi:10.5555/d'}).status_code == 200
+    wrong = request(app, 'GET', url).json()['manifest']['papers'][0]
+    assert wrong['status'] == 'not_found' and [item['spec'] for item in wrong['choices']] == ['doi:10.5555/c', 'doi:10.5555/d']
     assert request(app, 'POST', f'{url}/papers/1/search', wait=True, json={'spec': 'doi:10.5555/c'}).status_code == 200
     after = request(app, 'GET', url).json()['manifest']
     assert [paper['status'] for paper in after['papers']] == ['found', 'could_not_check']

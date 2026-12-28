@@ -54,7 +54,8 @@ def papers_of(folder: runner.RunFolder) -> List[Dict[str, Any]]:
                       'status': runner.QUEUED, 'reason': '', 'rows': [], 'parts': [], 'files': [], 'supplements': [],
                       'warnings': [], 'notice': '', 'trace': [], 'ids': {}, 'title': '', 'candidates': [],
                       'usage': runner.sum_usage([]), 'models_returned': [], 'temperature': [], 'schema_version': ''}
-        result.append(record)
+        # The title the user gave and the candidates for it, when one of them was chosen.
+        result.append({**record, 'entered': entry.get('requested', ''), 'choices': entry.get('candidates', [])})
     return result
 
 
@@ -220,6 +221,7 @@ def _paper_details(paper: Dict[str, Any]) -> Dict[str, Any]:
             'git_revision', 'repeats_dropped', 'rows_joined')
     details = {key: paper.get(key) for key in keys}
     details['requested'] = paper['label']
+    details['entered'] = paper['entered']
     details['rows'] = len(paper['rows'])
     cost = paper['usage']['cost_usd']
     details['usage'] = {**paper['usage'], 'cost_usd': cost if cost is not None else 'unknown'}

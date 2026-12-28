@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
@@ -11,6 +12,11 @@ from refchecker.core import corpus
 from refchecker.retrieval import models as m
 from refchecker.retrieval.fetch import Fetcher, FetchError
 from refchecker.retrieval.models import PaperIds
+
+logger = logging.getLogger(__name__)
+
+#: What reading a JSON answer raises when its fields do not have the documented types.
+MALFORMED = (AttributeError, IndexError, KeyError, TypeError, ValueError)
 
 _PREPRINT_URL = re.compile(r'(?:bio|med)rxiv\.org/content/(?:early/[\d/]+/)?(10\.\d{4,9}/[^\s?#]+?)(?:v\d+)?(?:\.full.*|\.abstract|\.pdf)?$', re.I)
 _TRAILING_YEAR = re.compile(r'\s*\((1[89]\d{2}|20\d{2})\)\s*\.?$')
@@ -153,8 +159,7 @@ def openalex_work(fetcher: Fetcher, ids: PaperIds) -> Optional[Dict[str, Any]]:
     answer = fetcher.get(f'https://api.openalex.org/works/{ref}', {'select': OPENALEX_FIELDS})
     if answer.status != 200:
         return None
-    data = answer.json()
-    return data if isinstance(data, dict) else None
+    return answer.json()
 
 
 def _convert(fetcher: Fetcher, identifier: str) -> Dict[str, str]:
@@ -162,7 +167,7 @@ def _convert(fetcher: Fetcher, identifier: str) -> Dict[str, str]:
                          {'ids': identifier, 'format': 'json'})
     if answer.status != 200:
         return {}
-    records = (answer.json() or {}).get('records') or []
+    records = answer.json().get('records') or []
     if not records or records[0].get('status') == 'error':
         return {}
     return {key: str(records[0].get(key) or '') for key in ('doi', 'pmid', 'pmcid')}
@@ -227,15 +232,24 @@ def complete_ids(fetcher: Fetcher, ids: PaperIds) -> Tuple[Optional[Dict[str, An
         if exc.status == m.CANCELLED:
             raise
         problems.append('The PMC identifier converter did not answer')
+    except IdentifierConflict:
+        raise
+    except MALFORMED:
+        problems.append('The PMC identifier converter gave an answer in an unexpected form')
     work = None
     try:
         work = openalex_work(fetcher, ids)
+        if work:
+            absorb_openalex(ids, work)
     except FetchError as exc:
         if exc.status == m.CANCELLED:
             raise
         problems.append('OpenAlex did not answer the identifier lookup')
-    if work:
-        absorb_openalex(ids, work)
+    except IdentifierConflict:
+        raise
+    except MALFORMED:
+        work = None
+        problems.append('OpenAlex gave an answer in an unexpected form')
     if not ids.pmcid and (ids.pmid or ids.doi) and not (ids.doi or '').startswith('10.48550/'):
         try:
             record = _convert(fetcher, ids.pmid or ids.doi)
@@ -243,6 +257,8 @@ def complete_ids(fetcher: Fetcher, ids: PaperIds) -> Tuple[Optional[Dict[str, An
             if exc.status == m.CANCELLED:
                 raise
             problems.append('The PMC identifier converter did not answer')
+        except MALFORMED:
+            problems.append('The PMC identifier converter gave an answer in an unexpected form')
         else:
             for name, value in record.items():
                 if value and not getattr(ids, name):
@@ -266,23 +282,29 @@ def search_title(fetcher: Fetcher, ids: PaperIds) -> Tuple[Optional[Dict[str, An
     unanswered = 0
     try:
         answer = fetcher.get('https://api.crossref.org/works', {'query.bibliographic': ids.title, 'rows': 5})
-        for item in ((answer.json() or {}).get('message') or {}).get('items') or []:
+        for item in (answer.json().get('message') or {}).get('items') or []:
             meta = corpus._crossref_paper_meta(item)
             candidates.append(_candidate(meta['title'], meta['authors'], meta['year'], meta['doi'], 'Crossref'))
     except FetchError as exc:
         if exc.status == m.CANCELLED:
             raise
         unanswered += 1
+    except MALFORMED:
+        logger.warning('title search: an answer had an unexpected form', exc_info=True)
+        unanswered += 1
     try:
         query = re.sub(r'[^\w\s-]', ' ', ids.title)
         answer = fetcher.get('https://api.openalex.org/works',
                              {'filter': f'title.search:{query}', 'per-page': 5, 'select': OPENALEX_FIELDS})
-        for work in (answer.json() or {}).get('results') or []:
+        for work in answer.json().get('results') or []:
             meta = corpus._openalex_meta(work)
             candidates.append(_candidate(meta['title'], meta['authors'], meta['year'], meta['doi'], 'OpenAlex', meta['pmid']))
     except FetchError as exc:
         if exc.status == m.CANCELLED:
             raise
+        unanswered += 1
+    except MALFORMED:
+        logger.warning('title search: an answer had an unexpected form', exc_info=True)
         unanswered += 1
 
     unique: Dict[str, Dict[str, Any]] = {}

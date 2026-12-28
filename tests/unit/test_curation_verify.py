@@ -183,9 +183,49 @@ def test_a_comparison_no_rule_reads_is_refused(phrase):
     ('Animals received between 3 and 5 mg every day.', '3'), ('Animals received between 3 and 5 mg every day.', '5'),
     ('Animals received between 3 mg and 5 mg every day.', '3'), ('Animals received doses from 3 to 5 mg every day.', '3'),
     ('Animals received doses from 3 to 5 mg every day.', '5'), ('Animals received 3 mg to 5 mg every day.', '5'),
-    ('Animals received 3 through 5 mg every day.', '3'), ('Animals received three to 5 mg every day.', '5')])
+    ('Animals received 3 through 5 mg every day.', '3'), ('Animals received three to 5 mg every day.', '5'),
+    ('Doses from 3 mg up to 5 mg were used here.', '3'), ('Doses from 3 mg up to 5 mg were used here.', '5'),
+    ('Doses between about 3 and 5 mg were used.', '5'), ('Doses between about 3 and 5 mg were used.', '3'),
+    ('Doses between 3 and about 5 mg were used.', '5'), ('Doses of 3 to approximately 5 mg were used.', '5'),
+    ('Animals received 3 mg until 5 mg every day.', '3'), ('Doses of 3-mg to 5-mg were used here.', '3'),
+    ('Doses of 3-mg to 5-mg were used here.', '5'), ('Doses from 3 mg daily to 5 mg daily were used.', '3'),
+    ('The dose was increased from 3 mg up to 5 mg here.', '5')])
 def test_an_end_of_a_range_is_not_a_value(text, printed):
     assert check(text, printed, unit='mg', unit_printed='mg').reason == 'range_not_single_value'
+
+
+@pytest.mark.parametrize('text', [
+    'No animal received more than 5 mg of the compound.', 'None of the patients received more than 5 mg.',
+    'No patient received less than 5 mg in the trial.', 'At no time did the dose exceed 5 mg in the trial.',
+    'The dose did not at any time exceed 5 mg here.', 'The dose failed to exceed 5 mg in all animals.',
+    'Neither arm received more than 5 mg in the trial.', 'The dose rarely exceeded 5 mg in any animal.',
+    'Few animals received more than 5 mg of it.', 'No animal (of the 20 treated) received more than 5 mg.',
+    'The dose was not, at any time, more than 5 mg here.', 'No animal received >5 mg of the compound here.',
+    'More than 5 mg was never given to any animal.', 'A dose of 5 mg or more was not given to any animal.',
+    'Doses exceeding 5 mg were not used in this trial.'])
+def test_a_negation_elsewhere_in_the_clause_can_turn_a_bound_round(text):
+    result = check(text, '5', unit='mg', unit_printed='mg')
+    assert (result.status, result.value, result.display(), result.reason) == ('unverified', '', '', 'bound_not_clear')
+
+
+@pytest.mark.parametrize('text, printed, shown', [
+    ('The groups did not differ in weight, P > 0.05.', '0.05', '>0.05'), ('The groups did not differ (P < 0.05).', '0.05', '<0.05'),
+    ('No placebo was given, but the dose was more than 5 units here.', '5', '>5'),
+    ('In a few patients the score was more than 5 here.', '5', '>5'),
+    ('Patients with heart failure had scores of more than 65 here.', '65', '>65'),
+    ('Patients older than 18 years (n = 24) were enrolled here.', '24', '24'),
+    ('Group A improved more than group B (24 of 30 animals).', '24', '24')])
+def test_a_negation_or_comparison_about_something_else_does_not_count(text, printed, shown):
+    result = check(text, printed)
+    assert (result.status, result.display(), result.reason) == ('verified', shown, '')
+
+
+@pytest.mark.parametrize('phrase', [
+    'was more than (approximately) 5 mg', 'was more than, on average, 5 mg', 'was above the level of 5 mg', 'was 5 mg max',
+    'was 5 mg minimum', 'was 5 mg upwards', '(max. 5 mg) was given', 'was close to 5 mg'])
+def test_a_comparison_a_few_words_away_is_not_dropped(phrase):
+    result = check(f'The dose {phrase} in all animals.', '5', unit='mg', unit_printed='mg')
+    assert (result.status, result.value, result.reason) == ('unverified', '', 'bound_not_clear')
 
 
 def test_over_some_days_is_not_a_bound():
@@ -213,6 +253,13 @@ def test_a_multiplier_after_a_number_is_not_ignored(text, printed):
     ('Cells (x 106)', {}, 'scale_not_applied'), ('Cost in millions', {}, 'scale_not_applied'),
     ('Cells', {'caption': 'Table 1. Cell counts (×10⁶ per mL)'}, 'scale_not_applied'),
     ('Cells', {'footnotes': 'Counts are in thousands.'}, 'scale_not_applied'),
+    ('WBC (10*3/uL)', {}, 'scale_not_applied'), ('WBC (K/µL)', {}, 'scale_not_applied'), ('Cells (10e6/mL)', {}, 'scale_not_applied'),
+    ('Cells (1e6)', {}, 'scale_not_applied'), ('Cells (10E3)', {}, 'scale_not_applied'), ('Cost ($m)', {}, 'scale_not_applied'),
+    ('Cells (103/mL)', {}, 'ambiguous_exponent'), ('Platelets (109/L)', {}, 'ambiguous_exponent'), ('WBC, 109/L', {}, 'ambiguous_exponent'),
+    ('Cells (10 3 /mL)', {}, 'ambiguous_exponent'), ('CFU (105)', {}, 'ambiguous_exponent'), ('Cells (106 cells/mL)', {}, 'ambiguous_exponent'),
+    ('Copies (1012/L)', {}, 'ambiguous_exponent'), ('Cells', {'caption': 'Table 1. Cell counts, 109/L'}, 'ambiguous_exponent'),
+    ('Events per 105 persons', {}, ''), ('Arm A (n = 105)', {}, ''), ('Score (0-100)', {}, ''), ('Ratio (M/F)', {}, ''),
+    ('Cells', {'footnotes': '* P < 1e-5'}, ''),
     ('log10 cells', {}, 'log_scale'), ('Titre (log)', {}, 'log_scale'),
     ('Cells', {'caption': 'Table 1. Counts after 5 × 10⁶ cells were given'}, ''), ('Cells', {'footnotes': '* P < 10⁻³'}, ''),
     ('Events per 1000 animals', {}, ''), ('Log-rank statistic', {}, ''), ('Magnitude, max 1000', {}, '')])
@@ -221,6 +268,19 @@ def test_a_multiplier_in_a_label_is_not_ignored(header, values, reason):
     table = table_block([['Arm', header], ['Control', '5']], **values)
     result = verify.Verifier(document(table), schema).cell(schema.fields[0], cell('T1.r1.c1', '5'))
     assert result.reason == reason and (result.value == '5') is (not reason)
+
+
+@pytest.mark.parametrize('text, reason', [
+    ('The mean count was 5 K/µL in the treated arm.', 'scale_not_applied'), ('The mean count was 5 109/L in the treated arm.', 'ambiguous_exponent')])
+def test_a_multiplier_in_a_printed_unit_is_not_ignored(text, reason):
+    assert check(text, '5').reason == reason
+
+
+def test_a_multiplier_in_a_column_of_units_is_not_ignored():
+    schema = field_schema()
+    for unit, reason in (('10*3/uL', 'scale_not_applied'), ('K/uL', 'scale_not_applied'), ('109/L', 'ambiguous_exponent')):
+        table = table_block([['Test', 'Unit', 'Value'], ['WBC', unit, '5']])
+        assert verify.Verifier(document(table), schema).cell(schema.fields[0], cell('T1.r1.c2', '5')).reason == reason
 
 
 def test_a_field_can_ask_for_the_scale_the_table_prints():
@@ -315,6 +375,36 @@ def test_the_models_own_number_is_not_used():
 def test_units_that_are_refused(text, printed, unit, unit_printed, reason):
     result = check(text, printed, unit=unit, unit_printed=unit_printed)
     assert (result.status, result.reason) == ('unverified', reason)
+
+
+@pytest.mark.parametrize('text', [
+    'The dose per kg was 5 mg in all animals.', 'The dose per kilogram body weight was 5 mg here.',
+    'Doses per kg were 3 mg in males and 5 mg in females.', 'Per square metre of body surface, 5 mg was given.',
+    'Animals received 5 mg daily per kilogram here.', 'Animals received 5 mg, per kg of body weight.',
+    'Animals received 5 mg drug/kg body weight here.', 'Animals received 5 mg for each kg body weight.',
+    'Animals received 5 mg for 14 days per 100 g body weight.', 'Animals received 5 mg and 10 mg per kg body weight.',
+    'Animals received 5 mg drug kg⁻¹ by mouth.'])
+def test_a_dose_per_kg_is_not_a_plain_dose(text):
+    result = check(text, '5', unit='mg', unit_printed='mg')
+    assert (result.status, result.value, result.reason) == ('unverified', '', 'unit_incomplete')
+
+
+@pytest.mark.parametrize('text, printed, unit', [
+    ('Animals received 5 mg of A and 3 mg/kg of B daily.', '5', 'mg'), ('Animals received 3 mg/kg of B and 5 mg of A daily.', '5', 'mg'),
+    ('At a volume of 10 mL per kg, animals received 5 mg.', '5', 'mg'), ('Each 20 g mouse received 5 mg of the compound.', '5', 'mg'),
+    ('The dose per kg was given for 14 days to all animals.', '14', 'days')])
+def test_per_kg_that_belongs_to_another_number_does_not_count(text, printed, unit):
+    assert check(text, printed, unit=unit, unit_printed=unit).status == 'verified'
+
+
+@pytest.mark.parametrize('header, caption, status', [
+    ('Dose (mg), per kg', '', 'unverified'), ('Dose per kg (mg)', '', 'unverified'), ('Dose (mg)', 'Doses per kg body weight', 'unverified'),
+    ('Dose, mg (mg/kg)', '', 'verified'), ('Dose (mg)', 'Animals given 3 mg/kg of X', 'verified')])
+def test_per_kg_in_the_table_labels(header, caption, status):
+    schema = field_schema(unit='mg')
+    table = table_block([['Arm', header], ['Control', '5']], caption=caption)
+    result = verify.Verifier(document(table), schema).cell(schema.fields[0], cell('T1.r1.c1', '5', unit_printed='mg'))
+    assert result.status == status and result.reason == ('unit_incomplete' if status == 'unverified' else '')
 
 
 def test_a_unit_after_a_list_and_a_percent_sign():
@@ -525,6 +615,10 @@ DESIGN = [{'value': 'randomised', 'synonyms': ['randomized']}, {'value': 'observ
     ('This was not a controlled or randomised study of animals.', 'randomised', 'mapping_not_verifiable'),
     ('Whether the study was randomised was unclear to us.', 'randomised', 'mapping_not_verifiable'),
     ('Randomised: no, for all of the listed studies.', 'randomised', 'mapping_not_verifiable'),
+    ('It is impossible that the trial was randomised here.', 'randomised', 'mapping_not_verifiable'),
+    ('The trial was hardly randomised in practice.', 'randomised', 'mapping_not_verifiable'),
+    ('Few of the studies were randomised.', 'randomised', 'mapping_not_verifiable'),
+    ('The study was planned as randomised.', 'randomised', 'mapping_not_verifiable'),
     ('It was not blinded, but it was a randomised trial.', 'randomised', ''),
     ('This was a cross-over trial of animals.', 'cross-over', 'value_not_allowed'),
 ])

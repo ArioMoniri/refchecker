@@ -21,7 +21,7 @@ from refchecker.retrieval.models import Block, Document
 
 #: Bumped when a check changes. Stored model replies are then checked again
 #: without calling the model.
-VERIFIER_VERSION = 2
+VERIFIER_VERSION = 3
 
 VERIFIED = 'verified'
 UNVERIFIED = 'unverified'
@@ -163,8 +163,19 @@ _ABBREVIATION = re.compile(r'(?:\b(?:e\.g|i\.e|vs|cf|ca|approx|no|nos|fig|figs|e
 _NEGATION = re.compile(r"\b(?:not|non|without|no|never|neither|nor|cannot|\w+n't)\b", re.I)
 #: In the clause of a category, these leave open whether it applies.
 _DOUBT = re.compile(r'\b(?:whether|unclear|uncertain|unknown|unspecified|rather than|instead of|as opposed to|lack(?:s|ed|ing)?|absence|'
-                    r'fail(?:s|ed|ure)?|exclud(?:e|es|ed|ing)|except|unless|may|might|could)\b', re.I)
+                    r'fail(?:s|ed|ure)?|exclud(?:e|es|ed|ing)|except|unless|may|might|could|impossible|unlikely|doubtful|hardly|rarely|seldom|'
+                    r'scarcely|barely|few|none|planned|intended)\b', re.I)
 _CLAUSE = re.compile(r';|,? \b(?:but|whereas|while|although|however)\b')
+#: A dose "per kg", "per 100 g" or "/m²", also when words stand between it and the number.
+_PER_SIZE = re.compile(
+    r'(?:\b(?i:per)\s+(?:[\d.,]+\s*)?|\b(?i:each|every)\s+|/\s?)'
+    r'(?:[kmμcd]?g|[cmdk]?m(?:\^?[23]|[²³])?|[mdμ]?[lL]|(?:body\s?)?(?:weight|mass)|BW|bw|'
+    r'(?i:kilos?|(?:kilo|milli|micro)?gram(?:me)?s?|(?:square|cubic)\s+(?:centi|milli)?met(?:re|er)s?|'
+    r'(?:milli|micro|deci)?lit(?:re|er)s?))(?![\w⁻^])|'
+    r'(?<![\w/])(?:[km]?g|[cm]?m|[mdμ]?L)\s?(?:\^?-|⁻)\s?[1-3¹²³](?!\w)')
+_QUANTITY = re.compile(r'(?<![\w.])\d[\d.,]*\s*-?\s*([^\W\d_]+)')
+#: Dimensions an amount can have. Only for these can a "per kg" elsewhere in the sentence change the meaning.
+_AMOUNTS = {'mass', 'amount', 'length', 'energy', 'international unit', 'enzyme unit'}
 _NO_ANSWER_CELL = re.compile(r'^\W*(?:no|not\b.*|none|never|unclear|unknown|false|nr|nd|n/?a|x|-+)?\W*$', re.I)
 _DIFFERENCE = re.compile(r'\b(?:difference|change|changes|increase[sd]?|decrease[sd]?|rise|rose|drop|dropped|reduction|delta)\b|[Δδ]', re.I)
 _OTHER_WORK = re.compile(r'previously (?:reported|described|published)|et al\.|(?:prior|earlier|previous) (?:study|studies|work|reports?)', re.I)
@@ -407,10 +418,22 @@ class Verifier:
             raise _Rejected('context_not_established')
         if _OTHER_WORK.search(sentence):
             cell.notes.append('the sentence mentions other work')
-        negation = _NEGATION.search(sentence) if numeric and not cell.qualifier else None
+        # A negation in the clause of a bound has its own check: see numbers.bound_can_be_reversed.
+        negation = None
+        if numeric:
+            negation = (cell.qualifier in ('', '~') and _NEGATION.search(sentence)) or re.search(r'\bexclud\w+', sentence, re.I)
         if negation:
             cell.notes.append(f'the sentence contains "{negation.group(0)}": check what the number refers to')
         return sentence
+
+    def _around(self, place: _Place, folded: Folded, first: int, last: int) -> Tuple[str, str]:
+        """The text before and after a span: of its sentence, or of its table cell."""
+        text = folded.text
+        if place.cell is not None:
+            return text[:first], text[last:]
+        sentence = self.sentence(text, first, last)
+        at = text.find(sentence, max(0, first - len(sentence)))
+        return text[at:first], text[last:at + len(sentence)]
 
     # -- values ------------------------------------------------------------
 
@@ -465,6 +488,8 @@ class Verifier:
         cell.qualifier = result.qualifier
         cell.notes.extend(result.notes)
         context = self._set_context(cell, place, folded, first, last, numeric=True)
+        if numbers.bound_can_be_reversed(*self._around(place, folded, first, last), result):
+            raise _Rejected('bound_not_clear')
         kind = numbers.spread_kind(context)
         if result.spread:
             cell.spread = f'{result.spread} ({kind})'
@@ -489,6 +514,9 @@ class Verifier:
             if printed:
                 cell.unit_printed = printed
                 raise _Rejected('field_has_no_unit', f'The source prints "{printed}".')
+            multiplier = numbers.unit_with_multiplier(folded.text[last:last + 40])
+            if multiplier:
+                raise _Rejected('scale_not_applied', f'The source prints "{multiplier}".')
             if not named:
                 return value
             if units.parse_unit(named) is None:
@@ -507,6 +535,7 @@ class Verifier:
                 break
         if not evidence:
             raise _Rejected('unit_not_found')
+        self._check_per_size(cell.unit_printed, place, folded, last)
         try:
             converted, record = units.convert(value, cell.unit_printed, item.unit)
         except units.UnitProblem as exc:
@@ -521,6 +550,57 @@ class Verifier:
             cell.checks.append('unit_converted_by_app')
         return converted
 
+    def _check_per_size(self, unit: str, place: _Place, folded: Folded, last: int) -> None:
+        """Refuse an amount that the sentence or the table labels give per kg, per 100 g, per m² and so on."""
+        parsed = units.parse_unit(unit)
+        if re.search(r'/|\bper\b|[⁻^]|\w-\d', unit) or (parsed is not None and not (
+                parsed.dimension and all(name in _AMOUNTS for name, _power in parsed.dimension))):
+            return
+
+        def refuse(found: Any) -> None:
+            raise _Rejected('unit_incomplete', f'The source also prints "{found.group(0).strip()}".')
+
+        def unit_before(text: str, at: int) -> str:
+            word = re.search(r'([^\W\d_]+)\s?$', text[:at])
+            return self._known_unit(word.group(1)) if word else ''
+
+        before, after = self._around(place, folded, last - 1, last)
+        before, after = _CLAUSE.split(before + folded.text[last - 1:last])[-1], _CLAUSE.split(after)[0]
+        text, here = before + after, len(before)
+        symbol = re.escape(unit)
+        own = re.match(rf'(?:{_AFTER_NUMBER}\s*[-(]?\s*{symbol})?(?:\s*(?:,\s*(?:and|or)?|and|or|to|then|vs\.?|versus)\s*'
+                       rf'{_ONE_NUMBER}\s*-?\s*{symbol}(?!\w))*', after)
+        own_end = here + (own.end() if own else 0)
+        # Other amounts in the clause. A "per kg" that belongs to one of them says nothing about this number.
+        others = []
+        for found in _QUANTITY.finditer(text):
+            known = units.parse_unit(found.group(1))
+            if known is not None and any(name in _AMOUNTS for name, _power in known.dimension) and not (
+                    found.start() < own_end and found.end() >= here):
+                others.append(found)
+        for found in _PER_SIZE.finditer(text):
+            at = found.start()
+            if here <= at < own_end:
+                continue
+            nearest = next((other for other in reversed(others) if other.start() < at), None)
+            if at >= here:
+                if nearest is None or nearest.start() < here:
+                    refuse(found)
+                continue
+            if nearest is not None and len(text[nearest.end():at].split()) <= 3:
+                continue
+            if unit_before(text, at) in ('', unit):
+                refuse(found)
+        if place.cell is None:
+            return
+        above = [cell['text'] for cell in self.grid(place.block).columns.get(place.cell['col'], [])[:6]
+                 if cell['row'] < place.cell['row'] and (cell.get('header') or not re.search(r'^\W*\d', cell['text']))]
+        for label in (*self.labels(place.block, place.cell)[::-1], *above, place.block.caption, place.block.footnotes):
+            shown = fold(label or '').text
+            for found in _PER_SIZE.finditer(shown):
+                if not unit_before(shown, found.start()):  # "mg/kg" beside "mg" is another unit, not a part of this one
+                    refuse(found)
+
     def _check_scale(self, item: Field, place: _Place, folded: Folded, start: int) -> None:
         """Refuse a number whose labels multiply it or take its logarithm, unless the field says so."""
         said = f'{item.name} {item.description} {item.unit}'.replace('_', ' ')
@@ -533,6 +613,9 @@ class Verifier:
             scale = numbers.scale_in_label(shown, caption=caption)
             if scale:
                 raise _Rejected('scale_not_applied', f'{where} prints "{scale}".')
+            flat = numbers.flat_power_in_label(shown, caption=caption)
+            if flat:
+                raise _Rejected('ambiguous_exponent', f'{where} prints "{flat}".')
             log = numbers.log_in(shown)
             if log and not caption and not numbers.log_in(said):
                 raise _Rejected('log_scale', f'{where} prints "{log}".')
@@ -547,13 +630,14 @@ class Verifier:
         row_label, header = self.labels(block, own)
         check(header, 'The column header')
         # A row called "10⁶ CFU" is a dose group; "Cells, 10⁶/mL" is a multiplier.
-        check(re.sub(r'^\W*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)(?!\s*/)', '', row_label), 'The row label')
+        check(re.sub(r'^\W*10?(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+|[eE*]\d+)(?!\s*/)', '', row_label), 'The row label')
         grid = self.grid(block)
         for cell in grid.columns.get(own['col'], [])[:6]:
             if cell['row'] < own['row'] and (cell.get('header') or not re.search(r'^\W*\d', cell['text'])):
                 check(cell['text'], 'The column header')
         for cell in grid.rows.get(own['row'], []):  # a column of units, such as 10³/μL
-            if cell is not own and re.match(r'\s*(?:[×x]\s*10|10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*/)', cell['text']) and len(cell['text']) < 25:
+            if cell is not own and len(cell['text']) < 25 and re.match(
+                    r'\s*(?:[×x]\s*10|10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\*{1,2}\d+|[eE]\d+|\s?(?:[3-9]|1[0-2]))\s*/|[KkMGT]\s?/)', cell['text']):
                 check(cell['text'], 'The table row')
         check(block.caption, 'The caption', caption=True)
         check(block.footnotes, 'The footnotes', caption=True)
@@ -664,11 +748,8 @@ class Verifier:
             alone = not re.search(r'\w', re.sub(r'[⁰¹²³⁴⁵⁶⁷⁸⁹]', '', before + after))
             labelled = re.search(r'\w\s*[:=]\s*$', before) and re.match(r'\s*(?:[.,;)]|$)', after)
             return (place.cell is not None and alone) or bool(labelled)
-        if place.cell is None:
-            sentence = self.sentence(folded.text, first, last)
-            at = folded.text.find(sentence, max(0, first - len(sentence)))
-            before, after = folded.text[at:first], folded.text[last:at + len(sentence)]
-        elif any(cell is not place.cell and cell['text'].strip() and _NO_ANSWER_CELL.match(cell['text'])
+        before, after = self._around(place, folded, first, last)
+        if place.cell is not None and any(cell is not place.cell and cell['text'].strip() and _NO_ANSWER_CELL.match(cell['text'])
                  for cell in self.grid(place.block).rows.get(place.cell['row'], [])):
             return False  # a label such as "Randomised" with "No" beside it
         clause = f'{_CLAUSE.split(before)[-1]} \x00 {_CLAUSE.split(after)[0]}'

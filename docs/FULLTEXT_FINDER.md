@@ -24,7 +24,7 @@ A title is written as `title | first author | year`. It is matched only when one
 | `--ncbi-api-key` | Higher rate limit at NCBI |
 | `--cache DIR` | Keep answers for seven days. Failures are never kept |
 
-In the web UI, "Use this paper" and "Try again" repeat one paper and leave the other results in place, and earlier searches can be opened again. Two files of the same name in one list are kept apart. A file or answer that cannot be read is reported for its paper, and the list goes on.
+In the web UI, "Use this paper" and "Try again" repeat one paper and leave the other results in place. After a choice the other candidates stay under "Choose another paper". Earlier searches can be opened again. Two files of the same name in one list are kept apart. A file or answer that cannot be read is reported for its paper, and the list goes on.
 
 In the web UI the contact address is asked for each search and is not stored.
 

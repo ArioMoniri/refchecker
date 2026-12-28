@@ -106,11 +106,15 @@ class Fetched:
     cached: bool = False
     seconds: float = 0.0
 
-    def json(self) -> Any:
+    def json(self) -> Dict[str, Any]:
+        """The JSON object in the answer. Every source answers with one; anything else is no usable answer."""
         try:
-            return json.loads(self.body.decode('utf-8', errors='replace'))
-        except ValueError as exc:
+            data = json.loads(self.body.decode('utf-8', errors='replace'))
+        except (ValueError, RecursionError) as exc:
             raise FetchError(m.UNAVAILABLE, 'the source returned data that is not JSON', self.status, self.url) from exc
+        if not isinstance(data, dict):
+            raise FetchError(m.UNAVAILABLE, 'the source returned data in an unexpected form', self.status, self.url)
+        return data
 
 
 class ResponseCache:

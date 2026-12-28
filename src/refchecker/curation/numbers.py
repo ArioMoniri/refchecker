@@ -41,6 +41,13 @@ _COMPARISON = re.compile(rf'\b(?:{_LESS}|{_MORE}) than\b|\b(?:exceed|surpass)\w*
 _HALF_BOUND = re.compile(rf'\b(?:or equal to|(?:or|and) including),?\s*$|(?:{_NOT}|\bno longer)\s*$', re.IGNORECASE)
 _TIMES_MORE = re.compile(rf'(?:-?fold|\btimes|\btwice|\bhalf|%)\s+{_MORE} than\s+$|'
                          rf'(?:-?fold|\btimes|%)\s+{_LESS} than\s+$', re.IGNORECASE)
+#: Words that can stand between a comparison and its number: "more than, on average, 5", "above the level of 5".
+_FILLER = (r'(?:on average|in total|approximately|approx\.?|about|around|roughly|nearly|almost|circa|ca\.?|an?|the|its|'
+           r'level|limit|threshold|value|mean|median|total|average|dose|estimated|of)')
+_DISTANT_BOUND = re.compile(rf'(?:\b(?:{_LESS}|{_MORE}) than|\b(?:exceed|surpass)\w*|\b(?:above|over|below|under|beyond)|'
+                            rf'\bat (?:least|most)|\bup to)(?:[\s,()\[\]]|\b{_FILLER}(?![^\W\d_]))*$', re.IGNORECASE)
+#: "max. 5 mg" and "close to 5 mg" before a number; "5 mg max" and "5 mg upwards" after it.
+_LOOSE_LEADING = re.compile(r'(?<!\d)(?<!\d\s)\b(?:max|min)(?:imum|imal)?\.?\s*[:=]?\s*$|\b(?:close|near) to\s*$', re.IGNORECASE)
 _TIME_AFTER = re.compile(r'^\s*-?\s*(?:s|sec|min|h|hr|d|wk|mo|y|yr|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b', re.IGNORECASE)
 _NUMBER_WORD = (r'(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|hundred)')
 _UNIT_WORDS = r'(?:\s*-?\s*(?:%|[^\s\d.,;:()]+))?(?:\s(?:of age|old))?'
@@ -52,6 +59,12 @@ _TRAILING_BOUNDS = (
                 rf'^{_UNIT_WORDS} at (?:the )?most{_CLAUSE_END}|^{_UNIT_WORDS} maximum{_CLAUSE_END}', re.I), '≤'),
 )
 _LOOSE_TRAILING = re.compile(rf'^[^.;:,()\d]{{0,60}}\b(?:or (?:{_MORE}|{_LESS}|above|below|over|under)\b(?! than)(?!\s*[\d<>])|at (?:the )?(?:most|least)\b)', re.I)
+_LIMIT_AFTER = re.compile(r'^(?:\s*-?\s*(?:%|[^\s\d.,;:()]+))?,? (?:max|maximum|minimum|upwards?|onwards?)\b|'
+                          r'^\s*-?\s*(?:%|[^\s\d.,;:()]+),? min\b(?!\s?[-⁻^/\d])', re.I)
+#: Any of these in the clause of a bound can turn it round: "no animal received more than 5 mg".
+_TURNS_ROUND = re.compile(r"\b(?:no(?!\.\s*\d)|not|never|none|neither|nor|nobody|nothing|cannot|without|hardly|rarely|seldom|scarcely|"
+                          r"barely|impossible|unable|(?<!\ba )few|fail(?:s|ed|ing)? to|\w+n't)\b", re.I)
+_CLAUSE_JOIN = re.compile(r';|\b(?:but|whereas|while|although)\b', re.I)
 _CHANGE = re.compile(r'\b(?:increas|decreas|rose|rise|rising|fell|fall|drop|declin|reduc|improv|grew|grow|chang|went|escalat|titrat|'
                      r'shift|moved|climb|lowered|rais|worsen|dropp|progress)\w*', re.I)
 #: Words and marks that multiply a number: 1.5 million, 12k, 5 dozen.
@@ -63,6 +76,15 @@ _SCALE_IN_LABEL = re.compile(
     r'(?<![\d.])(?<!\d )(?:×|(?<!\w)[x*])\s*(?:10(?:\^?[+-]?\d+|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|1(?:,?000)+\b)|'
     r"(?<!per )(?<![\d.] )\b" + _SCALE_WORDS + r"\b|(?<![\d,.])'?0{3}s?\b|\b1,?000s\b", re.I)
 #: A bare power of ten counts in a column or row label; in a caption it is usually a P value.
+_LABEL_MULTIPLIER = re.compile(
+    r'(?<![\d.×xX*])(?<![\d×xX*]\s)\b10\s?\*{1,2}\s?\d{1,2}(?!\d)|'                                       # 10*3/uL
+    r'(?<![\w/])(?<!\d\s)(?:[KkMGT]|(?i:thou|mill?|mio|tsd)\.?)\s?/\s?(?:[μunmd]?[lL]\b|mm|cu|cmm)|'            # K/μL
+    r'(?:[$€£¥]|\b(?:USD|EUR|GBP))\s?(?:[mMkK]|[mb]n|[bB])(?![^\W\d_])|(?<![^\W\d_])[mk][$€£]|[$€£]\s?1,?000\b')  # $m
+_E_IN_LABEL = re.compile(r'(?<![\w.])10?[eE]\+?\d{1,2}(?!\w)')
+#: 10 followed by a digit that can be a superscript printed flat, before a unit: 103/mL, 109/L, 10 6 cells/mL.
+_FLAT_EXPONENT = r'(?<![\d.,×xX*])(?<![\d×xX*]\s)(?<!per\s)10\s?-?\s?(?:[3-9]|1[0-2])(?!\d)'
+_FLAT_IN_LABEL = re.compile(rf'{_FLAT_EXPONENT}\s*(?:/|per\b)\s*[^\W\d_]')
+_FLAT_ALONE = re.compile(rf'[(\[]\s*{_FLAT_EXPONENT}\s*(?:[)\]]|[^\W\d_]+\s*(?:/|per\b)|(?:cells|CFU|PFU|copies|IU|U)\b)')
 _POWER_IN_LABEL = re.compile(r'(?<![<>≤≥=\d.×xX*])(?<![<>≤≥=×xX*\d]\s)\b10(?:\^[+-]?\d+|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)')
 _LOG = re.compile(r'(?<![^\W\d_])(?:log(?:arithm(?:ic)?)?|(?-i:ln))(?:\s?(?:10|2|e)|[₀-₉]+)?(?![^\W\d_])(?!-?\s?(?:rank|likelihood|odds|normal|book))', re.I)
 _SYMBOLS = {'<': '<', '>': '>', '≤': '≤', '≥': '≥', '<=': '≤', '=<': '≤', '>=': '≥', '⩽': '≤', '⩾': '≥',
@@ -84,6 +106,11 @@ MISSING_MARKER = re.compile(
 #: Characters looked at on each side of a number.
 WINDOW = 300
 _SHORT_UNIT = r'(?:%|°\s?[CF]|(?:years|weeks|months|minutes|seconds)\b|[^\W\d_]{1,5}(?:\s?/\s?[^\W\d_]{1,4})?)'
+#: What can stand between the first number of a range and "to": a unit, also with a hyphen, and how often.
+_RANGE_UNIT = (rf'(?:\s*-?\s*(?:{_SHORT_UNIT}(?:\s?/\s?[^\W\d_]{{1,6}}|\s[^\W\d_]{{1,4}}[⁻^-]\S{{1,2}}){{0,2}}))?'
+               r'(?:\s(?:(?:once |twice )?daily|(?:per|a|every) day))?')
+_ABOUT = r'(?:(?:about|approximately|approx\.?|around|roughly|circa|ca\.?)\s+)?[-+<>≤≥~≈]?\s*'
+_RANGE_JOIN = r'(?P<join>up to|to|through|until|till)'
 
 
 class NumberProblem(ValueError):
@@ -101,12 +128,53 @@ class Printed:
     percent: bool = False
     notes: List[str] = field(default_factory=list)
     spread: str = ''
+    #: How a bound was read, and how much text before and after the number that took.
+    bound: str = ''                 # symbol | words
+    bound_before: int = 0
+    bound_after: int = 0
 
 
 def scale_in_label(text: str, *, caption: bool = False) -> str:
     """The multiplier a label prints for its numbers (``×10³``, ``thousands``), or ''."""
-    found = _SCALE_IN_LABEL.search(text) or (None if caption else _POWER_IN_LABEL.search(text))
+    found = _SCALE_IN_LABEL.search(text) or _LABEL_MULTIPLIER.search(text)
+    if not found and not caption:
+        found = _POWER_IN_LABEL.search(text) or _E_IN_LABEL.search(text)
     return found.group(0).strip() if found else ''
+
+
+def flat_power_in_label(text: str, *, caption: bool = False) -> str:
+    """A number such as 103 or 109 that is probably 10³ or 10⁹ with a lost superscript, or ''."""
+    found = _FLAT_IN_LABEL.search(text) or (None if caption else _FLAT_ALONE.search(text))
+    return found.group(0).strip('()[] ') if found else ''
+
+
+def unit_with_multiplier(text: str) -> str:
+    """A multiplier at the start of *text*, as in ``K/μL`` or ``10*3/μL``, or ''."""
+    found = _LABEL_MULTIPLIER.match(text.lstrip(' -(['))
+    return found.group(0) if found else ''
+
+
+def bound_can_be_reversed(before: str, after: str, result: Printed) -> bool:
+    """Whether a negation outside the bound itself, in the same clause, can turn it round.
+
+    *before* and *after* are the sentence on each side of the number.
+    """
+    if result.qualifier not in ('<', '>', '≤', '≥'):
+        return False
+    before, after = before[:len(before) - result.bound_before], after[result.bound_after:]
+    if result.bound == 'symbol' and re.search(r'\bp(?:[\s-]?values?)?\s*(?:of|was|is)?\s*$', before, re.I):
+        return False  # "did not differ, P > 0.05"
+    depth = 0
+    for index in range(len(before) - 1, -1, -1):  # inside brackets only the bracketed text counts
+        if before[index] in ')]':
+            depth += 1
+        elif before[index] in '([':
+            depth -= 1
+            if depth < 0:
+                before, after = before[index + 1:], re.split(r'[)\]]', after)[0]
+                break
+    join = re.compile(rf'{_CLAUSE_JOIN.pattern}|[,:()\[\]]', re.I) if result.bound == 'symbol' else _CLAUSE_JOIN
+    return bool(_TURNS_ROUND.search(join.split(before)[-1]) or _TURNS_ROUND.search(join.split(after)[0]))
 
 
 def log_in(text: str) -> str:
@@ -218,12 +286,12 @@ def check_surroundings(text: str, start: int, end: int, result: Printed) -> None
             raise NumberProblem('range_not_single_value')
         if re.search(r'10\^$', before):
             raise NumberProblem('part_of_number')
-        joined = re.search(rf'(?P<from>\bfrom\s+)?[-+]?[\d.]+\s*{_SHORT_UNIT}?\s+(?:to|through)\s+$', before)
+        joined = re.search(rf'(?P<from>\bfrom\s+{_ABOUT})?[-+]?[\d.]+{_RANGE_UNIT}\s+{_RANGE_JOIN}\s+{_ABOUT}$', before)
         if joined:
-            _change_or_range(before[:joined.start()], bool(joined.group('from')), result)
-        if re.search(rf'\b{_NUMBER_WORD}\s+(?:to|through)\s+$', before, re.I):
+            _change_or_range(before[:joined.start()], bool(joined.group('from')), result, joined.group('join'))
+        if re.search(rf'\b{_NUMBER_WORD}\s+{_RANGE_JOIN}\s+{_ABOUT}$', before, re.I):
             raise NumberProblem('range_not_single_value')
-        if re.search(rf'\bbetween\s+[-+<>≤≥~]?\s*[\d.,]*\d\s*{_SHORT_UNIT}?\s+and\s+$', before, re.I):
+        if re.search(rf'\bbetween\s+{_ABOUT}[\d.,]*\d{_RANGE_UNIT}\s+and\s+{_ABOUT}$', before, re.I):
             raise NumberProblem('range_not_single_value')
         if re.search(r'\d\s*(?:' + _SHORT_UNIT + r')?\s*[(\[]\s*$', before):
             result.notes.append('printed in brackets after another number')
@@ -239,12 +307,14 @@ def check_surroundings(text: str, start: int, end: int, result: Printed) -> None
         raise NumberProblem('not_a_number', 'a fraction follows the number')
     if re.match(r'(?:st|nd|rd|th|D)\b', after) and text[end - 1].isdigit():
         raise NumberProblem('part_of_word')
-    joined = re.match(rf'\s*{_SHORT_UNIT}?\s+(?:to|through)\s+[-+]?[\d.]', after)
+    joined = re.match(rf'{_RANGE_UNIT}\s+{_RANGE_JOIN}\s+{_ABOUT}[\d.]', after)
     if joined:
-        origin = re.search(r'\bfrom\s+$', before)
-        _change_or_range(before[:origin.start()] if origin else before, bool(origin), result)
-    if re.search(r'\bbetween\s+$', before, re.I) and re.match(rf'\s*{_SHORT_UNIT}?\s+and\s+[-+<>≤≥~]?\s*[\d.]', after):
+        origin = re.search(rf'\bfrom\s+{_ABOUT}$', before)
+        _change_or_range(before[:origin.start()] if origin else before, bool(origin), result, joined.group('join'))
+    if re.search(rf'\bbetween\s+{_ABOUT}$', before, re.I) and re.match(rf'{_RANGE_UNIT}\s+and\s+{_ABOUT}[\d.]', after):
         raise NumberProblem('range_not_single_value')
+    if re.match(r'\s+10\s?(?:[3-9]|1[0-2])\s?/\s?[^\W\d_]', after):  # 5 109/L
+        raise NumberProblem('ambiguous_exponent')
     scale = _SCALE_AFTER.match(after)
     if scale:
         raise NumberProblem('scale_not_applied', f'The source prints "{text[start:end]}{scale.group(0)}".')
@@ -271,10 +341,10 @@ def check_surroundings(text: str, start: int, end: int, result: Printed) -> None
             result.notes.append(f'followed by {bracket.group(1)}')
 
 
-def _change_or_range(earlier: str, starts_with_from: bool, result: Printed) -> None:
+def _change_or_range(earlier: str, starts_with_from: bool, result: Printed, join: str) -> None:
     """``from 3 to 5`` is two values after a verb of change, and a range otherwise."""
     clause = re.split(r'[.;:]\s', earlier)[-1]
-    if not starts_with_from or re.search(r'\brang', clause) or not _CHANGE.search(clause):
+    if not starts_with_from or join not in ('to', 'through') or re.search(r'\brang', clause) or not _CHANGE.search(clause):
         raise NumberProblem('range_not_single_value')
     result.notes.append('one end of a change printed as "from ... to ..."')
 
@@ -285,13 +355,16 @@ def _read_bound(before: str, after: str, result: Printed) -> None:
     lead = before[:symbol.start()] if symbol else before
     signs = [result.qualifier] if result.qualifier else [_SYMBOLS[symbol.group(1)]] if symbol else []
     # Commas, brackets and full stops end the phrase that can hold a bound.
-    phrase = re.split(r'[.;:,()\[\]]\s*(?=\S)', lead)[-1]
+    phrase = re.split(r'[.;:,]\s*(?=\S)|[()\[\]]', lead)[-1]
     rest = phrase
+    if signs:
+        result.bound, result.bound_before = 'symbol', len(before) - len(lead)
     for pattern, sign in _QUALIFIER_WORDS:
         found = pattern.search(phrase)
         if found:
             signs.append(sign)
             rest = phrase[:found.start()]
+            result.bound, result.bound_before = 'words', len(before) - len(lead) + len(phrase) - found.start()
             break
     # "over 3 days" is a duration in one paper and a bound in the next.
     if re.search(r'\b(?:over|under)\s+$', phrase, re.I) and _TIME_AFTER.match(after):
@@ -301,10 +374,13 @@ def _read_bound(before: str, after: str, result: Printed) -> None:
     near = ' '.join(rest.split()[-6:])
     if _COMPARISON.search(near) or signs and re.search(rf'{_NOT}(?:\s+\w+)?\s*$', near, re.I):
         raise NumberProblem('bound_not_clear')
-    trailing = next((sign for pattern, sign in _TRAILING_BOUNDS if pattern.search(after)), '')
+    if _DISTANT_BOUND.search(lead[:len(lead) - len(phrase) + len(rest)]) or _LOOSE_LEADING.search(lead):
+        raise NumberProblem('bound_not_clear')
+    trailing = next(((sign, found.end()) for pattern, sign in _TRAILING_BOUNDS for found in [pattern.search(after)] if found), None)
     if trailing:
-        signs.append(trailing)
-    elif _LOOSE_TRAILING.search(after):
+        signs.append(trailing[0])
+        result.bound, result.bound_after = result.bound or 'words', trailing[1]
+    elif _LOOSE_TRAILING.search(after) or _LIMIT_AFTER.search(after):
         raise NumberProblem('bound_not_clear')
     if re.match(rf'\s*{_SHORT_UNIT}?\s*(?:<=|>=|=<|[<>≤≥⩽⩾])', after):
         raise NumberProblem('bound_not_clear')
