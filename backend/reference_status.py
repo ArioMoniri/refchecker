@@ -19,6 +19,17 @@ Both callers now share the implementation below.
 
 from typing import Any, Dict, List, Optional, Tuple
 
+# The per-reference statuses, shared by the history counters (database.py) and
+# the report export (export.py). web-ui/src/utils/referenceStatus.js mirrors
+# them. Anything outside these sets is "unknown" and never counts as verified.
+FINAL_REFERENCE_STATUSES = frozenset(
+    {"error", "warning", "suggestion", "unverified", "verified", "hallucination"})
+UNFINISHED_REFERENCE_STATUSES = frozenset(
+    {"pending", "checking", "in_progress", "queued", "processing", "started"})
+# The run ended, or gave up on the reference, before there was a result.
+NOT_CHECKED_REFERENCE_STATUSES = frozenset(
+    {"unchecked", "not_checked", "cancelled", "canceled", "timeout", "timed_out", "skipped"})
+
 
 def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     """Normalize raw checker findings, preserving their original severity.

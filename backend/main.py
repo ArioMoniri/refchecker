@@ -5,10 +5,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import asyncio
 import csv
+import functools
 import html
 import threading
 import time
 import uuid
+import weakref
 import os
 import re
 import shutil
@@ -6868,7 +6870,7 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
             "update_check": {
                 "default": "enabled",
                 "type": "select",
-                "label": "Update Notifications",
+                "label": "Update notifications",
                 "description": "Show a banner when a newer RefChecker release is available (checks GitHub Releases at most every 12 hours). Only admins can change this.",
                 "options": ["enabled", "disabled"],
                 "section": "General"
@@ -7394,13 +7396,18 @@ def _read_log_tail(path: Path, lines: int = 25) -> str:
 def _find_ref_index(refs: list, ref_id: str) -> Optional[int]:
     """Resolve a ref_id from the URL to a position in ``refs``.
 
-    Accepts (in order): explicit ``id`` match, 1-based ``index`` match,
-    or 0-based positional index. This is forgiving because different UI
-    paths send different identifiers (manual-added refs have an id like
-    'manual-...', extracted refs use index, and 'just clicked the 3rd row'
-    sends the array position).
+    Accepts an explicit 0-based position (``pos:3``), or (in order) an ``id``
+    match, a 1-based ``index`` match, and a bare 0-based position. The web UI
+    sends ``pos:`` only for a stored reference that has neither an id nor a
+    number of its own: a bare number there could match another reference
+    (web-ui/src/utils/referenceIdentity.js).
     """
     if not refs:
+        return None
+    if ref_id.startswith("pos:"):
+        position = ref_id[4:]
+        if position.isdecimal() and int(position) < len(refs):
+            return int(position)
         return None
     # 1) explicit id match
     for i, r in enumerate(refs):
@@ -7420,6 +7427,42 @@ def _find_ref_index(refs: list, ref_id: str) -> Optional[int]:
     except (TypeError, ValueError):
         pass
     return None
+
+
+# Adding, removing and re-verifying all rewrite a check's whole reference list.
+# One lock per check, held only while that check is being edited.
+_reference_list_locks: "weakref.WeakValueDictionary[int, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _edits_reference_list(handler):
+    """Run a handler (``check_id`` first) while no other edit of that list runs."""
+    @functools.wraps(handler)
+    async def locked(check_id: int, *args, **kwargs):
+        lock = _reference_list_locks.setdefault(check_id, asyncio.Lock())
+        async with lock:
+            return await handler(check_id, *args, **kwargs)
+    return locked
+
+
+@_edits_reference_list
+async def _store_reference_result(
+    check_id: int, ref_id: str, updated: Dict[str, Any], user_id: Optional[int]
+) -> None:
+    """Write one re-verified reference into the list as it is now.
+
+    Verifying takes seconds. Writing back the list read before it would undo
+    every edit made in the meantime, including other references verified in
+    parallel ("Apply all visible").
+    """
+    refs = await db.get_check_references(check_id, user_id=user_id)
+    idx = _find_ref_index(refs or [], ref_id)
+    if idx is None:
+        raise HTTPException(status_code=404, detail="Reference was removed while it was being verified")
+    # A re-inserted reference may have renumbered this one.
+    updated["index"] = refs[idx].get("index")
+    refs[idx] = updated
+    if not await db.replace_check_references(check_id, refs, user_id=user_id):
+        raise HTTPException(status_code=500, detail="Failed to persist verified reference")
 
 
 class _AddReferenceRequest(BaseModel):
@@ -7629,6 +7672,7 @@ async def lookup_oclc(
 
 
 @app.post("/api/history/{check_id}/references")
+@_edits_reference_list
 async def add_reference_to_check(
     check_id: int,
     payload: _AddReferenceRequest,
@@ -7777,6 +7821,7 @@ async def add_reference_to_check(
 
 
 @app.delete("/api/history/{check_id}/references/{ref_id}")
+@_edits_reference_list
 async def remove_reference_from_check(
     check_id: int,
     ref_id: str,
@@ -7919,12 +7964,16 @@ async def verify_single_reference(
         target["warnings"] = []
 
     # Try the global identity cache first — same shortcut the live pipeline
-    # uses. If we hit, we skip the network call entirely.
+    # uses. If we hit, we skip the network call entirely. Not after an edit: the
+    # key is the work's identity, so a corrected venue or author list would get
+    # the verdict of the uncorrected citation, and its old values, back.
+    metadata_changed = bool(body and (body.apply_correction or body.overrides))
     cached = None
-    try:
-        cached = await db.lookup_verified_reference(target)
-    except Exception:
-        cached = None
+    if not metadata_changed:
+        try:
+            cached = await db.lookup_verified_reference(target)
+        except Exception:
+            cached = None
 
     def _cache_is_pre_split(cached_result: Dict[str, Any]) -> bool:
         """Entries written before the cited-vs-verified split overwrote
@@ -7963,10 +8012,7 @@ async def verify_single_reference(
         updated["id"] = target.get("id")
         updated["index"] = target.get("index")
         updated["from_cache"] = True
-        refs[idx] = updated
-        ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-        if not ok:
-            raise HTTPException(status_code=500, detail="Failed to persist verified reference")
+        await _store_reference_result(check_id, ref_id, updated, user_id)
         return {"reference": updated, "from_cache": True}
 
     # Run a fresh verification against the hybrid checker.
@@ -8048,10 +8094,7 @@ async def verify_single_reference(
         except Exception as e:
             logger.debug("enrichment extraction failed: %s", e)
 
-    refs[idx] = updated
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist verified reference")
+    await _store_reference_result(check_id, ref_id, updated, user_id)
 
     # Push the freshly-verified ref into the global identity cache so the
     # next check that touches it gets an instant hit.
