@@ -439,8 +439,13 @@ def score_validation(key_path: str, sheet_paths: Sequence[str]) -> Dict[str, Any
     if not sheet_paths:
         raise ValueError('At least one completed rater sheet is required')
     with open(key_path, 'r', encoding='utf-8') as handle:
-        key = json.load(handle)
-    items: Dict[str, Dict[str, Any]] = key.get('items') or {}
+        try:
+            key = json.load(handle)
+        except ValueError:
+            key = None
+    if not isinstance(key, dict) or not isinstance(key.get('items'), dict):
+        raise ValueError(f'{key_path} is not a validation key. Give the .validation_key.json file first, then the completed sheets')
+    items: Dict[str, Dict[str, Any]] = key['items']
     raters = [read_rater_sheet(path) for path in sheet_paths]
     unknown = sorted({sample_id for rater in raters for sample_id in rater if sample_id not in items})
     if unknown:

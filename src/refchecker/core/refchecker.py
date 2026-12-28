@@ -7734,7 +7734,7 @@ def _update_local_databases(
         Integer process exit code (0 on success, non-zero on failure).
     """
     if not database_paths and not database_directory:
-        print("No local databases configured. Use --database-dir or per-DB flags first.")
+        print_error("--update-databases needs to know which: add --database-dir FOLDER, or a file such as --s2-db FILE")
         return 1
 
     planned_paths = resolve_database_update_paths(
@@ -7758,14 +7758,14 @@ def _update_local_databases(
                 openalex_min_year=openalex_min_year,
             )
         except Exception as exc:
-            print(f"❌ Failed to update local {label} database: {exc}")
+            print(f"❌ Failed to update local {label} database: {exc}", file=sys.stderr)
             return 1
 
         if outcome.skipped:
             print(f"ℹ️  {outcome.message}")
             continue
         if not outcome.updated:
-            print(f"❌ {outcome.message}")
+            print(f"❌ {outcome.message}", file=sys.stderr)
             return 1
 
         print(f"✅ {outcome.message}")
@@ -7795,6 +7795,8 @@ _DEPENDENT_OPTIONS = (
     ('curate_include_unverified', 'curate', 'curate_export_only'), ('curate_retry_failed', 'curate'),
     ('curate_max_calls', 'curate'), ('curate_max_tokens', 'curate'), ('curate_max_usd', 'curate'),
     ('no_supplements', 'find_full_text', 'curate'),
+    ('validation_strata', 'validation_sample'), ('validation_by', 'validation_sample'),
+    ('validation_mask_citing_paper', 'validation_sample'),
     ('claims_predictions', 'evaluate_claims'), ('claims_eval_output', 'evaluate_claims'),
 )
 _REPORT_EXTENSIONS = {'.csv': 'csv', '.jsonl': 'jsonl', '.ris': 'ris'}
@@ -7806,6 +7808,13 @@ def _output_option_error(args):
         if getattr(args, name) and not any(getattr(args, option) for option in needed):
             choices = ' or '.join(f"--{option.replace('_', '-')}" for option in needed)
             return f"--{name.replace('_', '-')} has no effect without {choices}"
+    if not args.update_databases:
+        if args.database_dir and not os.path.isdir(os.path.expanduser(args.database_dir)):
+            return f"--database-dir {args.database_dir}: no such folder"
+        for name in ('s2_db', 'db_path', 'openalex_db', 'crossref_db', 'dblp_db', 'acl_db'):
+            path = getattr(args, name)
+            if path and not os.path.exists(os.path.expanduser(path)):
+                return f"--{name.replace('_', '-')} {path}: no such file. --update-databases creates it"
     if args.openalex_since:
         try:
             datetime.date.fromisoformat(args.openalex_since)
@@ -8111,8 +8120,9 @@ def _main():
     from refchecker.utils import cli_support
     with contextlib.redirect_stdout(sys.stderr):
         exit_code = _run_command(args, results)
-    if not results.used and exit_code and (args.report_format or 'json') == 'json':
-        json.dump({'error': cli_support.last_error or 'the run did not finish', 'exit_code': exit_code}, results, indent=2)
+    if not results.used and (args.report_format or 'json') == 'json':
+        error = (cli_support.last_error or 'the run did not finish') if exit_code else None
+        json.dump({'error': error, 'exit_code': exit_code or 0}, results, indent=2)
         results.write('\n')
     results.flush()
     return exit_code

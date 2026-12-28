@@ -1285,12 +1285,16 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
     if spec_type not in corpus.STRUCTURED_SPEC_TYPES:
         return None
     sources = research_run.structured_sources if research_run is not None else corpus.DEFAULT_STRUCTURED_SOURCES
+    # A research export has its own status for a paper that could not be asked for.
+    exporting = getattr(research_run, 'export', None) is not None
     if not sources:
         checker.fatal_error = True
         checker.fatal_error_message = (
             f'{job.input_spec}: structured reference sources are disabled (--structured-sources none); '
             'provide a PDF, arXiv id or source file instead.'
         )
+        if not exporting:
+            _record_bulk_extraction_failure(checker, None, job)
         return None
     try:
         with corpus.contact_credentials(getattr(research_run, 'contact_email', None),
@@ -1302,6 +1306,8 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
         checker.fatal_error = True
         prefix = 'rate_limited' if getattr(exc, 'rate_limited', False) else 'source_unavailable'
         checker.fatal_error_message = f'{prefix}: {exc}'
+        if not exporting:
+            _record_bulk_extraction_failure(checker, None, job)
     except LookupError as exc:
         checker.fatal_error = True
         prefix = 'no_references_expected' if isinstance(exc, corpus.NoReferencesExpected) else 'no_structured_references'

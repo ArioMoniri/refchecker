@@ -235,3 +235,34 @@ def test_bibtex_author_order_is_not_a_fabricated_author_list():
     as_text = dict(entry, original_reference={})
     assert check_author_hallucination(entry) == check_author_hallucination(
         dict(as_text, ref_authors_cited='Zed Smithe, Finn Doe'))
+
+
+@pytest.mark.parametrize('argv, message', [
+    (('--curate-max-calls', '3', '--paper', 'refs.bib'), '--curate-max-calls has no effect without --curate'),
+    (('--claims-max', '5', '--paper', 'refs.bib'), '--claims-max needs --check-claims'),
+    (('--validation-by', 'reference', '--paper', 'refs.bib'), '--validation-by has no effect without --validation-sample'),
+    (('--s2-db', 'none.db', '--paper', 'refs.bib'), '--s2-db none.db: no such file'),
+    (('--database-dir', 'none', '--paper', 'refs.bib'), '--database-dir none: no such folder'),
+    (('--update-databases',), 'add --database-dir FOLDER'),
+    (('--evaluate-claims', 'none.csv'), 'none.csv: No such file or directory'),
+    (('--validation-score', 'refs.bib', 'refs.bib'), 'refs.bib is not a validation key'),
+    (('--curate', 'none.json', '--paper', 'refs.bib'), 'none.json: No such file or directory'),
+    (('--find-full-text', '--paper', 'none.pdf'), 'File not found: none.pdf'),
+    (('--find-full-text', '--paper', 'refs.bib'), 'refs.bib cannot be read here: use .pdf'),
+])
+def test_mistakes_are_one_line_on_stderr(cli, capsys, argv, message):
+    assert cli(*argv) == 1
+    out, err = capsys.readouterr()
+    assert message in err and 'Traceback' not in err and out == ''
+
+
+def test_a_doi_whose_sources_are_down_is_a_failed_check(cli, capsys, monkeypatch):
+    from refchecker.core import corpus
+
+    def down(*_args, **_kwargs):
+        raise corpus.SourceUnavailable('Crossref did not answer')
+    monkeypatch.setattr(corpus, 'fetch_structured_paper', down)
+    assert cli('--paper', '10.5555/example.1', '--no-llm', '--json') == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report['records'][0]['error_type'] == 'extraction_failed'
+    assert 'Crossref did not answer' in report['records'][0]['error_details']
