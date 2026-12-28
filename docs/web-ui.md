@@ -296,7 +296,7 @@ refchecker-webui check --paper ./paper.pdf --ai-detection api \
 
 - `--check-hallucinations` — LLM deep hallucination check (needs a hallucination-capable provider/model/key).
 - `--check-citation-order` — audit inline-citation numbering/ordering (abstains when unclear).
-- `--check-retractions` — flag references OpenAlex reports as retracted (real signal only).
+- `--check-retractions` — look up retractions, withdrawals, expressions of concern, corrections and journal versions of cited preprints ([statuses](FEATURES.md#notices-about-cited-works)).
 - `--suggest-missing` — gap-finder co-citation suggestions (OpenAlex-resolved real works only).
 - Cross-source enrichment backfill is **on by default**; pass `--no-enrich` to opt out.
 - `--ai-detection {local,api}` — opt-in, advisory-only AI-text detection; **requires** `--ai-detection-consent`.

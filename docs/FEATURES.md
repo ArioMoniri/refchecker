@@ -36,7 +36,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Live model list (query the provider for its current models) | ✅ | ✅ | ✅ `--list-models [PROVIDER]` | ✅ `POST /api/llm-configs/models` | Any model id can still be typed; a built-in list is shown, and labelled, only when the provider cannot be queried |
 | Hallucination detection (deep web search) | ✅ | ✅ | ✅ `--check-hallucinations` | ✅ | Needs a web-search-capable provider |
 | Inline-citation numbering / ordering check | ✅ | ✅ | ✅ `--check-citation-order` | ✅ | Scheme-aware; **abstains** when unclear |
-| Retraction screening (OpenAlex) | ✅ | ✅ | ✅ `--check-retractions` | ✅ | Flags only refs OpenAlex reports retracted |
+| Notices: retractions, concerns, corrections, journal version of preprints | ✅ | ✅ | ✅ `--check-retractions` (single and bulk) | ✅ | Crossref with Retraction Watch, OpenAlex, arXiv |
 | Gap-finder / co-citation suggestions | ✅ | ✅ | ✅ `--suggest-missing` | ✅ | OpenAlex-resolved real works only |
 | Cross-source enrichment (counts / abstract / claim-TL;DR / funding / author metrics incl. ORCID · h-index) | ✅ | ✅ | ✅ on by default (`--no-enrich`) | ✅ | Mirrors the web/API default |
 | Add-to-reference-list (dedup + renumbered list + tracked PDF diff) | ✅ | ✅ | — | — | Interactive editing surface |
@@ -111,15 +111,40 @@ refchecker-webui check --paper ./paper.pdf --check-citation-order --json
 # JSON key: citation_order { scheme, abstained, badge, issues[] }
 ```
 
-### Retraction screening
+### Notices about cited works
 
-Flags cited references that **OpenAlex** reports as retracted — real signal only,
-no heuristics.
+`--check-retractions` (web: **Check for retractions**) looks up what was
+published about each cited work since:
+
+| Status | Meaning |
+|---|---|
+| `retracted`, `withdrawn` | A retraction, withdrawal or removal notice, or a record title marked `RETRACTED:`, `WITHDRAWN:` or `REMOVED:` |
+| `concern` | An expression of concern |
+| `corrected` | A correction, erratum or corrigendum |
+| `title_differs` | There is a notice on the DOI, but the record has another title: check the DOI. Not counted as retracted |
+| `clean` | Crossref answered and has no notice |
+| `unknown` | No record, or a source did not answer (`lookup_failed` says which). Never shown as clean |
+| `no_doi` | No DOI or arXiv id, cited or matched |
+
+A work cited as a preprint is also reported when it has a journal version
+(Crossref `is-preprint-of`, or the DOI on the arXiv record), with any notice on
+that version. A reference that already says "retracted" is marked
+`acknowledged`. A reinstatement cancels the notices before it.
+
+Sources: Crossref, which includes [Retraction Watch](https://www.crossref.org/documentation/retrieve-metadata/retraction-watch/),
+OpenAlex and arXiv, in batches. No key and no model are needed. A notice does not
+change a reference's verification status, and "clean" does not prove that a work
+was never corrected or retracted.
 
 ```bash
-refchecker-webui check --paper ./refs.bib --check-retractions
-# JSON key: retractions { checked, with_doi, retracted, source, results[] }
+academic-refchecker --paper ./paper.pdf --check-retractions --retractions-output out/paper
+academic-refchecker --paper-list papers.txt --check-retractions --retractions-output out/run
+refchecker-webui check --paper ./refs.bib --check-retractions   # --json key: retractions
 ```
+
+`--retractions-output PREFIX` writes `PREFIX.notices.csv` (one row per reference)
+and `PREFIX.notices.jsonl` (one line per paper). In a web batch, run the check on
+each paper; there is no batch button.
 
 ### Gap-finder / co-citation suggestions
 
