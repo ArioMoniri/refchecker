@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { listResearchRuns } from '../../utils/api'
 import { useResearchStore } from '../../stores/useResearchStore'
 import ResearchRunForm from './ResearchRunForm'
@@ -59,19 +59,24 @@ function RunList({ runs, selectedRunId, onSelect, newLabel }) {
  * files belong to the signed-in user.
  */
 export default function ResearchPanel() {
-  const { isOpen, tab, selectedRunId, refreshToken, close, setTab, selectRun } = useResearchStore()
-  const [runs, setRuns] = useState([])
+  const { isOpen, tab, selectedRunId, refreshToken, shownRun, close, setTab, selectRun } = useResearchStore()
+  const [loaded, setRuns] = useState([])
+  const runs = loaded.map((run) => (run.run_id === shownRun?.run_id ? { ...run, status: shownRun.status, progress: shownRun.progress } : run))
+  const shownTab = useRef(tab)
   const [error, setError] = useState(null)
 
   const load = useCallback(async () => {
     try {
       const res = await listResearchRuns(tab)
+      if (shownTab.current !== tab) return // the answer for the other tab
       setRuns(res.data.runs || [])
       setError(null)
     } catch (e) {
-      setError(apiError(e, 'Could not load runs'))
+      if (shownTab.current === tab) setError(apiError(e, 'Could not load runs'))
     }
   }, [tab])
+
+  useEffect(() => { shownTab.current = tab; setRuns([]) }, [tab])
 
   useEffect(() => {
     if (isOpen) load()

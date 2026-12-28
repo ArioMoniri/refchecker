@@ -533,7 +533,7 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
             </button>
           )
         })}
-        <span className="rc-verdict-total">of {processedRefs}</span>
+        {processedRefs > 0 && <span className="rc-verdict-total">of {processedRefs}</span>}
       </div>
       {(hiddenByStyle > 0 || alsoElsewhere > 0) && (
         <p className="rc-hint mt-2">

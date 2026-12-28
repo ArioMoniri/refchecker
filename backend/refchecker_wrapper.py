@@ -2693,7 +2693,7 @@ class ProgressRefChecker:
             await self.emit_progress("progress", {
                 "current": 0,
                 "total": total_refs,
-                "message": f"Checking {total_refs} references..."
+                "message": f"Checking {total_refs} {'reference' if total_refs == 1 else 'references'}..."
             })
 
             # AI-generated-text detection runs CONCURRENTLY with reference
