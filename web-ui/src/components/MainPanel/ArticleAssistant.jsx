@@ -127,6 +127,16 @@ function SourceBanner({ source }) {
   )
 }
 
+// Shown when the text was longer than one request can carry.
+function TruncatedNote({ truncated }) {
+  if (!truncated) return null
+  return (
+    <div role="note" className="text-xs mt-2" style={{ color: 'var(--color-warning)' }}>
+      This text is too long to send whole: only the first {truncated.used_chars.toLocaleString('en-US')} of {truncated.total_chars.toLocaleString('en-US')} characters were used.
+    </div>
+  )
+}
+
 // Honest banner for per-reference mode (R43).
 //
 // We first try to fetch the reference's OWN open-access full text (arXiv →
@@ -218,6 +228,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
   const [messages, setMessages] = useState([]) // [{role, content}]
   const [input, setInput] = useState('')
   const [chatSource, setChatSource] = useState(null)
+  const [chatTruncated, setChatTruncated] = useState(null)
   const [chat, setChat] = useState({ loading: false, error: null })
 
   // R43 — trigger the reference full-text fetch the first time the panel opens
@@ -276,49 +287,30 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
     ? 'pdf'
     : (refContext?.grounding === 'abstract' ? 'abstract' : 'pdf')
 
-  // In reference mode, lead the conversation with the reference's own real
-  // context as a user turn so the grounded assistant has the reference text to
-  // work from (the grounded backend otherwise grounds on the host paper). When
-  // we fetched the reference's real full text (R43), use THAT as the grounding;
-  // otherwise fall back to the reference's real metadata. No fabrication: only
-  // text we actually hold/fetched is included.
-  const groundingPreamble = () => {
-    if (!isRefMode || !refContext) return []
-    if (hasRefFullText) {
-      return [{
-        role: 'user',
-        content:
-          'Here is the full text of the reference I want to ask about. Use ONLY ' +
-          'this text; if a detail is not present here, say it is not stated ' +
-          'rather than guessing.\n\n' + refFullText.fullText,
-      }]
-    }
-    return [{
-      role: 'user',
-      content:
-        'Here is the reference I want to ask about. Use ONLY this text; if a ' +
-        'detail is not present here, say it is not stated rather than guessing.\n\n' +
-        refContext.text,
-    }]
-  }
+  // In reference mode the server grounds on the reference's own text, which we
+  // send as the document: its fetched full text (R43), else its real metadata.
+  const referenceGrounding = () => (isRefMode && refContext
+    ? {
+        reference_text: hasRefFullText ? refFullText.fullText : refContext.text,
+        reference_source: hasRefFullText ? 'pdf' : 'abstract',
+      }
+    : {})
 
   const runSummary = async () => {
     setSum({ loading: true, data: null, error: null })
     try {
       if (isRefMode) {
-        // Summarize via chat in reference mode: the /summarize endpoint grounds
-        // on the host paper, so for a single reference we ask the grounded chat
-        // to summarize the reference text we supplied — keeping it honest.
-        const msgs = [...groundingPreamble(), {
+        // The /summarize endpoint summarizes the checked article, so a single
+        // reference is summarized through the chat on its own text.
+        const msgs = [{
           role: 'user',
           content:
             'Summarize this reference in 3-5 sentences for a researcher: what it ' +
-            'addresses, its approach, and its key findings. Use ONLY the text above; ' +
-            'omit anything not stated rather than guessing.',
+            'addresses, its approach, and its key findings. Leave out anything not stated.',
         }]
-        const res = await postArticleChat(checkId, msgs, summaryConfigPayload())
+        const res = await postArticleChat(checkId, msgs, { ...summaryConfigPayload(), ...referenceGrounding() })
         const d = res.data || {}
-        setSum({ loading: false, data: { summary: d.answer || '', source: refGroundingSource }, error: null })
+        setSum({ loading: false, data: { summary: d.answer || '', source: refGroundingSource, truncated: d.truncated }, error: null })
         return
       }
       const res = await getArticleSummary(checkId, summaryConfigPayload())
@@ -340,13 +332,10 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
     setInput('')
     setChat({ loading: true, error: null })
     try {
-      // Reference mode prepends the reference's own real context as a leading
-      // turn (not shown in the visible thread) so the grounded assistant has
-      // the reference text to answer from.
-      const wireMessages = isRefMode ? [...groundingPreamble(), ...nextMessages] : nextMessages
-      const res = await postArticleChat(checkId, wireMessages, chatConfigPayload())
+      const res = await postArticleChat(checkId, nextMessages, { ...chatConfigPayload(), ...referenceGrounding() })
       const d = res.data || {}
       setChatSource(d.source || null)
+      setChatTruncated(d.truncated || null)
       if (d.source === 'none') {
         // Not an error — an honest limitation. The SourceBanner explains it
         // clearly above the thread instead of a red failure message.
@@ -416,6 +405,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
                     {!isRefMode && <SourceBadge source={summary.source} />}
                   </div>
                   {!isRefMode && <SourceBanner source={summary.source} />}
+                  <TruncatedNote truncated={summary.truncated} />
                   <Markdown className="text-sm mt-2" style={{ color: 'var(--color-text-primary)' }} text={summary.summary} />
                 </div>
               )}
@@ -429,6 +419,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
                 </div>
               )}
               {!isRefMode && <SourceBanner source={chatSource} />}
+              <TruncatedNote truncated={chatTruncated} />
               {!hasChatModel && <div className="mb-2"><NoModelEmptyState verb="chat" /></div>}
               <div className="space-y-2 mb-2 max-h-72 overflow-y-auto">
                 {hasChatModel && messages.length === 0 && (

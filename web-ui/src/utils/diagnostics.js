@@ -12,6 +12,7 @@
  * includes the most recent ~200 console lines.
  */
 
+import { redactText } from './redact'
 import { isTauri } from './tauriBridge'
 
 const RING_SIZE = 200
@@ -77,20 +78,9 @@ export function getRecentConsoleLines(limit = RING_SIZE) {
   }
 }
 
-export function redactText(s) {
-  return _redact(s)
-}
+export { redactText }
 
-function _redact(s) {
-  if (typeof s !== 'string') return s
-  // Likely API keys / tokens
-  return s
-    .replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-***REDACTED***')
-    .replace(/Bearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer ***REDACTED***')
-    .replace(/\/Users\/[^/\s"]+/g, '/Users/***')
-    .replace(/\/home\/[^/\s"]+/g, '/home/***')
-    .replace(/C:\\Users\\[^\\]+/g, 'C:\\Users\\***')
-}
+const _redact = redactText
 
 function _redactObject(obj, depth = 0) {
   if (depth > 4 || obj === null || obj === undefined) return obj

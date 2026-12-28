@@ -32,6 +32,7 @@ const ISSUES_URL = 'https://github.com/markrussinovich/refchecker'
 export default function SettingsPanel({ theme, onThemeChange }) {
   const {
     settings,
+    error: settingsError,
     isLoading,
     version,
     isSettingsOpen,
@@ -389,7 +390,6 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         setCacheDirLocal(path)
         setCacheDirError(null)
         setCacheDirSuccess('Default cache directory created.')
-        updateSetting('cache_dir', path)
       } else if (setting === 'db_path') {
         setDbPathLocal(path)
         setDbPathError(null)
@@ -418,7 +418,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         setCacheDirError(result.detail || 'Failed to save')
       } else {
         setCacheDirSuccess(result.message || 'Saved')
-        updateSetting('cache_dir', cacheDirLocal)
+        setCacheDirLocal(result.value)
+        fetchSettings()
       }
     } catch (err) {
       setCacheDirError(err.message || 'Failed to save')
@@ -1913,6 +1914,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               Optional. Increases rate limits for reference verification.
             </div>
+            {!multiuser && ssEnvKey && (
+              <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+                Set by the environment variable SEMANTIC_SCHOLAR_API_KEY.
+              </div>
+            )}
             {multiuser && (
               <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
                 {ssEnvKey
@@ -1929,7 +1935,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               >
                 {ssHasKey ? 'Edit' : 'Set'}
               </button>
-              {(multiuser ? hasKey('semantic_scholar') : ssHasKey) && (
+              {(multiuser ? hasKey('semantic_scholar') : ssHasKey && !ssEnvKey) && (
                 <button
                   onClick={handleSsDelete}
                   disabled={ssIsSaving}
@@ -2003,6 +2009,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 style={{ color: 'var(--color-link)' }}
               >paperclip.gxl.ai/keys</a>.
               {' '}The next check picks it up automatically.
+              {!multiuser && pcEnvKey && ' Set by the environment variable PAPERCLIP_API_KEY.'}
               {multiuser && (pcEnvKey
                 ? ' A server-provided key is active for all users; a key you set here is stored in this browser only and overrides it for your checks.'
                 : ' Stored in this browser only.')}
@@ -2016,7 +2023,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               >
                 {pcHasKey ? 'Edit' : 'Set'}
               </button>
-              {(multiuser ? hasKey('paperclip') : pcHasKey) && (
+              {(multiuser ? hasKey('paperclip') : pcHasKey && !pcEnvKey) && (
                 <button
                   onClick={handlePcDelete}
                   disabled={pcIsSaving}
@@ -2110,6 +2117,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="flex items-center gap-2 py-4 rc-hint" role="status"><Spinner /> Loading settings</div>
       ) : (
         <>
+          {settingsError && (
+            <div role="alert" className="text-sm mb-2" style={{ color: 'var(--color-error)' }}>{settingsError}</div>
+          )}
           {activeSection === 'General' && renderGeneralSection()}
           {activeSection === 'LLM' && renderLLMSection()}
           {activeSection === 'API Keys' && renderAPIKeysSection()}

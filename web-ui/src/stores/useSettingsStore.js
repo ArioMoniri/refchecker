@@ -98,8 +98,9 @@ export const useSettingsStore = create((set, get) => ({
     const { settings } = get()
     
     // Optimistically update the local state
-    const previousSettings = { ...settings }
+    const previous = settings[key]
     set({
+      error: null,
       settings: {
         ...settings,
         [key]: {
@@ -117,7 +118,8 @@ export const useSettingsStore = create((set, get) => ({
       })
       
       if (!response.ok) {
-        throw new Error(`Failed to update setting: ${response.status}`)
+        const body = await response.json().catch(() => null)
+        throw new Error(typeof body?.detail === 'string' ? body.detail : `The setting was not saved (HTTP ${response.status}).`)
       }
       
       const result = await response.json()
@@ -135,8 +137,8 @@ export const useSettingsStore = create((set, get) => ({
       })
     } catch (error) {
       logger.error('SettingsStore', `Error updating setting ${key}`, error)
-      // Revert to previous settings on error
-      set({ settings: previousSettings, error: error.message })
+      // Only this setting is restored; another one may have been saved meanwhile.
+      set({ settings: { ...get().settings, [key]: previous }, error: error.message })
     }
   },
 
