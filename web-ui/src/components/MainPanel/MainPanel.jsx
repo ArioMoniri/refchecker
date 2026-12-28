@@ -172,6 +172,8 @@ export default function MainPanel({ banner = null }) {
   // Nothing is running any more. A failed run counts: its unfinished references
   // have no result and must not look as if one were still on its way.
   const hasEnded = isComplete || displayStatus === 'error'
+  // The reader asked for the text analysis alone, so there is nothing to say about references.
+  const aiOnly = displayStatus === 'completed' && (hasSelectedCheckData ? selectedCheck : checkStoreStats)?.extraction_method === 'ai_only'
   // Get paper title and source for export
   const displayPaperTitle = hasSelectedCheckData 
     ? (selectedCheck.custom_label || selectedCheck.paper_title)
@@ -371,7 +373,7 @@ export default function MainPanel({ banner = null }) {
         )}
 
         {/* Stats Section — minimal health chip sits in its header row */}
-        {showContent && (
+        {showContent && !aiOnly && (
           <StatsSection
             stats={displayStats}
             isComplete={hasEnded}
@@ -439,7 +441,7 @@ export default function MainPanel({ banner = null }) {
           <WatermarkPanel key={`wm-${selectedCheckId}`} result={displayWatermark} />
         )}
 
-        {showContent && hasEnded && (
+        {showContent && hasEnded && !aiOnly && (
           <CitationCheckLauncher
             key={`cc-${selectedCheckId}`}
             checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
@@ -486,6 +488,7 @@ export default function MainPanel({ banner = null }) {
                 isLoading={isLoadingDetail}
                 isCheckComplete={hasEnded}
                 runStatus={isInProgress ? 'in_progress' : displayStatus}
+                aiOnly={aiOnly}
               />
             </div>
             <div style={{ display: resultsTab === 'corrections' ? 'block' : 'none' }}>
@@ -495,6 +498,7 @@ export default function MainPanel({ banner = null }) {
                 references={displayRefs}
                 isCheckComplete={hasEnded}
                 runStatus={isInProgress ? 'in_progress' : displayStatus}
+                aiOnly={aiOnly}
               />
             </div>
             <div style={{ display: resultsTab === 'graph' ? 'block' : 'none' }}>

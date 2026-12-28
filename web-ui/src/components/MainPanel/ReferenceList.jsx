@@ -26,7 +26,7 @@ import NoReferences from './NoReferences'
  * @param {boolean} isCheckComplete the run has ended, whether it finished, failed or was cancelled
  * @param {string} runStatus 'completed' | 'cancelled' | 'error' | 'in_progress'
  */
-export default function ReferenceList({ references, isLoading, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress' }) {
+export default function ReferenceList({ references, isLoading, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress', aiOnly = false }) {
   const statusFilter = useCheckStore(s => s.statusFilter)
   const clearStatusFilter = useCheckStore(s => s.clearStatusFilter)
   const openSettings = useSettingsStore(s => s.openSettings)
@@ -84,7 +84,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
   if (!references || references.length === 0) {
     return (
       <div className="rc-card">
-        <NoReferences runStatus={runStatus} onOpenSettings={() => openSettings('General')} />
+        <NoReferences runStatus={runStatus} aiOnly={aiOnly} onOpenSettings={() => openSettings('General')} />
       </div>
     )
   }

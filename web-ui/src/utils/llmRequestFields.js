@@ -16,7 +16,8 @@ export function getConfigApiKey(keyStore, config) {
 export function collectLlmRequestFields() {
   const configStore = useConfigStore.getState()
   const config = configStore.getSelectedExtractionConfig?.() || configStore.getSelectedConfig?.() || null
-  const hallucinationConfig = configStore.getSelectedHallucinationConfig?.() || config
+  // None when no saved model can do this review: such a provider would be refused.
+  const hallucinationConfig = configStore.getSelectedHallucinationConfig?.() || null
   const keyStore = useKeyStore.getState()
   const fields = {
     use_llm: !!config,

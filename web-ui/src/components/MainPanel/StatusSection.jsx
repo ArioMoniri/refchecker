@@ -890,6 +890,10 @@ export default function StatusSection() {
     }
   }
 
+  if (displayStatus === 'completed' && displayExtractionMethod === 'ai_only') {
+    displayMessage = 'Completed • text analysed for AI writing; references not checked'
+  }
+
   // Final defensive clamp: the progress bar must never render past 100%,
   // regardless of which path (live WebSocket stats or persisted history)
   // produced displayProgress. Guards against a stale early total_refs estimate
@@ -1313,7 +1317,7 @@ export default function StatusSection() {
           {/* Show extraction source - clickable for text sources */}
           {(() => {
             const sourceMethodLine = renderSourceMethodLine({
-              sourceKind: displayBibliographySourceKind || displayExtractionMethod,
+              sourceKind: displayExtractionMethod === 'ai_only' ? null : displayBibliographySourceKind || displayExtractionMethod,
               sourceType: displaySourceType,
               checkId: selectedCheckId,
               displaySource,

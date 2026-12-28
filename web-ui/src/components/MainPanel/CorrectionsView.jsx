@@ -127,7 +127,7 @@ function storedDecision(ref) {
   }
 }
 
-export default function CorrectionsView({ references, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress' }) {
+export default function CorrectionsView({ references, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress', aiOnly = false }) {
   const format = useStyleStore(s => s.format)
   const setFormat = useStyleStore(s => s.setFormat)
   const styleOptions = useStyleStore(s => s.styleOptions)
@@ -431,7 +431,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
   if (categorized.length === 0) {
     // A run that stopped before saving anything has shown nothing about the
     // document: say so in the words of the References tab.
-    if (!references?.length && (runStatus === 'cancelled' || runStatus === 'error')) return <NoReferences runStatus={runStatus} />
+    if (!references?.length && (aiOnly || runStatus === 'cancelled' || runStatus === 'error')) return <div className="rc-card"><NoReferences runStatus={runStatus} aiOnly={aiOnly} /></div>
     return (
       <div className="rc-card">
         {isCheckComplete && (withoutResult > 0 || !references?.length) ? (

@@ -18,7 +18,7 @@ import sys
 import tempfile
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Form, HTTPException, Body, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -3561,24 +3561,12 @@ def _slice_abstract(text: str) -> str:
     return abstract.strip()
 
 
-class _ReferenceDocument(BaseModel):
-    """What is known of one cited work: its open full text, or else its record."""
-    text: str
-    source: Literal["pdf", "abstract", "claim", "title"]
-
-
-async def _resolve_chat_grounding(
-    check_id: int, check: Dict[str, Any], reference: Optional[_ReferenceDocument] = None,
-) -> tuple[str, str]:
+async def _resolve_chat_grounding(check_id: int, check: Dict[str, Any]) -> tuple[str, str]:
     """Resolve (grounding_text, source) for chat/summarize. Real data only.
 
     source is one of: 'pdf' (full body), 'abstract' (only an abstract is
     available), 'none' (nothing to ground on — caller disables the feature).
     """
-    if reference is not None:
-        # The reader asked about a cited work, not about the paper that cites it.
-        text = reference.text.strip()
-        return (text, reference.source) if text else ("", "none")
     # A bibliography file is a list of other works, not the text of an article.
     if str(check.get("paper_source") or "").lower().endswith((".bib", ".bbl", ".ris", ".nbib", ".enw")):
         return "", "none"
@@ -3601,12 +3589,13 @@ class _ArticleSummaryRequest(BaseModel):
     provider: Optional[str] = None
     model: Optional[str] = None
     api_key: Optional[str] = None
-    # Set when the question is about a cited reference; it replaces the paper.
-    reference: Optional[_ReferenceDocument] = None
 
 
 class _ArticleChatRequest(_ArticleSummaryRequest):
     messages: List[Dict[str, str]] = []
+    # Text of one cited reference to answer from instead of the checked article.
+    reference_text: Optional[str] = Field(default=None, max_length=2_000_000)
+    reference_source: str = "pdf"
 
 
 async def _resolve_article_assistant(req: _ArticleSummaryRequest, user_id: int, check_id=None):
@@ -3644,7 +3633,7 @@ async def summarize_article(
     the feature is disabled and no LLM is called."""
     try:
         check = await _get_owned_check_or_404(check_id, current_user)
-        grounding, source = await _resolve_chat_grounding(check_id, check, req.reference)
+        grounding, source = await _resolve_chat_grounding(check_id, check)
         if source == "none":
             return {"summary": None, "source": "none",
                     "detail": "No article text is available to summarize."}
@@ -3673,7 +3662,10 @@ async def chat_article(
     When no paper text is available (source='none') the feature is disabled."""
     try:
         check = await _get_owned_check_or_404(check_id, current_user)
-        grounding, source = await _resolve_chat_grounding(check_id, check, req.reference)
+        if (req.reference_text or "").strip():
+            grounding, source = req.reference_text, req.reference_source
+        else:
+            grounding, source = await _resolve_chat_grounding(check_id, check)
         if source == "none":
             return {"answer": None, "source": "none",
                     "detail": "No article text is available to chat about."}

@@ -146,3 +146,10 @@ describe('what a card must not hide or break', () => {
     expect(screen.getByText(/note: third extra line/)).toBeInTheDocument()
   })
 })
+
+it('says that references were not asked for, not that none were found, after an AI-only run', () => {
+  render(<ReferenceList references={[]} isCheckComplete runStatus="completed" aiOnly />)
+  expect(screen.getByText('References were not checked')).toBeInTheDocument()
+  expect(screen.getByText(/result is in the AI-text panel above/)).toBeInTheDocument()
+  expect(screen.queryByText(/No references found/)).toBeNull()
+})

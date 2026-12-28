@@ -159,7 +159,7 @@ function ReferenceGroundingBanner({ grounding, fetching, hasFullText }) {
     ? 'this reference’s abstract'
     : grounding === 'claim'
       ? 'this reference’s one-line claim (TL;DR)'
-      : 'this reference’s title and metadata only'
+      : 'this reference’s title and metadata'
   return (
     <div className="text-xs mt-2 mb-2 rounded-md px-2.5 py-1.5"
       style={{ color: 'var(--color-warning)', background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-warning)' }}>
@@ -275,18 +275,39 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
 
   // Whether we have the reference's REAL fetched full text to ground on (R43).
   const hasRefFullText = isRefMode && !!refFullText.fullText
-  // What the server is to answer from when the question is about this reference:
-  // its open full text if one was found, else what the check holds about it.
-  // Without it the server answers from the paper that cites the reference.
-  const aboutReference = isRefMode && refContext
-    ? { reference: hasRefFullText ? { text: refFullText.fullText, source: 'pdf' } : { text: refContext.text, source: refContext.grounding } }
-    : {}
+  // The effective per-reference grounding source for the badge/summary:
+  // 'pdf' when full text was fetched, else the metadata grounding we hold.
+  const refGroundingSource = hasRefFullText
+    ? 'pdf'
+    : (refContext?.grounding === 'abstract' ? 'abstract' : 'pdf')
 
+  // In reference mode the server grounds on the reference's own text, which we
+  // send as the document: its fetched full text (R43), else its real metadata.
+  const referenceGrounding = () => (isRefMode && refContext
+    ? {
+        reference_text: hasRefFullText ? refFullText.fullText : refContext.text,
+        reference_source: hasRefFullText ? 'pdf' : 'abstract',
+      }
+    : {})
 
   const runSummary = async () => {
     setSum({ loading: true, data: null, error: null })
     try {
-      const res = await getArticleSummary(checkId, { ...summaryConfigPayload(), ...aboutReference })
+      if (isRefMode) {
+        // The /summarize endpoint summarizes the checked article, so a single
+        // reference is summarized through the chat on its own text.
+        const msgs = [{
+          role: 'user',
+          content:
+            'Summarize this reference in 3-5 sentences for a researcher: what it ' +
+            'addresses, its approach, and its key findings. Leave out anything not stated.',
+        }]
+        const res = await postArticleChat(checkId, msgs, { ...summaryConfigPayload(), ...referenceGrounding() })
+        const d = res.data || {}
+        setSum({ loading: false, data: { summary: d.answer || '', source: refGroundingSource, truncated: d.truncated }, error: null })
+        return
+      }
+      const res = await getArticleSummary(checkId, summaryConfigPayload())
       setSum({ loading: false, data: res.data, error: null })
     } catch (e) {
       setSum({ loading: false, data: null, error: errorText(e) })
@@ -308,7 +329,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
       // Reference mode prepends the reference's own real context as a leading
       // turn (not shown in the visible thread) so the grounded assistant has
       // the reference text to answer from.
-      const res = await postArticleChat(checkId, nextMessages, { ...chatConfigPayload(), ...aboutReference })
+      const res = await postArticleChat(checkId, nextMessages, { ...chatConfigPayload(), ...referenceGrounding() })
       const d = res.data || {}
       setChatSource(d.source || null)
       if (d.source === 'none') {

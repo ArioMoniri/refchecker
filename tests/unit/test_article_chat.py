@@ -212,15 +212,13 @@ def test_resolve_grounding_pdf_vs_abstract():
 
 
 @pytest.mark.skipif(not _HAS_MAIN, reason="backend.main needs full runtime deps")
-def test_a_question_about_a_reference_is_answered_from_that_reference(monkeypatch):
+def test_a_bibliography_file_is_not_the_text_of_an_article(monkeypatch):
     import asyncio
     import backend.main as main
 
-    async def _host_paper(check_id, check):
-        return "The citing paper. " * 300
+    async def _entries(check_id, check):
+        return "@article{roe, title={Example study}} " * 300
 
-    monkeypatch.setattr(main, "_extract_paper_text_for_check", _host_paper)
-    reference = main._ReferenceDocument(text="Title: Example study", source="title")
-    assert asyncio.run(main._resolve_chat_grounding(1, {}, reference)) == ("Title: Example study", "title")
-    # A bibliography file is not the text of an article.
+    monkeypatch.setattr(main, "_extract_paper_text_for_check", _entries)
     assert asyncio.run(main._resolve_chat_grounding(1, {"paper_source": "/x/refs.bib"})) == ("", "none")
+    assert asyncio.run(main._resolve_chat_grounding(1, {"paper_source": "/x/paper.pdf"}))[1] == "pdf"

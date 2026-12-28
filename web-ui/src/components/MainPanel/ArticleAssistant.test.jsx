@@ -267,22 +267,11 @@ describe('ArticleAssistant — per-reference full-text grounding (R43)', () => {
     fireEvent.change(screen.getByPlaceholderText(/Ask about this reference/i), { target: { value: 'How many heads?' } })
     fireEvent.click(screen.getByRole('button', { name: /^Send$/i }))
     await waitFor(() => expect(postArticleChat).toHaveBeenCalled())
-    // The server answers from this text, not from the paper that cites it.
-    const [, sent, options] = postArticleChat.mock.calls[0]
-    expect(sent).toEqual([{ role: 'user', content: 'How many heads?' }])
-    expect(options.reference).toEqual({ text: FULL, source: 'pdf' })
-  })
-
-  it('summarizes the reference, and says what it holds when there is no full text', async () => {
-    postReferenceFulltext.mockResolvedValue({ data: { source: 'tldr', grounding: null } })
-    getArticleSummary.mockResolvedValue({ data: { source: 'abstract', summary: 'A summary.' } })
-    openRef()
-    await screen.findByText(/full text isn’t available here/i)
-    fireEvent.click(screen.getByRole('button', { name: 'Summarize this reference' }))
-    await screen.findByText('A summary.')
-    const { reference } = getArticleSummary.mock.calls[0][1]
-    expect(['abstract', 'claim', 'title']).toContain(reference.source)
-    expect(reference.text).toContain(REF.title)
+    // The fetched text is sent as the document to answer from, not as a chat turn.
+    const [, messages, config] = postArticleChat.mock.calls[0]
+    expect(messages).toEqual([{ role: 'user', content: 'How many heads?' }])
+    expect(config.reference_text).toBe(FULL)
+    expect(config.reference_source).toBe('pdf')
   })
 
   it('asks for the full text again when it was closed before the answer', async () => {

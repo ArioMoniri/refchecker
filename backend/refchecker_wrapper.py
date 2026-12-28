@@ -2017,7 +2017,7 @@ class ProgressRefChecker:
                     # Check bibliography cache first — avoids PDF download
                     # entirely when references are already cached.
                     cached_bib = cached_bibliography(self.cache_dir, paper_source, bibliography_cache_identity)
-                    if cached_bib is not None:
+                    if cached_bib is not None and self.detection_mode != "ai_only":
                         logger.info(f"Cache hit: loaded {len(cached_bib)} references for {paper_source}")
                         bibliography_source_kind = 'pdf'
                         set_extraction_method('cache')
@@ -2120,7 +2120,8 @@ class ProgressRefChecker:
                             if semi_idx > 0:
                                 extracted_doi = extracted_doi[:semi_idx]
                     crossref_refs = None
-                    if extracted_doi:
+                    # Crossref has the reference list but no text to analyse.
+                    if extracted_doi and self.detection_mode != "ai_only":
                         try:
                             await self.emit_progress("extracting", {
                                 "message": f"Fetching references from Crossref for DOI {extracted_doi}…"
@@ -2406,7 +2407,7 @@ class ProgressRefChecker:
                             logger.info(f"Extracted {len(arxiv_source_references)} references from .bib file")
                     # For .txt files, treat entire content as bibliography
                     # (matching CLI behavior for text files with no section header)
-                    elif paper_source.lower().endswith('.txt'):
+                    elif paper_source.lower().endswith('.txt') and self.detection_mode != "ai_only":
                         logger.info("Processing uploaded .txt file as plain text references")
                         cli_checker = _make_cli_checker(self.llm)
                         refs = await asyncio.to_thread(cli_checker.parse_references, paper_text)
@@ -2464,7 +2465,7 @@ class ProgressRefChecker:
                 # the entire text as bibliography content (matching CLI behavior
                 # for .txt files).  This avoids find_bibliography_section failing
                 # on text that has no "References" section header.
-                if not arxiv_source_references:
+                if not arxiv_source_references and self.detection_mode != "ai_only":
                     logger.info("Plain text input — treating entire text as bibliography")
                     cli_checker = _make_cli_checker(self.llm)
                     refs = await asyncio.to_thread(cli_checker.parse_references, paper_text)
@@ -2477,9 +2478,15 @@ class ProgressRefChecker:
                 raise ValueError(f"Unsupported source type: {source_type}")
 
             # Step 2: Extract references (check disk cache first)
-            references = cached_bibliography(self.cache_dir, paper_source, bibliography_cache_identity)
-            _from_cache = references is not None
-            if _from_cache:
+            ai_only = self.detection_mode == "ai_only"
+            references = [] if ai_only else cached_bibliography(self.cache_dir, paper_source, bibliography_cache_identity)
+            _from_cache = references is not None and not ai_only
+            if ai_only:
+                # The reader asked for the text analysis alone: no reference is
+                # read, so no model is needed or paid for. The method is stored
+                # with the check, and tells "not asked" from "none found".
+                extraction_method = "ai_only"
+            elif _from_cache:
                 set_extraction_method('cache')
                 logger.info(f"Cache hit: loaded {len(references)} references for {paper_source}")
             else:
@@ -2576,13 +2583,6 @@ class ProgressRefChecker:
                         )
             except Exception as e:
                 logger.debug("LLM citation-context fallback skipped: %s", e)
-
-            # AI-only detection mode: the user asked to skip reference checking
-            # entirely. Drop any extracted references and route through the
-            # body-text-only path below — it already runs AI detection on
-            # paper_text and emits a completion with an empty reference list.
-            if self.detection_mode == "ai_only":
-                references = []
 
             if not references:
                 # Diagnostic: log every signal that helps explain why
@@ -3412,6 +3412,8 @@ class ProgressRefChecker:
         Returns (references list, extraction_method) where extraction_method
         is one of 'bbl', 'bib', 'llm', or None.
         """
+        if self.detection_mode == "ai_only":
+            return ([], None)
         try:
             cli_checker = _make_cli_checker(self.llm)
             extraction_mode = (os.environ.get('REFCHECKER_EXTRACTION_MODE') or 'cascade').lower()
