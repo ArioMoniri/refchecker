@@ -895,17 +895,16 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
 
 /* ── Reference card ── */
 .rc-ref {
-  position: relative;
   display: grid;
   grid-template-columns: 18px 26px minmax(0, 1fr);
   column-gap: 8px;
   padding: 14px 16px 8px;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 190px;
 }
+/* One containment box per reference, card and actions together: a list of
+   several hundred rows only paints the ones on screen. */
+.rc-reference-list > div { content-visibility: auto; contain-intrinsic-size: auto 220px; }
 /* The proof mark: only references that need attention carry it. */
-.rc-reference-list > div { position: relative; }
-.rc-reference-list > div:has(> .rc-ref-flagged)::before { content: ""; position: absolute; z-index: 1; left: 0; top: 0; bottom: 0; width: 2px; background: var(--proof); }
+.rc-reference-list > div:has(> .rc-ref-flagged) { background: linear-gradient(var(--proof), var(--proof)) left / 2px 100% no-repeat; }
 .rc-reference-list > div:has(> .rc-ref[data-status="hallucination"]) { --proof: var(--color-hallucination); }
 .rc-reference-list > div:has(> .rc-ref[data-status="error"]) { --proof: var(--color-error); }
 .rc-reference-list > div:has(> .rc-ref[data-status="warning"]) { --proof: var(--color-warning); }

@@ -23,13 +23,13 @@ export function glassMode({
 
 /**
  * Whether a surface may bend what is behind it.
- * @param {{mode: string, kind: 'bar'|'menu'|'dialog'|'control', width?: number, height?: number}} surface
+ * @param {{mode: string, kind: 'bar'|'menu'|'dialog'|'control', width?: number, height?: number, moving?: boolean}} surface
  */
-export function refracts({ mode, kind, width = 0, height = 0 }) {
+export function refracts({ mode, kind, width = 0, height = 0, moving = false }) {
   if (mode !== 'frost') return false
   // Bars sit over the scroller for as long as the page is open.
   if (kind === 'bar' || kind === 'dialog') return false
-  if (kind === 'control') return true
+  if (kind === 'control') return moving
   if (kind === 'menu') return width > 0 && height > 0 && width * height <= MAX_REFRACT_AREA
   return false
 }

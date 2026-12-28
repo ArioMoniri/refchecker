@@ -1,5 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import GlassSurface from './GlassSurface'
+
+// A little longer than the slide itself (--dur-3).
+const THUMB_TRAVEL_MS = 360
 
 /**
  * One choice out of a few, under a glass thumb that slides to the selection.
@@ -25,6 +28,15 @@ export default function SegmentedControl({
 }) {
   const track = useRef(null)
   const [thumb, setThumb] = useState(null)
+  const [moving, setMoving] = useState(false)
+  const settled = useRef(value)
+  useEffect(() => {
+    if (settled.current === value) return undefined
+    settled.current = value
+    setMoving(true)
+    const timer = setTimeout(() => setMoving(false), THUMB_TRAVEL_MS)
+    return () => clearTimeout(timer)
+  }, [value])
 
   // Measured, not computed: labels differ in width and change with the counts.
   useLayoutEffect(() => {
@@ -77,7 +89,7 @@ export default function SegmentedControl({
           aria-hidden="true"
           style={{ width: thumb.width, transform: `translateX(${thumb.x}px)` }}
         >
-          <GlassSurface kind="control" />
+          <GlassSurface kind="control" moving={moving} />
         </span>
       )}
       {items.map((item, i) => {

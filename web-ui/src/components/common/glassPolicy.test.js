@@ -18,9 +18,10 @@ describe('glassMode', () => {
 })
 
 describe('refracts', () => {
-  it('bends controls, and menus up to the area limit', () => {
+  it('bends a moving control, and menus up to the area limit', () => {
     expect(MAX_REFRACT_AREA).toBe(40000)
-    expect(refracts({ mode: 'frost', kind: 'control' })).toBe(true)
+    expect(refracts({ mode: 'frost', kind: 'control', moving: true })).toBe(true)
+    expect(refracts({ mode: 'frost', kind: 'control' })).toBe(false)
     expect(refracts({ mode: 'frost', kind: 'menu', width: 200, height: 200 })).toBe(true)
     expect(refracts({ mode: 'frost', kind: 'menu', width: 40001, height: 1 })).toBe(false)
     expect(refracts({ mode: 'frost', kind: 'menu' })).toBe(false)
@@ -30,7 +31,7 @@ describe('refracts', () => {
     expect(refracts({ mode: 'frost', kind: 'bar', width: 10, height: 10 })).toBe(false)
     expect(refracts({ mode: 'frost', kind: 'dialog', width: 10, height: 10 })).toBe(false)
     expect(refracts({ mode: 'frost', kind: 'card', width: 10, height: 10 })).toBe(false)
-    expect(refracts({ mode: 'solid', kind: 'control' })).toBe(false)
+    expect(refracts({ mode: 'solid', kind: 'control', moving: true })).toBe(false)
     expect(refracts({ mode: 'solid', kind: 'menu', width: 10, height: 10 })).toBe(false)
   })
 })

@@ -180,6 +180,26 @@ describe('StatsSection warning count excludes refs that also have errors', () =>
 })
 
 // R16 (F2): the Citation-health badge and the Summary chips must agree —
+describe('citation health and unfinished runs', () => {
+  const refs = [{ index: 1, title: 'A', status: 'verified' }, { index: 2, title: 'B', status: 'pending' }]
+  const show = (stats, isComplete) => render(
+    <StatsSection stats={stats} isComplete={isComplete} references={refs} healthBadge={<span>Citation health</span>} />,
+  )
+
+  it('gives no score while running or after a run that stopped early', () => {
+    const { rerender } = show({ total_refs: 2, processed_refs: 1 }, false)
+    expect(screen.queryByText('Citation health')).toBeNull()
+    rerender(<StatsSection stats={{ total_refs: 2, processed_refs: 1 }} isComplete references={refs} healthBadge={<span>Citation health</span>} />)
+    expect(screen.queryByText('Citation health')).toBeNull()
+    expect(screen.getByText(/This run stopped early/)).toBeInTheDocument()
+  })
+
+  it('gives the score once every reference has a result', () => {
+    show({ total_refs: 2, processed_refs: 2 }, true)
+    expect(screen.getByText('Citation health')).toBeInTheDocument()
+  })
+})
+
 // HealthBadge.computeScore must bucket refs warnings-ONLY (a ref with both an
 // error and a warning is an error ref, not also a warning ref), exactly like
 // the StatsSection chips. Before the fix the badge tooltip read 4 warnings

@@ -747,6 +747,9 @@ function renderSourceMethodLine({
   return null
 }
 
+// What a screen reader hears when a check ends; the visible line has the detail.
+const FINISHED_NEWS = { completed: 'The check has finished', cancelled: 'The check was stopped', error: 'The check failed' }
+
 /**
  * Status section showing check progress - treats all checks as peers
  */
@@ -1240,7 +1243,7 @@ export default function StatusSection() {
       <div className="flex items-start gap-4">
         {/* One polite announcement at the start, each quarter and the end. */}
         <span className="sr-only" aria-live="polite">
-          {isInProgress ? `Check in progress, ${Math.floor(displayProgress / 25) * 25} percent done` : displayMessage}
+          {isInProgress ? `Check in progress, ${Math.floor(displayProgress / 25) * 25} percent done` : FINISHED_NEWS[displayStatus] || ''}
         </span>
         {renderThumbnail()}
         <div className="flex-1 min-w-0">

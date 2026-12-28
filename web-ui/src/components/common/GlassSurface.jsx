@@ -29,17 +29,21 @@ class GlassBoundary extends Component {
  * of the accessibility tree.
  *
  * The parent supplies position, radius and a solid background for the fallback.
+ *
+ * @param {boolean} moving  for kind 'control': bend only while it travels. A
+ *   resting thumb over a flat track has nothing to bend, and the filter would
+ *   still cost time in every scrolled frame.
  */
-export default function GlassSurface({ kind = 'bar' }) {
+export default function GlassSurface({ kind = 'bar', moving = false }) {
   const probe = useRef(null)
-  const [bend, setBend] = useState(kind === 'control')
+  const [bend, setBend] = useState(false)
 
   useLayoutEffect(() => {
     const el = probe.current
     if (!el) return
     const { width, height } = el.getBoundingClientRect()
-    setBend(refracts({ mode: currentGlassMode(), kind, width, height }))
-  }, [kind])
+    setBend(refracts({ mode: currentGlassMode(), kind, width, height, moving }))
+  }, [kind, moving])
 
   return (
     <span

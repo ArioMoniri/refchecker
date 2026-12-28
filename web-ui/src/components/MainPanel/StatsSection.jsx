@@ -111,7 +111,9 @@ function VerdictBar({ references, isComplete }) {
     return BAR_ORDER.filter(key => counts[key]).map(key => [key, counts[key]])
   }, [references, isComplete])
   const total = (references || []).length
-  if (total === 0 || parts.length === 0) return null
+  if (total === 0) return null
+  // An empty track from the start, so the first result does not push the page down.
+  if (parts.length === 0) return <div className="rc-verdict-bar" aria-hidden="true" />
   return (
     <div className="rc-verdict-bar" role="img" aria-label={`Share of ${countLabel(total, 'reference')} by verdict: ${parts.map(([key, n]) => `${VERDICTS[key].label} ${n}`).join(', ')}`}>
       {parts.map(([key, n]) => (
@@ -363,7 +365,8 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
               This run stopped early. The remaining references have no result.
             </span>
           )}
-          {healthBadge}
+          {/* A score over references nobody has checked would mean nothing. */}
+          {isComplete && !isPartial && healthBadge}
           {usageChip}
           {/* Which stage of the cascade produced the references. Hidden when
               there is no data (cache hits / pre-#11 checks). */}
