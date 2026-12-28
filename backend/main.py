@@ -4604,7 +4604,7 @@ async def get_annotated_pdf(
 def _annotate_pdf_highlights(pdf_path, targets, cache_dir, check_id):
     """Add real PyMuPDF highlight annotations on the located target rects."""
     try:
-        import fitz
+        import pymupdf as fitz
         from backend.thumbnail import locate_text_spans_in_pdf
         located = locate_text_spans_in_pdf(pdf_path, targets)
         doc = fitz.open(pdf_path)
@@ -4688,7 +4688,7 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
     Never fabricates a position: a target/marker that can't be located is simply
     skipped. Returns the annotated PDF path, or None when nothing was annotated."""
     try:
-        import fitz
+        import pymupdf as fitz
         from backend.thumbnail import locate_text_spans_in_pdf
         added = 0
         doc = fitz.open(pdf_path)
@@ -7688,15 +7688,10 @@ async def lookup_oclc(
         f'{{ ?work wdt:P356 "{lower_lit}" }} '
         '?work wdt:P243 ?oclc. } LIMIT 1'
     )
-    # Wikimedia's UA policy requires a contact method, not just a repo
-    # URL — keep an email reachable.
-    headers = {
-        'Accept': 'application/sparql-results+json',
-        'User-Agent': (
-            'RefChecker/1.0 '
-            '(https://github.com/ariomoniri/refchecker; moniriario@gmail.com)'
-        ),
-    }
+    # Wikimedia's UA policy asks for a contact: the project page, plus the
+    # address the operator configured, if any.
+    from refchecker.core.corpus import client_identity
+    headers = {'Accept': 'application/sparql-results+json', 'User-Agent': client_identity()}
     result: Dict[str, Any] = {"oclc": None, "doi": clean, "source": "wikidata"}
     is_authoritative = False  # True only when Wikidata gave us a clean 200
     try:

@@ -1,0 +1,196 @@
+"""How ``academic-refchecker`` behaves on a command line: streams, exit codes, inputs, files, Ctrl-C."""
+
+import io
+import json
+import logging
+import os
+import signal
+import sys
+import threading
+
+import pytest
+
+from refchecker.core import refchecker as refchecker_module
+from refchecker.core.hallucination_policy import check_author_hallucination
+from refchecker.core.refchecker import ArxivReferenceChecker, resolve_input_spec
+from refchecker.utils.cache_utils import cache_key_for_spec
+from refchecker.utils.text_files import decode_text, read_text_file
+
+BIB = '\n'.join(
+    '@article{ref%d, title={Synthetic study number %d of examples}, author={Roe, Zoë and Doe, Sam}, '
+    'journal={J Example Stud}, year={2020}}' % (n, n) for n in range(1, 7))
+
+
+@pytest.fixture
+def cli(monkeypatch, tmp_path):
+    """Run ``main()`` with lookups stubbed: number 1 is not found, the rest are verified."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('REFCHECKER_NO_UPDATE_CHECK', '1')
+    for name in ('OPENAI_API_KEY', 'REFCHECKER_OPENAI_API_KEY', 'OPENAI_CHAT_KEY'):
+        monkeypatch.delenv(name, raising=False)
+
+    def verify(self, source_paper, reference):
+        if 'number 1 ' in reference['title']:
+            return [{'error_type': 'unverified', 'error_details': 'Paper not found'}], None, None
+        return [], 'https://doi.org/10.5555/x', {'title': reference['title'], 'year': 2020}
+
+    monkeypatch.setattr(ArxivReferenceChecker, 'verify_reference', verify)
+    monkeypatch.setattr(ArxivReferenceChecker, 'batch_prefetch_arxiv_references', lambda self, bibliography: None)
+    monkeypatch.setattr(ArxivReferenceChecker, 'get_paper_metadata', lambda self, paper_id: None)
+    monkeypatch.setattr('refchecker.checkers.enhanced_hybrid_checker.EnhancedHybridReferenceChecker.prefetch_dois',
+                        lambda self, bibliography: None)
+    (tmp_path / 'refs.bib').write_text(BIB, encoding='utf-8')
+
+    def run(*argv, stdin=b''):
+        monkeypatch.setattr(sys, 'argv', ['academic-refchecker', *argv])
+        monkeypatch.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(stdin)))
+        try:
+            return refchecker_module.main()
+        except SystemExit as exc:
+            return exc.code
+
+    return run
+
+
+def test_json_is_one_document_on_stdout_and_the_rest_goes_to_stderr(cli, capsys):
+    assert cli('--paper', 'refs.bib', '--no-llm', '--json') == 0
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert report['summary']['total_references_processed'] == 6
+    assert report['summary']['total_unverified_refs'] == 1
+    assert 'SUMMARY' in err
+
+
+def test_a_report_format_without_a_file_prints_the_report(cli, capsys):
+    assert cli('--paper', 'refs.bib', '--no-llm', '--report-format', 'csv') == 0
+    assert capsys.readouterr().out.startswith('source_paper_id,')
+
+
+@pytest.mark.parametrize('argv, message', [
+    (['--paper', 'nope.pdf'], 'File not found: nope.pdf'),
+    (['--paper', './folder/nope.bib'], 'File not found'),
+    (['--paper-list', 'nope.txt'], 'cannot read nope.txt'),
+    (['--paper', 'https://example.org/page'], 'not an arXiv, DOI, OpenReview or PDF link'),
+    (['--paper', 'refs.bib', '--openreview-list-only'], 'no effect without --openreview'),
+    (['--update-databases', '--openalex-since', 'May'], 'use YYYY-MM-DD'),
+    (['--paper', 'refs.bib', '--report-file', '.'], 'is a folder'),
+    (['--paper', 'refs.bib', '--llm-provider', 'openai'], 'API key is required'),
+    (['--paper', 'refs.bib', '--check-hallucinations', '--no-llm'], '--check-hallucinations needs'),
+    (['--paper', 'refs.bib', '--max-workers', '0'], 'whole number of 1 or more'),
+    (['--paper', 'refs.bib', '--no-such-option'], 'unrecognized arguments'),
+    ([], 'nothing to check'),
+])
+def test_wrong_use_exits_1_with_a_message_on_stderr(cli, capsys, argv, message):
+    assert cli(*argv) == 1
+    out, err = capsys.readouterr()
+    assert out == '' and message in err and 'Traceback' not in err
+
+
+def test_a_failed_json_run_still_prints_a_document(cli, capsys):
+    assert cli('--paper', 'nope.pdf', '--json') == 1
+    assert json.loads(capsys.readouterr().out) == {'error': 'File not found: nope.pdf', 'exit_code': 1}
+
+
+@pytest.mark.parametrize('paper', ['2999.99999', 'empty.bib'])
+def test_a_paper_without_references_exits_3_and_never_looks_verified(cli, capsys, tmp_path, paper):
+    (tmp_path / 'empty.bib').write_text('')
+    assert cli('--paper', paper, '--no-llm', '--report-file', 'report.json') == 3
+    assert 'verified successfully' not in capsys.readouterr().out
+    record = json.loads((tmp_path / 'report.json').read_text())['records'][0]
+    assert record['error_type'] == 'extraction_failed'
+
+
+def test_the_document_can_be_piped_in(cli, capsys):
+    assert cli('--paper', '-', '--no-llm', '--json', stdin=BIB.encode()) == 0
+    assert json.loads(capsys.readouterr().out)['summary']['total_references_processed'] == 6
+    assert cli('--paper', '-', '--no-llm') == 1
+    assert 'nothing was piped' in capsys.readouterr().err
+
+
+def test_output_files_are_replaced_only_when_complete(cli, capsys, tmp_path):
+    errors = tmp_path / 'new' / 'errors.txt'
+    assert cli('--paper', 'refs.bib', '--no-llm', '--output-file', str(errors)) == 0
+    assert 'Synthetic study number 1' in errors.read_text()
+    assert f'saved to: {errors}' in capsys.readouterr().out
+    # A later clean run must not leave the old findings in place.
+    (tmp_path / 'clean.bib').write_text(BIB.split('\n', 1)[1])
+    assert cli('--paper', 'clean.bib', '--no-llm', '--output-file', str(errors)) == 0
+    assert 'No discrepancies found' in errors.read_text()
+    assert [path.name for path in errors.parent.iterdir()] == ['errors.txt']
+
+
+def test_repeated_references_are_counted_and_checked_once(cli, capsys, tmp_path):
+    (tmp_path / 'twice.bib').write_text(BIB + '\n' + BIB.split('\n')[0].replace('ref1', 'again'))
+    assert cli('--paper', 'twice.bib', '--no-llm') == 0
+    out = capsys.readouterr().out
+    assert 'Total references processed: 6' in out and '1 repeated in the list' in out
+
+
+@pytest.mark.parametrize('extra', [[], ['--disable-parallel']])
+def test_ctrl_c_saves_what_was_checked(cli, capsys, tmp_path, monkeypatch, extra):
+    stopped = threading.Event()
+    checked = ArxivReferenceChecker.verify_reference
+
+    def verify(self, source_paper, reference):
+        if 'number 4 ' in reference['title']:
+            stopped.set()
+            if extra:
+                raise KeyboardInterrupt
+            threading.Event().wait(30)
+        return checked(self, source_paper, reference)
+
+    monkeypatch.setattr(ArxivReferenceChecker, 'verify_reference', verify)
+    if not extra:
+        threading.Thread(target=lambda: (stopped.wait(20), os.kill(os.getpid(), signal.SIGINT)), daemon=True).start()
+    assert cli('--paper', 'refs.bib', '--no-llm', '--max-workers', '1', '--report-file', 'r.json', *extra) == 130
+    summary = json.loads((tmp_path / 'r.json').read_text())['summary']
+    assert summary['interrupted'] is True and summary['total_references_processed'] == 3
+    assert 'INTERRUPTED' in capsys.readouterr().out
+
+
+def test_version_and_help_print_no_banner(cli, capsys):
+    assert cli('--version') == 0
+    out, err = capsys.readouterr()
+    assert out.startswith('academic-refchecker 3') and err == ''
+
+
+def test_log_lines_go_to_stderr():
+    refchecker_module.setup_logging()
+    streams = [handler.stream for handler in logging.getLogger().handlers
+               if type(handler) is logging.StreamHandler]
+    assert streams and sys.stdout not in streams
+
+
+@pytest.mark.parametrize('encoding', ['utf-8', 'utf-8-sig', 'utf-16', 'utf-16-le', 'utf-32', 'latin-1', 'cp1252'])
+def test_text_files_are_read_in_any_common_encoding(tmp_path, encoding):
+    path = tmp_path / 'refs.txt'
+    path.write_bytes('Zoë Roé. Naïve example.\r\nSecond line'.encode(encoding))
+    assert read_text_file(str(path)) == 'Zoë Roé. Naïve example.\nSecond line'
+
+
+def test_binary_files_are_refused():
+    with pytest.raises(ValueError, match='not a text file'):
+        decode_text(b'PK\x03\x04\x00\x00\x00\x08' + bytes(range(256)))
+
+
+def test_bbl_files_are_accepted_directly(tmp_path):
+    path = tmp_path / 'paper.bbl'
+    path.write_text('')
+    assert resolve_input_spec(str(path)) == (None, str(path))
+
+
+def test_an_edited_file_is_not_answered_from_the_cache(tmp_path):
+    path = tmp_path / 'refs.bib'
+    path.write_text('one')
+    before = cache_key_for_spec(str(path))
+    path.write_text('two')
+    assert cache_key_for_spec(str(path)) != before
+
+
+def test_bibtex_author_order_is_not_a_fabricated_author_list():
+    entry = {'error_type': 'author', 'ref_title': 'Synthetic gait analysis', 'ref_authors_cited': 'Smithe, Zed, Doe, Finn',
+             'ref_authors_correct': 'Eve Roe, Finn Doe', 'ref_verified_url': '',
+             'original_reference': {'authors': ['Zed Smithe', 'Finn Doe']}}
+    as_text = dict(entry, original_reference={})
+    assert check_author_hallucination(entry) == check_author_hallucination(
+        dict(as_text, ref_authors_cited='Zed Smithe, Finn Doe'))

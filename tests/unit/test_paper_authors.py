@@ -125,7 +125,7 @@ def test_placeholder_title_does_not_search(clients):
 
 
 def _title_page_pdf(tmp_path, rows, title=TITLE):
-    import fitz
+    import pymupdf as fitz
     path = tmp_path / "paper.pdf"
     with fitz.open() as document:
         page = document.new_page()
@@ -171,7 +171,7 @@ def test_multicolumn_names_and_superscripts_preserve_author_order(tmp_path):
 
 
 def test_wrapped_title_and_comma_separated_authors(tmp_path):
-    import fitz
+    import pymupdf as fitz
     path = tmp_path / "wrapped.pdf"
     with fitz.open() as document:
         page = document.new_page()
@@ -224,13 +224,13 @@ def test_core_only_installation_extracts_authors_without_pymupdf(tmp_path, monke
         (180, 130, "Microsoft Azure", 10),
         (50, 180, "Abstract: Results.", 10),
     ])
-    monkeypatch.setitem(sys.modules, "fitz", None)
+    monkeypatch.setitem(sys.modules, "pymupdf", None)
     assert paper_metadata.extract_pdf_paper_authors(path, TITLE) == [{"name": "Jane Doe"}]
 
 @pytest.mark.parametrize("core_only", [False, True])
 def test_usenix_authors_come_from_title_page_not_cover(tmp_path, monkeypatch, clients, core_only):
     import sys
-    import fitz
+    import pymupdf as fitz
     from refchecker.services.pdf_processor import PDFProcessor
 
     path = tmp_path / "usenix.pdf"
@@ -254,7 +254,7 @@ def test_usenix_authors_come_from_title_page_not_cover(tmp_path, monkeypatch, cl
         document.save(path)
 
     if core_only:
-        monkeypatch.setitem(sys.modules, "fitz", None)
+        monkeypatch.setitem(sys.modules, "pymupdf", None)
     title = PDFProcessor().extract_title_from_pdf(str(path))
     assert title == TITLE
     result = paper_metadata.resolve_paper_authors(title, pdf_path=str(path))
@@ -264,7 +264,7 @@ def test_usenix_authors_come_from_title_page_not_cover(tmp_path, monkeypatch, cl
 
 
 def test_second_page_is_not_used_without_a_publisher_cover(tmp_path):
-    import fitz
+    import pymupdf as fitz
     path = tmp_path / "not-a-cover.pdf"
     with fitz.open() as document:
         page = document.new_page()

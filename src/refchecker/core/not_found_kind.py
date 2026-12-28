@@ -43,12 +43,12 @@ class Cue(NamedTuple):
 
 
 #: What the BibTeX parser stores as the citation text: "@misc{key, ...}".
-_BIBTEX_STUB_RE = re.compile(r'@\w+\{[^{}]*, \.\.\.\}')
+BIBTEX_STUB_RE = re.compile(r'@\w+\{[^{}]*, \.\.\.\}')
 
 
 def _raw(reference: Dict[str, Any]) -> str:
     raw = str(reference.get('raw_text') or '')
-    if raw.strip() and not _BIBTEX_STUB_RE.fullmatch(raw.strip()):
+    if raw.strip() and not BIBTEX_STUB_RE.fullmatch(raw.strip()):
         return re.sub(r'\s+', ' ', raw).strip()
     parts = (reference.get('title'), reference.get('venue') or reference.get('journal'), reference.get('publisher'),
              reference.get('citation_note'), reference.get('year'))

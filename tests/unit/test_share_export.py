@@ -206,8 +206,8 @@ def test_pdf_render_raises_typed_error_when_engine_missing(monkeypatch):
     real_import = builtins.__import__
 
     def _no_fitz(name, *args, **kwargs):
-        if name == "fitz":
-            raise ImportError("No module named 'fitz'")
+        if name == "pymupdf":
+            raise ImportError("No module named 'pymupdf'")
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", _no_fitz)

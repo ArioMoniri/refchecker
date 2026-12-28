@@ -30,6 +30,7 @@ import logging
 import re
 import html
 from typing import Dict, List, Tuple, Optional, Any, Union
+from refchecker.core.not_found_kind import BIBTEX_STUB_RE
 from refchecker.utils.doi_utils import extract_doi_from_url, is_valid_doi_format
 from refchecker.utils.source_trace import logs_query
 from refchecker.utils.url_utils import construct_semantic_scholar_url
@@ -1130,6 +1131,10 @@ class NonArxivReferenceChecker:
         elif not paper_data and raw_text and arxiv_id_mismatch_detected:
             logger.debug(f"Skipping raw text search due to ArXiv ID mismatch detected")
         
+        # "@article{key, ...}" stands for a BibTeX entry; it holds nothing to search for.
+        if raw_text and BIBTEX_STUB_RE.fullmatch(raw_text.strip()):
+            raw_text = ''
+
         if not paper_data and raw_text and not arxiv_id_mismatch_detected and not self._api_failed:
             # Extract and normalize a reasonable search query from the raw text
             search_query = raw_text.replace('\n', ' ').strip()

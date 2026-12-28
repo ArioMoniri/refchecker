@@ -29,6 +29,7 @@ from refchecker.utils.arxiv_utils import get_bibtex_content
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
 from refchecker.utils.error_utils import is_note
 from refchecker.utils.extraction_status import is_extraction_failure_record
+from refchecker.utils.text_files import read_text_file
 from refchecker.utils.text_utils import (
     detect_latex_bibliography_format,
     display_reference_value,
@@ -198,7 +199,7 @@ class BulkPaperResult:
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
     """Return the checkpoint file path derived from the report file."""
-    if not report_file:
+    if not report_file or report_file == '-':
         return None
     base, _ = os.path.splitext(report_file)
     return base + '.checkpoint.jsonl'
@@ -841,37 +842,45 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             thread.start()
 
         completed = 0
-        while completed < remaining:
-            result, pending_halluc = result_queue.get()
-            if result is None:
+        interrupted = False
+        try:
+            while completed < remaining:
+                result, pending_halluc = result_queue.get()
+                if result is None:
+                    completed += 1
+                    continue
+                # Finalize hallucination assessments (waits for pending LLM
+                # futures) before reporting.  While we wait here, worker
+                # threads are already verifying the next paper.
+                reference_entries = list(result.errors)
+                _finalize_hallucination_on_result(result, pending_halluc)
+                if claim_check is not None:
+                    claim_check.complete(result.index, reference_entries)
+                result_map[result.index] = result
+                reporter.report(result)
+                if research_run is not None and research_run.export is not None:
+                    # Reference rows are written before the checkpoint entry, so a
+                    # run killed in between redoes this paper instead of losing it.
+                    fallback = _research_fallback_paper(result, research_run)
+                    research_run.complete_paper(
+                        result.index, fallback,
+                        llm_entries=[task[1] for task in pending_halluc],
+                    )
+                elif research_run is not None and result.fatal_error:
+                    research_run.papers_failed += 1
+                # Save to checkpoint incrementally
+                if checkpoint_path:
+                    _save_checkpoint(checkpoint_path, result)
                 completed += 1
-                continue
-            # Finalize hallucination assessments (waits for pending LLM
-            # futures) before reporting.  While we wait here, worker
-            # threads are already verifying the next paper.
-            reference_entries = list(result.errors)
-            _finalize_hallucination_on_result(result, pending_halluc)
-            if claim_check is not None:
-                claim_check.complete(result.index, reference_entries)
-            result_map[result.index] = result
-            reporter.report(result)
+                if research_run is not None:
+                    research_run.report_progress(len(result_map), len(input_specs), completed)
+        except KeyboardInterrupt:
             if research_run is not None and research_run.export is not None:
-                # Reference rows are written before the checkpoint entry, so a
-                # run killed in between redoes this paper instead of losing it.
-                fallback = _research_fallback_paper(result, research_run)
-                research_run.complete_paper(
-                    result.index, fallback,
-                    llm_entries=[task[1] for task in pending_halluc],
-                )
-            elif research_run is not None and result.fatal_error:
-                research_run.papers_failed += 1
-            # Save to checkpoint incrementally
-            if checkpoint_path:
-                _save_checkpoint(checkpoint_path, result)
-            completed += 1
-            if research_run is not None:
-                research_run.report_progress(len(result_map), len(input_specs), completed)
+                raise  # the export is flushed per paper and resumes from there
+            interrupted = root_checker.interrupted = True
 
+        if interrupted:
+            _finish_interrupted_bulk_run(root_checker, result_map, len(input_specs), checkpoint_path)
         job_queue.join()
         # Worker threads should have finished by now; use a generous
         # timeout as a safety net so we never hang indefinitely.
@@ -1143,8 +1152,7 @@ def _process_bulk_paper_job(
         if checker.fatal_error:
             return _build_bulk_result(checker, job, job.input_spec, job.input_spec, start_time), []
 
-        from refchecker.core.corpus import prepare_local_spec
-        resolved_paper_id, local_path = resolve_input_spec(prepare_local_spec(job.input_spec))
+        resolved_paper_id, local_path = resolve_input_spec(job.input_spec)
         if resolved_paper_id:
             paper = checker.get_paper_metadata(resolved_paper_id)
             if not paper:
@@ -1709,8 +1717,7 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
     if hasattr(paper, 'is_text_refs') and paper.is_text_refs:
         checker.extraction_method = 'text_file'
         try:
-            with open(paper.file_path, 'r', encoding='utf-8') as handle:
-                bibliography_text = handle.read()
+            bibliography_text = read_text_file(paper.file_path)
             return parse_references_bulk(checker, bibliography_text, extraction_batcher)
         except Exception as exc:
             checker._set_fatal_source_error(paper, f'Failed to read text file ({exc})', debug_mode=debug_mode)
@@ -1727,8 +1734,7 @@ def extract_bibliography_bulk(checker: Any, paper: Any, debug_mode: bool, extrac
     elif hasattr(paper, 'is_bibtex') and paper.is_bibtex:
         checker.extraction_method = 'bibtex_file'
         try:
-            with open(paper.file_path, 'r', encoding='utf-8', errors='ignore') as handle:
-                bib_content = handle.read()
+            bib_content = read_text_file(paper.file_path)
             return extract_latex_references(bib_content, paper.file_path)
         except Exception as exc:
             checker._set_fatal_source_error(paper, f'Failed to read BibTeX file ({exc})', debug_mode=debug_mode)
@@ -2431,6 +2437,21 @@ def _finalize_hallucination_on_result(
         result.errors.pop(i)
 
 
+def _finish_interrupted_bulk_run(root_checker: Any, result_map: Dict[int, BulkPaperResult], total: int,
+                                 checkpoint_path: Optional[str]) -> None:
+    """After Ctrl-C: write what is finished, say how to go on, and end the run.
+
+    The workers are daemon threads, so papers in progress are simply dropped.
+    """
+    _apply_bulk_results(root_checker, [result_map[index] for index in sorted(result_map)])
+    _print_bulk_final_summary(root_checker)
+    root_checker.write_all_errors_to_file()
+    root_checker.write_structured_report()
+    _safe_print(f'\nInterrupted after {len(result_map)} of {total} papers.'
+                + (' Run the same command again to check the rest.' if checkpoint_path and result_map else ''))
+    raise KeyboardInterrupt
+
+
 def _apply_bulk_results(root_checker: Any, results: Sequence[BulkPaperResult]) -> None:
     root_checker.total_papers_processed = len(results)
     root_checker.total_references_processed = sum(result.references_processed for result in results)
@@ -2480,10 +2501,6 @@ def _print_bulk_final_summary(checker: Any) -> None:
         _safe_print(f'🚩 Total likely hallucinated: {flagged_count}')
     if checker.used_unreliable_extraction and checker.total_errors_found > 5:
         _safe_print(f'\nResults might be affected by incorrect reference extraction. Consider using LLM extraction.')
-    if checker.verification_output_file:
-        _safe_print(f'\nDetailed results saved to: {checker.verification_output_file}')
-    if checker.report_file:
-        _safe_print(f'Written report: {checker.report_file}')
 
 
 def _extract_json_payload(text: str) -> Any:

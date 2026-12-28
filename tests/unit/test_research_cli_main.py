@@ -122,6 +122,6 @@ def test_command_line_is_redacted_before_it_reaches_the_manifest():
 
 def test_main_rejects_inconsistent_research_options(stubbed, capsys):
     assert stubbed('--paper', '2301.00001', '--no-llm', '--llm-provider', 'openai') == 1
-    assert '--no-llm cannot be combined' in capsys.readouterr().out
+    assert '--no-llm cannot be combined' in capsys.readouterr().err
     assert stubbed('--paper', '2301.00001', '--validation-sample', '5') == 1
     assert stubbed('--paper', '2301.00001', '--sample', '5') == 1

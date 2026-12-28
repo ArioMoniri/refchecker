@@ -746,7 +746,10 @@ def check_author_hallucination(error_entry: Dict[str, Any]) -> Optional[Dict[str
         logger.debug(f"check_author_hallucination: skip (no cited/correct) ref={error_entry.get('ref_title','')[:60]!r}")
         return None
 
-    cited_list = error_entry.get('_ref_authors_cited_list')
+    # The comma-joined display string cannot be split back into names ("Doe, Jane,
+    # Roe, Sam"), so use the parsed list wherever the entry still carries one.
+    cited_list = error_entry.get('_ref_authors_cited_list') \
+        or (error_entry.get('original_reference') or {}).get('authors')
     overlap = _compute_author_overlap(cited, correct, cited_list=cited_list)
     if overlap is None:
         return None

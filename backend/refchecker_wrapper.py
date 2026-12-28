@@ -32,6 +32,7 @@ from backend.auth import is_multiuser_mode
 from backend.database import get_data_dir
 from backend.reference_status import classify_verification_result, split_errors_and_warnings
 
+from refchecker.core.corpus import _contact_email as contact_email, client_identity
 from refchecker.core.not_found_kind import NOTHING_SEARCHED_KINDS
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
@@ -2130,7 +2131,7 @@ class ProgressRefChecker:
                                 _req_cr.get,
                                 f"https://api.crossref.org/works/{extracted_doi}",
                                 **{
-                                    "headers": {"User-Agent": "RefChecker/0.7.54 (mailto:moniriario@gmail.com)"},
+                                    "headers": {"User-Agent": client_identity()},
                                     "timeout": 15,
                                 },
                             )
@@ -2851,7 +2852,7 @@ class ProgressRefChecker:
                         "User-Agent": (
                             "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
                             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
-                            "Safari/605.1.15 RefChecker/0.7 (mailto:moniriario@gmail.com)"
+                            "Safari/605.1.15 RefChecker"
                         ),
                         "Accept": "application/pdf,*/*",
                     },
@@ -2888,7 +2889,7 @@ class ProgressRefChecker:
                 cr = await asyncio.to_thread(
                     _req.get,
                     f"https://api.crossref.org/works/{doi}",
-                    headers={"User-Agent": "RefChecker/0.7 (mailto:moniriario@gmail.com)"},
+                    headers={"User-Agent": client_identity()},
                     timeout=15,
                 )
                 if cr.status_code == 200:
@@ -2903,12 +2904,12 @@ class ProgressRefChecker:
             except Exception as _cr_err:  # noqa: BLE001
                 logger.debug("Crossref PDF-link lookup failed for %s: %s", doi, _cr_err)
             try:
-                uw = await asyncio.to_thread(
-                    _req.get,
-                    f"https://api.unpaywall.org/v2/{doi}?email=moniriario@gmail.com",
-                    timeout=20,
+                # Unpaywall answers only requests that carry a contact address.
+                email = contact_email()
+                uw = email and await asyncio.to_thread(
+                    _req.get, f"https://api.unpaywall.org/v2/{doi}", params={"email": email}, timeout=20,
                 )
-                if uw.status_code == 200:
+                if uw and uw.status_code == 200:
                     loc = (uw.json() or {}).get("best_oa_location") or {}
                     pdf = loc.get("url_for_pdf")
                     if pdf:

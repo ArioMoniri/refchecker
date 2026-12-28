@@ -203,7 +203,7 @@ def test_a_broken_citation_check_does_not_discard_the_reference_results(capsys, 
 def test_unusable_options_are_refused(stubbed, monkeypatch, capsys, tmp_path, argv, message):
     (tmp_path / 'one.pdf').write_bytes(manuscript_pdf())
     assert run_cli(monkeypatch, '--paper', str(tmp_path / 'one.pdf'), *argv) == 1
-    assert message in capsys.readouterr().out
+    assert message in capsys.readouterr().err
 
 
 def test_rows_from_the_verifier_keep_status_and_severity():
@@ -361,7 +361,7 @@ def test_the_command_line_names_the_missing_pdf_reader(stubbed, monkeypatch, cap
     (tmp_path / 'one.pdf').write_bytes(manuscript_pdf())
     monkeypatch.setattr(runner, 'pdf_reader_available', lambda: False)
     assert run_cli(monkeypatch, '--paper', str(tmp_path / 'one.pdf'), '--check-claims', '--llm-provider', 'openai') == 1
-    assert 'academic-refchecker[claims]' in capsys.readouterr().out
+    assert 'academic-refchecker[claims]' in capsys.readouterr().err
 
 
 def test_a_run_cut_off_by_a_restart_is_marked_and_can_continue(stubbed, web, tmp_path):

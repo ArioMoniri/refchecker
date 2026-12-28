@@ -11,11 +11,13 @@ import datetime
 import json
 import logging
 import re
+import sys
 from typing import Any, Dict, IO, List, Optional
 
 from refchecker.core.hallucination_policy import (
     _detect_garbled_metadata, check_author_hallucination, nothing_to_assess,
 )
+from refchecker.utils.cli_support import write_file_atomically
 from refchecker.utils.extraction_status import (
     EXTRACTION_FAILED_STATUS,
     EXTRACTION_OK_STATUS,
@@ -43,6 +45,8 @@ class ReportBuilder:
         self.report_format = report_format
         self.llm_verifier = llm_verifier
         self.web_searcher = web_searcher
+        #: Where ``report_file='-'`` goes; the CLI sets it because its messages move to stderr then.
+        self.stdout: Optional[IO] = None
 
     def _derive_flag_level(self, assessment: Dict[str, Any]) -> str:
         """Map an assessment to a rollup severity level."""
@@ -314,7 +318,8 @@ class ReportBuilder:
     def write_structured_report(self, payload: Dict[str, Any]) -> None:
         """Write structured output to report_file.
 
-        When *report_file* is set the report goes to that path.
+        When *report_file* is set the report goes to that path, or to standard
+        output for ``-``. Raises ``OSError`` when it cannot be written.
         """
         if not self.report_file:
             return
@@ -323,11 +328,14 @@ class ReportBuilder:
         paper_rollups = payload['papers']
         summary = payload['summary']
 
-        try:
-            with open(self.report_file, 'w', encoding='utf-8', errors='replace') as f:
-                self._write_to_handle(f, records, paper_rollups, summary)
-        except Exception as e:
-            logger.error(f"Failed to write structured report: {e}")
+        if self.report_file == '-':
+            self._write_to_handle(self.stdout or sys.stdout, records, paper_rollups, summary)
+            return
+        # newline='': the csv module writes its own line ends.
+        write_file_atomically(
+            self.report_file, lambda f: self._write_to_handle(f, records, paper_rollups, summary),
+            errors='replace', newline='' if self.report_format == 'csv' else None,
+        )
 
     def _write_to_handle(
         self, f: IO, records: List[Dict[str, Any]],

@@ -274,7 +274,7 @@ def build_llm_config(
     """
     if no_llm:
         return {'disabled': True}
-    if not provider:
+    if not provider and not hallucination_provider:
         return None
     config: Dict[str, Any] = {'provider': provider, 'model': model, 'api_key': api_key, 'endpoint': endpoint}
     if parallel_chunks is not None:

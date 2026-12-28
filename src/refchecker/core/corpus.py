@@ -36,6 +36,7 @@ from __future__ import annotations
 import csv
 import glob as _glob
 import hashlib
+import io
 import logging
 import os
 import random
@@ -47,10 +48,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from refchecker.utils.text_files import read_text_file
+
 logger = logging.getLogger(__name__)
 
 SUPPORTED_FILE_EXTENSIONS = ('.pdf', '.tex', '.txt', '.bib', '.bbl')
-# .bbl is handled by copying through the LaTeX reader, see ``prepare_local_spec``.
 
 SPEC_ARXIV = 'arxiv'
 SPEC_DOI = 'doi'
@@ -117,6 +119,22 @@ def parse_structured_sources(value: Optional[str]) -> Tuple[str, ...]:
     return tuple(sources)
 
 
+def is_pdf_url(url: str) -> bool:
+    """Whether a URL is taken to be the PDF of the paper rather than a web page about it."""
+    lower = url.lower()
+    return (lower.endswith('.pdf') or 'pdf' in lower or '/content' in url
+            or 'bitstreams' in url or url.endswith('/download'))
+
+
+def doi_from_url(url: str) -> str:
+    """The DOI inside a publisher page's address (``.../doi/full/10.1002/x``), else ''."""
+    match = re.search(r'10\.\d{4,9}/[^\s?#&;]+', url)
+    if not match:
+        return ''
+    doi = re.sub(r'/(?:full|abstract|html|references|meta|summary)/?$', '', match.group(0), flags=re.IGNORECASE)
+    return doi.rstrip('.,;)]}\'"/').lower()
+
+
 def detect_spec_type(spec: str, allow_local: bool = True) -> Tuple[str, str]:
     """Classify one input line.
 
@@ -172,6 +190,10 @@ def detect_spec_type(spec: str, allow_local: bool = True) -> Tuple[str, str]:
             return SPEC_OPENALEX, oa_match.group(1).upper()
         if 'arxiv.org/' in lower:
             return SPEC_ARXIV, raw
+        if not is_pdf_url(raw):
+            doi = doi_from_url(raw)
+            if doi:
+                return SPEC_DOI, doi
         return SPEC_URL, raw
 
     if allow_local:
@@ -305,7 +327,7 @@ def load_corpus_entries(list_path: str) -> List[CorpusEntry]:
     entries: List[CorpusEntry] = []
     if lower.endswith('.csv') or lower.endswith('.tsv'):
         delimiter = '\t' if lower.endswith('.tsv') else ','
-        with open(list_path, 'r', encoding='utf-8-sig', newline='') as handle:
+        with io.StringIO(read_text_file(list_path)) as handle:
             reader = csv.DictReader(handle, delimiter=delimiter)
             fieldnames = [name for name in (reader.fieldnames or []) if name]
             lowered = {name.strip().lower(): name for name in fieldnames}
@@ -329,11 +351,10 @@ def load_corpus_entries(list_path: str) -> List[CorpusEntry]:
                 }
                 entries.append(CorpusEntry(spec=spec, metadata=metadata))
     else:
-        with open(list_path, 'r', encoding='utf-8-sig') as handle:
-            for line in handle:
-                spec = line.strip()
-                if spec and not spec.startswith('#'):
-                    entries.append(CorpusEntry(spec=spec))
+        for line in read_text_file(list_path).splitlines():
+            spec = line.strip()
+            if spec and not spec.startswith('#'):
+                entries.append(CorpusEntry(spec=spec))
     if not entries:
         raise ValueError(f"No paper specifications found in {list_path}")
     return entries
@@ -514,6 +535,12 @@ def _ncbi_api_key() -> Optional[str]:
     return getattr(_CONTACT, 'ncbi_api_key', None) or os.getenv('NCBI_API_KEY') or None
 
 
+def client_identity() -> str:
+    """The User-Agent for bibliographic services: the project, plus the configured contact address."""
+    email = _contact_email()
+    return 'RefChecker (https://github.com/markrussinovich/refchecker)' + (f'; mailto:{email}' if email else '')
+
+
 def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: float = 30.0, retries: Optional[int] = None,
               session: Any = None) -> Any:
     """GET with per-host throttling and bounded retry on 429, 5xx and network errors.
@@ -530,7 +557,7 @@ def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: flo
     host = urlparse(url).netloc
     params = dict(params or {})
     email = _contact_email()
-    headers = {'User-Agent': 'RefChecker (https://github.com/markrussinovich/refchecker)' + (f'; mailto:{email}' if email else '')}
+    headers = {'User-Agent': client_identity()}
     if email and host in ('api.crossref.org', 'api.openalex.org'):
         params.setdefault('mailto', email)
     if host.endswith('ncbi.nlm.nih.gov'):
@@ -1538,22 +1565,3 @@ def _no_references_expected(meta: Dict[str, Any]) -> str:
     if _CORRECTION_NOTICE_TITLE.match(meta.get('title') or ''):
         return 'a correction notice (titled "{}")'.format((meta.get('title') or '').strip()[:80])
     return _reference_free_extent(meta.get('page') or '')
-
-
-def prepare_local_spec(path: str) -> str:
-    """Return a path the existing local-file reader accepts.
-
-    ``.bbl`` files are LaTeX; the reader keys on the extension, so expose them
-    under a ``.tex`` name next to the system temp dir rather than teaching
-    every reader a new suffix.
-    """
-    if not path.lower().endswith('.bbl'):
-        return path
-    import tempfile
-    digest = hashlib.sha1(os.path.abspath(path).encode('utf-8')).hexdigest()[:12]
-    target_dir = os.path.join(tempfile.gettempdir(), 'refchecker_bbl')
-    os.makedirs(target_dir, exist_ok=True)
-    target = os.path.join(target_dir, f'{os.path.splitext(os.path.basename(path))[0]}_{digest}.tex')
-    with open(path, 'r', encoding='utf-8', errors='ignore') as source, open(target, 'w', encoding='utf-8') as sink:
-        sink.write(source.read())
-    return target
