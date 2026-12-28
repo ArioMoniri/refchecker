@@ -891,7 +891,7 @@ export default function StatusSection() {
   }
 
   if (displayStatus === 'completed' && displayExtractionMethod === 'ai_only') {
-    displayMessage = 'Completed • text analysed for AI writing; references not checked'
+    displayMessage = 'Completed • AI detection only; references not checked'
   }
 
   // Final defensive clamp: the progress bar must never render past 100%,
@@ -1268,7 +1268,8 @@ export default function StatusSection() {
                 {displayTitle}
               </h2>
             )}
-            {isViewingCheck && displayStatus === 'completed' && (
+            {/* The report is about references; an AI-only run has none to report. */}
+            {isViewingCheck && displayStatus === 'completed' && displayExtractionMethod !== 'ai_only' && (
               <button
                 type="button"
                 onClick={() => setShowShare(true)}

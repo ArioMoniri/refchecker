@@ -6,7 +6,7 @@ export default function NoReferences({ runStatus, onOpenSettings, aiOnly = false
   if (runStatus === 'completed' && aiOnly) {
     return (
       <EmptyState icon="info" title="References were not checked">
-        This run used “AI detection only”: it analysed the text for signs of AI writing and did not read the reference list. The result is in the AI-text panel above. To check the references too, choose “Reference check + AI detection” in Settings, AI Detection, and run the check again.
+        This run used “AI detection only”, so the reference list was not read. The result of the text check, or the reason there is none, is in the AI-text panel above. To check the references too, choose “Reference check + AI detection” in Settings, AI Detection, and run the check again.
       </EmptyState>
     )
   }
