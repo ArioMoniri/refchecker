@@ -81,6 +81,9 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
     }
   }, [isOpen, editConfig, prefillConfig])
 
+  // A test result is about the values that were tested, not about the next ones.
+  useEffect(() => { setTestResult(null) }, [isOpen, formData])
+
   const availableProviders = useMemo(
     () => (multiuser ? PROVIDERS.filter(p => !LOCAL_ONLY_PROVIDERS.includes(p.id)) : PROVIDERS),
     [multiuser],
