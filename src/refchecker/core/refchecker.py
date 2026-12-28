@@ -435,32 +435,10 @@ class ArxivReferenceChecker:
             except Exception as exc:
                 logger.debug(f'LLM hallucination verifier init failed: {exc}')
 
-        # Initialize optional web search — prefer the hallucination provider
-        # (which is a full API provider) over the main extraction provider.
-        web_searcher = None
-        web_search_provider = (
-            (llm_config or {}).get('hallucination_provider')
-            or (llm_config or {}).get('provider')
-        )
-        try:
-            if llm_disabled:
-                # Deterministic mode: web search is LLM-backed, so it stays off.
-                raise RuntimeError('LLM use disabled')
-            from refchecker.checkers.web_search import create_web_search_checker
-            searcher = create_web_search_checker(preferred_provider=web_search_provider)
-            if searcher.available:
-                web_searcher = searcher
-                logger.debug(f'Web search verification enabled (provider: {searcher._provider_name})')
-            else:
-                logger.debug('Web search not available (no API key)')
-        except Exception as exc:
-            logger.debug(f'Web search init failed: {exc}')
-
         self.report_builder = ReportBuilder(
             report_file=report_file,
             report_format=report_format,
             llm_verifier=llm_verifier,
-            web_searcher=web_searcher,
         )
         
         if self.db_paths:

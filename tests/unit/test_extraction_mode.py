@@ -61,3 +61,13 @@ def test_a_failing_model_falls_back_to_the_parser(server, monkeypatch):
     monkeypatch.setenv('REFCHECKER_EXTRACTION_MODE', 'llm-only')
     server.mode = '401'
     assert read('webui', BIB, server) == 1
+
+
+def test_only_the_chosen_model_judges_a_reference(monkeypatch):
+    """No second search by a default model of whichever provider has a key in the environment."""
+    for name in ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_API_KEY'):
+        monkeypatch.setenv(name, 'sk-test-NotARealKey42')
+    checker = ArxivReferenceChecker(llm_config={'provider': 'vllm', 'model': 'm', 'hallucination_provider': 'openai',
+                                                'hallucination_model': 'example-model', 'skip_initialization': True, 'disabled': False})
+    assert checker.report_builder.llm_verifier.model == 'example-model'
+    assert checker.report_builder.web_searcher is None
