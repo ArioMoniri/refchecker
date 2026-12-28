@@ -8,6 +8,7 @@ import LoginPage from './components/Auth/LoginPage'
 import UserMenu from './components/Auth/UserMenu'
 import AdminPanel from './components/Admin/AdminPanel'
 import ResearchPanel from './components/Research/ResearchPanel'
+import CuratorWorkspace from './components/Curator/CuratorWorkspace'
 import TeamMenu from './components/Auth/TeamMenu'
 import SupportMenu from './components/common/SupportMenu'
 import UpdateBanner from './components/common/UpdateBanner'
@@ -259,6 +260,9 @@ function App() {
 
       {/* Research exports + benchmark (opened from the sidebar / batch form) */}
       <ResearchPanel />
+
+      {/* Full-text finder + dataset curator (opened from the sidebar) */}
+      <CuratorWorkspace />
     </div>
   )
 }
