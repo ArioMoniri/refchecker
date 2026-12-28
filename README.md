@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Extract → Verify → Detect → Share" src="assets/flow.svg" width="100%">
+  <img alt="Extract, verify, compare, report" src="assets/flow.svg" width="100%">
 </p>
 
 <p align="center">
@@ -229,13 +229,17 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 
 ### Web UI
 
-A completed check — paper preview and authors, citation-health and issue badges, export, and the 2×2 article-tools grid (retractions · gap-finder · citation-numbering · chat & summarize):
+A completed check of [*Attention Is All You Need*](https://arxiv.org/abs/1706.03762), without a language model:
 
-![RefChecker — completed check overview](assets/webui.png)
+![A completed check: paper details, summary of the verdicts, and the first references](assets/webui.png)
 
-Per-reference detail — citation usage, **In this paper** context and bibliography navigation, separate **Verification** details, source links, citation counts, and enrichment actions:
+Each reference shows the reason for its verdict first, with the cited and the found value side by side:
 
-![RefChecker — reference verification detail](assets/webui-references.png)
+![A reference with a venue warning, a suggestion and the matched record](assets/webui-references.png)
+
+**Open citation check** puts the paper beside its references and claims:
+
+![The citation check: the paper on the left, references grouped by how well they match a record on the right](assets/webui-citation-check.png)
 
 ### CLI — Startup banner
 
