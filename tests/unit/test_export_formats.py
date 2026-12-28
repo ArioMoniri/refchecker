@@ -662,3 +662,14 @@ def test_logo_present_in_pdf_html_and_docx():
     assert "Ref</font>" in export._pdf_html_for_model(m)  # PDF wordmark
     doc = zipfile.ZipFile(io.BytesIO(export.render_check_to_docx(chk))).read("word/document.xml").decode("utf-8")
     assert "RefChecker" in doc
+
+
+def test_a_script_address_from_a_paper_is_no_link_in_a_report():
+    from backend import export
+
+    check = {"id": 1, "paper_title": "Example", "status": "completed", "results": [
+        {"index": 1, "title": "Example study", "status": "unverified", "cited_url": "javascript:alert(1)", "doi": "10.5555/example.1"},
+        {"index": 2, "title": "Another example study", "status": "unverified", "cited_url": "file:///etc/hosts"}]}
+    page = export.serialize_check_to_html(check)
+    assert "javascript:" not in page and "file:" not in page
+    assert 'href="https://doi.org/10.5555/example.1"' in page
