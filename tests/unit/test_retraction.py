@@ -367,3 +367,9 @@ def test_a_partial_retraction_is_not_called_a_full_one():
 ])
 def test_a_withdrawn_conference_submission_is_not_a_withdrawn_paper(comment, status):
     assert _one({'arxiv_id': '2101.00001'}, arxiv={'2101.00001': _paper(comment=comment)})['status'] == status
+
+
+def test_a_typing_error_and_a_missing_subtitle_are_still_the_same_work():
+    record = _record('10.5555/a', f'{TITLE}: a very long invented subtitle that goes on for many more words', [RETRACTED])
+    assert _one({'title': TITLE.replace('Imaginary', 'Imagnary'), 'doi': '10.5555/a'}, crossref=[record])['status'] == 'retracted'
+    assert _one({'title': 'Imaginary shunts in a real cohort of children', 'doi': '10.5555/a'}, crossref=[record])['status'] == 'title_differs'

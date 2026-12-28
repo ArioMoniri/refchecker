@@ -14,6 +14,7 @@ Rules that keep this from accusing anyone wrongly:
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from refchecker.utils.doi_utils import normalize_doi as _normalize_doi
@@ -133,8 +134,9 @@ def _same_title(cited: str, *records: Optional[str]) -> bool:
     plain = lambda text: re.sub(r'[\W_]+', ' ', text.lower()).strip()  # noqa: E731
     for title in titles:
         short, long = sorted((plain(cited), plain(title)), key=len)
-        if len(short.split()) >= 4 and short in long:
-            return True         # a subtitle left out, on either side
+        # A subtitle left out, on either side, also with a typing error in the rest.
+        if len(short.split()) >= 4 and (short in long or SequenceMatcher(None, short, long[:len(short)]).ratio() >= 0.92):
+            return True
         if calculate_title_similarity(cited, title) >= MIN_TITLE_SIMILARITY:
             return True
     return False
