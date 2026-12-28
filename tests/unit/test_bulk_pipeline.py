@@ -2,6 +2,8 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from refchecker.core.bulk_pipeline import (
     BulkPaperResult,
     BulkLLMExtractionBatcher,
@@ -205,6 +207,18 @@ def test_verification_cache_variant_lookups():
     # A citation with another venue, DOI or author list gets its own comparison
     for field, value in (('venue', 'Imaginary Letters'), ('doi', '10.5555/other'), ('authors', ['Ashish Vaswani', 'Ann Roe'])):
         assert cache.get({**ref_a, field: value}) is None and not cache.holds({**ref_a, field: value})
+
+
+@pytest.mark.parametrize('first,second,shared', [
+    ('Roe A', 'Doe A', False), ('Ann Roe', 'Bob Roe', False), ('Roe, Ann', 'Roe, Bob', False), ('Roe JA', 'Doe JA', False),
+    ('Ann Roe', 'A. Roe', True), ('J. A. Roe', 'Jo Ann Roe', True),
+])
+def test_a_verdict_is_not_reused_for_other_people(first, second, shared):
+    """An author error (or none) of one citation must not reach another that names someone else."""
+    cache, verdict = BulkVerificationCache(), ([], 'https://doi.org/10.5555/a', {})
+    cite = lambda name: {'title': 'Imaginary shunts in a fictional cohort', 'authors': [name], 'year': 2020, 'doi': '10.5555/a'}  # noqa: E731
+    cache.put(cite(first), verdict)
+    assert (cache.get(cite(second)) is verdict) is shared
 
 
 def test_verification_cache_skips_short_titles():
