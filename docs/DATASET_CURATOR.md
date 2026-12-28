@@ -47,7 +47,7 @@ academic-refchecker --curate schema.json --paper-list papers.csv --curate-output
 | Option | Meaning |
 |---|---|
 | `--curate-output DIR` | Run folder. The same command resumes it; a run with other fields, papers, files or model is refused. The part size and the choice about supplements stay as they were at the start |
-| `--curate-retry-failed` | On resume, also repeat papers that failed, had no text or were partly read. A file of yours that cannot be read is not repeated; start a new run with another file (in the web UI: "Duplicate and edit") |
+| `--curate-retry-failed` | On resume, also repeat papers that failed, had no text or were partly read. A file of yours that cannot be read is not repeated; start a new run with another file (in the web UI: "Duplicate and edit"), which reads all papers again |
 | `--curate-include-unverified` | Export unverified values too, each with its status |
 | `--curate-export-only` | Write the exports again without calling a model |
 | `--curate-max-calls N` | Model calls per paper (default 20) |
@@ -68,7 +68,7 @@ A run ends as "finished", "finished with gaps" (a paper was not found, failed or
 1. The quoted text must be in the named place. Only whitespace, line-end hyphens, ligatures and variants of dashes, quotes and the micro sign are treated as equal. Letter case, digits, signs, decimal marks and superscripts must match. A longer quote found in one other place gets the right location; one found in several places is not verified.
 2. The number must be a whole number in that text, not part of `15`, `0.5`, `3–5` or `p53`, and with its sign and exponent.
 3. It must stand in a sentence, or in a table cell with a row label and a column header.
-   A bound in words keeps its direction ("not more than 5" is `≤5`, "18 years or older" is `≥18`). A comparison that no rule reads leaves the cell unverified, and so does a word of negation in the same clause ("no animal received more than 5 mg"), because it can turn the bound round. A multiplier does the same: "1.5 million", or `×10³`, `10*3/uL`, `1e6`, `K/µL`, "thousands" or "log" in a column header, row label, caption or footnote, is not applied, unless the field itself names that unit or scale. `103/mL` or `(109)` in a label can be 10³ or 10⁹ with a lost superscript and is refused too; a label such as "Placebo (105)" is refused for the same reason.
+   A bound in words keeps its direction ("not more than 5" is `≤5`, "18 years or older" is `≥18`). A comparison that no rule reads leaves the cell unverified, and so does a word of negation in the same clause ("no animal received more than 5 mg"), because it can turn the bound round, and a word that excludes or forbids anywhere in the sentence ("patients older than 65 years were ineligible"). These word rules are lists and can miss a wording. A multiplier does the same: "1.5 million", or `×10³`, `10*3/uL`, `1e6`, `K/µL`, "thousands" or "log" in a column header, row label, caption or footnote, or in the sentence apart from the number ("the count (×10⁹/L) was 5"), is not applied, unless the field itself names that unit or scale. `103/mL`, `109 L-1` or `(109)` in a label can be 10³ or 10⁹ with a lost superscript and is refused too; a label such as "Placebo (105)" is refused for the same reason.
 4. The unit must be printed with the number, in its table labels, or in the caption or footnotes. The unit of the field is never assumed. A longer unit, such as `mg kg-1` or "mg ... per kg", does not count as `mg`; "per kg" is also looked for elsewhere in the same clause and in the table labels, unless it belongs to another amount. A field without a unit does not take a number that is printed with one.
 5. Code converts the unit from a fixed table and records the factor or formula. Powers of ten and whole-number factors are exact. Other results are rounded to the digits printed in the source, and the unrounded value is kept in the provenance.
 6. A category, or one of the other wordings you listed, must be in the quoted text, with no word of negation or doubt (not, whether, unclear) in the same clause. A plain yes or no counts only as a whole table cell or after a label with a colon.
@@ -78,7 +78,7 @@ Kept as printed: `<`, `>`, `±` with SD, SEM or CI only when the text says which
 
 Not verified on purpose:
 
-- one end of a range ("3–5", "between 3 and 5", "doses from 3 to 5", "3 mg up to 5 mg"). After a verb of change ("increased from 3 to 5") both numbers are read
+- one end of a range ("3–5", "between 3 and 5", "doses from 3 to 5", "3 mg up to 5 mg", "3 mg–5 mg", "3 tablets–5 tablets"). After a verb of change ("increased from 3 to 5") both numbers are read
 - the number after `±` when the source does not say what it is
 - `1,234`, because the comma can be a decimal or a thousands mark
 - `10-3`, where a superscript may have been lost

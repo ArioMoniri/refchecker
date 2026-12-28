@@ -273,6 +273,9 @@ def test_the_reason_states_what_the_run_used_when_all_calls_had_ended(tmp_path):
     state = execute(folder, provider)
     # Two calls ran side by side; those that waited for a place were not sent after the limit was reached.
     assert len(provider.calls) == 2 and 'This run has used 240 tokens' in state['reason']
+    # The papers do not repeat a count that was still rising when they were stopped.
+    stopped = [folder.paper(entry['paper_id']) for entry in folder.config['papers']]
+    assert {record['reason'] for record in stopped if record['status'] == 'cancelled'} == {'The limit of the run was reached.'}
     assert export.summary(folder)['usage']['input_tokens'] + export.summary(folder)['usage']['output_tokens'] == 240
 
 

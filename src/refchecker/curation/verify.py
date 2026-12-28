@@ -21,7 +21,7 @@ from refchecker.retrieval.models import Block, Document
 
 #: Bumped when a check changes. Stored model replies are then checked again
 #: without calling the model.
-VERIFIER_VERSION = 3
+VERIFIER_VERSION = 4
 
 VERIFIED = 'verified'
 UNVERIFIED = 'unverified'
@@ -168,7 +168,7 @@ _DOUBT = re.compile(r'\b(?:whether|unclear|uncertain|unknown|unspecified|rather 
 _CLAUSE = re.compile(r';|,? \b(?:but|whereas|while|although|however)\b')
 #: A dose "per kg", "per 100 g" or "/m²", also when words stand between it and the number.
 _PER_SIZE = re.compile(
-    r'(?:\b(?i:per)\s+(?:[\d.,]+\s*)?|\b(?i:each|every)\s+|/\s?)'
+    r'(?:\b(?i:per|(?:for|in|to) (?:each|every))\s+(?:[\d.,]+\s*)?|\bevery\s+[\d.,]+\s*|\b(?i:each|every)\s+|/\s?)'
     r'(?:[kmμcd]?g|[cmdk]?m(?:\^?[23]|[²³])?|[mdμ]?[lL]|(?:body\s?)?(?:weight|mass)|BW|bw|'
     r'(?i:kilos?|(?:kilo|milli|micro)?gram(?:me)?s?|(?:square|cubic)\s+(?:centi|milli)?met(?:re|er)s?|'
     r'(?:milli|micro|deci)?lit(?:re|er)s?))(?![\w⁻^])|'
@@ -435,6 +435,14 @@ class Verifier:
         at = text.find(sentence, max(0, first - len(sentence)))
         return text[at:first], text[last:at + len(sentence)]
 
+    def _next_sentence(self, place: _Place, folded: Folded, last: int) -> str:
+        """The sentence after the one that holds the character before *last*."""
+        text = folded.text
+        at = last + len(self._around(place, folded, last - 1, last)[1])
+        while at < len(text) and text[at].isspace():
+            at += 1
+        return self.sentence(text, at, at + 1) if at < len(text) else ''
+
     # -- values ------------------------------------------------------------
 
     def _uses_decimal_comma(self, file_id: str) -> bool:
@@ -488,8 +496,17 @@ class Verifier:
         cell.qualifier = result.qualifier
         cell.notes.extend(result.notes)
         context = self._set_context(cell, place, folded, first, last, numeric=True)
-        if numbers.bound_can_be_reversed(*self._around(place, folded, first, last), result):
+        before, after = self._around(place, folded, first, last)
+        if numbers.bound_can_be_reversed(before, after, result, cell.context if place.cell is not None else ''):
             raise _Rejected('bound_not_clear')
+        if place.cell is None:
+            shown = before + '0' * (last - first) + after
+            if item.unit:  # a field in 10⁹/L takes the number of a sentence in 10⁹/L
+                shown = shown.replace(units.clean(item.unit), ' ')
+            reason, multiplier = numbers.multiplier_in_sentence(
+                shown, unit_beside=result.percent or bool(self._printed_unit(place, folded, last)))
+            if reason:
+                raise _Rejected(reason, f'The sentence prints "{multiplier}".')
         kind = numbers.spread_kind(context)
         if result.spread:
             cell.spread = f'{result.spread} ({kind})'
@@ -592,6 +609,11 @@ class Verifier:
             if unit_before(text, at) in ('', unit):
                 refuse(found)
         if place.cell is None:
+            following = self._next_sentence(place, folded, last)
+            found = _PER_SIZE.search(following)
+            # "Animals received 5 mg. This was per kg of body weight."
+            if found and not re.search(r'\d', following[:found.start()]) and unit_before(following, found.start()) in ('', unit):
+                refuse(found)
             return
         above = [cell['text'] for cell in self.grid(place.block).columns.get(place.cell['col'], [])[:6]
                  if cell['row'] < place.cell['row'] and (cell.get('header') or not re.search(r'^\W*\d', cell['text']))]
@@ -671,7 +693,7 @@ class Verifier:
         wanted = units.clean(unit)
         symbol = re.escape(wanted)
         ending = (r'(?![\w/\u00b7⁰¹²³⁴⁵⁶⁷⁸⁹⁻%]|\s*/\s*[^\W\d_]|\s+per\b|\s+[^\W\d_]{1,5}⁻|'
-                  r'\s*[.\u00b7*]?\s*[^\W\d_]{1,5}\s?(?:\^\s?[-⁻]?|-)\s?[1-4]\b)')
+                  r'\s*[.\u00b7*]?\s*[^\W\d_]{1,5}\s?(?:\^\s?[-⁻]?|-)\s?[1-4]\b|-[1-4]\b)')
         after = folded.text[last:last + 400]
         beside = re.match(rf'{_AFTER_NUMBER}\s*[-(]?\s*{symbol}{ending}', after)
         if beside:

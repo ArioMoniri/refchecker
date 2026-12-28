@@ -11,7 +11,7 @@ const cellStyle = { height: ROW_HEIGHT, borderBottom: '1px solid var(--color-bor
 function messageText(paper) {
   if (paper.step) return `Working: ${paper.step}`
   const badFile = paper.status === 'no_text' && !paper.spec
-  const extra = [paper.entered && `You entered "${paper.entered}".`, badFile && 'To use another file, choose Duplicate and edit.'].filter(Boolean).join(' ')
+  const extra = [paper.entered && `You entered "${paper.entered}".`, badFile && 'To use another file, choose Duplicate and edit; the copy reads all papers again.'].filter(Boolean).join(' ')
   if (extra) return `${PAPER_STATUS[paper.status]}. ${extra} ${paper.reason || ''}`.trim()
   return `${PAPER_STATUS[paper.status]}${paper.reason ? `: ${paper.reason}` : ''}`
 }
