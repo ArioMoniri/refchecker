@@ -2460,6 +2460,12 @@ class EnhancedHybridReferenceChecker:
             except Exception as e:
                 logger.debug("Cross-attribution skipped: %s", e)
 
+            # Say so when a group name kept the authors from being compared.
+            from refchecker.utils.text_utils import group_comparison_note
+            unread = group_comparison_note([name for name in reference.get('authors') or [] if name], verified_data.get('authors'))
+            if unread and not any('author' in (error.get('error_type'), error.get('warning_type')) for error in errors or []):
+                errors = list(errors or []) + [{'info_type': 'authors_not_compared', 'info_details': unread, 'note': True}]
+
         # Still unmatched: say what stands at the cited page and DOI.
         from refchecker.core.place_check import remark_on_unmatched
         return verified_data, remark_on_unmatched(
