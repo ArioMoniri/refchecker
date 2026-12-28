@@ -138,3 +138,26 @@ def test_a_long_text_full_of_codes_is_searched_in_seconds():
     found, _skipped = ct.find_traces('word turn0search1\n' * 100_000)
     assert len(found) == 100_000 and [found[0]['line'], found[-1]['line']] == [1, 100_000]
     assert time.monotonic() - started < 20
+
+
+@pytest.mark.parametrize("text", [
+    # Interviews are printed without quotation marks.
+    "Nurse 4: I don't have access to real-time data when I am on the ward.",
+    "Participant: I cannot access patient-specific information from home.",
+    "As of my last training, nobody had told us about sepsis bundles.",
+    "The registry held 40 entries as of my last update in March.",
+])
+def test_what_people_also_say_is_only_worth_a_look(text):
+    assert ct.check_document(text)["status"] == "check"
+
+
+@pytest.mark.parametrize("text", [
+    "I am a large language model researcher.", "I am an artificial intelligence model developer at a fictional firm.",
+])
+def test_a_profession_is_not_a_trace(text):
+    assert ct.find_traces(text)[0] == []
+
+
+def test_the_note_does_not_overrule_the_doubt_on_a_weak_trace():
+    note = ct.check_document("[Insert your findings here]")["note"]
+    assert "shows that this spot was copied" not in note and "can have another cause" in note

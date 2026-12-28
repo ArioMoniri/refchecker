@@ -101,7 +101,8 @@ def _normalize_cache_key(reference: Dict[str, Any]) -> Optional[tuple]:
 def _cited_fingerprint(reference: Dict[str, Any]) -> tuple:
     """The cited fields a verdict is about, as the checker reads them.
 
-    Authors count by surname, so 'A. Roe' and 'Ann Roe' are one citation.
+    Authors count by surname and first initial, as in the author comparison:
+    'A. Roe' and 'Ann Roe' are one citation, 'Bob Roe' and 'Doe A' are others.
     """
     from refchecker.utils.reference_fixups import fixup_reference_fields
     cited = dict(reference)
@@ -110,10 +111,19 @@ def _cited_fingerprint(reference: Dict[str, Any]) -> tuple:
     def letters(value: Any) -> str:
         return re.sub(r'[\W_]+', '', str(value or '').casefold())
 
+    def person(name: str) -> tuple:
+        words = re.sub(r'\.', ' ', name).split()
+        if ',' in name:
+            surname, given = name.split(',', 1)
+        elif len(words) > 1 and re.fullmatch(r'[A-Z]{1,3}', words[-1]) and not re.fullmatch(r'[A-Z]{1,3}', words[0]):
+            surname, given = ' '.join(words[:-1]), words[-1]     # 'Roe JA'
+        else:
+            surname, given = (words or [''])[-1], ' '.join(words[:-1])
+        return letters(surname), letters(given)[:1]
+
     authors = cited.get('authors') or []
     names = [str(name.get('name') if isinstance(name, dict) else name or '') for name in (authors if isinstance(authors, list) else [authors])]
-    surnames = tuple(letters(name.split(',')[0] if ',' in name else (name.split() or [''])[-1]) for name in names)
-    return (letters(cited.get('title')), surnames, str(cited.get('year') or ''), letters(cited.get('venue') or cited.get('journal')),
+    return (letters(cited.get('title')), tuple(map(person, names)), str(cited.get('year') or ''), letters(cited.get('venue') or cited.get('journal')),
             *(str(cited.get(key) or '').strip().rstrip('/').casefold() for key in ('doi', 'url', 'cited_url')))
 
 

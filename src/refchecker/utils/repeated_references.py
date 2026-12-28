@@ -25,19 +25,38 @@ def _doi(entry: Dict[str, Any]) -> str:
 
 
 def _first_author(entry: Dict[str, Any]) -> frozenset:
+    """The names of the first author without initials, or nothing when unknown."""
     authors = entry.get('authors') or []
     first = authors[0] if isinstance(authors, list) and authors else authors if isinstance(authors, str) else ''
     if isinstance(first, dict):
         first = first.get('name') or ''
-    folded = ''.join(ch for ch in unicodedata.normalize('NFKD', str(first).casefold()) if not unicodedata.combining(ch))
-    return frozenset(re.findall(r'[^\W\d_]{3,}', folded))
+    plain = ''.join(ch for ch in unicodedata.normalize('NFKD', str(first)) if not unicodedata.combining(ch))
+    words = re.findall(r'[^\W\d_]+', plain)
+    names = [word for word in words if not (len(word) == 1 and word.isascii()) and not (word.isupper() and len(word) <= 3)]
+    return frozenset(word.casefold() for word in names or sorted(words, key=len)[-1:])
+
+
+def _other_first_author(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """True when both entries name a first author and these are two people."""
+    from refchecker.checkers.pubmed import _first_surname
+    name_a, name_b = _first_author(a), _first_author(b)
+    if not name_a or not name_b or name_a <= name_b or name_b <= name_a:
+        return False
+    surnames = [_letters(_first_surname(entry['authors'][:1] if isinstance(entry['authors'], list) else [entry['authors']])) for entry in (a, b)]
+    return surnames[0] != surnames[1] or not surnames[0]
+
+
+def _differs(a: Dict[str, Any], b: Dict[str, Any], *keys: str) -> bool:
+    first, second = (next((_letters(entry[key]) for key in keys if entry.get(key)), '') for entry in (a, b))
+    return bool(first and second and first != second)
 
 
 def same_work(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     """Same title, and nothing that tells the works apart.
 
-    'Editorial' by two authors in two years, or one title with two DOIs, are
-    two works (or one of them has the wrong DOI, which has to be checked).
+    One title by two first authors, in two volumes or with two DOIs is two works
+    (or one entry is wrong, and then it is no repeat either). A short title
+    ('Editorial') in two journals is no evidence on its own.
     """
     title = _letters(a.get('title'))
     if not title or title != _letters(b.get('title')):
@@ -46,14 +65,12 @@ def same_work(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     if doi_a and doi_b:
         return doi_a == doi_b
     year_a, year_b = str(a.get('year') or ''), str(b.get('year') or '')
-    name_a, name_b = _first_author(a), _first_author(b)
     years = [int(year[:4]) for year in (year_a, year_b) if year[:4].isdigit()]
     if len(years) == 2 and abs(years[0] - years[1]) > 1:
         return False      # a yearly report; a preprint and its journal version are a year apart at most
-    other_year = len(years) == 2 and years[0] != years[1]
-    other_author = bool(name_a and name_b and not name_a & name_b)
-    # A short title ('Introduction') is no evidence on its own.
-    return not (other_author and (other_year or len(title) < 20))
+    if _other_first_author(a, b) or (_differs(a, b, 'cited_volume', 'volume') and (not years or years[0] == years[-1])):
+        return False
+    return len(title) >= 20 or not _differs(a, b, 'venue', 'journal')
 
 
 def mark_repeated_references(references: Sequence[Dict[str, Any]], cited: Optional[Sequence[Dict[str, Any]]] = None) -> int:

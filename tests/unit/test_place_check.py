@@ -472,3 +472,11 @@ def test_counts_per_journal(tmp_path):
 def test_a_vancouver_first_author_agrees_in_the_near_miss_columns():
     agree, conflict = rx._field_agreement({'authors': ['Doe JA'], 'raw_text': ''}, {'authors': ['J. A. Doe']}, None)
     assert (agree, conflict) == (['first_author'], [])
+
+
+def test_authors_in_another_script_are_not_called_other_people():
+    """An English title over names in their own script: Li Ming may be the author of the record."""
+    from refchecker.core.place_check import UNCLEAR, compare_work
+    record = {'title': 'Gadget calibration in imaginary wards', 'authors': ['Li, Ming']}
+    reference = {'title': 'Invented shunts of the far north and their fictional barriers', 'authors': ['\u674e \u660e'], 'raw_text': ''}
+    assert compare_work(reference, record) == (UNCLEAR, 'other_script')

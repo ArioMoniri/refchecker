@@ -117,7 +117,8 @@ def read_pdf_provenance(pdf_path: Optional[str]) -> Dict[str, object]:
     for field, value in tool_fields.items():
         low = (value or "").lower()
         for marker in _AI_TOOL_MARKERS:
-            if marker in low:
+            # A name of its own: "Lombard Press" does not name Bard.
+            if re.search(rf"(?<![a-z]){re.escape(marker)}" + ("" if marker.startswith("gpt") else "(?![a-z])"), low):
                 mentions.append({"field": field, "value": value or "", "matched": marker})
                 break
     source_type = xmp.get("digital_source_type")
