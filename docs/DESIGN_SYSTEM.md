@@ -39,13 +39,23 @@ A Content Security Policy in front of the app must allow `style-src 'unsafe-inli
 ## Verdicts
 
 `utils/verdicts.js` is the only map from a status to its word and colour, and `StatusMark` the only
-place that draws it. The status always comes from `getEffectiveReferenceStatus`. Each verdict has its
+place that draws it. The status always comes from `getEffectiveReferenceStatus`, which can be applied
+to its own output. `backend/reference_status.py` holds the same rules for the history counters and
+the exported report, and one list of cases (`tests/fixtures/reference_status_cases.json`) tests all
+three. Each verdict has its
 own silhouette and is always accompanied by its word or, in a dense row, by a mark with an
-accessible name. A status the app does not know shows as "Unknown", never as a pass.
+accessible name.
+
+Only a result can be a pass. A reference that was waiting, running, cancelled, skipped or timed out
+when the run ended reads "Not checked". A result without a verdict, or with a status this version
+does not know, reads "Unknown". Neither is counted as processed-and-verified, and neither is part of
+the health score. Two cases do count as verified: a reference whose issues were withdrawn by the
+language-model check, and one whose only differences are allowed by the citation style. The second is
+shown on the card and counted in the summary as "not counted", with the cited and found values.
 
 | Verdict | Mark | Light | On surface | Dark | On surface |
 |---|---|---|---|---|---|
-| Verified | disc, check | `#0a755a` | 5.3 | `#3cc9a0` | 8.0 |
+| Verified | disc, check | `#0a755a` | 5.7 | `#3cc9a0` | 8.0 |
 | Likely hallucinated | octagon, bang | `#a8480b` | 5.8 | `#ff9e5e` | 8.2 |
 | Error | rounded square, cross | `#c02b30` | 5.8 | `#ff8a8a` | 7.3 |
 | Warning | triangle, bang | `#8f5600` | 6.0 | `#f2b84b` | 9.3 |
@@ -66,13 +76,28 @@ diamond (likely hallucinated) and ring (no verdict). `utils/graphMarks.js` holds
 The 3D graph can draw spheres only, so it relies on colour, its legend and the hover label.
 
 Wording: a flagged reference is "likely hallucinated". The app reports what it found and does not
-call a reference fake or fabricated. A run that stopped early says so and gets no health score.
+call a reference fake or fabricated. A run that stopped early or failed says so and gets no health
+score. "No references found" is said only after a completed run.
+
+A correction the reader accepts is not a result. The verdict, the counts and the score stay until the
+reference has been checked again; until then the row says "checking again" or "not re-checked" with
+the reason.
+
+## Rows and their actions
+
+- `utils/referenceIdentity.js` holds the only two numbers a row has: `refNumber` for the reader and
+  `refRequestId` for the server, which counts from 1 and keeps gaps after a removal. Never send
+  `ref.index`: it is the position on screen.
+- What an action answers, an error or a list of suggestions, opens in the row it was started from.
+- Refreshing the open check leaves it on screen until the new data is there.
+- `CardBoundary` keeps one reference that cannot be drawn from taking the page with it.
 
 ## Tokens
 
 - **Neutrals**: one ramp with a trace of green: `--color-bg-primary` (page), `--color-surface`
   (cards), `--color-bg-tertiary` (raised, tracks), `--color-bg-hover`.
-- **Text**: `--color-text-primary`, `-secondary`, `-muted`. Do not go lighter.
+- **Text**: `--color-text-primary`, `-secondary`, `-muted`. Do not go lighter. Muted text is not for
+  `--status-*-fill`: in the dark theme it falls below 4.5:1 there.
 - **Accent**: `--color-accent`, for the main action, links, focus and the selected item.
 - **Type**: system font, 14/20 body, 13/20 dense rows, 12 for hints. Weights 400, 500 and 600.
   Sentence case, no letter-spacing, tabular figures for counts. Serif only for the paper's own text.
@@ -137,16 +162,16 @@ the part it points to rather than adding an exception.
 
 Taken on 28 December 2026 in headless Chromium 158 on a shared 4-core Linux machine without a GPU,
 1440 by 900, a synthetic finished check, scrolling 60px per frame for 240 frames, median of 5 runs.
-"Before" is commit `8bb10ff2`.
+"Before" is commit `8bb10ff2`, "now" is `f3babc61`.
 
 | 500 references | Mean frame | 95th percentile | Main thread per frame | Idle for 2 s |
 |---|---|---|---|---|
-| Light, before | 16.7 ms | 19.0 ms | 7.4 ms | 306 ms |
-| Light, now | 16.7 ms | 18.8 ms | 7.6 ms | 0.4 ms |
-| Dark, before | 16.7 ms | 18.5 ms | 7.3 ms | 208 ms |
-| Dark, now | 16.7 ms | 19.1 ms | 8.7 ms | 0.5 ms |
+| Light, before | 16.7 ms | 17.6 ms | 6.8 ms | 267 ms |
+| Light, now | 16.7 ms | 17.7 ms | 7.1 ms | 0.4 ms |
+| Dark, before | 16.6 ms | 17.5 ms | 6.3 ms | 187 ms |
+| Dark, now | 16.7 ms | 17.7 ms | 7.2 ms | 0.4 ms |
 
-- JavaScript for the first page: 253 kB gzip in five files; before, 384 kB in one.
+- JavaScript for the first page: 255 kB gzip in five files; before, 384 kB in one.
 - Streaming 300 results: no task over 50 ms; cumulative layout shift 0.014, the same as before.
 - No glass filter is active while nothing moves.
 

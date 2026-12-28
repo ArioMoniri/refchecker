@@ -723,10 +723,12 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                       type="button"
                     >Apply fix</button>
                   )}
-                  <button onClick={() => rejectCorrection(ref, i)} disabled={checking}
-                    className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={decision?.status === 'rejected'}
-                    type="button"
-                  >Don't apply</button>
+                  {(hasFix || decision) && (
+                    <button onClick={() => rejectCorrection(ref, i)} disabled={checking}
+                      className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={decision?.status === 'rejected'}
+                      type="button"
+                    >Don't apply</button>
+                  )}
                   <button onClick={() => startEditing(key, correctedStr)}
                     className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={editingKey === key}
                     type="button"
