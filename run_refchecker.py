@@ -21,8 +21,7 @@ import os
 # Add the src directory to Python path so refchecker package can be found
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
-from refchecker.core.refchecker import main
+from refchecker.core.refchecker import run
 
 if __name__ == "__main__":
-    # Propagate main()'s return value as the process exit code (non-zero on failure).
-    sys.exit(main())
+    run()

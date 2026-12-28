@@ -50,7 +50,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Add a Hugging Face detector by id · search the Hub | ✅ | ✅ | ✅ `--add-detector hf:<repo>` · `--search-detectors` | ✅ | Never runs repo code; uncalibrated until calibrated |
 | Detector calibration on known-human text | shows status | shows status | ✅ `--calibrate-detector KEY --human-text PATH` | ✅ | The corpus is a local folder, so calibration runs from the CLI |
 | Per-reference chat (full-text grounded, TL;DR fallback) + Summarize | ✅ | ✅ | — | — | Separate model selection per feature |
-| Share / export (HTML · Markdown · PDF · DOCX · RIS · video) | ✅ | ✅ | — (CLI uses report files) | — | Interactive share surface; CLI emits report files |
+| Share / export (HTML · Markdown · PDF · DOCX · RIS · video) | ✅ | ✅ | ✅ `refchecker-webui check --export FILE` · `--report-format ris` | — | The video is web and desktop only |
 | Live token / $ telemetry per LLM flow | ✅ | ✅ | — | ✅ (per-request usage) | UI meter is web/desktop; usage returned by API |
 | Structured machine-readable output | ✅ | ✅ | ✅ `--json` | ✅ (JSON) | CLI: progress→stderr, JSON→stdout |
 | Bulk / batch checking | ✅ | ✅ | ✅ (`academic-refchecker --paper-list` / `--openreview`) | ✅ | See the README Bulk Checking section |
@@ -255,16 +255,18 @@ AssetFeed scores English text, with its overall score covering at most approxima
 the first 3,000 words. Its credit-based USD cost is shown as unknown in usage totals.
 
 ```bash
-# Local heuristic backend (still requires explicit consent)
-refchecker-webui check --paper ./paper.pdf \
+# An installed local detector (still requires explicit consent)
+academic-refchecker --paper ./paper.pdf \
     --ai-detection local --ai-detection-consent
 
-# External API backend
-refchecker-webui check --paper ./paper.pdf --ai-detection api \
+# An outside service
+academic-refchecker --paper ./paper.pdf --ai-detection api \
     --ai-detection-consent --ai-detection-service pangram \
     --ai-detection-key $PANGRAM_KEY
-# JSON key: ai_detection { band, score, backend, ... }
+# JSON key: ai_detection { band, overall_score, backend_used, ... }
 ```
+
+`refchecker-webui check` takes the same options, and `--paper-list` runs them on every paper of a list.
 
 `--ai-detection` **requires** `--ai-detection-consent`; without it the CLI exits
 with an error. The CLI never runs detection unless you opt in.
@@ -355,11 +357,13 @@ cannot be read here: only the companies can do that. The app says so, with links
 to request access.
 
 ```bash
-refchecker-webui check --list-watermark-providers
-refchecker-webui check --paper ./paper.pdf --chatbot-traces --provenance-metadata
-refchecker-webui check --paper ./paper.pdf --openai-provenance
-refchecker-webui check --paper ./paper.pdf --watermark-profile NAME
+academic-refchecker --list-watermark-providers
+academic-refchecker --paper ./paper.pdf --chatbot-traces --provenance-metadata
+academic-refchecker --paper ./paper.pdf --openai-provenance
+academic-refchecker --paper-list papers.txt --watermark-profile NAME
 ```
+
+`refchecker-webui check` takes the same options.
 
 Web: Settings → AI Detection → AI marks & chatbot traces. The result is stored
 with the check and included in exports. The limits of each check, the profile

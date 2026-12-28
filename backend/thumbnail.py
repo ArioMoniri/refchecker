@@ -94,7 +94,7 @@ def get_pdf_page_preview_cache_path(
 def get_pdf_page_count(pdf_path: str) -> int:
     """Return the number of pages in a PDF, or 0 on any failure."""
     try:
-        import fitz  # PyMuPDF
+        import pymupdf as fitz  # PyMuPDF
         if not os.path.exists(pdf_path):
             return 0
         doc = fitz.open(pdf_path)
@@ -119,7 +119,7 @@ def generate_pdf_page_preview(
     its own PNG so the frontend can request pages lazily.
     """
     try:
-        import fitz  # PyMuPDF
+        import pymupdf as fitz  # PyMuPDF
         if not os.path.exists(pdf_path):
             logger.error(f"PDF file not found: {pdf_path}")
             return None
@@ -197,7 +197,7 @@ def generate_pdf_thumbnail(
         Path to the generated thumbnail, or None if generation failed
     """
     try:
-        import fitz  # PyMuPDF
+        import pymupdf as fitz  # PyMuPDF
         
         if not os.path.exists(pdf_path):
             logger.error(f"PDF file not found: {pdf_path}")
@@ -338,7 +338,7 @@ def generate_pdf_preview(
         Path to the generated preview, or None if generation failed
     """
     try:
-        import fitz  # PyMuPDF
+        import pymupdf as fitz  # PyMuPDF
         
         if not os.path.exists(pdf_path):
             logger.error(f"PDF file not found: {pdf_path}")
@@ -602,7 +602,7 @@ def get_text_thumbnail(
         Path to the generated thumbnail, or None if generation failed
     """
     try:
-        import fitz
+        import pymupdf as fitz
         
         output_path = get_thumbnail_cache_path(source_identifier or f"text_{check_id}", check_id, cache_dir=cache_dir)
 
@@ -713,7 +713,7 @@ def get_text_preview(
         Path to the generated preview, or None if generation failed
     """
     try:
-        import fitz
+        import pymupdf as fitz
         
         output_path = get_preview_cache_path(source_identifier or f"text_{check_id}", check_id, cache_dir=cache_dir)
 
@@ -1140,7 +1140,7 @@ def locate_text_spans_in_pdf(pdf_path, targets, max_pages=80):
         }
 
     try:
-        import fitz  # PyMuPDF
+        import pymupdf as fitz  # PyMuPDF
     except Exception:
         return [_empty(t) for t in targets]
     try:

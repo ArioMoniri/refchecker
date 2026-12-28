@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import cli
+from refchecker.ai_detection import cli as ai_cli
 from backend import main as backend_main
 from backend.auth import UserInfo, require_user
 from refchecker.ai_detection import calibration, hf_registry, local_backend
@@ -172,7 +173,7 @@ def test_cli_add_detector_registers_and_selects_it(storage, hub, capsys):
 
     # Not installed yet → --detectors refuses it and names it as available.
     with pytest.raises(cli.DetectorSelectionError) as ei:
-        cli._resolve_selected_detectors("hf:Acme/Detector")
+        ai_cli.resolve_selected_detectors("hf:Acme/Detector")
     assert "not installed: hf:acme/detector" in str(ei.value)
     assert "hf:acme/detector" in ei.value.available
 
@@ -181,7 +182,7 @@ def test_cli_add_detector_registers_and_selects_it(storage, hub, capsys):
     orig = model_manager.is_detector_installed
     model_manager.is_detector_installed = lambda k: k == "hf:acme/detector"
     try:
-        assert cli._resolve_selected_detectors("HF:Acme/Detector") == ["hf:acme/detector"]
+        assert ai_cli.resolve_selected_detectors("HF:Acme/Detector") == ["hf:acme/detector"]
     finally:
         model_manager.is_detector_installed = orig
 

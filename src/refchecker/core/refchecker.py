@@ -43,6 +43,7 @@ import argparse
 import sys
 import json
 import random
+import contextlib
 import csv
 import subprocess
 from refchecker.core.hallucination_policy import should_check_hallucination, assess_hallucination
@@ -63,7 +64,12 @@ from refchecker.utils.url_utils import (
     normalize_arxiv_id,
 )
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
+from refchecker.utils.cli_support import (
+    CliParser, ResultStream, database_path_error, leave, output_path_error, positive_int,
+    print_error, provider_package_error, save_stdin_document, write_file_atomically,
+)
 from refchecker.utils.config_validator import ConfigValidator
+from refchecker.utils.text_files import read_text_file
 from refchecker.utils.reference_fixups import (
     VENUE_TAIL_QUOTES,
     fixup_reference_fields,
@@ -127,24 +133,27 @@ def get_llm_api_key_interactive(provider: str) -> str:
 
     provider_display = provider_names.get(provider, provider.capitalize())
 
-    print(f"\n{provider_display} API key not found in environment variables.")
-    print(f"Checked environment variables: {', '.join(_PROVIDER_ENV_VARS.get(provider, []))}")
-    print(f"Please enter your {provider_display} API key (input will be hidden):")
+    variables = ', '.join(_PROVIDER_ENV_VARS.get(provider, []))
+    if not (sys.stdin and sys.stdin.isatty()):
+        # A script or CI job cannot answer a prompt.
+        print(f"No {provider_display} API key found. Set one of: {variables}", file=sys.stderr)
+        return None
+    print(f"\n{provider_display} API key not found in environment variables.", file=sys.stderr)
+    print(f"Checked environment variables: {variables}", file=sys.stderr)
+    print(f"Please enter your {provider_display} API key (input will be hidden):", file=sys.stderr)
 
     try:
         api_key = getpass.getpass("API key: ").strip()
-        if api_key:
-            return api_key
-        else:
-            print("No API key provided.")
-            return None
-    except KeyboardInterrupt:
-        print("\nOperation cancelled by user.")
+    except (KeyboardInterrupt, EOFError):
+        print("\nOperation cancelled by user.", file=sys.stderr)
         return None
+    if not api_key:
+        print("No API key provided.", file=sys.stderr)
+    return api_key or None
 
 
-def setup_logging(debug_mode=False, level=None):
-    """Set up logging configuration"""
+def setup_logging(debug_mode=False, level=None, console_level=None):
+    """Set up logging. The console handler writes to stderr, so stdout holds results only."""
     # Configure root logger to control all child loggers
     root_logger = logging.getLogger()
     # Set level based on debug_mode if not explicitly provided
@@ -180,15 +189,12 @@ def setup_logging(debug_mode=False, level=None):
         root_logger.addHandler(file_handler)
     
     # Add console handler with INFO or DEBUG level based on debug_mode
-    console_handler = logging.StreamHandler(stream=sys.stdout)
-    if debug_mode:
-        console_handler.setLevel(logging.DEBUG)
-    else:
-        console_handler.setLevel(logging.INFO)
+    console_handler = logging.StreamHandler(stream=sys.stderr)
+    console_handler.setLevel(console_level or (logging.DEBUG if debug_mode else logging.INFO))
     console_handler.setFormatter(console_formatter)
     root_logger.addHandler(console_handler)
     
-    # Suppress ArXiv library logging to stdout
+    # Quieten the ArXiv library
     arxiv_logger = logging.getLogger('arxiv')
     arxiv_logger.setLevel(logging.WARNING)  # Only show warnings and errors
     
@@ -204,6 +210,12 @@ def setup_logging(debug_mode=False, level=None):
 
 # Initialize logger (default to INFO for console)
 logger = setup_logging(debug_mode=False)
+
+
+def is_pdf_file(path):
+    """Whether the file starts like a PDF. The header may follow up to 1024 bytes of other data."""
+    with open(path, 'rb') as handle:
+        return b'%PDF-' in handle.read(1024)
 
 
 def resolve_input_spec(input_spec):
@@ -226,39 +238,42 @@ def resolve_input_spec(input_spec):
                 return None, pdf_url
             raise ValueError(f"Could not extract paper ID from OpenReview URL: {spec}")
 
-        if (spec.lower().endswith('.pdf') or
-            'pdf' in spec.lower() or
-            '/content' in spec or
-            'bitstreams' in spec or
-            spec.endswith('/download')):
+        from refchecker.core.corpus import is_pdf_url
+        if is_pdf_url(spec):
             return None, spec
 
         paper_id = extract_arxiv_id_from_url(spec)
         if not paper_id:
-            raise ValueError(f"Could not extract arXiv ID from URL: {spec}")
+            raise ValueError(
+                f"{spec} is not an arXiv, DOI, OpenReview or PDF link. "
+                "Download the PDF and give its path, or give the paper's DOI."
+            )
         return paper_id, None
 
+    from refchecker.core.corpus import SUPPORTED_FILE_EXTENSIONS
+    supported = ', '.join(SUPPORTED_FILE_EXTENSIONS)
     if os.path.exists(expanded_spec):
-        if not (expanded_spec.lower().endswith('.pdf') or
-                expanded_spec.lower().endswith('.tex') or
-                expanded_spec.lower().endswith('.txt') or
-                expanded_spec.lower().endswith('.bib')):
-            raise ValueError(
-                "Unsupported file type. Supported formats: .pdf, .tex, .txt, .bib"
-            )
+        if not expanded_spec.lower().endswith(SUPPORTED_FILE_EXTENSIONS):
+            raise ValueError(f"Unsupported file type: {spec}. Supported formats: {supported}")
+        if expanded_spec.lower().endswith('.pdf') and not is_pdf_file(expanded_spec):
+            raise ValueError(f"{spec} is not a PDF file, whatever its name says")
         return None, expanded_spec
 
     paper_id = normalize_arxiv_id(spec)
     if paper_id:
         return paper_id, None
 
+    looks_like_path = spec.startswith(('.', '/', '~')) or os.sep in spec
+    if looks_like_path or re.search(r'\.[A-Za-z]{2,5}$', spec):
+        raise ValueError(f"File not found: {spec}")
+
     raise ValueError(
-        "Paper input must be an HTTP(S) paper URL, a valid arXiv ID, "
-        "or a supported local file; paper-title search is not supported."
+        "Give an arXiv ID, a DOI, PMID or PMCID, the URL of the paper, or a local file "
+        f"({supported}); paper-title search is not supported."
     )
 
 
-def _run_benchmark_cli(checker, args):
+def _run_benchmark_cli(checker, args, results=None):
     """Score the checker against a labelled reference file (``--benchmark``)."""
     # Shared with the web UI's Benchmark page (refchecker.core.benchmark).
     from refchecker.core.benchmark import format_summary, parse_fabricated_values, run_benchmark_file
@@ -283,8 +298,11 @@ def _run_benchmark_cli(checker, args):
             on_loaded=lambda items: print(f"Benchmark: {len(items)} labelled references from {args.benchmark}"),
         )
     except (OSError, ValueError) as exc:
-        print(f"Error: {exc}")
+        print_error(exc)
         return 1
+    if results is not None:
+        json.dump(summary, results, indent=2, ensure_ascii=False)
+        results.write('\n')
     print()
     print(format_summary(summary))
     if args.benchmark_output:
@@ -295,17 +313,10 @@ def _run_benchmark_cli(checker, args):
 
 def load_paper_specs_from_file(list_path):
     """Load newline-delimited paper specs, ignoring blanks and comments."""
-    specs = []
-    # Accept UTF-8 files written with BOM by Windows editors and PowerShell.
-    with open(list_path, 'r', encoding='utf-8-sig') as f:
-        for line in f:
-            spec = line.strip()
-            if spec and not spec.startswith('#'):
-                specs.append(spec)
-
+    specs = [line.strip() for line in read_text_file(list_path).splitlines()]
+    specs = [spec for spec in specs if spec and not spec.startswith('#')]
     if not specs:
         raise ValueError(f"No paper specifications found in {list_path}")
-
     return specs
 
 
@@ -357,6 +368,9 @@ class ArxivReferenceChecker:
         self.last_download_error = None
         # Set by the CLI with --check-claims or --check-retractions (ClaimCheckJob, NoticeJob or both).
         self.claim_check = None
+        #: AI-text and AI-mark checks (refchecker.core.ai_checks), and one result per paper.
+        self.ai_checks = None
+        self.ai_check_results = []
         self._claim_check_results = {}
         self.semantic_scholar_api_key = semantic_scholar_api_key
         explicit_db_paths = dict(db_paths or {})
@@ -404,7 +418,7 @@ class ArxivReferenceChecker:
                     # --hallucination-model alone overrides the model while
                     # sharing the extraction provider and key.
                     h_model = (llm_config or {}).get('hallucination_model') or (llm_config or {}).get('model')
-                    h_api_key = None   # let verifier resolve from env
+                    h_api_key = (llm_config or {}).get('api_key')  # else the verifier reads the environment
                     h_endpoint = (llm_config or {}).get('endpoint')
                 else:
                     # Main provider (e.g. vllm) does not support hallucination;
@@ -651,6 +665,7 @@ class ArxivReferenceChecker:
             'total_unverified_refs': self.total_unverified_refs,
             'papers_extraction_failed': len(getattr(self, 'extraction_failures', None) or []),
             'incomplete_extractions': list(getattr(self, 'incomplete_extractions', None) or []),
+            'ai_checks': list(getattr(self, 'ai_check_results', None) or []),
         }
 
     def _build_structured_report_records(self):
@@ -682,7 +697,19 @@ class ArxivReferenceChecker:
         if not self.report_file or (self.fatal_error and not getattr(self, 'extraction_failures', None)):
             return
         payload = payload or self._build_structured_report_payload()
+        if getattr(self, 'interrupted', False):
+            payload['summary']['interrupted'] = True
         self.report_builder.write_structured_report(payload)
+        if self.report_file != '-':
+            print(f"💾 Report written to: {self.report_file}")
+
+    def _fail_input(self, input_spec, message):
+        """An input that gave no paper at all: said once and recorded in the report."""
+        print(f"\n  ❌  {message}")
+        self.fatal_error = True
+        self.fatal_error_message = message
+        self.last_bibliography_extraction_method = 'structured source'  # no parsing hint for a missing paper
+        self.record_extraction_failure(None, reason=message, input_spec=input_spec)['extraction_method'] = ''
 
     def record_extraction_failure(self, paper, reason=None, input_spec=None):
         """Record that no references could be extracted from ``paper``.
@@ -736,12 +763,10 @@ class ArxivReferenceChecker:
 
         self.fatal_error = True
         self.fatal_error_message = message
-        logger.error(message)
-
-        if not debug_mode:
-            print(f"\n  ❌  {message}")
-            if guidance:
-                print(f"      {guidance}")
+        logger.debug(message)
+        print(f"\n  ❌  {message}")
+        if guidance:
+            print(f"      {guidance}")
     
     def _initialize_llm_extractor(self):
         """Initialize LLM-based reference extraction if enabled"""
@@ -760,7 +785,10 @@ class ArxivReferenceChecker:
         
         # Use command line overrides if provided, otherwise use config
         if self.llm_config_override:
-            provider_name = self.llm_config_override['provider']
+            provider_name = self.llm_config_override.get('provider')
+            if not provider_name:  # only a hallucination provider was chosen
+                self.llm_enabled = False
+                return None
             provider_config = self.config.get("llm", {}).get(provider_name, {}).copy()
             
             # Override with command line parameters
@@ -1236,7 +1264,7 @@ class ArxivReferenceChecker:
             def __init__(self, path, is_url=False, metadata=None):
                 self.file_path = path
                 self.is_url = is_url
-                self.is_latex = path.lower().endswith('.tex')
+                self.is_latex = path.lower().endswith(('.tex', '.bbl'))
                 self.is_text_refs = path.lower().endswith('.txt')
                 self.is_bibtex = path.lower().endswith('.bib')
                 self.canonical_url = path if is_url else None
@@ -1444,6 +1472,17 @@ class ArxivReferenceChecker:
             self.last_download_error = str(e)
             return None
 
+    @staticmethod
+    def references_from_latex(text, file_path=None):
+        """References of a .tex or .bbl document read by the LaTeX parser; empty when it holds no known format."""
+        latex_format = detect_latex_bibliography_format(text) if text else {'is_latex': False}
+        if not latex_format['is_latex']:
+            return []
+        logger.info(f"Detected LaTeX bibliography format: {latex_format['format_type']}")
+        references = extract_latex_references(text, file_path)
+        logger.info(f"Extracted {len(references)} references using LaTeX parser")
+        return references
+
     def extract_text_from_latex(self, latex_file_path):
         """
         Extract text from a LaTeX file
@@ -1455,24 +1494,11 @@ class ArxivReferenceChecker:
             String containing the LaTeX file content
         """
         try:
-            logger.info(f"Reading LaTeX file: {latex_file_path}")
-            with open(latex_file_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-            logger.info(f"Successfully read LaTeX file with {len(content)} characters")
+            content = read_text_file(latex_file_path)
+            logger.debug(f"Read LaTeX file {latex_file_path} ({len(content)} characters)")
             return content
-        except UnicodeDecodeError:
-            # Try with latin-1 encoding if utf-8 fails
-            try:
-                logger.warning(f"UTF-8 encoding failed for {latex_file_path}, trying latin-1")
-                with open(latex_file_path, 'r', encoding='latin-1') as f:
-                    content = f.read()
-                logger.info(f"Read LaTeX file with latin-1 encoding")
-                return content
-            except Exception as e:
-                logger.error(f"Failed to read LaTeX file {latex_file_path} with latin-1: {e}")
-                return None
-        except Exception as e:
-            logger.error(f"Failed to read LaTeX file {latex_file_path}: {e}")
+        except (OSError, ValueError) as e:
+            logger.error(f"Could not read {latex_file_path}: {e}")
             return None
 
     def extract_text_from_pdf(self, pdf_content):
@@ -4180,98 +4206,95 @@ class ArxivReferenceChecker:
         if not self.verification_output_file:
             logger.debug("No output file specified, skipping error file write")
             return
-            
-        if not self.errors:
-            logger.debug("No errors to write to output file")
-            return
-            
-        try:
-            with open(self.verification_output_file, 'w', encoding='utf-8', errors='replace') as f:
-                f.write("REFERENCE VERIFICATION ERRORS\n")
-                
-                # Track paper info to avoid duplicates in single paper mode
-                paper_info_written = False
-                
-                for error_entry in self.errors:
-                    # For single paper mode, only write paper info once
-                    if self.single_paper_mode and self.current_paper_info:
-                        # Check if this is the first error for this paper
-                        if not paper_info_written:
-                            f.write(f"\nPAPER: {self.current_paper_info['title']}\n")
-                            f.write(f"Paper ID: {self.current_paper_info['id']}\n")
-                            f.write(f"URL: {self.current_paper_info['url']}\n")
-                            f.write(f"Authors: {self.current_paper_info['authors']}\n")
-                            f.write(f"Year: {self.current_paper_info['year']}\n")
-                            f.write("-" * 80 + "\n")
-                            paper_info_written = True
-                    else:
-                        # Multi-paper mode - write paper info for each error
-                        f.write(f"\nPAPER: {error_entry['source_title']}\n")
-                        f.write(f"Paper ID: {error_entry['source_paper_id']}\n")
-                        f.write(f"URL: {error_entry['source_url']}\n")
-                        f.write(f"Authors: {error_entry['source_authors']}\n")
-                        f.write(f"Year: {error_entry['source_year']}\n")
+
+        def write(f):
+            f.write("REFERENCE VERIFICATION ERRORS\n")
+            if not self.errors:
+                # Written all the same, so that an earlier run's file is not taken for this one's.
+                f.write("\nNo discrepancies found.\n")
+
+            # Track paper info to avoid duplicates in single paper mode
+            paper_info_written = False
+
+            for error_entry in self.errors:
+                # For single paper mode, only write paper info once
+                if self.single_paper_mode and self.current_paper_info:
+                    # Check if this is the first error for this paper
+                    if not paper_info_written:
+                        f.write(f"\nPAPER: {self.current_paper_info['title']}\n")
+                        f.write(f"Paper ID: {self.current_paper_info['id']}\n")
+                        f.write(f"URL: {self.current_paper_info['url']}\n")
+                        f.write(f"Authors: {self.current_paper_info['authors']}\n")
+                        f.write(f"Year: {self.current_paper_info['year']}\n")
                         f.write("-" * 80 + "\n")
-                    
-                    f.write(f"REFERENCE: {error_entry['ref_title']}\n")
-                    
-                    # Add emoji based on error type
-                    error_type = error_entry['error_type']
-                    if error_type == 'unverified':
-                        emoji = "❓"
-                    elif error_type in ['year', 'venue']:  # Warning types
-                        emoji = "⚠️"
-                    elif error_type == 'url':  # Info type (ArXiv URL suggestion)
-                        emoji = "ℹ️"
-                    else:  # Error types (title, author, doi, multiple, etc.)
-                        emoji = "❌"
-                    
-                    f.write(f"Type: {emoji} {error_entry['error_type']}\n")
-                    f.write(f"Details: {error_entry['error_details']}\n\n")
-                    
-                    # Show raw text of the original reference
-                    if error_entry.get('ref_raw_text'):
-                        f.write("RAW REFERENCE TEXT:\n")
-                        f.write(f"{error_entry['ref_raw_text']}\n\n")
-                    
-                    # Show verified URL if available (even for unverified references)
-                    if error_entry.get('ref_verified_url'):
-                        f.write("VERIFIED URL:\n")
-                        f.write(f"  {error_entry['ref_verified_url']}\n")
-                        f.write("\n")
-                    
-                    # Show corrected reference in all formats if available
-                    formats_written = False
-                    
-                    # Plain text format
-                    if error_entry.get('ref_corrected_plaintext'):
-                        f.write("CORRECTED REFERENCE (Plain Text):\n")
-                        f.write(f"{error_entry['ref_corrected_plaintext']}\n\n")
-                        formats_written = True
-                    
-                    # BibTeX format
-                    if error_entry.get('ref_corrected_bibtex'):
-                        f.write("CORRECTED REFERENCE (BibTeX):\n")
-                        f.write(f"{error_entry['ref_corrected_bibtex']}\n\n")
-                        formats_written = True
-                    
-                    # Bibitem/LaTeX format  
-                    if error_entry.get('ref_corrected_bibitem'):
-                        f.write("CORRECTED REFERENCE (LaTeX/Biblatex):\n")
-                        f.write(f"{error_entry['ref_corrected_bibitem']}\n\n")
-                        formats_written = True
-                    
-                    # Fallback to legacy format if no new formats available
-                    if not formats_written and error_entry.get('ref_corrected_format'):
-                        f.write("CORRECTED REFERENCE:\n")
-                        f.write(f"{error_entry['ref_corrected_format']}\n\n")
-                    
-                    f.write("=" * 80 + "\n")
-                    
-        except Exception as e:
-            logger.error(f"Failed to write errors to file: {e}")
-            # Continue without failing the entire process
-    
+                        paper_info_written = True
+                else:
+                    # Multi-paper mode - write paper info for each error
+                    f.write(f"\nPAPER: {error_entry['source_title']}\n")
+                    f.write(f"Paper ID: {error_entry['source_paper_id']}\n")
+                    f.write(f"URL: {error_entry['source_url']}\n")
+                    f.write(f"Authors: {error_entry['source_authors']}\n")
+                    f.write(f"Year: {error_entry['source_year']}\n")
+                    f.write("-" * 80 + "\n")
+
+                f.write(f"REFERENCE: {error_entry['ref_title']}\n")
+
+                # Add emoji based on error type
+                error_type = error_entry['error_type']
+                if error_type == 'unverified':
+                    emoji = "❓"
+                elif error_type in ['year', 'venue']:  # Warning types
+                    emoji = "⚠️"
+                elif error_type == 'url':  # Info type (ArXiv URL suggestion)
+                    emoji = "ℹ️"
+                else:  # Error types (title, author, doi, multiple, etc.)
+                    emoji = "❌"
+
+                f.write(f"Type: {emoji} {error_entry['error_type']}\n")
+                f.write(f"Details: {error_entry['error_details']}\n\n")
+
+                # Show raw text of the original reference
+                if error_entry.get('ref_raw_text'):
+                    f.write("RAW REFERENCE TEXT:\n")
+                    f.write(f"{error_entry['ref_raw_text']}\n\n")
+
+                # Show verified URL if available (even for unverified references)
+                if error_entry.get('ref_verified_url'):
+                    f.write("VERIFIED URL:\n")
+                    f.write(f"  {error_entry['ref_verified_url']}\n")
+                    f.write("\n")
+
+                # Show corrected reference in all formats if available
+                formats_written = False
+
+                # Plain text format
+                if error_entry.get('ref_corrected_plaintext'):
+                    f.write("CORRECTED REFERENCE (Plain Text):\n")
+                    f.write(f"{error_entry['ref_corrected_plaintext']}\n\n")
+                    formats_written = True
+
+                # BibTeX format
+                if error_entry.get('ref_corrected_bibtex'):
+                    f.write("CORRECTED REFERENCE (BibTeX):\n")
+                    f.write(f"{error_entry['ref_corrected_bibtex']}\n\n")
+                    formats_written = True
+
+                # Bibitem/LaTeX format  
+                if error_entry.get('ref_corrected_bibitem'):
+                    f.write("CORRECTED REFERENCE (LaTeX/Biblatex):\n")
+                    f.write(f"{error_entry['ref_corrected_bibitem']}\n\n")
+                    formats_written = True
+
+                # Fallback to legacy format if no new formats available
+                if not formats_written and error_entry.get('ref_corrected_format'):
+                    f.write("CORRECTED REFERENCE:\n")
+                    f.write(f"{error_entry['ref_corrected_format']}\n\n")
+
+                f.write("=" * 80 + "\n")
+
+        write_file_atomically(self.verification_output_file, write, errors='replace')
+        print(f"\n💾 Detailed results saved to: {self.verification_output_file}")
+
     def _extract_corrected_data_from_error(self, error, verified_data):
         """
         Extract corrected data from error object and verified data
@@ -4345,8 +4368,10 @@ class ArxivReferenceChecker:
         """
         # Reconfigure logger for this run
         global logger
-        logger = setup_logging(debug_mode=debug_mode)
-        
+        # Verdicts are printed; below debug mode only warnings and errors are logged next to them.
+        logger = setup_logging(debug_mode=debug_mode, console_level=None if debug_mode else logging.WARNING)
+        self.interrupted = False
+
         logger.debug("Starting ArXiv reference checking process")
         
         # Initialize counters for statistics
@@ -4365,7 +4390,10 @@ class ArxivReferenceChecker:
         self.used_regex_extraction = False
         self.used_unreliable_extraction = False  # Only set for fallback regex parsing, not BibTeX
         self.extraction_failures = []
+        self._references_checked = 0
+        self._references_expected = 0
         self.incomplete_extractions = []
+        self.ai_check_results = []
 
         try:
             # Get papers to process
@@ -4382,6 +4410,7 @@ class ArxivReferenceChecker:
             if len(raw_input_specs) > 1 or getattr(self, 'research_run', None) is not None:
                 from refchecker.core.bulk_pipeline import run_bulk_paper_check
 
+                self._bulk_run = True
                 run_bulk_paper_check(self, raw_input_specs, debug_mode=debug_mode)
                 return None
 
@@ -4390,14 +4419,14 @@ class ArxivReferenceChecker:
                 try:
                     paper_id, resolved_local_path = resolve_input_spec(input_spec)
                 except ValueError as e:
-                    logger.error(str(e))
+                    self._fail_input(input_spec, str(e))
                     continue
 
                 if paper_id:
                     logger.debug(f"Processing specific paper with ID: {paper_id}")
                     paper = self.get_paper_metadata(paper_id)
                     if not paper:
-                        logger.error(f"Could not find paper with ID: {paper_id}")
+                        self._fail_input(input_spec, f"Could not find a paper with the arXiv ID {paper_id}")
                         continue
                 else:
                     file_ext = os.path.splitext(resolved_local_path)[1].lower()
@@ -4418,7 +4447,8 @@ class ArxivReferenceChecker:
                 papers.append(paper)
 
             if not papers:
-                logger.error("No papers could be prepared for processing")
+                logger.debug("No papers could be prepared for processing")
+                self.write_structured_report()
                 return None
 
             self.single_paper_mode = len(papers) == 1
@@ -4506,7 +4536,7 @@ class ArxivReferenceChecker:
                         paper, debug_mode,
                         input_spec=getattr(paper, '_input_spec', None),
                     )
-                    if not debug_mode:
+                    if bibliography and not debug_mode:
                         print(f"   Bibliography extraction: {self._format_bibliography_extraction_method()}")
                     if self.extraction_problems:
                         self.incomplete_extractions.append({
@@ -4518,8 +4548,8 @@ class ArxivReferenceChecker:
                         # Zero references is an extraction failure, not a clean paper.
                         failure = self.record_extraction_failure(
                             paper, input_spec=getattr(paper, '_input_spec', None))
-                        logger.error(failure['error_details'])
-                        if not debug_mode:
+                        # A fatal source error has been printed already.
+                        if not self.fatal_error:
                             print(f"\n  ❌  Reference extraction failed: {failure['error_details']}")
                     # Save to cache if enabled
                     from refchecker.utils.cache_utils import cache_bibliography, llm_cache_identity_from_extractor
@@ -4535,6 +4565,7 @@ class ArxivReferenceChecker:
                     # Update statistics
                     self.total_papers_processed += 1
                     self.total_references_processed += len(bibliography)
+                    self._references_expected = len(bibliography)
                     
                     # Count references by type
                     arxiv_refs = [ref for ref in bibliography if ref.get('type') == 'arxiv']
@@ -4568,6 +4599,11 @@ class ArxivReferenceChecker:
                             [(ref, self._claim_check_results.get(id(ref), (None, None, None))) for ref in bibliography],
                             self.errors,
                         )
+
+                    from refchecker.core.ai_checks import run_for_paper
+                    ai_result = run_for_paper(self.ai_checks, self, paper, getattr(paper, '_input_spec', None))
+                    if ai_result:
+                        self.ai_check_results.append(ai_result)
 
                     if not debug_mode:
                         # Separate actual errors from warnings for paper classification
@@ -4611,14 +4647,17 @@ class ArxivReferenceChecker:
                 time.sleep(0.5)
             
         except KeyboardInterrupt:
-            logger.info("Process interrupted by user.")
-            raise
+            if getattr(self, '_bulk_run', False):
+                raise  # the bulk runner has reported what it finished
+            # Keep what was checked: the summary and the output files below cover it.
+            self.interrupted = True
         except Exception as e:
             logger.error(f"Unexpected error during processing: {str(e)}")
             raise
         finally:
             # Cleanup database connections if using thread-safe checker
-            self._cleanup_resources()
+            if not self.interrupted:  # worker threads may still use the connections
+                self._cleanup_resources()
             
             # If fatal error occurred, remove generated outputs to avoid confusion.
             # The structured report is kept when it documents an extraction failure.
@@ -4638,7 +4677,9 @@ class ArxivReferenceChecker:
         
         # Print final summary to console (only if no fatal error occurred)
         structured_payload = None
-        if not self.fatal_error:
+        if self.interrupted:
+            self.total_references_processed = self._references_checked
+        if not self.fatal_error and self.total_papers_processed and (self.total_references_processed or self.interrupted):
             if self.single_paper_mode:
                 # Single paper mode - show simplified summary
                 # Build structured payload to get hallucination counts
@@ -4648,9 +4689,11 @@ class ArxivReferenceChecker:
                 total_unverified = max(self.total_unverified_refs, flagged_count)
 
                 print(f"\n" + "="*60)
-                print(f"📋 SUMMARY")
+                print(f"📋 SUMMARY" + (" OF AN INTERRUPTED RUN" if self.interrupted else ""))
                 print(f"="*60)
-                print(f"📚 Total references processed: {self.total_references_processed}")
+                total = self.total_references_processed
+                print(f"📚 Total references processed: {total}"
+                      + (f" of {self._references_expected}" if self.interrupted else ""))
                 if self.total_errors_found > 0:
                     print(f"❌ Total errors: {self.total_errors_found}")
                 if self.total_warnings_found > 0:
@@ -4661,7 +4704,7 @@ class ArxivReferenceChecker:
                     print(f"❓ Total unverified: {total_unverified}")
                 if flagged_count > 0:
                     print(f"🚩 Total likely hallucinated: {flagged_count}")
-                if self.total_errors_found == 0 and self.total_warnings_found == 0 and self.total_info_found == 0 and total_unverified == 0:
+                if self.total_errors_found == 0 and self.total_warnings_found == 0 and self.total_info_found == 0 and total_unverified == 0 and not self.interrupted:
                     print(f"✅ All references verified successfully!")
 
                 # Citation-health grade — qualitative, derived only from the real
@@ -4682,8 +4725,6 @@ class ArxivReferenceChecker:
                 if self.used_unreliable_extraction and self.total_errors_found > 5:
                     print(f"\n⚠️  Results might be affected by incorrect reference extraction. Consider using LLM extraction, which is more robust.")
                 
-                if self.verification_output_file:
-                    print(f"\n💾 Detailed results saved to: {self.verification_output_file}")
             else:
                 # Multi-paper mode - show full summary
                 # Build structured payload once and reuse for console + file report
@@ -4723,8 +4764,6 @@ class ArxivReferenceChecker:
                 if self.used_unreliable_extraction and self.total_errors_found > 5:
                     print(f"\n⚠️  Results might be affected by incorrect reference extraction. Consider using LLM extraction, which is more robust.")
                 
-                if self.verification_output_file:
-                    print(f"\n💾 Detailed results saved to: {self.verification_output_file}")
         
         # Write all accumulated errors to file at the end of the run
         if not (self.fatal_error and self.extraction_failures):
@@ -4738,7 +4777,9 @@ class ArxivReferenceChecker:
         if self.debug_mode:
             logger.info("Processing complete. API Performance Summary:")
             self.log_hybrid_checker_performance_stats()
-        
+
+        if self.interrupted:
+            raise KeyboardInterrupt
         return self.verification_output_file
     
     def format_standard_reference(self, error):
@@ -5071,7 +5112,7 @@ class ArxivReferenceChecker:
                     processed_references = chunked_processed
 
             fatal_error_before_fallback = self.fatal_error
-            deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
+            deterministic_references = self._parse_references_heuristic('\n'.join(numbered_entries))
             if len(deterministic_references) > len(processed_references):
                 logger.warning(
                     "Using deterministic numbered-reference fallback "
@@ -5160,7 +5201,7 @@ class ArxivReferenceChecker:
             return heuristic_references
 
         if expected_numbered_count:
-            deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
+            deterministic_references = self._parse_references_heuristic('\n'.join(numbered_entries))
             if deterministic_references:
                 logger.warning(
                     "Using deterministic numbered-reference extraction "
@@ -6750,8 +6791,7 @@ class ArxivReferenceChecker:
             # Read the text file directly - it should contain references
             logger.debug(f"Processing text file containing references: {paper.file_path}")
             try:
-                with open(paper.file_path, 'r', encoding='utf-8') as f:
-                    bibliography_text = f.read()
+                bibliography_text = read_text_file(paper.file_path)
                 
                 # Save the text for debugging
                 if debug_mode:
@@ -6791,23 +6831,16 @@ class ArxivReferenceChecker:
             # Extract text from LaTeX file
             text = self.extract_text_from_latex(paper.file_path)
             
-            # Try programmatic LaTeX extraction first
-            latex_format = detect_latex_bibliography_format(text)
-            if latex_format['is_latex']:
-                logger.info(f"Detected LaTeX bibliography format: {latex_format['format_type']}")
-                latex_references = extract_latex_references(text, paper.file_path)
-                
-                if latex_references:
-                    logger.info(f"Extracted {len(latex_references)} references using LaTeX parser")
-                    self.last_bibliography_extraction_method = 'latex'
-                    return latex_references
+            latex_references = self.references_from_latex(text, paper.file_path)
+            if latex_references:
+                self.last_bibliography_extraction_method = 'latex'
+                return latex_references
         
         # Check if this is a BibTeX file
         elif hasattr(paper, 'is_bibtex') and paper.is_bibtex:
             try:
                 # Read BibTeX file content
-                with open(paper.file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    bib_content = f.read()
+                bib_content = read_text_file(paper.file_path)
                 
                 logger.info(f"Processing BibTeX file: {paper.file_path}")
                 
@@ -6819,7 +6852,7 @@ class ArxivReferenceChecker:
                     self.last_bibliography_extraction_method = 'bib'
                     return bibtex_references
                 else:
-                    logger.warning(f"No references found in BibTeX file: {paper.file_path}")
+                    logger.debug(f"No references found in BibTeX file: {paper.file_path}")
                     return []
                     
             except Exception as e:
@@ -7151,6 +7184,7 @@ class ArxivReferenceChecker:
             precomputed_hallucination: Pre-computed hallucination assessment from parallel printer (skip LLM re-call)
             precomputed_hallucination_applied: Whether that assessment has already been applied to errors/status
         """
+        self._references_checked = getattr(self, '_references_checked', 0) + 1
         if getattr(self, 'claim_check', None) is not None:
             self._claim_check_results[id(reference)] = (list(errors or []), reference_url, verified_data)
 
@@ -7733,7 +7767,7 @@ def _update_local_databases(
         Integer process exit code (0 on success, non-zero on failure).
     """
     if not database_paths and not database_directory:
-        print("No local databases configured. Use --database-dir or per-DB flags first.")
+        print_error("--update-databases needs to know which: add --database-dir FOLDER, or a file such as --s2-db FILE")
         return 1
 
     planned_paths = resolve_database_update_paths(
@@ -7757,14 +7791,14 @@ def _update_local_databases(
                 openalex_min_year=openalex_min_year,
             )
         except Exception as exc:
-            print(f"❌ Failed to update local {label} database: {exc}")
+            print(f"❌ Failed to update local {label} database: {exc}", file=sys.stderr)
             return 1
 
         if outcome.skipped:
             print(f"ℹ️  {outcome.message}")
             continue
         if not outcome.updated:
-            print(f"❌ {outcome.message}")
+            print(f"❌ {outcome.message}", file=sys.stderr)
             return 1
 
         print(f"✅ {outcome.message}")
@@ -7775,8 +7809,66 @@ def _update_local_databases(
     return 0
 
 
+def _api_key_reader(args):
+    """A key reader that prefers ``--llm-api-key`` for the ``--llm-provider``."""
+    def read(provider):
+        if args.llm_api_key and provider == args.llm_provider:
+            return args.llm_api_key
+        return get_llm_api_key_interactive(provider)
+    return read
+
+
+#: Options that change nothing without another option: (attribute, attributes of which one is needed).
+_DEPENDENT_OPTIONS = (
+    ('openreview_list_only', 'openreview'), ('openreview_output_file', 'openreview'),
+    ('benchmark_label_column', 'benchmark'), ('benchmark_fabricated_values', 'benchmark'),
+    ('benchmark_text_column', 'benchmark'), ('benchmark_group_column', 'benchmark'),
+    ('benchmark_sample', 'benchmark'), ('benchmark_output', 'benchmark'),
+    ('openalex_since', 'update_databases'), ('openalex_min_year', 'update_databases'),
+    ('curate_include_unverified', 'curate', 'curate_export_only'), ('curate_retry_failed', 'curate'),
+    ('curate_max_calls', 'curate'), ('curate_max_tokens', 'curate'), ('curate_max_usd', 'curate'),
+    ('no_supplements', 'find_full_text', 'curate'),
+    ('validation_strata', 'validation_sample'), ('validation_by', 'validation_sample'),
+    ('validation_mask_citing_paper', 'validation_sample'),
+    ('claims_predictions', 'evaluate_claims'), ('claims_eval_output', 'evaluate_claims'),
+)
+_REPORT_EXTENSIONS = {'.csv': 'csv', '.jsonl': 'jsonl', '.ris': 'ris'}
+
+
+def _output_option_error(args):
+    """Check the combination of output options before any work is done."""
+    for name, *needed in _DEPENDENT_OPTIONS:
+        if getattr(args, name) and not any(getattr(args, option) for option in needed):
+            choices = ' or '.join(f"--{option.replace('_', '-')}" for option in needed)
+            return f"--{name.replace('_', '-')} has no effect without {choices}"
+    problem = provider_package_error(args.llm_provider, args.hallucination_provider) or (
+        None if args.update_databases else database_path_error(args))
+    if problem:
+        return problem
+    if args.openalex_since:
+        try:
+            datetime.date.fromisoformat(args.openalex_since)
+        except ValueError:
+            return f"--openalex-since {args.openalex_since}: use YYYY-MM-DD"
+    for path in (args.output_file, args.report_file, args.openreview_output_file,
+                 args.benchmark_output and f'{args.benchmark_output}.summary.json'):
+        problem = output_path_error(path)
+        if problem:
+            return problem
+    return None
+
+
 def main():
-    """Main function to parse arguments and run the reference checker"""
+    """Parse the arguments and run the command. Returns the exit code."""
+    try:
+        return _main()
+    except BrokenPipeError:
+        # The reader of a pipe (head, less) closed it: not an error to report.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+
+
+def _main():
     # Local crash reports (refchecker.utils.crash_report): an unhandled exception
     # is recorded, redacted, under the crash-reports dir. Never sent anywhere.
     try:
@@ -7784,19 +7876,11 @@ def main():
         install_crash_handlers("cli")
     except Exception:  # noqa: BLE001
         pass
-    # Hermes-Agent-style startup banner (ASCII logo + environment + capabilities).
-    # Printed to stderr so it never pollutes machine-readable stdout (e.g.
-    # --report-format json). Falls back to a one-liner if anything goes wrong.
-    try:
-        from refchecker.utils.banner import print_banner
-        print_banner(__version__)
-    except Exception:  # noqa: BLE001
-        print(f"Refchecker v{__version__} - Validate references in academic papers")
-        print("By Mark Russinovich and various agentic AI assistants")
-
     supported_openreview_help = 'Supported OpenReview shorthands: iclr, icml, aistats, uai, corl'
 
-    parser = argparse.ArgumentParser(
+    parser = CliParser(
+        usage="academic-refchecker --paper PAPER [options]\n"
+              "       academic-refchecker --paper-list FILE [options]",
         prog="academic-refchecker",
         description=(
             "RefChecker — verify the references in an academic paper against "
@@ -7807,101 +7891,122 @@ def main():
             "examples:\n"
             "  academic-refchecker --paper 2406.01234\n"
             "  academic-refchecker --paper https://arxiv.org/abs/2406.01234\n"
-            "  academic-refchecker --paper ./paper.pdf --report-format json\n"
+            "  academic-refchecker --paper ./paper.pdf --json > result.json\n"
+            "  cat refs.bib | academic-refchecker --paper - --no-llm\n"
             "  academic-refchecker --paper ./refs.bib --output-file errors.txt\n"
             "  academic-refchecker --paper-list papers.txt\n"
             "  academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit\n"
             "  academic-refchecker --research-export out/audit --validation-sample 200 --seed 7\n"
             "  academic-refchecker --validation-score out/audit.validation_key.json rater1.csv rater2.csv\n\n"
-            "AI-text detection is opt-in and ADVISORY ONLY — never proof of "
-            "misconduct. See the README for the full options and the desktop app."
+            "Results are printed to stdout; errors and logs go to stderr.\n\n"
+            "exit codes:\n"
+            "  0    finished (findings do not change the exit code)\n"
+            "  1    wrong options, missing file or key, or an output file that could not be written\n"
+            "  2    --research-export only: some papers failed\n"
+            "  3    no references could be read from the paper (or from any paper of a list)\n"
+            "  130  stopped with Ctrl-C; what was checked is saved\n\n"
+            "Citation-order and missing-work checks, and the web app's HTML, PDF and Word reports of one paper:\n"
+            "  refchecker-webui check --help"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--debug", action="store_true",
-                        help="Run in debug mode with verbose logging")
-    parser.add_argument("--paper", type=str,
-                        help="Validate a specific paper by ArXiv ID, URL, local PDF file path, local LaTeX file path, local text file containing references, or local BibTeX file")
-    parser.add_argument("--paper-list", type=str,
+    inputs = parser.add_argument_group('input')
+    output = parser.add_argument_group('output')
+    models = parser.add_argument_group('language model')
+    sources = parser.add_argument_group('sources')
+    running = parser.add_argument_group('running')
+    benchmark = parser.add_argument_group('benchmark')
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    output.add_argument("--debug", action="store_true",
+                        help="Verbose logging on stderr; also saves a log and the extracted text in ./logs and ./debug")
+    inputs.add_argument("--paper", type=str,
+                        help="Paper to check: arXiv ID or URL, DOI, PMID, PMCID, PDF or OpenReview URL, or a local file "
+                             "(.pdf, .tex, .bbl, .bib, or .txt with one reference per entry). '-' reads the "
+                             "document from standard input. A folder or a glob checks every file in it")
+    inputs.add_argument("--paper-list", type=str,
                         help="Path to a list of papers for bulk scans: one identifier per line (arXiv id/URL, DOI, "
                              "PMID, PMCID, OpenAlex id, file, directory or glob), or a .csv/.tsv with an identifier "
                              "column (id, doi, pmcid, pmid, arxiv_id, openalex_id, url, path) plus optional "
                              "venue/year columns")
-    parser.add_argument("--openreview", type=str,
+    inputs.add_argument("--openreview", type=str,
                         help=f"Fetch papers for a supported OpenReview venue shorthand such as iclr2024 and run a bulk scan. {supported_openreview_help}")
-    parser.add_argument("--openreview-status", choices=["accepted", "submitted"], default="accepted",
+    inputs.add_argument("--openreview-status", choices=["accepted", "submitted"], default="accepted",
                         help="OpenReview paper set to fetch with --openreview (default: accepted)")
-    parser.add_argument("--openreview-list-only", action="store_true",
+    inputs.add_argument("--openreview-list-only", action="store_true",
                         help="Fetch OpenReview papers into a generated list file and exit without running verification")
-    parser.add_argument("--openreview-output-file", type=str,
+    inputs.add_argument("--openreview-output-file", type=str,
                         help="Path for the generated OpenReview paper list created by --openreview")
-    parser.add_argument("--semantic-scholar-api-key", type=str,
-                        help="API key for Semantic Scholar (optional, increases rate limits). Can also be set via SEMANTIC_SCHOLAR_API_KEY environment variable")
-    parser.add_argument("--s2-rps", type=float, default=None, metavar="RATE",
+    sources.add_argument("--semantic-scholar-api-key", type=str,
+                        help="Semantic Scholar API key (optional, raises rate limits). Also read from SEMANTIC_SCHOLAR_API_KEY")
+    sources.add_argument("--s2-rps", type=float, default=None, metavar="RATE",
                         help="Semantic Scholar requests per second, shared by all worker threads "
                              "(default: 1.0 with an API key, 0.5 without; or REFCHECKER_S2_RPS)")
-    parser.add_argument("--s2-max-attempts", type=int, default=None, metavar="N",
+    sources.add_argument("--s2-max-attempts", type=int, default=None, metavar="N",
                         help="Attempts per Semantic Scholar request on HTTP 429/5xx or a timeout, honouring "
                              "Retry-After, else exponential back-off (default: 6; or REFCHECKER_S2_MAX_ATTEMPTS)")
-    parser.add_argument("--db-path", type=str,
+    sources.add_argument("--db-path", type=str,
                         help="(Deprecated) Path to local Semantic Scholar database")
-    parser.add_argument("--database-dir", type=str,
-                        help="Directory containing local databases named semantic_scholar.db, openalex.db, crossref.db, dblp.db")
-    parser.add_argument("--s2-db", type=str,
+    sources.add_argument("--database-dir", type=str,
+                        help="Directory containing local databases named semantic_scholar.db, openalex.db, crossref.db, dblp.db, acl_anthology.db")
+    sources.add_argument("--s2-db", type=str,
                         help="Path to local Semantic Scholar database file")
-    parser.add_argument("--openalex-db", type=str,
+    sources.add_argument("--openalex-db", type=str,
                         help="Path to local OpenAlex database file")
-    parser.add_argument("--crossref-db", type=str,
+    sources.add_argument("--crossref-db", type=str,
                         help="Path to local CrossRef database file")
-    parser.add_argument("--dblp-db", type=str,
+    sources.add_argument("--dblp-db", type=str,
                         help="Path to local DBLP database file")
-    parser.add_argument("--acl-db", type=str,
+    sources.add_argument("--acl-db", type=str,
                         help="Path to local ACL Anthology database file")
-    parser.add_argument("--update-databases", action="store_true",
+    sources.add_argument("--update-databases", action="store_true",
                         help="Install/update configured local databases (if used without --paper/--paper-list/--openreview, updates and exits)")
-    parser.add_argument("--openalex-since", type=str,
+    sources.add_argument("--openalex-since", type=str,
                         help="Only ingest OpenAlex snapshot partitions newer than YYYY-MM-DD during --update-databases")
-    parser.add_argument("--openalex-min-year", type=int,
+    sources.add_argument("--openalex-min-year", type=int,
                         help="Only ingest OpenAlex works published in this year or later during --update-databases")
-    parser.add_argument("--output-file", nargs='?', const='reference_errors.txt', type=str,
-                        help="Path to output file for reference discrepancies (default: reference_errors.txt if flag provided, no file if not provided)")
-    parser.add_argument("--report-file", type=str,
-                        help="Write structured results to a file (JSON, JSONL, CSV, text, or RIS)")
-    parser.add_argument("--report-format", choices=["text", "json", "jsonl", "csv", "ris"], default='json',
-                        help="Report format (default: json). 'ris' writes the verifier-corrected "
-                             "entries for import into Zotero / EndNote / Mendeley")
+    output.add_argument("--output-file", nargs='?', const='reference_errors.txt', type=str,
+                        help="Also write the discrepancies with corrected references as text to PATH "
+                             "(reference_errors.txt when no PATH is given)")
+    output.add_argument("--report-file", type=str, metavar="PATH",
+                        help="Write structured results to PATH; '-' writes them to stdout and moves all other output "
+                             "to stderr")
+    output.add_argument("--report-format", choices=["text", "json", "jsonl", "csv", "ris"], default=None,
+                        help="Report format (default: json). Without --report-file the report goes to stdout. "
+                             "'ris' writes the verifier-corrected entries for import into Zotero / EndNote / Mendeley")
+    output.add_argument("--json", action="store_true",
+                        help="Print the result as one JSON document on stdout (same as --report-file - --report-format json)")
 
     # Benchmark mode: score the checker against labelled real/fabricated references
-    parser.add_argument("--benchmark", type=str, metavar="FILE",
+    benchmark.add_argument("--benchmark", type=str, metavar="FILE",
                         help="Score RefChecker against a labelled CSV/JSONL/JSON file of references "
                              "(reports TP/FP/FN/TN, precision, recall and false-positive rate)")
-    parser.add_argument("--benchmark-label-column", type=str, metavar="COLUMN",
+    benchmark.add_argument("--benchmark-label-column", type=str, metavar="COLUMN",
                         help="Column holding the ground-truth label (default: auto-detect label/manual_label/GT)")
-    parser.add_argument("--benchmark-fabricated-values", type=str, metavar="V1,V2",
+    benchmark.add_argument("--benchmark-fabricated-values", type=str, metavar="V1,V2",
                         help="Comma-separated label values meaning 'fabricated' "
                              "(default: hallucinated,fabricated,problematic,fake,invalid,false,0,no)")
-    parser.add_argument("--benchmark-text-column", type=str, metavar="COLUMN",
+    benchmark.add_argument("--benchmark-text-column", type=str, metavar="COLUMN",
                         help="Column holding the raw citation string, used when a row has no structured title")
-    parser.add_argument("--benchmark-group-column", type=str, metavar="COLUMN",
+    benchmark.add_argument("--benchmark-group-column", type=str, metavar="COLUMN",
                         help="Optional column to break results down by (e.g. hallucination_type)")
-    parser.add_argument("--benchmark-sample", type=int, metavar="N",
+    benchmark.add_argument("--benchmark-sample", type=positive_int, metavar="N",
                         help="Evaluate a deterministic sample of N references, stratified by label and group")
-    parser.add_argument("--benchmark-seed", type=int, default=0,
+    benchmark.add_argument("--benchmark-seed", type=int, default=0,
                         help="Random seed for --benchmark-sample (default: 0)")
-    parser.add_argument("--benchmark-max-failed-sources", type=int, default=0, metavar="N",
+    benchmark.add_argument("--benchmark-max-failed-sources", type=int, default=0, metavar="N",
                         help="Trust a 'not found' result when at most N sources failed (rate limit, outage); "
                              "otherwise it is reported as indeterminate (default: 0)")
-    parser.add_argument("--benchmark-output", type=str, metavar="PREFIX",
+    benchmark.add_argument("--benchmark-output", type=str, metavar="PREFIX",
                         help="Write PREFIX.results.jsonl (per reference, resumable) and PREFIX.summary.json")
     
     # LLM configuration arguments
-    parser.add_argument("--llm-provider", type=str, choices=["openai", "chatgpt", "anthropic", "google", "azure", "vllm", "litellm"],
+    models.add_argument("--llm-provider", type=str, choices=["openai", "chatgpt", "anthropic", "google", "azure", "vllm", "litellm"],
                         help="Enable LLM with specified provider (openai, chatgpt, anthropic, google, azure, vllm, litellm)")
-    parser.add_argument("--llm-model", type=str,
+    models.add_argument("--llm-model", type=str,
                         help="LLM model id to use (overrides the provider default). Any id the provider "
                              "serves is accepted, including models released after this version; "
                              "see --list-models")
-    parser.add_argument("--list-models", nargs='?', const='', default=None, metavar="PROVIDER",
+    models.add_argument("--list-models", nargs='?', const='', default=None, metavar="PROVIDER",
                         choices=['', 'openai', 'chatgpt', 'anthropic', 'google', 'gemini', 'azure', 'vllm', 'litellm', 'all'],
                         help="List the models the provider currently serves for your API key (live "
                              "query, newest first) and exit. PROVIDER defaults to --llm-provider, "
@@ -7909,27 +8014,35 @@ def main():
                              "key/endpoint resolution as a check; --report-format json prints JSON. "
                              "A curated offline list is shown, and labelled FALLBACK, only if the "
                              "live query fails")
-    parser.add_argument("--llm-endpoint", type=str,
+    models.add_argument("--llm-endpoint", type=str,
                         help="Endpoint for the LLM provider (overrides default endpoint)")
-    parser.add_argument("--llm-parallel-chunks", action="store_true", default=None,
+    models.add_argument("--llm-api-key", type=str,
+                        help="API key for --llm-provider. An environment variable is safer: other users of the "
+                             "computer can see command lines")
+    models.add_argument("--llm-parallel-chunks", action="store_true", default=None,
                         help="Enable parallel processing of LLM chunks (default: enabled)")
-    parser.add_argument("--llm-no-parallel-chunks", action="store_true",
+    models.add_argument("--llm-no-parallel-chunks", action="store_true",
                         help="Disable parallel processing of LLM chunks")
-    parser.add_argument("--llm-max-chunk-workers", type=int,
+    models.add_argument("--llm-max-chunk-workers", type=positive_int,
                         help="Maximum number of workers for parallel LLM chunk processing (default: 4)")
-    parser.add_argument("--hallucination-provider", type=str,
+    models.add_argument("--hallucination-provider", type=str,
                         choices=["openai", "chatgpt", "anthropic", "google", "azure", "litellm"],
                         help="Separate LLM provider for hallucination checking (defaults to --llm-provider if it supports hallucination)")
-    parser.add_argument("--hallucination-model", type=str,
+    models.add_argument("--hallucination-model", type=str,
                         help="Model id to use for hallucination checking (defaults to --llm-model when the "
                              "provider is shared, else the provider's default). Any id is accepted")
-    parser.add_argument("--hallucination-endpoint", type=str,
+    models.add_argument("--hallucination-endpoint", type=str,
                         help="Endpoint for the hallucination LLM provider")
-    parser.add_argument("--cache", type=str, metavar="DIR",
+    models.add_argument("--hallucination-api-key", type=str,
+                        help="API key for the hallucination provider (else read from its environment variable)")
+    models.add_argument("--check-hallucinations", action="store_true",
+                        help="Stop with an error when the LLM hallucination check cannot run. Without this option it "
+                             "runs whenever the provider supports it and a key is set")
+    output.add_argument("--cache", type=str, metavar="DIR",
                         help="Cache PDFs and extracted bibliographies in DIR to speed up repeated runs")
-    parser.add_argument("--disable-parallel", action="store_true",
+    running.add_argument("--disable-parallel", action="store_true",
                         help="Disable parallel processing and run sequentially")
-    parser.add_argument("--max-workers", type=int, default=6,
+    running.add_argument("--max-workers", type=positive_int, default=6,
                         help="Maximum number of worker threads for parallel processing (default: 6)")
     parser.add_argument("--check-update", action="store_true",
                         help="Check for a newer RefChecker release, print its release notes, and exit")
@@ -7937,7 +8050,7 @@ def main():
                         help="List the locally saved crash reports and exit (nothing is ever sent; "
                              "set REFCHECKER_NO_CRASH_REPORTS=1 to stop recording them)")
 
-    parser.add_argument("--extra-sources", type=str, default=None, metavar="LIST",
+    sources.add_argument("--extra-sources", type=str, default=None, metavar="LIST",
                         help="Also ask these sources when the standard ones have no match: europe_pmc, open_library "
                              "(books). Off by default; each adds requests and time. Their 'no match' counts toward "
                              "--not-found-min-sources only when --not-found-sources names them")
@@ -8012,16 +8125,59 @@ def main():
     research.add_argument("--ncbi-api-key", type=str,
                           help="NCBI E-utilities API key for PMC/PubMed inputs (or set NCBI_API_KEY)")
 
-    from refchecker.curation.cli import add_arguments as add_dataset_arguments, run_command as run_dataset_command
+    from refchecker.curation.cli import add_arguments as add_dataset_arguments
     add_dataset_arguments(parser)
 
     from refchecker.claims.runner import add_arguments as add_claim_arguments
     add_claim_arguments(parser, evaluation=True)
     from refchecker.notices.job import add_arguments as add_notice_arguments
     add_notice_arguments(parser)
+    from refchecker.ai_detection.cli import add_arguments as add_ai_arguments, run_command as run_ai_command
+    add_ai_arguments(parser)
 
     args = parser.parse_args()
 
+    # Detector registry and watermark profiles: no paper, their own --json.
+    ai_code = run_ai_command(args)
+    if ai_code is not None:
+        return ai_code
+
+    if args.json:
+        if args.report_file not in (None, '-') or args.report_format not in (None, 'json'):
+            parser.error("--json prints a JSON report to stdout; do not combine it with --report-file or --report-format")
+        args.report_format = 'json'
+    if args.report_format and not args.report_file and args.list_models is None:
+        args.report_file = '-'
+    if args.report_file != '-':
+        return _run_command(args)
+    if args.find_full_text or args.curate or args.propose_schema is not None or args.curate_export_only or args.evaluate_claims \
+            or args.validation_score:
+        parser.error("this command writes its own files; --json, --report-format and --report-file do not apply")
+
+    # The report is the only thing on stdout; everything else goes to stderr.
+    results = ResultStream(sys.stdout)
+    from refchecker.utils import cli_support
+    with contextlib.redirect_stdout(sys.stderr):
+        exit_code = _run_command(args, results)
+    if not results.used and (args.report_format or 'json') == 'json':
+        error = (cli_support.last_error or 'the run did not finish') if exit_code else None
+        json.dump({'error': error, 'exit_code': exit_code or 0}, results, indent=2)
+        results.write('\n')
+    results.flush()
+    return exit_code
+
+
+def _run_command(args, results=None):
+    """Run the parsed command. *results* is the real stdout when the report goes there."""
+    global logger
+    logger = setup_logging(debug_mode=args.debug, console_level=None if args.debug else logging.WARNING)
+    if sys.stderr.isatty() and results is None:
+        # Start-up banner, for people only: scripts and pipes get the bare output.
+        try:
+            from refchecker.utils.banner import print_banner
+            print_banner(__version__)
+        except Exception:  # noqa: BLE001 - cosmetic only
+            pass
     # Update notice (shared logic in refchecker.utils.update_check): one dim
     # stderr line, only on an interactive terminal, never in CI / with
     # REFCHECKER_NO_UPDATE_CHECK=1. --check-update prints full notes and exits.
@@ -8033,18 +8189,28 @@ def main():
         return run_list_command()
     maybe_print_cli_update_notice(__version__)
 
-    report_format = args.report_format
+    as_json = args.json or args.report_format in ('json', 'jsonl')
 
     if args.list_models is not None:
         from refchecker.llm.model_catalog import print_model_lists
         return print_model_lists(
             args.list_models,
             default_provider=args.llm_provider,
+            api_key=args.llm_api_key,
             endpoint=args.llm_endpoint,
-            # json is the report default, so only honour it when asked for.
-            as_json=args.report_format in ('json', 'jsonl')
-            and any(arg.startswith('--report-format') for arg in sys.argv[1:]),
+            as_json=as_json,
+            out=results,
         )
+    if args.report_file and not args.report_format:
+        suggested = _REPORT_EXTENSIONS.get(os.path.splitext(args.report_file)[1].lower())
+        if suggested:
+            print(f"Note: {args.report_file} will hold JSON. Add --report-format {suggested} for {suggested.upper()}.",
+                  file=sys.stderr)
+    args.report_format = report_format = args.report_format or 'json'
+    problem = _output_option_error(args)
+    if problem:
+        print_error(problem)
+        return 1
 
     if args.contact_email:
         os.environ['REFCHECKER_CONTACT_EMAIL'] = args.contact_email
@@ -8052,7 +8218,8 @@ def main():
         os.environ['NCBI_API_KEY'] = args.ncbi_api_key
 
     # Full-text finder and dataset curator (same engine as the web UI).
-    dataset_code = run_dataset_command(args, get_llm_api_key_interactive)
+    from refchecker.curation.cli import run_command as run_dataset_command
+    dataset_code = run_dataset_command(args, _api_key_reader(args))
     if dataset_code is not None:
         return dataset_code
 
@@ -8064,7 +8231,7 @@ def main():
     )
     argument_error = validate_research_args(args)
     if argument_error:
-        print(f"Error: {argument_error}")
+        print_error(argument_error)
         return 1
     standalone_code = run_validation_only(args)
     if standalone_code is not None:
@@ -8088,7 +8255,7 @@ def main():
         from refchecker.claims.runner import run_evaluation
         evaluation_key = None
         if args.llm_provider and not args.claims_predictions:
-            evaluation_key = get_llm_api_key_interactive(args.llm_provider)
+            evaluation_key = _api_key_reader(args)(args.llm_provider)
         return run_evaluation(args, provider=args.llm_provider, model=args.llm_model, api_key=evaluation_key,
                               endpoint=args.llm_endpoint, cache_dir=args.cache)
 
@@ -8102,10 +8269,11 @@ def main():
             openalex_min_year=args.openalex_min_year,
         )
     if input_mode_count > 1:
-        print("Error: Use exactly one of --paper, --paper-list, --openreview, or --benchmark")
+        print_error("use only one of --paper, --paper-list, --openreview or --benchmark")
         return 1
     if input_mode_count == 0:
-        print("Error: Please provide --paper, --paper-list, --openreview, or --benchmark")
+        print_error("nothing to check: give --paper, --paper-list, --openreview or --benchmark "
+                    "(academic-refchecker --help shows examples)")
         return 1
 
     if args.update_databases:
@@ -8127,9 +8295,14 @@ def main():
     research_strata = {}
     if args.paper_list:
         try:
+            if args.paper_list == '-':
+                args.paper_list = save_stdin_document()
             input_specs, research_strata = prepare_research_inputs(args)
-        except Exception as e:
-            print(f"Error: {e}")
+        except OSError as e:
+            print_error(f"cannot read {e.filename or args.paper_list}: {e.strerror or e}")
+            return 1
+        except ValueError as e:
+            print_error(e)
             return 1
 
     if args.openreview:
@@ -8146,18 +8319,23 @@ def main():
             if args.openreview_list_only:
                 return 0
         except Exception as e:
-            print(f"Error: {e}")
+            print_error(e)
             return 1
-    
+
+    if args.paper == '-':
+        try:
+            args.paper = save_stdin_document()
+        except (OSError, ValueError) as e:
+            print_error(e)
+            return 1
     if args.paper:
         from refchecker.core.corpus import expand_input_specs, detect_spec_type, STRUCTURED_SPEC_TYPES, SPEC_DIRECTORY, SPEC_GLOB
         paper_spec_type = detect_spec_type(args.paper)[0]
-        if paper_spec_type in STRUCTURED_SPEC_TYPES or paper_spec_type in (SPEC_DIRECTORY, SPEC_GLOB) \
-                or args.paper.lower().endswith('.bbl'):
+        if paper_spec_type in STRUCTURED_SPEC_TYPES or paper_spec_type in (SPEC_DIRECTORY, SPEC_GLOB):
             # DOI/PMID/PMCID/OpenAlex ids, directories and globs go through the bulk pipeline.
             input_specs = expand_input_specs([args.paper])
             if not input_specs:
-                print(f"Error: no supported files found for {args.paper}")
+                print_error(f"no supported files found for {args.paper}")
                 return 1
         elif args.research_export:
             input_specs = [args.paper.strip()]
@@ -8165,7 +8343,7 @@ def main():
             try:
                 paper_id, local_pdf_path = resolve_input_spec(args.paper)
             except ValueError as e:
-                print(f"Error: {e}")
+                print_error(e)
                 return 1
     
     # Process LLM configuration overrides (credentials are resolved here; the
@@ -8174,16 +8352,15 @@ def main():
     api_key = h_api_key = None
     if args.llm_provider:
         # Get API key interactively if needed for LLM provider
-        api_key = get_llm_api_key_interactive(args.llm_provider)
+        api_key = _api_key_reader(args)(args.llm_provider)
         if api_key is None and args.llm_provider not in ('vllm', 'litellm'):
-            print(f"Error: API key is required for {args.llm_provider} provider.")
+            print_error(f"API key is required for {args.llm_provider} provider.")
             return 1
-        # Handle separate hallucination provider
-        if args.hallucination_provider:
-            h_api_key = get_llm_api_key_interactive(args.hallucination_provider)
-            if h_api_key is None and args.hallucination_provider != 'litellm':
-                print(f"Error: API key is required for hallucination provider {args.hallucination_provider}.")
-                return 1
+    if args.hallucination_provider:
+        h_api_key = args.hallucination_api_key or _api_key_reader(args)(args.hallucination_provider)
+        if h_api_key is None and args.hallucination_provider != 'litellm':
+            print_error(f"API key is required for hallucination provider {args.hallucination_provider}.")
+            return 1
     llm_config = build_llm_config(
         no_llm=args.no_llm,
         provider=args.llm_provider,
@@ -8208,8 +8385,16 @@ def main():
         )
         from refchecker.notices.job import group, job_from_args as notice_job_from_args
         claim_check = group(notice_job_from_args(args), claim_check)
+        from refchecker.ai_detection.cli import prepare as prepare_ai_checks
+        from refchecker.core.ai_checks import AIChecks
+        if args.ai_detection == 'llm-judge' and not (args.llm_provider or args.hallucination_provider or args.no_llm):
+            raise ValueError('--ai-detection llm-judge needs a language model: add --llm-provider')
+        prepare_ai_checks(args)
+        ai_checks = AIChecks.from_args(args)
+        if ai_checks is not None and args.benchmark:
+            raise ValueError('The AI-text and AI-mark options cannot be used with --benchmark.')
     except ValueError as e:
-        print(f"Error: {e}")
+        print_error(e)
         return 1
 
     # Get Semantic Scholar API key from command line or environment variable
@@ -8234,13 +8419,30 @@ def main():
         
         if checker.fatal_error:
             return 1
+        if results is not None:
+            checker.report_builder.stdout = results
+        if args.check_hallucinations and not getattr(checker.report_builder.llm_verifier, 'available', False):
+            print_error("--check-hallucinations needs --llm-provider or --hallucination-provider with a provider that "
+                        "supports it (openai, chatgpt, anthropic, google, azure, litellm) and an API key")
+            return 1
         if args.extra_sources:
             checker.set_extra_sources(args.extra_sources)
 
         checker.claim_check = claim_check
+        checker.ai_checks = ai_checks
+        if ai_checks is not None:
+            verifier = checker.report_builder.llm_verifier
+            if verifier is not None and verifier.available:  # the model of the hallucination check judges
+                ai_checks.judge = {name: getattr(verifier, name) for name in ('provider', 'api_key', 'model', 'endpoint')}
+            else:
+                ai_checks.judge = {'provider': args.llm_provider, 'api_key': api_key, 'model': args.llm_model,
+                                   'endpoint': args.llm_endpoint}
+            if args.report_format in ('csv', 'ris') and args.report_file:
+                print(f'Note: a {args.report_format.upper()} report holds references only. The AI results are printed; '
+                      'use --report-format json, jsonl or text to store them.', file=sys.stderr)
 
         if args.benchmark:
-            return _run_benchmark_cli(checker, args)
+            return _run_benchmark_cli(checker, args, results)
         
         research_run = build_research_run(args, input_specs, research_strata, llm_config)
         if research_run is not None:
@@ -8276,19 +8478,26 @@ def main():
         return 0
 
     except KeyboardInterrupt:
-        print("\n✗ Process interrupted by user.")
+        print("\nInterrupted.", file=sys.stderr)
         research_run = locals().get('research_run')
         if research_run is not None and research_run.export is not None:
             research_run.write_manifest('interrupted', exit_code=130)
         return 130
     except Exception as e:
-        print(f"\n✗ Error during processing: {str(e)}")
-        logger.error(f"Unexpected error: {str(e)}")
+        if isinstance(e, OSError) and e.filename in (args.output_file, args.report_file) and e.filename:
+            print_error(f"could not write {e.filename}: {e.strerror or e}")
+            return 1
+        print_error(f"the run stopped: {e}")
         from refchecker.utils.crash_report import print_crash_notice, record_crash
         from refchecker.utils.extraction_status import EXIT_CODE_ERROR
         print_crash_notice(record_crash(e, source="cli"))
         return EXIT_CODE_ERROR
 
 
+def run():
+    """Entry point of the ``academic-refchecker`` command."""
+    leave(main())
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    run()

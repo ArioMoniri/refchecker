@@ -22,6 +22,7 @@ from refchecker.core import corpus
 from refchecker.core.research_export import ResearchExport, ResearchRun, normalize_retry_failed
 from refchecker.core import validation
 from refchecker.utils import semantic_scholar_http
+from refchecker.utils.cli_support import print_error
 
 from refchecker.utils.extraction_status import (
     EXIT_CODE_ERROR as EXIT_ERROR,
@@ -168,7 +169,7 @@ def _write_validation_sample(args: Any, export: ResearchExport) -> int:
             mask_citing_paper=bool(getattr(args, 'validation_mask_citing_paper', False)),
         )
     except ValueError as exc:
-        print(f'Error: {exc}')
+        print_error(exc)
         return EXIT_ERROR
     frame = result['frame']
     if 'excluded_indeterminate_or_unchecked' in frame:
@@ -195,8 +196,8 @@ def run_validation_only(args: Any) -> Optional[int]:
         key_path, sheet_paths = score[0], score[1:]
         try:
             result, output_path = score_validation_files(key_path, sheet_paths)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            print(f'Error: {exc}')
+        except (OSError, ValueError) as exc:
+            print_error(exc)
             return EXIT_ERROR
         for line in validation.format_score(result):
             print(line)
@@ -209,7 +210,7 @@ def run_validation_only(args: Any) -> Optional[int]:
         try:
             return _write_validation_sample(args, ResearchExport(args.research_export))
         except ValueError as exc:
-            print(f'Error: {exc}')
+            print_error(exc)
             return EXIT_ERROR
     return None
 
@@ -274,7 +275,7 @@ def build_llm_config(
     """
     if no_llm:
         return {'disabled': True}
-    if not provider:
+    if not provider and not hallucination_provider:
         return None
     config: Dict[str, Any] = {'provider': provider, 'model': model, 'api_key': api_key, 'endpoint': endpoint}
     if parallel_chunks is not None:
@@ -456,7 +457,7 @@ def finish_research_run(args: Any, research_run: ResearchRun) -> Optional[int]:
         try:
             sample_code = _write_validation_sample(args, research_run.export)
         except ValueError as exc:
-            print(f'Error: {exc}')
+            print_error(exc)
             sample_code = EXIT_ERROR
         if sample_code != EXIT_OK and exit_code == EXIT_OK:
             exit_code = sample_code
