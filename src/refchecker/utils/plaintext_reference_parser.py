@@ -864,7 +864,7 @@ def _split_title_venue(rest: str) -> Tuple[str, str]:
         if len(core) < 4:
             continue
         # do not cut inside abbreviations such as "vs." / "et al." / single initials
-        last_word = core.split()[-1] if core.split() else ''
+        last_word = core.rsplit(None, 1)[-1]
         if last_word.lower() in ('vs', 'cf', 'e.g', 'i.e', 'etc', 'st', 'dr', 'mr', 'fig', 'no', 'al', 'approx'):
             continue
         if len(last_word) == 1 and last_word.isupper() and not re.match(r'(?:In|arXiv|Proc|CoRR)\b', after):
