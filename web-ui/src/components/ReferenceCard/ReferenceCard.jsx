@@ -1211,7 +1211,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
     if (prefetchTimer.current) { clearTimeout(prefetchTimer.current); prefetchTimer.current = null }
     if (leaveTimer.current) clearTimeout(leaveTimer.current)
     // 180ms is enough to cross the small gap between the name and the popover.
-    leaveTimer.current = setTimeout(() => { setOpen(false) }, 180)
+    leaveTimer.current = setTimeout(() => { leaveTimer.current = null; setOpen(false) }, 180)
   }
   const onLeave = scheduleClose
   const closeCard = () => {
@@ -1232,7 +1232,9 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       (wrapperRef.current && wrapperRef.current.contains(target)) ||
       (popoverRef.current && popoverRef.current.contains(target))
     )
-    const onMove = (ev) => { if (!isInside(ev.target)) scheduleClose() }
+    // A close already on its way is left alone: restarting it on every move would
+    // keep the card open for as long as the pointer moves.
+    const onMove = (ev) => { if (!isInside(ev.target) && !leaveTimer.current) scheduleClose() }
     // Pointer left the document/window entirely.
     const onWindowOut = () => scheduleClose()
     document.addEventListener('mousemove', onMove, true)
