@@ -12,7 +12,7 @@ import DatasetTable from './DatasetTable'
 import ExportDialog from './ExportDialog'
 import RetrievalTrace from './RetrievalTrace'
 import SourcePane from './SourcePane'
-import { FILTERS, countCells, draftIsEmpty, plural, runLabel, tableLines, usageText } from './model'
+import { FILTERS, countCells, draftIsEmpty, otherChoices, plural, runLabel, tableLines, usageText } from './model'
 import { useCurationRun } from './useCurationRun'
 
 const PAGE_SIZE = 200
@@ -99,12 +99,17 @@ export default function DatasetRun({ runId, wide, onDeleted, onStatusChange, run
       setError(apiError(e, 'That did not work'))
     }
   }
-  const resume = (options = {}) => act(async () => {
-    const { fields: llm } = collectLlmRequestFields()
-    await resumeDataset(runId, compactFields({ ...options, llm_config_id: llm.llm_config_id, llm_provider: llm.llm_provider,
-      llm_model: llm.llm_model, api_key: llm.api_key }))
-    await reload()
-  })
+  // Resuming removes the button or dialog that was used, so the focus goes to the name of the run.
+  const focusHeading = () => requestAnimationFrame(() => heading.current?.focus())
+  const resume = (options = {}) => {
+    focusHeading()
+    return act(async () => {
+      const { fields: llm } = collectLlmRequestFields()
+      await resumeDataset(runId, compactFields({ ...options, llm_config_id: llm.llm_config_id, llm_provider: llm.llm_provider,
+        llm_model: llm.llm_model, api_key: llm.api_key }))
+      await reload()
+    })
+  }
   const duplicate = () => startDraft({ title: `${run.label} (copy)`, schema: run.schema,
     papers: papers.filter((paper) => paper.spec).map((paper) => ({ spec: paper.spec, title: paper.title })),
     missingFiles: papers.flatMap((paper) => paper.upload_names || []) })
@@ -129,6 +134,7 @@ export default function DatasetRun({ runId, wide, onDeleted, onStatusChange, run
   const budget = summary.status === 'budget_reached'
   const usage = usageText(active && progress.usage ? progress.usage : summary.usage)
   const noted = papers.filter((paper) => paper.rows > 0 && (paper.warnings?.length || paper.status === 'partly_read'))
+  const chosen = active ? [] : papers.filter((paper) => paper.rows > 0 && otherChoices(paper).length > 0)
   const starred = lines.some((line) => line.kind === 'row' && line.row.warnings.length > 0)
   const place = papers.find((paper) => paper.paper_id === working?.paper_id)
 
@@ -173,6 +179,12 @@ export default function DatasetRun({ runId, wide, onDeleted, onStatusChange, run
             )}
           </>
         )}
+        {chosen.map((paper) => (
+          <p key={paper.paper_id} className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+            You entered &quot;{paper.entered}&quot; and chose {paper.title || paper.label}.{' '}
+            <Button type="button" size="sm" variant="ghost" aria-label={`Choose another paper for ${paper.entered}`} onClick={() => setDialog({ choose: paper })}>Choose another paper</Button>
+          </p>
+        ))}
         {offline && <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>Live updates lost. Checking every few seconds.</p>}
         <ErrorText>{error || loadError}</ErrorText>
       </div>
@@ -228,9 +240,12 @@ export default function DatasetRun({ runId, wide, onDeleted, onStatusChange, run
       <Modal isOpen={!!dialog?.choose} onClose={() => setDialog(null)} title="Choose the paper" size="xl">
         {dialog?.choose && (
           <div className="space-y-3 text-sm overflow-y-auto" style={{ maxHeight: '60vh' }}>
-            <p>You entered &quot;{dialog.choose.spec}&quot;. These works have a similar title. The one you choose is searched and read; finished papers are kept.</p>
+            <p>
+              You entered &quot;{dialog.choose.entered || dialog.choose.spec}&quot;. These works have a similar title. The one you choose is searched and read; other papers are kept.
+              {dialog.choose.rows > 0 && ` The ${plural(dialog.choose.rows, 'row')} from ${dialog.choose.spec} will be removed.`}
+            </p>
             <ul className="space-y-3">
-              {dialog.choose.candidates.map((item) => (
+              {otherChoices(dialog.choose).map((item) => (
                 <li key={item.spec} className="flex items-start gap-3">
                   <Button type="button" size="sm" variant="outline" className="whitespace-nowrap flex-shrink-0" aria-label={`Use this paper: ${item.title}`}
                     onClick={() => resume({ choose: { paper_id: dialog.choose.paper_id, spec: item.spec } })}>Use this paper</Button>

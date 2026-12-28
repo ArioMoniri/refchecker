@@ -127,22 +127,31 @@ describe('CuratorWorkspace', () => {
     mocks.startFullText.mockResolvedValue({ data: { run_id: 'b'.repeat(32) } })
     mocks.getFullText.mockResolvedValue({ data: { run_id: 'b'.repeat(32), status: 'completed', progress: {}, manifest: { papers: [
       result(1, 'not_found', 'No open copy found by the sources tried (3).'), result(2, 'could_not_check', 'Could not check: 1 source did not give an answer (OpenAlex). An open copy may exist.'),
-      result(3, 'needs_confirmation', 'Candidates found, not confirmed.', { candidates: [{ title: 'A title', authors: ['Roe J'], year: 2021, spec: 'doi:10.5555/c' }] })] } } })
+      result(3, 'needs_confirmation', 'Candidates found, not confirmed.', { candidates: [{ title: 'A title', authors: ['Roe J'], year: 2021, spec: 'doi:10.5555/c' }] }),
+      result(4, 'not_found', 'No open copy found by the sources tried (4).', { searched_as: 'doi:10.5555/d', requested: 'Typed title',
+        choices: [{ title: 'D title', authors: ['Roe J'], year: 2021, spec: 'doi:10.5555/d' }, { title: 'E title', authors: ['Doe J'], year: 2020, spec: 'doi:10.5555/e' }] })] } } })
     await open({ tab: 'fulltext' })
     fireEvent.change(screen.getByLabelText('Papers'), { target: { value: '10.5555/1\n10.5555/1' } })
     expect(screen.getByText(/1 duplicate will be left out/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Find full text' }))
-    expect(await screen.findByText('No open copy found')).toBeInTheDocument()
+    expect(await screen.findAllByText('No open copy found')).toHaveLength(2)
     expect(mocks.startFullText.mock.calls[0][0].get('identifiers')).toBe('10.5555/1')
     expect(screen.getByText('Could not check')).toBeInTheDocument()
     fireEvent.click(screen.getAllByRole('button', { name: 'Show steps' })[0])
     expect(screen.getByText(/no arXiv ID for this paper/)).toBeInTheDocument()
     // The list stays: only this paper is searched again.
-    fireEvent.click(screen.getByRole('button', { name: 'Use this paper' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use this paper: A title, doi:10.5555/c' }))
+    expect(screen.getByText(/of 4 papers found/).closest('[tabindex="-1"]')).toHaveFocus()
     await waitFor(() => expect(mocks.searchFullTextAgain).toHaveBeenCalledWith('b'.repeat(32), 3, expect.objectContaining({ spec: 'doi:10.5555/c' })))
     expect(mocks.startFullText).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('No open copy found')).toBeInTheDocument()
+    expect(screen.getAllByText('No open copy found')).toHaveLength(2)
     expect(screen.getByText(/You entered: 10.5555\/1/)).toBeInTheDocument()
+    // A wrong choice can be replaced by another candidate.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Choose another paper' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Choose another paper' }))
+    expect(screen.queryByRole('button', { name: /D title/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Use this paper: E title, doi:10.5555/e' }))
+    await waitFor(() => expect(mocks.searchFullTextAgain).toHaveBeenLastCalledWith('b'.repeat(32), 4, expect.objectContaining({ spec: 'doi:10.5555/e' })))
     expect(screen.queryByLabelText('Papers')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'New search' }))
     expect(screen.getByLabelText('Papers')).toHaveValue('10.5555/1\n10.5555/1')
@@ -277,6 +286,7 @@ describe('CuratorWorkspace', () => {
     fireEvent.change(screen.getByLabelText('Stop after this many tokens'), { target: { value: '5000' } })
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Resume with new limits' })).getByRole('button', { name: 'Resume' }))
     await waitFor(() => expect(mocks.resumeDataset).toHaveBeenCalledWith(RUN.run_id, expect.objectContaining({ max_tokens_per_run: 5000, max_usd_per_run: 0 })))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Doses' })).toHaveFocus())
   })
 
   it('lets the user choose between the candidates of a title', async () => {
@@ -287,6 +297,28 @@ describe('CuratorWorkspace', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Choose the paper' }))
     fireEvent.click(screen.getByRole('button', { name: 'Use this paper: A title' }))
     await waitFor(() => expect(mocks.resumeDataset).toHaveBeenCalledWith(RUN.run_id, expect.objectContaining({ choose: { paper_id: 'p0002', spec: 'doi:10.5555/c' } })))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Doses' })).toHaveFocus())
+  })
+
+  it('keeps the entered title and the other candidates after a choice', async () => {
+    const choices = [{ spec: 'doi:10.5555/c', title: 'C title', authors: [], year: 2021 }, { spec: 'doi:10.5555/d', title: 'D title', authors: [], year: 2020 }]
+    const missed = paper('p0002', 'no_text', { spec: 'doi:10.5555/c', entered: 'typed words', choices, reason: 'No open copy found.' })
+    const read = paper('p0001', 'done', { spec: 'doi:10.5555/d', entered: 'other words', choices, rows: 2 })
+    mocks.getDataset.mockResolvedValue({ data: { ...RUN, papers: [read, missed] } })
+    mocks.resumeDataset.mockResolvedValue({ data: {} })
+    await open({ datasetRunId: RUN.run_id })
+    expect(await screen.findByText(/You entered "typed words"/)).toBeInTheDocument()
+    // A paper that gave rows can be replaced too, and the dialog says that its rows go.
+    fireEvent.click(screen.getByRole('button', { name: 'Choose another paper for other words' }))
+    expect(screen.getByText(/The 2 rows from doi:10.5555\/d will be removed/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Use this paper: C title' }))
+    await waitFor(() => expect(mocks.resumeDataset).toHaveBeenCalledWith(RUN.run_id, expect.objectContaining({ choose: { paper_id: 'p0001', spec: 'doi:10.5555/c' } })))
+  })
+
+  it('says how to replace a file that cannot be read', async () => {
+    mocks.getDataset.mockResolvedValue({ data: { ...RUN, papers: [RUN.papers[0], paper('p0002', 'no_text', { spec: '', label: 'scan.pdf', upload_names: ['scan.pdf'], reason: 'The file has no text layer.' })] } })
+    await open({ datasetRunId: RUN.run_id })
+    expect(await screen.findByText(/To use another file, choose Duplicate and edit/)).toBeInTheDocument()
   })
 
   it('shows papers of a resumed run as waiting or working, never as stopped', async () => {

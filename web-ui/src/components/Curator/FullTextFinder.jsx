@@ -43,6 +43,7 @@ export default function FullTextFinder() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [openIndex, setOpenIndex] = useState(null)
+  const [choosing, setChoosing] = useState(null) // index of the paper whose earlier candidates are shown
   const [selected, setSelected] = useState(() => new Set())
 
   // The form folds away once there are results to look at.
@@ -58,6 +59,7 @@ export default function FullTextFinder() {
 
   const show = (runId) => {
     setOpenIndex(null)
+    setChoosing(null)
     setSelected(new Set())
     setFullTextRun(runId)
     setFormOpen(false)
@@ -94,6 +96,8 @@ export default function FullTextFinder() {
   const searchAgain = async (paper, spec) => {
     setBusy(true)
     setError(null)
+    setChoosing(null)
+    results.current?.focus() // the button that was used goes away
     try {
       await searchFullTextAgain(run.run_id, paper.index, compactFields({ spec, supplements, contact_email: email.trim() }))
       await reload()
@@ -234,6 +238,8 @@ export default function FullTextFinder() {
                 {papers.map((paper) => {
                   const main = paper.files.find((file) => file.role === 'main')
                   const open = openIndex === paper.index
+                  const others = (paper.choices || []).filter((item) => item.spec !== paper.searched_as)
+                  const candidates = choosing === paper.index ? others : paper.candidates
                   return (
                     <Fragment key={paper.index}>
                       <tr className="align-top" style={{ borderTop: '1px solid var(--color-border)' }}>
@@ -251,11 +257,11 @@ export default function FullTextFinder() {
                             You entered: {paper.requested}{paper.searched_as && paper.searched_as !== paper.requested ? `. Searched as ${paper.searched_as}` : ''}
                             {paper.ids.resolved_by?.startsWith('title') && '. Matched by title: check that this is the right paper.'}
                           </div>
-                          {paper.candidates.length > 0 && (
+                          {candidates.length > 0 && (
                             <ul className="mt-2 space-y-1 text-xs">
-                              {paper.candidates.map((item) => (
+                              {candidates.map((item) => (
                                 <li key={item.spec} className="flex items-start gap-2">
-                                  <Button type="button" size="sm" variant="outline" className="whitespace-nowrap flex-shrink-0" disabled={active || busy} onClick={() => searchAgain(paper, item.spec)}>Use this paper</Button>
+                                  <Button type="button" size="sm" variant="outline" className="whitespace-nowrap flex-shrink-0" aria-label={`Use this paper: ${item.title}, ${item.spec}`} disabled={active || busy} onClick={() => searchAgain(paper, item.spec)}>Use this paper</Button>
                                   <span>{item.title} ({[item.authors[0], item.year].filter(Boolean).join(', ')}) {item.spec}</span>
                                 </li>
                               ))}
@@ -287,6 +293,10 @@ export default function FullTextFinder() {
                           <Button type="button" size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpenIndex(open ? null : paper.index)}>
                             {open ? 'Hide steps' : 'Show steps'}
                           </Button>
+                          {others.length > 0 && (
+                            <Button type="button" size="sm" variant="ghost" aria-expanded={choosing === paper.index} disabled={active || busy}
+                              onClick={() => setChoosing(choosing === paper.index ? null : paper.index)}>Choose another paper</Button>
+                          )}
                           {paper.status === 'could_not_check' && (
                             <Button type="button" size="sm" variant="ghost" disabled={active || busy} onClick={() => searchAgain(paper, paper.searched_as || paper.requested)}>Try again</Button>
                           )}

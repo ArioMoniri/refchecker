@@ -1,11 +1,20 @@
 import { useEffect, useRef } from 'react'
 import Button from '../common/Button'
 import CellStatus from './CellStatus'
-import { PAPER_STATUS } from './model'
+import { PAPER_STATUS, otherChoices } from './model'
 
 const ROW_HEIGHT = 36
 const PAGE_STEP = 12
 const cellStyle = { height: ROW_HEIGHT, borderBottom: '1px solid var(--color-border)', borderRight: '1px solid var(--color-border)' }
+
+/** What a paper without rows shows. What the user can do comes before the reason, which can run past the edge. */
+function messageText(paper) {
+  if (paper.step) return `Working: ${paper.step}`
+  const badFile = paper.status === 'no_text' && !paper.spec
+  const extra = [paper.entered && `You entered "${paper.entered}".`, badFile && 'To use another file, choose Duplicate and edit.'].filter(Boolean).join(' ')
+  if (extra) return `${PAPER_STATUS[paper.status]}. ${extra} ${paper.reason || ''}`.trim()
+  return `${PAPER_STATUS[paper.status]}${paper.reason ? `: ${paper.reason}` : ''}`
+}
 
 /**
  * Read-only grid with one tab stop. Arrow keys move the active cell; Enter or
@@ -75,9 +84,9 @@ export default function DatasetTable({ fields, lines, offset, total, active, onA
               <>
               <div role="gridcell" aria-colindex={2} aria-colspan={fields.length + 1} style={{ ...cellStyle, display: 'table-cell', borderRight: 'none', maxWidth: 48, overflow: 'visible', whiteSpace: 'nowrap', position: 'relative', color: 'var(--color-text-secondary)' }} className="px-2 align-middle">
                 {/* The buttons come first: a long message can run past the edge. */}
-                {onChoose && line.paper.candidates?.length > 0 && <Button type="button" size="sm" variant="outline" onClick={() => onChoose(line.paper)}>Choose the paper</Button>}
+                {onChoose && otherChoices(line.paper).length > 0 && <Button type="button" size="sm" variant="outline" onClick={() => onChoose(line.paper)}>{line.paper.entered ? 'Choose another paper' : 'Choose the paper'}</Button>}
                 {line.paper.trace?.length > 0 && <Button type="button" size="sm" variant="ghost" onClick={() => onShowSteps(line.paper)}>Show steps</Button>}{' '}
-                <span>{line.paper.step ? `Working: ${line.paper.step}` : PAPER_STATUS[line.paper.status]}{!line.paper.step && line.paper.reason ? `: ${line.paper.reason}` : ''}</span>
+                <span title={line.paper.reason || undefined}>{messageText(line.paper)}</span>
               </div>
               {fields.map((field) => <div key={field.name} aria-hidden="true" style={{ ...cellStyle, display: 'table-cell', borderRight: 'none' }} />)}
               </>

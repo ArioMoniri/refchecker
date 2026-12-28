@@ -138,6 +138,9 @@ export function parseIdentifiers(text) {
   return { unique, duplicates: lines.length - unique.length }
 }
 
+/** Works found for a title, without the one that was chosen, so a wrong choice can be replaced. */
+export const otherChoices = (paper) => (paper.choices?.length ? paper.choices : paper.candidates || []).filter((item) => item.spec !== paper.spec)
+
 /** Table lines: every row, and one message line for a paper without rows. */
 export function tableLines(papers, rowsByPaper, { filter = 'all', paperId = '' } = {}) {
   const statuses = FILTERS.find((item) => item.id === filter)?.statuses
