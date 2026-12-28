@@ -33,7 +33,7 @@ const CROSS_ICON = (
 
 // Most serious first. The wording matches refchecker.notices.summary_lines.
 const GROUPS = [
-  { status: 'retracted', heading: 'Retracted', tone: 'error' },
+  { status: 'retracted', heading: 'Retracted, in full or in part', tone: 'error' },
   { status: 'withdrawn', heading: 'Withdrawn or removed', tone: 'error' },
   { status: 'concern', heading: 'Expression of concern', tone: 'warning' },
   { status: 'corrected', heading: 'Corrected', tone: 'info' },
@@ -186,7 +186,7 @@ export default function RetractionCheck({ checkId, references }) {
         <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
           {notices + publishedNotices > 0 ? '' : answered > 0 ? 'No notices found. ' : 'No reference could be checked. '}{answered} of {results.length} references looked up in Crossref (with Retraction Watch), OpenAlex and arXiv
           {noId > 0 ? ` · ${noId} had no DOI or arXiv id` : ''}
-          {unknown > 0 ? ` · ${unknown} not in these sources` : ''}
+          {unknown > 0 ? ` · ${unknown} not in these sources under this title` : ''}
           {failed > 0 ? ` · ${failed} got no answer, run it again` : ''}
           . {notices + publishedNotices > 0 ? 'Read the notice before you act.' : 'This does not prove that a work was never corrected or retracted.'}
         </div>

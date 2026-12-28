@@ -95,8 +95,8 @@ describe('RetractionCheck results', () => {
     ])
     expect(pill.style.backgroundColor).toBe('var(--status-error-fill)')
     expect(pill).toHaveTextContent('1 retracted — re-check')
-    expect(screen.getByRole('region', { name: 'Retracted' })).toHaveTextContent('Retraction, 2020-02-03')
-    expect(screen.getByRole('region', { name: 'Retracted' })).toHaveTextContent('The reference already says so.')
+    expect(screen.getByRole('region', { name: 'Retracted, in full or in part' })).toHaveTextContent('Retraction, 2020-02-03')
+    expect(screen.getByRole('region', { name: 'Retracted, in full or in part' })).toHaveTextContent('The reference already says so.')
     expect(screen.getByRole('region', { name: 'Expression of concern' })).toHaveTextContent('Invented rivers')
     expect(screen.getByText('The record is titled: Fictional cohort')).toBeInTheDocument()
     expect(screen.getAllByRole('link', { name: 'Read the notice' })[0]).toHaveAttribute('href', 'https://doi.org/10.5555/n')
@@ -111,7 +111,7 @@ describe('RetractionCheck results', () => {
     ])
     expect(pill).toHaveTextContent('Not all checked — re-check')
     expect(pill.style.backgroundColor).toBe('var(--status-warning-fill)')
-    expect(screen.getByText(/1 of 4 references looked up/)).toHaveTextContent('1 had no DOI or arXiv id · 1 not in these sources · 1 got no answer, run it again')
+    expect(screen.getByText(/1 of 4 references looked up/)).toHaveTextContent('1 had no DOI or arXiv id · 1 not in these sources under this title · 1 got no answer, run it again')
   })
 
   it('shows the published version of a cited preprint and its notice', async () => {

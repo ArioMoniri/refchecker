@@ -78,8 +78,8 @@ inconclusive it abstains (`unverified`) rather than guess.
 **A work listed twice.** Every listed entry is checked and counted, in the web
 app, on the command line and in bulk runs. The later entry carries the note
 "Same work as reference N, listed again", which is not counted as a warning. Two
-entries with one title are the same work unless their DOIs, or their authors and
-years, say otherwise. The research export names the first entry in
+entries with one title are the same work unless their DOI, first author, year
+(more than one apart) or volume says otherwise. The research export names the first entry in
 `repeats_ref_index`.
 
 ```bash
@@ -146,12 +146,12 @@ published about each cited work since:
 
 | Status | Meaning |
 |---|---|
-| `retracted`, `withdrawn` | A retraction, withdrawal or removal notice, or a record title marked `RETRACTED:`, `WITHDRAWN:` or `REMOVED:` |
+| `retracted`, `withdrawn` | A retraction (also a partial one), withdrawal or removal notice, or a record title marked `RETRACTED:`, `WITHDRAWN:` or `REMOVED:` |
 | `concern` | An expression of concern |
 | `corrected` | A correction, erratum or corrigendum |
 | `title_differs` | There is a notice on the DOI, but the record has another title: check the DOI. Not counted as retracted |
-| `clean` | Crossref answered and has no notice |
-| `unknown` | No record, or a source did not answer (`lookup_failed` says which). Never shown as clean |
+| `clean` | Crossref answered, the record has the cited title, and it has no notice |
+| `unknown` | No record, a record with another title and no notice, or a source did not answer (`lookup_failed` says which). Never shown as clean |
 | `no_doi` | No DOI or arXiv id, cited or matched |
 
 A work cited as a preprint is also reported when it has a journal version
