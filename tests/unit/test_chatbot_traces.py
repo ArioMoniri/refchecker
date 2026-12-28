@@ -107,3 +107,14 @@ def test_a_printed_link_is_not_reported_twice(tmp_path):
     path = _pdf(tmp_path, [f"Roe J. {url}"], link=(0, url))
     result = ct.check_document(f"Roe J. {url}", path)
     assert result["total"] == 1 and result["items"][0]["page"] == 1
+
+
+def test_example_answers_in_a_paper_about_chatbots_are_only_worth_a_look():
+    phrase = "As an AI language model, I cannot give medical advice."
+    about = "We compared how two chatbots and ChatGPT answer patients. " * 10
+    result = ct.check_document(about + phrase)
+    assert result["status"] == "check" and "printed examples" in result["note"]
+    assert ct.check_document("We measured vessel diameter twice. " * 10 + phrase)["status"] == "found"
+    # A copied citation code has no such excuse.
+    assert ct.check_document(about + "Rates fell oaicite:2 in 2021.")["status"] == "found"
+

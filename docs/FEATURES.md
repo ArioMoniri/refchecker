@@ -43,8 +43,8 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Similar papers + "Cites & Refs" + common-works view | ✅ | ✅ | — | — | Interactive UI surface |
 | Seen-library graphs (radial + Obsidian-style 3D) | ✅ | ✅ | — | — | Interactive UI surface |
 | Native PDF viewers (find · in-PDF citation links · color coding · pinch-zoom) | ✅ | ✅ | — | — | Interactive UI surface |
-| AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,api}` + `--ai-detection-consent` | ✅ | Consent required; never proof of misconduct |
-| Watermark & provenance checks (opt-in, advisory) | ✅ | ✅ | ✅ `--watermark-profile` · `--provenance-metadata` | ✅ | Own-key SynthID-Text only; vendor detectors not publicly available; "not detected" ≠ human |
+| AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,llm-judge,api}` + `--ai-detection-consent` | ✅ | Consent required; never proof of misconduct |
+| AI marks & chatbot traces (opt-in, advisory) | ✅ | ✅ | ✅ `--chatbot-traces` · `--provenance-metadata` · `--openai-provenance` · `--watermark-profile` · `--list-watermark-providers` | ✅ | Leftover chatbot text, Content Credentials, OpenAI picture marks, own-key SynthID-Text; cannot read the text watermarks of Claude, ChatGPT or Gemini; "none found" ≠ human |
 | Multi-detector compare (RAID-informed roster, checkbox export) | ✅ | ✅ | ✅ `--detectors key1,key2` · `--list-detectors` | ✅ | Per-detector scores shown honestly; no synthetic ensemble; uninstalled ⇒ abstains |
 | Add a Hugging Face detector by id · search the Hub | ✅ | ✅ | ✅ `--add-detector hf:<repo>` · `--search-detectors` | ✅ | Never runs repo code; uncalibrated until calibrated |
 | Detector calibration on known-human text | shows status | shows status | ✅ `--calibrate-detector KEY --human-text PATH` | ✅ | The corpus is a local folder, so calibration runs from the CLI |
@@ -279,34 +279,37 @@ refchecker-webui check --remove-detector hf:owner/model
 
 In the web UI the same search box and "Add by id" field are under **Settings → AI Detection**.
 
-### Watermark & provenance checks (opt-in, advisory)
+### AI marks & chatbot traces (opt-in, advisory)
 
-Two independent, local checks, off by default:
+Separate checks, off by default, that look for things AI tools leave behind
+instead of judging writing style:
 
-- **SynthID-Text with your own keys** — tests the body text for a SynthID-Text
-  watermark using a key profile you supply (tokenizer, keys, n-gram length) and
-  reports `detected` (with a p-value), `not_detected` or `not_checkable`. It
-  applies only to models run with those keys. It **cannot** check text from
-  Gemini, Claude, ChatGPT or other hosted models, and `not_detected` is **not**
-  evidence of human authorship.
-- **PDF provenance metadata** — producer / creator tool, declared digital-source
-  type, and whether a C2PA manifest marker is present (signature not validated).
-  The metadata is easily removed or forged; treat it as context only.
+- **Leftover chatbot text**: citation codes such as `oaicite`, links with
+  `utm_source=chatgpt.com`, sentences such as "As an AI language model, I …" and
+  unfilled blanks, each quoted with its page. Also runs with AI-text detection.
+- **Content Credentials (C2PA)**: validates the signature in the PDF and its
+  JPEG pictures and names the signer. Needs the `provenance` extra.
+- **OpenAI marks in pictures**: sends the PDF's pictures, never its text, to
+  OpenAI with your own key.
+- **SynthID-Text with your own keys**: for models run with keys you hold.
+- **PDF metadata**: the producing program, and whether it names an AI tool.
 
-Vendor detectors (Google SynthID Detector, Anthropic, OpenAI) are not offered:
-their detection access is granted by each vendor and is not public, so
-RefChecker lists only the check it can run and says the rest in its disclaimer.
+A finding means a tool was probably used at that spot; finding nothing is not
+evidence of human authorship. The text watermarks of Claude, ChatGPT and Gemini
+cannot be read here: only the companies can do that. The app says so, with links
+to request access.
 
 ```bash
 refchecker-webui check --list-watermark-providers
-refchecker-webui check --save-watermark-profile ./profile.json
-refchecker-webui check --paper ./paper.pdf --watermark-profile NAME --provenance-metadata
+refchecker-webui check --paper ./paper.pdf --chatbot-traces --provenance-metadata
+refchecker-webui check --paper ./paper.pdf --openai-provenance
+refchecker-webui check --paper ./paper.pdf --watermark-profile NAME
 ```
 
-Web: Settings → AI Detection → Watermark & provenance. The result is stored with
-the check and included in exports. See the README section
-[Watermark & Provenance Checks](../README.md#watermark--provenance-checks) for
-the profile format and how to read a result.
+Web: Settings → AI Detection → AI marks & chatbot traces. The result is stored
+with the check and included in exports. The limits of each check, the profile
+format and how to read a result are in the README section
+[AI Marks & Chatbot Traces](../README.md#ai-marks--chatbot-traces).
 
 ### Per-reference chat (full-text grounded) & Summarize
 

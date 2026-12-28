@@ -247,6 +247,9 @@ DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
         "threshold": None,
         "threshold_source": None,
         "max_tokens": 512,
+        # The repo's config names no classes; its model card says Label_1 is
+        # AI-generated.
+        "ai_index": 1,
         "license": "MIT",
         "raid_note": "Legacy (2024). Tiny RAID-tuned classifier; CPU-friendly "
                      "but trained on old generators.",
@@ -265,6 +268,9 @@ DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
         "tier": 1,
         "threshold": None,
         "threshold_source": None,
+        # The repo's config labels the classes only "0" and "1"; the authors'
+        # README and usage code (github.com/yafuly/MAGE) say 0 is machine text.
+        "ai_index": 0,
         "license": "Apache-2.0",
         "raid_note": "Legacy (ACL 2024). Third-party benchmarks report it "
                      "cannot reach a low false-positive rate on modern human "

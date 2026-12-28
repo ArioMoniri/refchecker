@@ -3,6 +3,7 @@ memory, and failed downloads that need a real explanation."""
 import pytest
 
 from refchecker.ai_detection import base, local_backend, model_manager
+from refchecker.ai_detection import multi_run
 from refchecker.ai_detection.multi_run import run_detectors
 
 EN = ("The effect of the treatment was measured by two readers who were blinded to the outcome, "
@@ -107,3 +108,21 @@ def test_removing_the_default_detector_frees_its_memory(monkeypatch, tmp_path):
     ("ValueError: other", "details are in the log")])
 def test_a_failed_download_says_why(log, words):
     assert words in model_manager._explain_download_error(log)
+
+
+def test_a_slow_detector_does_not_cost_the_results_of_the_finished_ones(ready, monkeypatch):
+    clock = [0.0]
+
+    class Engine:
+        def __init__(self, seconds):
+            self.seconds = seconds
+
+        def score(self, text):
+            clock[0] += self.seconds
+            return 0.2
+
+    monkeypatch.setattr(multi_run.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(local_backend, "load", lambda key: Engine(0.001 if key == "tmr" else 1000))
+    fast, slow = run_detectors(EN * 200, ["tmr", "desklib"])["detectors"]
+    assert fast["band"] == "low"
+    assert (slow["band"], slow["abstain_reason"], slow["overall_score"]) == ("unavailable", "timeout", None)

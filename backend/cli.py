@@ -376,9 +376,11 @@ def build_check_parser(subparsers=None):
                         help="Delete a stored watermark profile, then exit.")
 
     # --- AI-generated-text detection (opt-in; R56) -------------------------
-    parser.add_argument("--ai-detection", choices=["local", "api"], default=None,
-                        help="Opt in to AI-generated-text detection on the manuscript body "
-                             "(local heuristic or external api backend). ADVISORY ONLY.")
+    parser.add_argument("--ai-detection", choices=["local", "llm-judge", "api"], default=None,
+                        help="Opt in to a score for AI-looking text in the manuscript body: "
+                             "local (an installed detector), llm-judge (the hallucination-check "
+                             "model, uncalibrated) or api (an outside service). ADVISORY ONLY: "
+                             "English text, and human writing can be flagged.")
     parser.add_argument("--ai-detection-consent", action="store_true",
                         help="Explicit consent to run AI-text detection (REQUIRED with --ai-detection)")
     parser.add_argument("--ai-detection-service", default="pangram",

@@ -299,11 +299,14 @@ refchecker-webui check --paper ./paper.pdf --ai-detection api \
 - `--check-retractions` — flag references OpenAlex reports as retracted (real signal only).
 - `--suggest-missing` — gap-finder co-citation suggestions (OpenAlex-resolved real works only).
 - Cross-source enrichment backfill is **on by default**; pass `--no-enrich` to opt out.
-- `--ai-detection {local,api}` — opt-in, advisory-only AI-text detection; **requires** `--ai-detection-consent`.
+- `--ai-detection {local,llm-judge,api}` — opt-in, advisory-only AI-text detection; **requires** `--ai-detection-consent`.
 - `--detectors key1,key2` — local detectors to run; accepts registry keys and `hf:<repo_id>[@revision]`. Manage them with `--list-detectors`, `--search-detectors QUERY`, `--add-detector hf:<repo_id> [--ai-index N]`, `--remove-detector KEY`.
 - `--calibrate-detector KEY --human-text PATH` — measure a detector's 1% / 0.1% false-positive thresholds on known-human text. Uncalibrated detectors report at most "medium".
 - `--ai-detection-service` — `pangram`, `gptzero`, `sapling` or `assetfeed`; append `:<model>` to choose a service model.
-- `--watermark-profile NAME_OR_PATH` — test the text for a SynthID-Text watermark made with **your own keys** (cannot check Gemini / Claude / ChatGPT text; "not detected" is not evidence of human authorship). `--provenance-metadata` reports the PDF's producer / XMP / C2PA metadata (easily removed or forged). `--list-watermark-providers`, `--save-watermark-profile PATH` and `--remove-watermark-profile NAME` need no `--paper`.
+- `--chatbot-traces` — quote leftover chatbot text (citation codes, `utm_source=chatgpt.com` links, "As an AI language model, I …") with its page. Also runs with `--ai-detection`.
+- `--provenance-metadata` — validate Content Credentials (C2PA) in the PDF and its JPEG pictures, and show the PDF's own metadata.
+- `--openai-provenance` [`--openai-provenance-key KEY`] — **send the PDF's pictures, never its text,** to OpenAI and report its marks. The key defaults to `OPENAI_API_KEY`.
+- `--watermark-profile NAME_OR_PATH` — test the text for a SynthID-Text watermark made with **your own keys**. None of these checks can read the text watermarks of Claude, ChatGPT or Gemini, and "none found" is not evidence of human authorship. `--list-watermark-providers` / `--save-watermark-profile FILE.json` / `--remove-watermark-profile NAME` need no paper.
 - `--json` — print one JSON document to **stdout** (progress goes to **stderr**) with `paper_title`, `paper_source`, `source_type`, `summary`, `references`, plus `citation_order` / `retractions` / `suggestions` / `ai_detection` / `watermark` when their flags are set.
 
 Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-papers graphs, the shareable per-check video, author hover cards) are **web/desktop-only** and are not exposed on the command line. Run `refchecker-webui check --help` for the authoritative flag list. The top-level [README.md](../README.md#feature-matrix-web--desktop--cli--api) carries the full Web / Desktop / CLI / API feature matrix.
@@ -327,7 +330,7 @@ Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-pa
 | POST | `/api/llm-configs/{config_id}/set-default` | Set the default extraction LLM configuration |
 | POST | `/api/llm-configs/validate` | Validate an LLM provider/model/key combination |
 | POST | `/api/llm-configs/models` | List the models a provider currently serves (`source` is `live` or `fallback`; keys are never returned) |
-| GET | `/api/watermark/providers` | Watermark providers (vendor detectors listed as disabled) and stored key-profile summaries (never the keys) |
+| GET | `/api/watermark/providers` | The available checks for AI marks, what cannot be checked and why, and stored key-profile summaries (never the keys) |
 | POST | `/api/watermark/profiles` | Store a SynthID-Text key profile (admin-only in multi-user mode) |
 | DELETE | `/api/watermark/profiles/{name}` | Delete a stored key profile (admin-only in multi-user mode) |
 | POST | `/api/research/runs` | Start a research export (multipart: `paper_list` file or `identifiers`, CLI options such as `not_found_min_sources`, `not_found_sources`, `retry_indeterminate`, `s2_rps` and `s2_max_attempts`, LLM fields) |

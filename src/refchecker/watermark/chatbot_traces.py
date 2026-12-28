@@ -39,6 +39,14 @@ NOTE = (
     "allowed. Finding none means nothing, because traces are easily removed."
 )
 
+#: Papers that study chatbots print example answers without quotation marks, so
+#: there the sentences are only worth a look. Codes and links stay strong.
+_ABOUT_CHATBOTS = re.compile(r"\b(?:ChatGPT|GPT-?[345]\w*|LLMs?|chatbots?|language models?)\b", re.I)
+_ABOUT_CHATBOTS_MIN = 15
+ABOUT_CHATBOTS_NOTE = (
+    "This document writes about chatbots, so these sentences can be printed examples. "
+)
+
 _KINDS = {
     "token": "Chatbot citation code",
     "link": "Link copied from a chatbot",
@@ -220,6 +228,12 @@ def check_document(text: Optional[str], pdf_path: Optional[str] = None) -> Dict[
             logger.debug("Chatbot traces: PDF not readable (%s)", type(exc).__name__)
 
     items, skipped = find_traces(text)
+    note = NOTE
+    phrases = [i for i in items if i["kind"] == "phrase"]
+    if phrases and sum(1 for _ in _ABOUT_CHATBOTS.finditer(text or "")) >= _ABOUT_CHATBOTS_MIN:
+        note = ABOUT_CHATBOTS_NOTE + NOTE
+        for item in phrases:
+            item["level"] = LEVEL_CHECK
     if reader is not None:
         try:
             _locate_pages(reader, items)
@@ -236,7 +250,7 @@ def check_document(text: Optional[str], pdf_path: Optional[str] = None) -> Dict[
 
     words = len((text or "").split())
     base: Dict[str, object] = {"items": items[:_MAX_ITEMS], "total": len(items),
-                               "quoted_skipped": skipped, "words_searched": words, "note": NOTE}
+                               "quoted_skipped": skipped, "words_searched": words, "note": note}
     if not words and not items:
         return dict(base, status="not_checkable", detail="There was no text to search.")
     if any(i["level"] == LEVEL_STRONG for i in items):

@@ -649,6 +649,37 @@ def _load_checkpoint_state_dict(model_dir: str):
     return None
 
 
+def _bare_roberta(model_dir: str):
+    """``(config, tokenizer)`` for a checkpoint that ships its own small config
+    without a model type: a RoBERTa encoder with one linear layer, ``dense``, on
+    the first token (SuperAnnotate/ai-detector; its published class is
+    ``RobertaClassifier`` in superannotateai/generated_text_detector). ``None``
+    for every other checkpoint. The encoder's size is read from the weights."""
+    import json
+    import os
+    try:
+        with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("model_type") or "roberta" not in str(raw.get("pretrain_checkpoint")).lower():
+        return None
+    from transformers import RobertaConfig, RobertaTokenizerFast
+    state = _load_checkpoint_state_dict(model_dir) or {}
+    if "dense.weight" not in state or "roberta.embeddings.word_embeddings.weight" not in state:
+        return None
+    vocab, hidden = state["roberta.embeddings.word_embeddings.weight"].shape
+    layers = {k.split(".")[3] for k in state if k.startswith("roberta.encoder.layer.")}
+    config = RobertaConfig(
+        vocab_size=vocab, hidden_size=hidden, num_hidden_layers=len(layers),
+        num_attention_heads=hidden // 64,
+        intermediate_size=state["roberta.encoder.layer.0.intermediate.dense.weight"].shape[0],
+        max_position_embeddings=state["roberta.embeddings.position_embeddings.weight"].shape[0],
+        type_vocab_size=state["roberta.embeddings.token_type_embeddings.weight"].shape[0],
+        layer_norm_eps=1e-5, pad_token_id=1, bos_token_id=0, eos_token_id=2)
+    return config, RobertaTokenizerFast.from_pretrained(model_dir, local_files_only=True)
+
+
 class _TorchEngine:
     """transformers + torch runtime: desklib-style mean-pool heads and
     standard ``*ForSequenceClassification`` heads.
@@ -659,12 +690,17 @@ class _TorchEngine:
     """
 
     def __init__(self, model_dir: str, hints: Optional[Dict] = None):
+        import os
         import warnings
         import torch
         from transformers import AutoTokenizer, AutoConfig, AutoModel
         import torch.nn as nn
 
         self.torch = torch
+        # One core stays free: with every core taken, torch's threads wait on
+        # each other and both the check and the app slow to a crawl.
+        if not os.environ.get("OMP_NUM_THREADS"):
+            torch.set_num_threads(max(1, (os.cpu_count() or 2) - 1))
         # The engine is a process-wide singleton (see _get_engine), so during a
         # BATCH run several worker threads call score() on the SAME tokenizer +
         # model at once. The HF fast tokenizer is a Rust object that raises
@@ -687,7 +723,9 @@ class _TorchEngine:
             # revision" — a network call that, on a flaky connection, could hang
             # this load far past the AI-detection budget. Belt to the existing
             # asyncio.wait_for(480) suspenders: load is purely local I/O now.
-            self.tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+            bare = _bare_roberta(model_dir)
+            self.tokenizer = bare[1] if bare else AutoTokenizer.from_pretrained(
+                model_dir, local_files_only=True)
 
         # Plain nn.Module — deliberately NOT a transformers PreTrainedModel.
         # Subclassing PreTrainedModel dragged in its version-fragile construction
@@ -712,6 +750,15 @@ class _TorchEngine:
                 counts = torch.clamp(mask.sum(1), min=1e-9)
                 pooled = summed / counts
                 return self.classifier(pooled)
+
+        class _FirstTokenModel(nn.Module):
+            def __init__(self, config, n_out=1):
+                super().__init__()
+                self.roberta = AutoModel.from_config(config, add_pooling_layer=False)
+                self.dense = nn.Linear(config.hidden_size, n_out)
+
+            def forward(self, input_ids, attention_mask=None, **_):
+                return self.dense(self.roberta(input_ids, attention_mask=attention_mask)[0][:, 0, :])
 
         hints = hints or {}
         # Explicit class orientation from the registry entry (a built-in entry
@@ -744,7 +791,7 @@ class _TorchEngine:
         # removes the source-format step entirely (we do our own strict checks).
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            config = AutoConfig.from_pretrained(model_dir, local_files_only=True)
+            config = bare[0] if bare else AutoConfig.from_pretrained(model_dir, local_files_only=True)
         self._max_tokens = _token_budget(config, hints.get("max_tokens"))
         state_dict = _load_checkpoint_state_dict(model_dir)
 
@@ -762,7 +809,15 @@ class _TorchEngine:
             and "classifier.weight" in state_dict
             and any(k.startswith("model.") for k in state_dict)
         )
-        if is_mean_pool:
+        if bare:
+            model = _FirstTokenModel(config, int(state_dict["dense.weight"].shape[0]))
+            missing = model.load_state_dict(state_dict, strict=False).missing_keys
+            if missing:
+                raise ValueError(f"{len(missing)} weights are missing; refusing to score with a "
+                                 "partially-initialised model.")
+            model.eval()
+            self.model = model
+        elif is_mean_pool:
             n_out = int(state_dict["classifier.weight"].shape[0])
             if n_out > 1:
                 # Multi-class mean-pool head (e.g. human / ai / ai_edited /

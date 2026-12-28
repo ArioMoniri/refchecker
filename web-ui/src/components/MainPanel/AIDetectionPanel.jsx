@@ -227,6 +227,13 @@ const ABSTAIN_REASONS = {
   unknown_backend: 'The selected detection backend is unknown.',
 }
 
+/** "Checked by ..." in words, from ids such as "local:owner/model". */
+function checkedBy({ backend_used: engine, model_version: version }) {
+  const name = (version || '').replace(/^(local|api|llm-judge|llm):/, '')
+  if (engine === 'llm-judge') return `AI-text score by a language model${name ? ` (${name})` : ''}`
+  return name ? `AI-text score by ${name}` : 'AI-text score'
+}
+
 export default function AIDetectionPanel({ detection, checkId }) {
   const [open, setOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
@@ -306,6 +313,10 @@ export default function AIDetectionPanel({ detection, checkId }) {
     exportFmt,
     onExportFmtChange: setExportFmt,
     agreement,
+    // Why a detector in the list has no score.
+    reasons: Object.fromEntries(Object.entries(resultsByDetector).map(([k, r]) => [
+      k, ABSTAIN_REASONS[r?.abstain_reason]
+        && [ABSTAIN_REASONS[r.abstain_reason], PLAIN_DETAIL.has(r.abstain_reason) && r.abstain_detail].filter(Boolean).join(' ')])),
   } : null
 
   return (
@@ -354,9 +365,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
             </span>
           )}
           <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-            AI text check
-            {detection.backend_used ? ` · ${detection.backend_used}` : ''}
-            {detection.model_version ? ` · ${detection.model_version}` : ''}
+            {checkedBy(detection)}
           </span>
         </div>
         {spans.length > 0 && !isAbstain && !collapsed && (

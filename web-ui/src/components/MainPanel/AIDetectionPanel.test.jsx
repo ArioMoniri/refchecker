@@ -154,6 +154,13 @@ describe('AIDetectionPanel — multi-detector comparison + checkbox export (R61)
     expect(screen.getByTestId('agreement-row')).toHaveTextContent('1/2')
   })
 
+  it('says why one of several detectors has no score', () => {
+    render(<AIDetectionPanel detection={{ band: 'low', summary: 's', disclaimer: 'd', multi: { detectors: [
+      { key: 'tmr', label: 'TMR', band: 'low', overall_score: 0.1 },
+      { key: 'desklib', label: 'Desklib', band: 'unavailable', abstain_reason: 'not_enough_memory', abstain_detail: 'Needs about 3.6 GB.' }] } }} />)
+    expect(screen.getByText(/not enough free memory to run this detector\. Needs about 3\.6 GB\./)).toBeInTheDocument()
+  })
+
   it.each([
     ['local:Oxidane/tmr-ai-text-detector', 'Oxidane/tmr-ai-text-detector'],
     ['local:desklib/ai-text-detector-v1.01', 'desklib/ai-text-detector-v1.01'],

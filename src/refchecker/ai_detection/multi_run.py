@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Dict, List, Optional, Sequence
 
 from .base import (
@@ -69,6 +70,15 @@ def _band_for_score(score: float, threshold: Optional[float]) -> str:
     return band_for_threshold(score, threshold)
 
 
+#: Kept below the callers' own limit of 480 s: past that they drop the whole
+#: comparison, including the detectors that had finished.
+TIME_LIMIT_SECONDS = 420
+
+
+class _OutOfTime(Exception):
+    pass
+
+
 def _document_sentences(body: str, cap: int = 40) -> List[str]:
     """A bounded list of assessable sentences shared across detectors.
 
@@ -89,7 +99,8 @@ def _document_sentences(body: str, cap: int = 40) -> List[str]:
     return out
 
 
-def _run_one(key: str, body: str, wc: int, sentences: Sequence[str]) -> Dict:
+def _run_one(key: str, body: str, wc: int, sentences: Sequence[str],
+             deadline: float = float("inf")) -> Dict:
     """Score the document + shared sentences with detector ``key``.
 
     Returns a dict shaped like ``AIDetectionResult.to_dict()`` plus a
@@ -155,7 +166,16 @@ def _run_one(key: str, body: str, wc: int, sentences: Sequence[str]) -> Dict:
         return d
 
     try:
-        probs = [float(engine.score(w)) for w in kept]
+        probs = []
+        for w in kept:
+            if time.monotonic() > deadline:
+                raise _OutOfTime
+            probs.append(float(engine.score(w)))
+    except _OutOfTime:
+        d = make_unavailable("timeout", key, wc).to_dict()
+        d.update({"key": key, "label": label, "tier": entry.get("tier"),
+                  "threshold": threshold, "per_sentence": []})
+        return d
     except Exception as exc:  # noqa: BLE001
         logger.warning("detector %s inference failed: %s", key, exc)
         r = make_unavailable(local_backend.failure_reason(exc, "inference_failed"), key, wc,
@@ -176,6 +196,8 @@ def _run_one(key: str, body: str, wc: int, sentences: Sequence[str]) -> Dict:
 
     per_sentence = []
     for s in sentences:
+        if time.monotonic() > deadline:      # the document score is what matters
+            break
         try:
             sc = round(float(engine.score(s)), 3)
         except Exception:  # noqa: BLE001
@@ -282,7 +304,8 @@ def _comparison_summary(results: List[Dict], sentences: List[str]) -> Dict:
     }
 
 
-def run_detectors(text_or_pages, keys: Sequence[str]) -> Dict:
+def run_detectors(text_or_pages, keys: Sequence[str],
+                  time_limit: float = TIME_LIMIT_SECONDS) -> Dict:
     """Run the selected detectors over ``text_or_pages`` and compare them.
 
     ``text_or_pages`` is the manuscript body string (or a list of page strings,
@@ -326,6 +349,7 @@ def run_detectors(text_or_pages, keys: Sequence[str]) -> Dict:
     abstain_reason = should_abstain(body)
     sentences = [] if abstain_reason else _document_sentences(body)
 
+    deadline = time.monotonic() + time_limit
     results: List[Dict] = []
     for key in ordered_keys:
         if abstain_reason:
@@ -345,7 +369,7 @@ def run_detectors(text_or_pages, keys: Sequence[str]) -> Dict:
             })
             results.append(d)
         else:
-            results.append(_run_one(key, body, wc, sentences))
+            results.append(_run_one(key, body, wc, sentences, deadline))
 
     comparison = _comparison_summary(results, sentences)
     return {

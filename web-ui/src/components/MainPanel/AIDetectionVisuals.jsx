@@ -8,6 +8,7 @@ import Icon from '../common/Icon'
  */
 
 const SEG = { AI: 'var(--color-error)', Mixed: 'var(--color-warning)', Human: 'var(--color-success)' }
+const ONE_SENTENCE = 'One sentence is too short for a reliable score. Use these only to see where to read, never as a verdict on a sentence.'
 const SEG_LABEL = { AI: 'High scores', Mixed: 'In between', Human: 'Low scores' }
 const BAND_COLOR = {
   high: 'var(--color-error)', medium: 'var(--color-warning)', low: 'var(--color-success)',
@@ -57,7 +58,7 @@ function DetectorChip({ result }) {
 // per-sentence array [{ text, flagged_by:[keys] }] from the backend's
 // comparison summary.
 function DetectorComparison({
-  results, order, labels, selection, onToggle, onExport, agreement,
+  results, order, labels, selection, onToggle, onExport, agreement, reasons,
   exportFmt = 'json', onExportFmtChange,
 }) {
   const keys = (order && order.length) ? order : Object.keys(results || {})
@@ -104,7 +105,7 @@ function DetectorComparison({
           const label = (labels && labels[k]) || res.label || res.detector_label || k
           const checked = selected.has(k)
           return (
-            <li key={k} className="flex items-center gap-2 text-sm">
+            <li key={k} className="flex flex-wrap items-center gap-x-2 text-sm">
               <label className="flex items-center gap-2 flex-1 cursor-pointer">
                 <input
                   type="checkbox"
@@ -129,6 +130,9 @@ function DetectorComparison({
                 </span>
               </label>
               <DetectorChip result={res} />
+              {reasons?.[k] && (
+                <span className="basis-full pl-6 text-xs" style={{ color: 'var(--color-text-secondary)' }}>{reasons[k]}</span>
+              )}
             </li>
           )
         })}
@@ -136,10 +140,13 @@ function DetectorComparison({
 
       {/* Per-sentence agreement — how many of the run detectors flagged each. */}
       {Array.isArray(agreement) && agreement.length > 0 && (
-        <div>
-          <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>
-            Per-sentence agreement · how many detectors flagged each sentence
-          </div>
+        <details>
+          <summary className="text-xs font-medium mb-1 cursor-pointer" style={{ color: 'var(--color-text-secondary)' }}>
+            How many detectors flagged each sentence ({agreement.length})
+          </summary>
+          <p className="text-xs mb-2" style={{ color: 'var(--color-text-muted)' }}>
+            {ONE_SENTENCE} Detectors can also be wrong about the same sentence.
+          </p>
           <ul className="space-y-1.5">
             {agreement.map((s, i) => {
               // `flagged_by` is the subset of detectors that landed AI-ish on
@@ -172,7 +179,7 @@ function DetectorComparison({
               )
             })}
           </ul>
-        </div>
+        </details>
       )}
     </div>
   )
@@ -375,6 +382,7 @@ export default function AIDetectionVisuals({
           exportFmt={comparison.exportFmt}
           onExportFmtChange={comparison.onExportFmtChange}
           agreement={comparison.agreement}
+          reasons={comparison.reasons}
         />
       )}
       {/* Donut + pills */}
@@ -442,8 +450,7 @@ export default function AIDetectionVisuals({
             </button>
           </div>
           <p className="text-xs mb-2" style={{ color: 'var(--color-text-muted)' }}>
-            One sentence is too short for a reliable score. Use these only to see where to read, never as
-            a verdict on a sentence.
+            {ONE_SENTENCE}
           </p>
           {tab === 'ai'
             ? <SentenceList sentences={topAi} accent={SEG.AI} onViewSentence={onViewSentence} canViewSentence={canViewSentence} />
