@@ -31,6 +31,9 @@ const PROVENANCE_VALUE_COLORS = { fill: 'rgba(59,130,246,0.22)', stroke: 'rgba(3
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
 
+// People who asked for less motion get an instant jump.
+const smoothScroll = () => (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'auto' : 'smooth')
+
 const ESC = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const norm = (s) => (s || '').replace(/\s+/g, ' ').trim()
 
@@ -144,6 +147,8 @@ function computeHighlights(rawPage, spans) {
  * no source PDF (404) or it fails to load, so the parent can fall back to text.
  *
  * spans: [{ quote, status?, refId?, label?, _i? }]
+ * renderPageOverlay({ pageNumber, width, height }): extra marks drawn over a page
+ * whose places the caller already knows (width and height in CSS pixels).
  */
 // Clamp the auto-computed fit-width base scale to a sensible band so a
 // very narrow modal doesn't render an unreadably tiny page and a very wide
@@ -161,7 +166,7 @@ const FIT_FALLBACK = 0.85
 export { locate, computeHighlights }
 
 export default function NativePdfViewer({
-  checkId, spans = [], focusSpanIndex = null, zoom = 1, onJumpToReference, onUnavailable, onLocated, onFindController,
+  checkId, spans = [], focusSpanIndex = null, zoom = 1, onJumpToReference, onUnavailable, onLocated, onFindController, renderPageOverlay,
   // For a PDF that does not belong to a check: `loadPdf()` returns the response
   // and `sourceKey` names the document, so the PDF is loaded once per document.
   loadPdf = null, sourceKey = null,
@@ -594,6 +599,7 @@ export default function NativePdfViewer({
               />
             )
           })}
+          {renderPageOverlay?.({ pageNumber: p.pageNumber, width: p.width * SCALE, height: p.height * SCALE })}
           {/* R42: find-in-PDF match overlays. Drawn ABOVE the status/citation
               highlights (later in DOM order) but never clickable (pointer-events
               off) so they don't steal the status-highlight hover/click. The

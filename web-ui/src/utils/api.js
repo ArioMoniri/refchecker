@@ -422,6 +422,24 @@ export const getCheckGaps = (checkId) => api.get(`/check/${checkId}/gaps`, { tim
 // falls back to an RIS download when connector_available is false/null.
 export const sendReferencesToZotero = (items) =>
   api.post('/zotero/send', { items }, { timeout: 30000 })
+// Citation check (reference tiers + claim support). Same core as --check-claims.
+const citationCheckPath = (checkId) => `/check/${encodeURIComponent(checkId)}/citation-check`
+export const getCitationCheck = (checkId, since) => api.get(citationCheckPath(checkId), { params: since ? { since } : {} })
+export const scanCitations = (checkId, params = {}) => api.get(`${citationCheckPath(checkId)}/scan`, { params, timeout: 180000 })
+export const startCitationCheck = (checkId, payload) => api.post(`${citationCheckPath(checkId)}/start`, payload, { timeout: 180000 })
+export const stopCitationCheck = (checkId) => api.post(`${citationCheckPath(checkId)}/stop`)
+export const setClaimReview = (checkId, claimId, payload) =>
+  api.put(`${citationCheckPath(checkId)}/reviews/${encodeURIComponent(claimId)}`, payload)
+export const uploadReferenceFulltext = (checkId, refId, file, confirmed = false) => {
+  const data = new FormData()
+  data.append('file', file)
+  data.append('confirmed', confirmed ? 'true' : 'false')
+  return api.post(`${citationCheckPath(checkId)}/references/${encodeURIComponent(refId)}/fulltext`, data, multipart)
+}
+export const removeReferenceFulltext = (checkId, refId) =>
+  api.delete(`${citationCheckPath(checkId)}/references/${encodeURIComponent(refId)}/fulltext`)
+export const exportCitationCheck = (checkId, format) =>
+  api.get(`${citationCheckPath(checkId)}/export`, { params: { format }, responseType: 'blob' })
 export const getCitationIntegrity = (checkId) => api.get(`/check/${checkId}/citation-integrity`, { timeout: 60000 })
 // Grounded Chat-with-PDF + Summarize (EPIC-D). Answers ONLY from the article's
 // own text; abstains honestly when the article does not state something. The

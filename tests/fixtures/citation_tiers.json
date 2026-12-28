@@ -1,0 +1,20 @@
+[
+  {"name": "verified", "reference": {"status": "verified"}, "status": "verified", "tier": "consistent"},
+  {"name": "suggestion", "reference": {"status": "suggestion", "suggestions": [{"suggestion_type": "arxiv_url"}]}, "status": "suggestion", "tier": "minor"},
+  {"name": "warning", "reference": {"status": "warning", "warnings": [{"error_type": "year"}]}, "status": "warning", "tier": "minor"},
+  {"name": "warning and suggestion", "reference": {"status": "warning", "warnings": [{"error_type": "venue"}], "suggestions": [{"suggestion_type": "x"}]}, "status": "warning", "tier": "minor"},
+  {"name": "error", "reference": {"status": "error", "errors": [{"error_type": "title"}], "warnings": [{"error_type": "year"}]}, "status": "error", "tier": "major"},
+  {"name": "hallucination", "reference": {"status": "hallucination", "errors": [{"error_type": "unverified"}], "hallucination_assessment": {"verdict": "LIKELY"}}, "status": "hallucination", "tier": "major"},
+  {"name": "hallucination, but the model found the cited work", "reference": {"status": "hallucination", "title": "Synthetic Work", "authors": ["Jane Roe"], "year": 2020, "hallucination_assessment": {"verdict": "LIKELY", "link": "https://example.org/x", "found_title": "Synthetic work", "found_authors": "J. Roe; Jane Roe", "found_year": "2020"}}, "status": "verified", "tier": "consistent"},
+  {"name": "error, but the model found the cited work", "reference": {"status": "error", "title": "Synthetic Work", "authors": ["Jane Roe"], "year": 2020, "errors": [{"error_type": "title"}], "suggestions": [{"suggestion_type": "x"}], "hallucination_assessment": {"verdict": "LIKELY", "link": "https://example.org/x", "found_title": "Synthetic work", "found_authors": "Jane Roe", "found_year": "2020"}}, "status": "suggestion", "tier": "minor"},
+  {"name": "unverified", "reference": {"status": "unverified", "errors": [{"error_type": "unverified"}]}, "status": "unverified", "tier": "could_not_check", "reason": "no_match"},
+  {"name": "unverified while a source did not answer", "reference": {"status": "unverified", "errors": [{"error_type": "unverified", "error_details": "Paper not found by any checker; no match in CrossRef; checker failures: DBLP returned HTTP 503"}]}, "status": "unverified", "tier": "could_not_check", "reason": "no_match_some_failed"},
+  {"name": "lookup failed", "reference": {"status": "error", "errors": [{"error_type": "api_failure"}]}, "status": "unverified", "tier": "could_not_check", "reason": "source_failed"},
+  {"name": "internal failure", "reference": {"status": "error", "errors": [{"error_type": "check_failed"}]}, "status": "unverified", "tier": "could_not_check", "reason": "source_failed"},
+  {"name": "lookup failed and a real error", "reference": {"status": "error", "errors": [{"error_type": "api_failure"}, {"error_type": "author"}]}, "status": "error", "tier": "major"},
+  {"name": "never finished", "reference": {"status": "pending"}, "status": "unchecked", "tier": "could_not_check", "reason": "not_finished"},
+  {"name": "error status without a listed error", "reference": {"status": "error"}, "status": "verified", "tier": "could_not_check", "reason": "incomplete_result"},
+  {"name": "warning status with empty lists", "reference": {"status": "warning", "errors": [], "warnings": []}, "status": "verified", "tier": "could_not_check", "reason": "incomplete_result"},
+  {"name": "no status", "reference": {"title": "Synthetic work"}, "status": "verified", "tier": "could_not_check", "reason": "incomplete_result"},
+  {"name": "review pending", "reference": {"status": "unverified", "hallucination_check_pending": true}, "status": "checking", "tier": "could_not_check", "reason": "not_finished"}
+]

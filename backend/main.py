@@ -5982,7 +5982,7 @@ async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_u
     """Delete all checks in a batch"""
     try:
         user_id = get_user_id_filter(current_user)
-        await _get_owned_batch_or_404(batch_id, current_user)
+        _batch, batch_checks = await _get_owned_batch_or_404(batch_id, current_user)
         # First cancel any active checks
         for session_id, meta in list(active_checks.items()):
             if meta.get("batch_id") == batch_id and (user_id is None or meta.get("user_id") == user_id):
@@ -5995,7 +5995,8 @@ async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_u
         
         if deleted_count == 0:
             raise HTTPException(status_code=404, detail="Batch not found")
-        
+        claims_api.delete_check_data(item["id"] for item in batch_checks if item.get("id"))
+
         logger.info(f"Deleted batch {batch_id}: {deleted_count} checks")
         
         return {
@@ -6138,6 +6139,7 @@ async def delete_check(
         user_id = get_user_id_filter(current_user)
         success = await db.delete_check(check_id, user_id=user_id)
         if success:
+            claims_api.delete_check_data([check_id])
             return {"message": "Check deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Check not found")
@@ -7322,7 +7324,8 @@ async def clear_database(current_user: UserInfo = Depends(require_user)):
             history_cursor = await conn.execute("DELETE FROM check_history")
             await conn.commit()
             history_count = history_cursor.rowcount if history_cursor.rowcount != -1 else 0
-        
+        claims_api.delete_all_check_data()
+
         logger.info(f"Cleared database: {cache_count} cache entries, {history_count} history entries, {usage_event_count} usage events")
         return {
             "message": f"Cleared {cache_count} cache entries, {history_count} history entries, and {usage_event_count} usage events",
@@ -11876,6 +11879,10 @@ from .curation_api import router as curation_router  # noqa: E402
 app.include_router(curation_router)
 
 
+
+# Citation check (backend/claims_api.py)
+from . import claims_api  # noqa: E402 - the router needs the helpers above
+app.include_router(claims_api.router)
 
 # Mount static files for bundled frontend (if available)
 # This must be after all API routes to avoid conflicts
