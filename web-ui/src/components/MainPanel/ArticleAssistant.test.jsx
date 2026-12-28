@@ -267,10 +267,10 @@ describe('ArticleAssistant — per-reference full-text grounding (R43)', () => {
     fireEvent.change(screen.getByPlaceholderText(/Ask about this reference/i), { target: { value: 'How many heads?' } })
     fireEvent.click(screen.getByRole('button', { name: /^Send$/i }))
     await waitFor(() => expect(postArticleChat).toHaveBeenCalled())
-    // The wired chat messages carry the fetched FULL TEXT as the grounding turn.
-    const sentMessages = postArticleChat.mock.calls[0][1]
-    const joined = sentMessages.map((m) => m.content).join('\n')
-    expect(joined).toContain('full text of the reference')
-    expect(joined).toContain(FULL)
+    // The fetched text is sent as the document to answer from, not as a chat turn.
+    const [, messages, config] = postArticleChat.mock.calls[0]
+    expect(messages).toEqual([{ role: 'user', content: 'How many heads?' }])
+    expect(config.reference_text).toBe(FULL)
+    expect(config.reference_source).toBe('pdf')
   })
 })

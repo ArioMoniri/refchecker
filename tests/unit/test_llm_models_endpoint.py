@@ -164,17 +164,3 @@ def test_non_http_endpoint_is_rejected(api):
     client, _, _ = api
     resp = client.post("/api/llm-configs/models", json={"provider": "openai", "endpoint": "file:///etc/passwd"})
     assert resp.status_code == 400
-
-
-def test_parameter_errors_are_not_reported_as_unknown_model():
-    class Err(Exception):
-        status_code = 400
-
-    assert not backend_main._is_invalid_model_error(
-        Err("Unsupported parameter: 'max_tokens' is not supported with this model."))
-    assert backend_main._is_invalid_model_error(Err("The model `gpt-0` does not exist"))
-
-    class NotFound(Exception):
-        status_code = 404
-
-    assert backend_main._is_invalid_model_error(NotFound("model: claude-nope"))

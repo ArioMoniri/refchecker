@@ -1205,7 +1205,7 @@ background so a slow disk can't delay the health check.
 
 ### LLM Providers
 
-LLM-powered extraction improves accuracy with complex bibliographies. Hallucination detection is configured separately so you can use one model for extraction and another, web-search-capable model for deep hallucination checks. Claude Sonnet 4 performs best for extraction; GPT-4o may hallucinate DOIs.
+LLM-powered extraction improves accuracy with complex bibliographies. Hallucination detection is configured separately so you can use one model for extraction and another, web-search-capable model for deep hallucination checks.
 
 | Provider | Env Variable | Example Model |
 |----------|--------------|---------------|
@@ -1241,7 +1241,7 @@ refchecker-webui check --list-models openai --json
 
 The Web UI model field shows the same list (newest first, searchable, with a **Refresh** button) and labels it **Live list** or **Fallback list**; the fallback is a short built-in list used only when the provider cannot be queried. If a model rejects an optional request parameter such as `temperature` or `max_tokens`, RefChecker retries once without it and remembers that for the rest of the session. Azure uses API version `2024-10-21` unless `AZURE_OPENAI_API_VERSION` is set.
 
-Hallucination-capable providers are OpenAI, ChatGPT, Anthropic, Google, and Azure. ChatGPT login is available for local, single-user installations and uses the signed-in user's eligible ChatGPT plan through OpenAI's Responses API. vLLM can extract references but cannot perform live web search, so pair it with `--hallucination-provider` when you want hallucination checks.
+Hallucination-capable providers are OpenAI, ChatGPT, Anthropic, Google, Azure, and LiteLLM. ChatGPT login is available for local, single-user installations and uses the signed-in user's eligible ChatGPT plan through OpenAI's Responses API. vLLM can extract references but cannot perform live web search, so pair it with `--hallucination-provider` when you want hallucination checks.
 
 #### Local Models (vLLM)
 
@@ -1259,6 +1259,8 @@ academic-refchecker --paper paper.pdf --llm-provider vllm --llm-endpoint http://
 # LLM
 export REFCHECKER_LLM_PROVIDER=anthropic
 export ANTHROPIC_API_KEY=your_key           # Also: OPENAI_API_KEY, GOOGLE_API_KEY
+export OPENAI_CHAT_ENDPOINT=https://host/v1 # OpenAI-compatible server for the key in OPENAI_API_KEY
+export REFCHECKER_EXTRACTION_MODE=llm-only  # Read BibTeX and LaTeX lists with the LLM (default: cascade, parser first)
 
 # Performance
 export SEMANTIC_SCHOLAR_API_KEY=your_key    # Higher rate limits / faster verification

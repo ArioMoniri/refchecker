@@ -605,8 +605,8 @@ def test_a_cost_limit_needs_a_known_price():
 
 
 @pytest.mark.parametrize('provider, model, basis', [
-    ('openai', 'gpt-4o', 'table'), ('openai', 'gpt-5.2', 'unknown'), ('openai', 'gpt-6-luna', 'unknown'), ('anthropic', 'claude-opus-4-6', 'unknown'),
-    ('anthropic', 'claude-sonnet-4-5-20250929', 'table'), ('google', 'gemini-4-carbon', 'unknown'), ('vllm', 'gpt-4o', 'unknown')])
+    ('openai', 'gpt-4o', 'table'), ('openai', 'gpt-5.2', 'table'), ('openai', 'gpt-5.2-example', 'unknown'), ('azure', 'gpt-4o', 'unknown'), ('anthropic', 'claude-opus-4-6', 'table'),
+    ('anthropic', 'claude-sonnet-4-5-20250929', 'table'), ('google', 'gemini-9-example', 'unknown'), ('vllm', 'gpt-4o', 'unknown')])
 def test_prices_count_only_for_the_named_model(provider, model, basis):
     assert price_basis(provider, model) == basis
 

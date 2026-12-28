@@ -4,9 +4,8 @@ Counts input / output tokens by (provider, model) for the lifetime of
 the server process and exposes a snapshot through ``get_usage_totals``.
 Persisted to disk so totals survive restarts.
 
-Cost estimates come from a hand-curated ``PROVIDER_RATES`` table — these
-are list-price USD-per-1K-tokens for popular models as of writing.
-Anything not in the table is reported with ``cost_usd: None``.
+Cost estimates use the shared list prices in ``refchecker.llm.pricing``.
+A model without a listed price is reported with ``cost_usd: None``.
 """
 from __future__ import annotations
 import asyncio
@@ -20,55 +19,24 @@ try:
 except ImportError:  # tests
     aiosqlite = None
 
+from refchecker.llm.pricing import listed_price
+
 import logging
 logger = logging.getLogger(__name__)
 
-# (provider, model_prefix) -> {input_per_1k_usd, output_per_1k_usd}
-PROVIDER_RATES: Dict[str, Dict[str, Dict[str, float]]] = {
-    "openai": {
-        "gpt-5": {"input_per_1k_usd": 0.005, "output_per_1k_usd": 0.015},
-        "gpt-4o-mini": {"input_per_1k_usd": 0.00015, "output_per_1k_usd": 0.0006},
-        "gpt-4o": {"input_per_1k_usd": 0.0025, "output_per_1k_usd": 0.01},
-        "gpt-4.1-mini": {"input_per_1k_usd": 0.0004, "output_per_1k_usd": 0.0016},
-        "gpt-4.1": {"input_per_1k_usd": 0.002, "output_per_1k_usd": 0.008},
-        "o3-mini": {"input_per_1k_usd": 0.0011, "output_per_1k_usd": 0.0044},
-        "o3": {"input_per_1k_usd": 0.002, "output_per_1k_usd": 0.008},
-        "o1-mini": {"input_per_1k_usd": 0.003, "output_per_1k_usd": 0.012},
-        "o1": {"input_per_1k_usd": 0.015, "output_per_1k_usd": 0.06},
-    },
-    "anthropic": {
-        "claude-opus-4": {"input_per_1k_usd": 0.015, "output_per_1k_usd": 0.075},
-        "claude-sonnet-4": {"input_per_1k_usd": 0.003, "output_per_1k_usd": 0.015},
-        "claude-haiku-4": {"input_per_1k_usd": 0.0008, "output_per_1k_usd": 0.004},
-        "claude-3-7-sonnet": {"input_per_1k_usd": 0.003, "output_per_1k_usd": 0.015},
-        "claude-3-5-sonnet": {"input_per_1k_usd": 0.003, "output_per_1k_usd": 0.015},
-        "claude-3-5-haiku": {"input_per_1k_usd": 0.0008, "output_per_1k_usd": 0.004},
-        "claude-3-opus": {"input_per_1k_usd": 0.015, "output_per_1k_usd": 0.075},
-        "claude-3-haiku": {"input_per_1k_usd": 0.00025, "output_per_1k_usd": 0.00125},
-    },
-    "google": {
-        "gemini-2.5-pro": {"input_per_1k_usd": 0.00125, "output_per_1k_usd": 0.01},
-        "gemini-2.5-flash": {"input_per_1k_usd": 0.000075, "output_per_1k_usd": 0.0003},
-        "gemini-2.0-flash": {"input_per_1k_usd": 0.0001, "output_per_1k_usd": 0.0004},
-        "gemini-1.5-pro": {"input_per_1k_usd": 0.00125, "output_per_1k_usd": 0.005},
-        "gemini-1.5-flash": {"input_per_1k_usd": 0.000075, "output_per_1k_usd": 0.0003},
-    },
-}
+#: Providers billed at the list price of the model named in the request. An
+#: Azure deployment name, a local server or a subscription says nothing about it.
+_LIST_PRICED = frozenset({"openai", "anthropic", "google"})
 
 
 def _rate_for(provider: str, model: str) -> Optional[Dict[str, float]]:
-    """Best-prefix-match lookup; returns None when no rate is known."""
-    provider_rates = PROVIDER_RATES.get((provider or "").lower())
-    if not provider_rates or not model:
+    """List price per 1K tokens from the shared table; None when it is not known."""
+    if (provider or "").lower() not in _LIST_PRICED:
         return None
-    model_l = model.lower()
-    best = None
-    best_len = -1
-    for prefix, rate in provider_rates.items():
-        if model_l.startswith(prefix) and len(prefix) > best_len:
-            best = rate
-            best_len = len(prefix)
-    return best
+    rates = listed_price(model)
+    if rates is None:
+        return None
+    return {"input_per_1k_usd": rates[0] / 1000.0, "output_per_1k_usd": rates[1] / 1000.0}
 
 
 _TOTALS: Dict[str, Dict[str, Any]] = {}

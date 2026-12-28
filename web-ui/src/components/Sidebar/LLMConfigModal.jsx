@@ -13,6 +13,7 @@ import {
   validateLLMConfig,
 } from '../../utils/api'
 import { logger } from '../../utils/logger'
+import { redactText } from '../../utils/redact'
 
 // Placeholder defaults shown before the backend answers; the model lookup
 // returns the authoritative default (src/refchecker/config/settings.py
@@ -22,7 +23,7 @@ const PROVIDERS = [
   { id: 'chatgpt', name: 'ChatGPT account', defaultModel: 'gpt-6.1-sol', requiresChatGPTLogin: true, hallucinationCapable: true },
   { id: 'anthropic', name: 'Anthropic', defaultModel: 'claude-sonnet-4-6', requiresKey: true, hallucinationCapable: true },
   { id: 'google', name: 'Google', defaultModel: 'gemini-3.1-flash-lite', requiresKey: true, hallucinationCapable: true },
-  { id: 'azure', name: 'Azure OpenAI', defaultModel: 'gpt-4.1', requiresKey: true, requiresEndpoint: true, hallucinationCapable: true },
+  { id: 'azure', name: 'Azure OpenAI', defaultModel: 'gpt-6-luna', requiresKey: true, requiresEndpoint: true, hallucinationCapable: true },
   { id: 'vllm', name: 'vLLM (Local)', defaultModel: 'meta-llama/Llama-3.1-8B-Instruct', requiresKey: false, requiresEndpoint: true, hallucinationCapable: false },
   // LiteLLM reads provider credentials from the environment, so key and endpoint are optional.
   { id: 'litellm', name: 'LiteLLM (Local)', defaultModel: 'anthropic/claude-sonnet-4-6', optionalKey: true, optionalEndpoint: true, hallucinationCapable: true },
@@ -79,6 +80,9 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
       setError(null)
     }
   }, [isOpen, editConfig, prefillConfig])
+
+  // A test result is about the values that were tested, not about the next ones.
+  useEffect(() => { setTestResult(null) }, [isOpen, formData])
 
   const availableProviders = useMemo(
     () => (multiuser ? PROVIDERS.filter(p => !LOCAL_ONLY_PROVIDERS.includes(p.id)) : PROVIDERS),
@@ -140,7 +144,8 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
       ...prev,
       provider,
       model: '', // Reset model when provider changes
-      endpoint: provider === 'vllm' ? 'http://localhost:8000' : prev.endpoint,
+      // The endpoint belongs to the previous provider.
+      endpoint: provider === 'vllm' ? 'http://localhost:8000' : (provider === editConfig?.provider ? editConfig.endpoint || '' : ''),
     }))
     setError(null)
     resetModelList()
@@ -207,6 +212,9 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
   // so the list loads without re-entering a key that is never sent back here.
   const lookupConfigId = editConfig?.id ?? prefillConfig?.id ?? existingProviderConfig?.id
 
+  // Configuration whose stored key a connection test may use.
+  const savedConfigId = editConfig?.id ?? prefillConfig?.id
+
   // Live model lookup. The backend asks the provider and only falls back to
   // the curated list when that fails; `source` says which one came back.
   const fetchModels = async ({ refresh = false } = {}) => {
@@ -267,7 +275,8 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
   // without persisting. Lets users iterate on model+key before committing.
   const handleTestConnection = async () => {
     setTestResult(null)
-    if (selectedProvider?.requiresKey && !formData.api_key.trim() && !hasReusableProviderKey) {
+    const keySaved = editConfig?.has_key && editConfig.provider === formData.provider
+    if (selectedProvider?.requiresKey && !formData.api_key.trim() && !hasReusableProviderKey && !keySaved) {
       setTestResult({ ok: false, message: 'Enter an API key first.' })
       return
     }
@@ -286,10 +295,11 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
         model: formData.model.trim() || selectedProvider?.defaultModel || null,
         api_key: formData.api_key.trim() || reusableProviderKey || undefined,
         endpoint: formData.endpoint.trim() || undefined,
+        config_id: savedConfigId,
       }
       const res = await validateLLMConfig(payload)
       if (res.data?.valid) {
-        setTestResult({ ok: true, message: res.data.message || res.data.warning || 'Connection successful' })
+        setTestResult({ ok: true, message: res.data.warning || res.data.message || 'Connection successful' })
       } else {
         setTestResult({ ok: false, message: res.data?.error || 'Validation failed' })
       }
@@ -360,6 +370,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
             model: configData.model,
             api_key: effectiveApiKey,
             endpoint: configData.endpoint,
+            config_id: savedConfigId,
           }
           logger.info('LLMConfigModal', 'Validating API connection...', { provider: configData.provider, model: configData.model })
           const response = await validateLLMConfig(validationData)
@@ -399,9 +410,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
             errorMsg = validationErr.message
           }
           
-          // Remove any API key from error message for security
-          errorMsg = errorMsg.replace(/sk-[a-zA-Z0-9-_]+/g, '[REDACTED]')
-          errorMsg = errorMsg.replace(/"api_key":\s*"[^"]+"/g, '"api_key":"[REDACTED]"')
+          errorMsg = redactText(errorMsg)
           
           setError(`API validation failed: ${errorMsg}`)
           setIsValidating(false)

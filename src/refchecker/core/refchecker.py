@@ -342,6 +342,8 @@ def prepare_openreview_paper_specs(venue_spec, output_dir='output', status='acce
     return paper_specs, list_path, venue_info
 
 class ArxivReferenceChecker:
+    extraction_problems = ()
+
     def __init__(self, semantic_scholar_api_key=None, db_path=None, output_file=None,
                  llm_config=None, debug_mode=False, enable_parallel=True, max_workers=6,
                  report_file=None, report_format='json', cache_dir=None,
@@ -370,6 +372,10 @@ class ArxivReferenceChecker:
         self.report_format = report_format
         self.last_bibliography_extraction_method = None
         self.extraction_failures = []
+        #: What went wrong while the LLM read the current paper's references.
+        self.extraction_problems = []
+        #: The same for the whole run, one entry per paper.
+        self.incomplete_extractions = []
 
         # Initialize optional LLM hallucination verifier
         # If a separate hallucination provider is specified, use it; otherwise
@@ -429,32 +435,10 @@ class ArxivReferenceChecker:
             except Exception as exc:
                 logger.debug(f'LLM hallucination verifier init failed: {exc}')
 
-        # Initialize optional web search — prefer the hallucination provider
-        # (which is a full API provider) over the main extraction provider.
-        web_searcher = None
-        web_search_provider = (
-            (llm_config or {}).get('hallucination_provider')
-            or (llm_config or {}).get('provider')
-        )
-        try:
-            if llm_disabled:
-                # Deterministic mode: web search is LLM-backed, so it stays off.
-                raise RuntimeError('LLM use disabled')
-            from refchecker.checkers.web_search import create_web_search_checker
-            searcher = create_web_search_checker(preferred_provider=web_search_provider)
-            if searcher.available:
-                web_searcher = searcher
-                logger.debug(f'Web search verification enabled (provider: {searcher._provider_name})')
-            else:
-                logger.debug('Web search not available (no API key)')
-        except Exception as exc:
-            logger.debug(f'Web search init failed: {exc}')
-
         self.report_builder = ReportBuilder(
             report_file=report_file,
             report_format=report_format,
             llm_verifier=llm_verifier,
-            web_searcher=web_searcher,
         )
         
         if self.db_paths:
@@ -663,6 +647,7 @@ class ArxivReferenceChecker:
             'total_info_found': self.total_info_found,
             'total_unverified_refs': self.total_unverified_refs,
             'papers_extraction_failed': len(getattr(self, 'extraction_failures', None) or []),
+            'incomplete_extractions': list(getattr(self, 'incomplete_extractions', None) or []),
         }
 
     def _build_structured_report_records(self):
@@ -786,8 +771,10 @@ class ArxivReferenceChecker:
             # Update global LLM config with parallel processing overrides
             if 'parallel_chunks' in self.llm_config_override:
                 self.config.setdefault("llm", {})['parallel_chunks'] = self.llm_config_override['parallel_chunks']
+                provider_config['parallel_chunks'] = self.llm_config_override['parallel_chunks']
             if 'max_chunk_workers' in self.llm_config_override:
                 self.config.setdefault("llm", {})['max_chunk_workers'] = self.llm_config_override['max_chunk_workers']
+                provider_config['max_chunk_workers'] = self.llm_config_override['max_chunk_workers']
         else:
             llm_config = self.config.get("llm", {})
             provider_name = llm_config.get("provider")
@@ -4375,6 +4362,7 @@ class ArxivReferenceChecker:
         self.used_regex_extraction = False
         self.used_unreliable_extraction = False  # Only set for fallback regex parsing, not BibTeX
         self.extraction_failures = []
+        self.incomplete_extractions = []
 
         try:
             # Get papers to process
@@ -4510,12 +4498,19 @@ class ArxivReferenceChecker:
                 
                 try:
                     # Extract bibliography
+                    self.extraction_problems = []
                     bibliography = self.extract_bibliography(
                         paper, debug_mode,
                         input_spec=getattr(paper, '_input_spec', None),
                     )
                     if not debug_mode:
                         print(f"   Bibliography extraction: {self._format_bibliography_extraction_method()}")
+                    if self.extraction_problems:
+                        self.incomplete_extractions.append({
+                            'source': getattr(paper, '_input_spec', None) or paper.get_short_id(),
+                            'problems': list(self.extraction_problems)})
+                        for problem in self.extraction_problems:
+                            print(f"  ⚠️  Reference extraction: {problem}")
                     if not bibliography:
                         # Zero references is an extraction failure, not a clean paper.
                         failure = self.record_extraction_failure(
@@ -4526,8 +4521,9 @@ class ArxivReferenceChecker:
                     # Save to cache if enabled
                     from refchecker.utils.cache_utils import cache_bibliography, llm_cache_identity_from_extractor
                     llm_cache_identity = llm_cache_identity_from_extractor(self.llm_extractor)
-                    cache_bibliography(self.cache_dir, getattr(paper, '_input_spec', None), bibliography, llm_cache_identity)
-                    
+                    cache_bibliography(self.cache_dir, getattr(paper, '_input_spec', None), bibliography, llm_cache_identity,
+                                       problems=self.extraction_problems)
+
                     if getattr(self, 'claim_check', None) is not None:
                         # Citation numbers refer to the list before duplicates are merged.
                         for list_position, ref in enumerate(bibliography, 1):
@@ -5021,6 +5017,7 @@ class ArxivReferenceChecker:
             return []
 
         extracted = []
+        problems = []
         chunk = []
         chunk_chars = 0
 
@@ -5031,6 +5028,7 @@ class ArxivReferenceChecker:
             chunk_text = '\n'.join(chunk)
             try:
                 chunk_refs = self.llm_extractor.extract_references(chunk_text)
+                problems.extend(self._extractor_problems())
                 if chunk_refs:
                     extracted.extend(chunk_refs)
             except Exception as exc:
@@ -5045,7 +5043,71 @@ class ArxivReferenceChecker:
             chunk_chars += len(entry)
 
         flush_chunk()
+        self.extraction_problems = list(dict.fromkeys(problems))
         return extracted
+
+    def extract_references_with_llm(self, bibliography_text, progress_callback=None):
+        """References the LLM reads from a list, for every path (CLI, bulk, WebUI).
+
+        A numbered list that comes back shorter than it is gets asked again in
+        small groups. ``extraction_problems`` then says what is still missing.
+        """
+        references = self.llm_extractor.extract_references(bibliography_text, progress_callback=progress_callback)
+        self.extraction_problems = self._extractor_problems()
+        if not references:
+            return []
+        numbered_entries = self._split_numbered_reference_entries(bibliography_text)
+        expected_numbered_count = len(numbered_entries)
+        logger.debug(f"Parsed {len(references)} references")
+        processed_references = self._process_llm_extracted_references(references)
+        if expected_numbered_count and len(processed_references) < expected_numbered_count:
+            logger.warning(
+                "LLM extracted fewer references than numbered bibliography entries "
+                f"({len(processed_references)} of {expected_numbered_count}); retrying in smaller chunks"
+            )
+            chunked_references = self._extract_numbered_references_with_llm_chunks(numbered_entries)
+            if chunked_references:
+                chunked_processed = self._process_llm_extracted_references(chunked_references)
+                if len(chunked_processed) >= expected_numbered_count:
+                    self.extraction_problems = []
+                    return chunked_processed
+                if len(chunked_processed) > len(processed_references):
+                    processed_references = chunked_processed
+
+            fatal_error_before_fallback = self.fatal_error
+            deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
+            if len(deterministic_references) > len(processed_references):
+                logger.warning(
+                    "Using deterministic numbered-reference fallback "
+                    f"({len(deterministic_references)} references) after LLM under-extraction"
+                )
+                return deterministic_references
+            self.fatal_error = fatal_error_before_fallback
+            self.extraction_problems = [
+                *self.extraction_problems,
+                f"Only {len(processed_references)} of {expected_numbered_count} numbered references could be read."]
+        return processed_references
+
+    def extract_references_llm_only(self, bibliography_text):
+        """References from the LLM when the LLM-only extraction mode is on, else [].
+
+        An empty result means that the built-in parser should read the list.
+        """
+        from refchecker.config.settings import llm_only_extraction
+        if not self.llm_extractor or not llm_only_extraction():
+            return []
+        try:
+            references = self.extract_references_with_llm(bibliography_text)
+        except Exception as e:
+            from refchecker.llm.errors import log_text
+            logger.warning('LLM-only extraction failed, using the built-in parser: %s', log_text(e))
+            return []
+        if references:
+            self.last_bibliography_extraction_method = 'llm'
+        return references
+
+    def _extractor_problems(self):
+        return list(getattr(self.llm_extractor, 'problems', None) or [])
 
     def parse_references(self, bibliography_text, progress_callback=None):
         """
@@ -5061,6 +5123,9 @@ class ArxivReferenceChecker:
 
         from refchecker.utils.bibtex_parser import detect_bibtex_format
         if detect_bibtex_format(bibliography_text):
+            references = self.extract_references_llm_only(bibliography_text)
+            if references:
+                return references
             logger.info("Detected BibTeX format, using deterministic BibTeX parser")
             return self._parse_bibtex_references(bibliography_text)
 
@@ -5070,32 +5135,8 @@ class ArxivReferenceChecker:
         if self.llm_extractor:
             try:
                 logger.info("Using LLM-based reference extraction")
-                references = self.llm_extractor.extract_references(bibliography_text, progress_callback=progress_callback)
-                if references:
-                    logger.debug(f"Parsed {len(references)} references")
-                    processed_references = self._process_llm_extracted_references(references)
-                    if expected_numbered_count and len(processed_references) < expected_numbered_count:
-                        logger.warning(
-                            "LLM extracted fewer references than numbered bibliography entries "
-                            f"({len(processed_references)} of {expected_numbered_count}); retrying in smaller chunks"
-                        )
-                        chunked_references = self._extract_numbered_references_with_llm_chunks(numbered_entries)
-                        if chunked_references:
-                            chunked_processed = self._process_llm_extracted_references(chunked_references)
-                            if len(chunked_processed) >= expected_numbered_count:
-                                return chunked_processed
-                            if len(chunked_processed) > len(processed_references):
-                                processed_references = chunked_processed
-
-                        fatal_error_before_fallback = self.fatal_error
-                        deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
-                        if len(deterministic_references) > len(processed_references):
-                            logger.warning(
-                                "Using deterministic numbered-reference fallback "
-                                f"({len(deterministic_references)} references) after LLM under-extraction"
-                            )
-                            return deterministic_references
-                        self.fatal_error = fatal_error_before_fallback
+                processed_references = self.extract_references_with_llm(bibliography_text, progress_callback)
+                if processed_references:
                     return processed_references
                 else:
                     logger.warning("LLM reference extraction returned no results")
@@ -6691,7 +6732,9 @@ class ArxivReferenceChecker:
             # Check if this is a compiled LaTeX bibliography (thebibliography /
             # \bibitem list or a biblatex datalist, e.g. from .bbl files)
             from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
-            if is_compiled_latex_bibliography(bibtex_content):
+            compiled_latex = is_compiled_latex_bibliography(bibtex_content)
+            references = self.extract_references_llm_only(bibtex_content) if compiled_latex else []
+            if compiled_latex and not references:
                 logger.info("Detected compiled LaTeX bibliography, using extract_latex_references")
                 self.last_bibliography_extraction_method = 'bbl'
                 # Use None for file_path since this is content from .bbl files
@@ -6730,7 +6773,7 @@ class ArxivReferenceChecker:
                         logger.warning("No LLM available for fallback, using original parsing results")
                 else:
                     logger.debug(f"LaTeX parsing validation passed (quality: {validation['quality_score']:.2f})")
-            else:
+            elif not compiled_latex:
                 # Parse BibTeX using the standard flow (LLM or regex based on config)
                 self.last_bibliography_extraction_method = 'bib'
                 references = self.parse_references(bibtex_content)

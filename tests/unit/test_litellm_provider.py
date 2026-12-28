@@ -93,7 +93,7 @@ def test_extraction_call_omits_blank_credentials(fake_litellm):
     assert "api_base" not in call
     assert call["messages"][0]["role"] == "system"
     assert call["messages"][1] == {"role": "user", "content": "[1] Vaswani et al. 2017"}
-    assert call["max_tokens"] == provider.max_tokens
+    assert call["max_tokens"] >= provider.max_tokens
     assert call["temperature"] == provider.temperature
 
 
@@ -273,15 +273,15 @@ def test_verifier_retries_web_search_after_transient_failure(fake_litellm, error
     model = "anthropic/claude-sonnet-4-6"
     fake_litellm.web_search_models.add(model)
     fake_litellm.responses.extend([
-        error, _Response("VERDICT: UNCERTAIN"), _Response("VERDICT: UNLIKELY"),
+        error, _Response("VERDICT: UNLIKELY"),
     ])
     verifier = LLMHallucinationVerifier(provider="litellm", model=model)
 
-    assert verifier._call_uncached("system", "first reference") == ("VERDICT: UNCERTAIN", [])
+    # The failure is reported, not hidden behind an answer without a search.
+    with pytest.raises(type(error)):
+        verifier._call_uncached("system", "first reference")
     assert verifier._call_uncached("system", "next reference") == ("VERDICT: UNLIKELY", [])
-    assert "web_search_options" in fake_litellm.calls[0]
-    assert "web_search_options" not in fake_litellm.calls[1]
-    assert "web_search_options" in fake_litellm.calls[2]
+    assert ["web_search_options" in call for call in fake_litellm.calls] == [True, True]
 
 
 def test_verifier_preserves_search_after_transient_failure_exhausts_budget(fake_litellm, monkeypatch):

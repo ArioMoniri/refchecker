@@ -276,6 +276,24 @@ describe('LLMConfigModal', () => {
     expect(screen.queryByRole('option', { name: 'LiteLLM (Local)' })).toBeNull()
   })
 
+  it('does not show the test result of other values', async () => {
+    mocks.validateLLMConfig.mockRejectedValue({ response: { data: { detail: 'Invalid API key' } } })
+    const azure = { id: 4, provider: 'azure', model: 'deployment', endpoint: 'https://a.example', has_key: true }
+    const { rerender } = render(<LLMConfigModal isOpen={true} onClose={vi.fn()} editConfig={azure} />)
+    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }))
+    expect(await screen.findByText('Invalid API key')).toBeInTheDocument()
+    expect(mocks.validateLLMConfig).toHaveBeenCalledWith(expect.objectContaining({ config_id: 4 }))
+    rerender(<LLMConfigModal isOpen={false} onClose={vi.fn()} />)
+    rerender(<LLMConfigModal isOpen={true} onClose={vi.fn()} editConfig={{ ...azure, id: 5 }} />)
+    expect(screen.queryByText('Invalid API key')).toBeNull()
+  })
+
+  it('drops the endpoint of the previous provider', () => {
+    render(<LLMConfigModal isOpen={true} onClose={vi.fn()} editConfig={{ id: 4, provider: 'vllm', model: 'm', endpoint: 'http://localhost:8000' }} />)
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'azure' } })
+    expect(screen.queryByDisplayValue('http://localhost:8000')).toBeNull()
+  })
+
   it('does not reuse another LiteLLM model key when the key is blank', async () => {
     mocks.configs = [{ id: 9, provider: 'litellm', model: 'openai/gpt-4.1', has_key: true }]
     mocks.getKey.mockImplementation(key => (

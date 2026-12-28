@@ -8,11 +8,11 @@ the call.
 
 from __future__ import annotations
 
-import re
 import threading
 from typing import Any, Dict, Optional
 
 from refchecker.llm import usage_tracker
+from refchecker.llm.pricing import listed_price
 
 FLOW = 'claims'
 
@@ -28,11 +28,8 @@ class BudgetReached(Exception):
 def price_basis(provider: Optional[str], model: Optional[str]) -> str:
     """``provider``, ``table`` or ``unknown``: how the cost of this model is known.
 
-    The usage meter falls back to a flat rate for models it has no price for.
-    That is not good enough to enforce a spending limit, so a price counts only
-    when the table names this model and not merely its family.
+    A price counts only when it is listed for this model, not for its family.
     """
-    name = (model or '').lower()
     if (provider or '').lower() == 'litellm':
         try:
             from refchecker.llm.providers import import_litellm
@@ -45,13 +42,7 @@ def price_basis(provider: Optional[str], model: Optional[str]) -> str:
         return 'unknown'
     if (provider or '').lower() in ('vllm', 'azure', 'chatgpt'):
         return 'unknown'    # a local server, a deployment name, a subscription
-    for key, _rates in usage_tracker._PRICES_BY_LENGTH:
-        if key == 'gemini':
-            continue
-        # "gpt-5" must not price "gpt-5.2", nor "claude-opus-4" price "claude-opus-4-6".
-        if re.search(r'(?:^|[/:])%s(?![.\d])(?!-\d{1,2}(?!\d))(?!-(?:mini|nano|lite|pro|flash)\b)' % re.escape(key), name):
-            return 'table'
-    return 'unknown'
+    return 'table' if listed_price(model) else 'unknown'
 
 
 class Budget:

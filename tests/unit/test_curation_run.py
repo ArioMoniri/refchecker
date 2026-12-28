@@ -548,6 +548,8 @@ def test_a_proposed_schema_is_a_draft():
     assert usage['calls'] == 2
     with pytest.raises(runner.RunError, match='usable fields'):
         runner.propose_schema(FakeProvider(['a', 'b']), 'One row per arm')
+    with pytest.raises(runner.RunError, match='longer than 4000'):
+        runner.propose_schema(FakeProvider([]), 'x' * 4001)
 
 
 # --- export ----------------------------------------------------------------

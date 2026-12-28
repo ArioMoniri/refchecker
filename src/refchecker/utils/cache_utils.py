@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 
 logger = logging.getLogger(__name__)
 
-BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v5'
+BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v6'
 
 
 def cache_key_for_spec(input_spec: str) -> str:
@@ -219,9 +219,13 @@ def cached_bibliography(cache_dir: Optional[str], input_spec: Optional[str], llm
     return load_cached_bibliography(cache_dir, cache_key_for_spec(input_spec), llm_identity)
 
 
-def cache_bibliography(cache_dir: Optional[str], input_spec: Optional[str], bibliography: List[Dict[str, Any]], llm_identity: Optional[str] = None) -> None:
-    """Save *bibliography* to the cache (no-op when caching is disabled)."""
-    if not cache_dir or not input_spec or not bibliography:
+def cache_bibliography(cache_dir: Optional[str], input_spec: Optional[str], bibliography: List[Dict[str, Any]], llm_identity: Optional[str] = None,
+                       problems: Optional[List[str]] = None) -> None:
+    """Save *bibliography* to the cache (no-op when caching is disabled).
+
+    A list with extraction *problems* may be incomplete, so the next run reads it again.
+    """
+    if not cache_dir or not input_spec or not bibliography or problems:
         return
     save_cached_bibliography(cache_dir, cache_key_for_spec(input_spec), bibliography, llm_identity)
 

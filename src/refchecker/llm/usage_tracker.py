@@ -14,76 +14,7 @@ from __future__ import annotations
 import threading
 from typing import Dict, Optional
 
-# Price table — USD per 1M tokens. Keys are substring matches against the
-# model id. Values are (input_per_million, output_per_million). Numbers
-# are approximate and conservative for badge display; we don't bill on
-# this. The lookup explicitly sorts by key length (longest first) so a
-# specific key like "claude-3-5-sonnet" wins over the generic "claude-3".
-_PRICES_PER_MILLION = [
-    # 4-5 family (longer keys come first so they win over "claude-*-4")
-    ("claude-opus-4-5", (15.0, 75.0)),
-    ("claude-sonnet-4-5", (3.0, 15.0)),
-    ("claude-haiku-4-5", (1.0, 5.0)),
-    ("claude-opus-4", (15.0, 75.0)),
-    ("claude-sonnet-4", (3.0, 15.0)),
-    ("claude-haiku-4", (1.0, 5.0)),
-    ("claude-3-5-sonnet", (3.0, 15.0)),
-    ("claude-3-5-haiku", (0.80, 4.0)),
-    ("claude-3-opus", (15.0, 75.0)),
-    ("claude-3-sonnet", (3.0, 15.0)),
-    ("claude-3-haiku", (0.25, 1.25)),
-    # GPT-5.1 family
-    ("gpt-5.1-mini", (0.25, 2.0)),
-    ("gpt-5.1-nano", (0.05, 0.40)),
-    ("gpt-5.1", (1.25, 10.0)),
-    ("gpt-5-mini", (0.25, 2.0)),
-    ("gpt-5-nano", (0.05, 0.40)),
-    ("gpt-5", (1.25, 10.0)),
-    ("gpt-4o-mini", (0.15, 0.60)),
-    ("gpt-4o", (2.50, 10.0)),
-    ("gpt-4.1-mini", (0.40, 1.60)),
-    ("gpt-4.1-nano", (0.10, 0.40)),
-    ("gpt-4.1", (2.0, 8.0)),
-    ("gpt-4-turbo", (10.0, 30.0)),
-    ("gpt-4", (30.0, 60.0)),
-    ("gpt-3.5", (0.50, 1.50)),
-    ("o4-mini", (1.10, 4.40)),
-    ("o3-mini", (1.10, 4.40)),
-    ("o3-pro", (20.0, 80.0)),
-    ("o3", (10.0, 40.0)),
-    ("o1-mini", (1.10, 4.40)),
-    ("o1-pro", (150.0, 600.0)),
-    ("o1", (15.0, 60.0)),
-    # Gemini 3.x
-    ("gemini-3-pro", (1.25, 10.0)),
-    ("gemini-3-flash", (0.30, 2.50)),
-    ("gemini-2.5-flash", (0.30, 2.50)),
-    ("gemini-2.5-pro", (1.25, 10.0)),
-    ("gemini-2.0-flash", (0.075, 0.30)),
-    ("gemini-1.5-flash", (0.075, 0.30)),
-    ("gemini-1.5-pro", (1.25, 5.0)),
-    ("gemini", (0.50, 2.0)),  # fallback
-]
-# Sorted longest-key-first so substring matches resolve specifically.
-_PRICES_BY_LENGTH = sorted(_PRICES_PER_MILLION, key=lambda kv: -len(kv[0]))
-
-
-def estimate_cost_usd(model: Optional[str], input_tokens: int, output_tokens: int) -> Optional[float]:
-    """Cheap cost estimate from a model id and token counts.
-
-    Unknown LLM models use a fallback rate. External detectors have no token
-    rate; their caller must supply a USD estimate or leave the cost unknown.
-    """
-    m = (model or "").lower()
-    if m.startswith("api:"):
-        return None  # External detectors are not billed at LLM token rates.
-    in_rate, out_rate = 1.0, 4.0
-    for key, rates in _PRICES_BY_LENGTH:
-        if key in m:
-            in_rate, out_rate = rates
-            break
-    return (input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0
-
+from .pricing import estimate_cost_usd  # noqa: F401 - also used through this module
 
 def add_cost_usd(left: Optional[float], right: Optional[float]) -> Optional[float]:
     """A total is unknown if any contributing call has an unknown cost."""

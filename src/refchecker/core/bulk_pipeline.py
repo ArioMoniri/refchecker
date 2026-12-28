@@ -15,7 +15,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
-from queue import Empty, Queue
+from queue import Queue
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
 from refchecker.core.hallucination_policy import (
@@ -26,6 +26,7 @@ from refchecker.core.hallucination_policy import (
     should_defer_likely_to_llm,
 )
 from refchecker.utils.arxiv_utils import get_bibtex_content
+from refchecker.utils.bibtex_parser import detect_bibtex_format
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
 from refchecker.utils.error_utils import is_note
 from refchecker.utils.extraction_status import is_extraction_failure_record
@@ -194,6 +195,7 @@ class BulkPaperResult:
     fatal_error_message: Optional[str] = None
     used_regex_extraction: bool = False
     used_unreliable_extraction: bool = False
+    extraction_problems: List[str] = field(default_factory=list)
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -241,195 +243,24 @@ def _load_checkpoint(
     return result_map
 
 
-@dataclass
-class _BatchTask:
-    payload: Any
-    event: threading.Event = field(default_factory=threading.Event)
-    result: Any = None
-    error: Optional[BaseException] = None
-
-    def wait(self) -> Any:
-        self.event.wait()
-        if self.error is not None:
-            raise self.error
-        return self.result
-
-
-class _QueueBatcher:
-    def __init__(
-        self,
-        *,
-        name: str,
-        process_batch: Callable[[Sequence[Any]], Sequence[Any]],
-        process_single: Callable[[Any], Any],
-        max_batch_size: int,
-        max_wait_seconds: float,
-    ):
-        self.name = name
-        self._process_batch = process_batch
-        self._process_single = process_single
-        self._max_batch_size = max(1, max_batch_size)
-        self._max_wait_seconds = max(0.01, max_wait_seconds)
-        self._queue: Queue[Any] = Queue()
-        self._sentinel = object()
-        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
-        self._thread.start()
-
-    def submit(self, payload: Any) -> _BatchTask:
-        task = _BatchTask(payload=payload)
-        self._queue.put(task)
-        return task
-
-    def close(self) -> None:
-        self._queue.put(self._sentinel)
-        self._thread.join(timeout=10.0)
-        if self._thread.is_alive():
-            logger.warning('%s batcher thread did not shut down within 10s', self.name)
-
-    def _run(self) -> None:
-        pending: List[_BatchTask] = []
-        shutdown = False
-
-        while True:
-            timeout = self._max_wait_seconds if pending else None
-            try:
-                item = self._queue.get(timeout=timeout)
-            except Empty:
-                item = None
-
-            if item is self._sentinel:
-                shutdown = True
-            elif item is not None:
-                pending.append(item)
-
-            should_flush = shutdown or len(pending) >= self._max_batch_size or (item is None and pending)
-            if should_flush and pending:
-                self._flush(pending)
-                pending = []
-
-            if shutdown:
-                break
-
-    def _flush(self, pending: List[_BatchTask]) -> None:
-        payloads = [task.payload for task in pending]
-        try:
-            results = list(self._process_batch(payloads))
-            if len(results) != len(pending):
-                raise ValueError(f'{self.name} returned {len(results)} results for {len(pending)} tasks')
-            for task, result in zip(pending, results):
-                task.result = result
-                task.event.set()
-            return
-        except Exception as exc:
-            logger.debug('%s batch processing failed, falling back to single item execution: %s', self.name, exc)
-
-        for task in pending:
-            try:
-                task.result = self._process_single(task.payload)
-            except Exception as exc:
-                task.error = exc
-            finally:
-                task.event.set()
-
-
-@dataclass
-class _ExtractionPayload:
-    checker: Any
-    bibliography_text: str
-
-
 class BulkLLMExtractionBatcher:
-    def __init__(self, enabled: bool = True, max_batch_size: int = 5, max_wait_seconds: float = 0.3):
+    """LLM extraction for bulk runs: one reference list per request, as in the CLI and WebUI.
+
+    Several papers used to share one request with a prompt of its own. Its
+    answer skipped the parsing, chunking and repair of the shared extractor, so
+    the same paper could give other references than in a single check.
+    """
+
+    def __init__(self, enabled: bool = True):
         self.enabled = enabled
-        self._batcher: Optional[_QueueBatcher] = None
-        if enabled:
-            self._batcher = _QueueBatcher(
-                name='BulkLLMExtractionBatcher',
-                process_batch=self._process_batch,
-                process_single=self._process_single,
-                max_batch_size=max_batch_size,
-                max_wait_seconds=max_wait_seconds,
-            )
 
     def extract_references(self, checker: Any, bibliography_text: str) -> List[Dict[str, Any]]:
-        if not self.enabled or self._batcher is None:
-            return self._process_single(_ExtractionPayload(checker=checker, bibliography_text=bibliography_text))
-        return self._batcher.submit(_ExtractionPayload(checker=checker, bibliography_text=bibliography_text)).wait()
+        if not checker.llm_extractor:
+            return []
+        return checker.extract_references_with_llm(bibliography_text)
 
     def close(self) -> None:
-        if self._batcher is not None:
-            self._batcher.close()
-
-    def _process_single(self, payload: _ExtractionPayload) -> List[Dict[str, Any]]:
-        checker = payload.checker
-        extractor = checker.llm_extractor
-        if not extractor:
-            return []
-        references = extractor.extract_references(payload.bibliography_text)
-        if not references:
-            return []
-        return checker._process_llm_extracted_references(references)
-
-    def _process_batch(self, payloads: Sequence[_ExtractionPayload]) -> Sequence[List[Dict[str, Any]]]:
-        if len(payloads) == 1:
-            return [self._process_single(payloads[0])]
-
-        first_checker = payloads[0].checker
-        extractor = first_checker.llm_extractor
-        if not extractor or not getattr(extractor, 'llm_provider', None):
-            raise RuntimeError('LLM extractor is not available for batched extraction')
-
-        provider = extractor.llm_provider
-        cleaned_texts: List[str] = []
-        for payload in payloads:
-            text = payload.bibliography_text
-            cleaner = getattr(provider, '_clean_bibtex_for_llm', None)
-            cleaned_texts.append(cleaner(text) if callable(cleaner) else text)
-
-        prompt_items = []
-        for index, text in enumerate(cleaned_texts):
-            prompt_items.append(
-                f'ITEM {index}\n<<<BIBLIOGRAPHY\n{text}\nBIBLIOGRAPHY>>>'
-            )
-
-        prompt = (
-            'You are extracting references for multiple bibliography blocks in one request.\n'
-            'Return ONLY valid JSON.\n'
-            'The output must be a JSON array with one object per item.\n'
-            'Each object must have exactly these keys: index, references.\n'
-            'references must be an array of strings in this format: Author1*Author2#Title#Venue#Year#URL\n'
-            'If an item has no valid references, return an empty array for that item.\n'
-            'Do not omit items. Do not add commentary.\n\n'
-            + '\n\n'.join(prompt_items)
-        )
-
-        response_text = provider._call_llm(prompt)
-        try:
-            parsed = _extract_json_payload(response_text)
-        except Exception:
-            return [self._process_single(payload) for payload in payloads]
-        if not isinstance(parsed, list):
-            return [self._process_single(payload) for payload in payloads]
-
-        grouped: Dict[int, List[str]] = {}
-        for item in parsed:
-            if not isinstance(item, dict):
-                continue
-            try:
-                index = int(item.get('index'))
-            except (TypeError, ValueError):
-                continue
-            refs = item.get('references') or []
-            grouped[index] = [str(ref) for ref in refs if ref]
-
-        results: List[List[Dict[str, Any]]] = []
-        for index, payload in enumerate(payloads):
-            raw_refs = grouped.get(index, [])
-            if raw_refs:
-                results.append(payload.checker._process_llm_extracted_references(raw_refs))
-            else:
-                results.append(self._process_single(payload))
-        return results
+        """Nothing to shut down."""
 
 
 class AsyncHallucinationPool:
@@ -611,6 +442,8 @@ class BulkProgressReporter:
                     f'{flag_note} '
                     f'({elapsed})'
                 )
+                for problem in result.extraction_problems:
+                    _safe_print(f'   ⚠️  Reference extraction: {problem}')
 
                 # ── Show all references with errors/warnings ──
                 for ref_idx, error_entry in enumerate(result.errors, 1):
@@ -1175,7 +1008,8 @@ def _process_bulk_paper_job(
             checker.extraction_method = 'bibliography_cache'
         else:
             bibliography = extract_bibliography_bulk(checker, paper, debug_mode=debug_mode, extraction_batcher=extraction_batcher)
-            cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity)
+            cache_bibliography(checker.cache_dir, job.input_spec, bibliography, llm_cache_identity,
+                               problems=checker.extraction_problems)
             phase_times['extract_bib'] = time.perf_counter() - _t
         if checker.fatal_error or not bibliography:
             # No references for this paper: record it explicitly (shared record
@@ -1508,7 +1342,8 @@ def _research_paper_context(checker: Any, job: BulkPaperJob, paper: Any, researc
         'paper_venue': strata.get('venue') or venue,
         'paper_url': checker._get_source_paper_url(paper) if paper is not None and hasattr(checker, '_get_source_paper_url') else job.input_spec,
         'extraction_method': getattr(checker, 'extraction_method', '') or '',
-        'extraction_notes': '; '.join(getattr(checker, '_research_extraction_notes', []) or []),
+        'extraction_notes': '; '.join([*(getattr(checker, '_research_extraction_notes', None) or []),
+                                       *(getattr(checker, 'extraction_problems', None) or [])]),
         'n_duplicates_removed': getattr(checker, '_research_duplicates_removed', 0),
         'strata': strata,
     }
@@ -1650,6 +1485,7 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
         fatal_error_message=checker.fatal_error_message,
         used_regex_extraction=checker.used_regex_extraction,
         used_unreliable_extraction=checker.used_unreliable_extraction,
+        extraction_problems=list(checker.extraction_problems),
     )
 
 
@@ -1667,6 +1503,7 @@ def _record_bulk_extraction_failure(checker: Any, paper: Any, job: BulkPaperJob)
 
 def _reset_worker_state(checker: Any) -> None:
     checker.extraction_failures = []
+    checker.extraction_problems = []
     checker.last_bibliography_extraction_method = None
     checker.fatal_error = False
     checker.fatal_error_message = None
@@ -1858,6 +1695,9 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
     # are parsed deterministically, exactly as the CLI path does.
     latex_references: List[Dict[str, Any]] = []
     if is_compiled_latex_bibliography(bibliography_text):
+        references = checker.extract_references_llm_only(bibliography_text)
+        if references:
+            return references
         try:
             latex_references = extract_latex_references(bibliography_text, None) or []
         except Exception as exc:
@@ -1867,6 +1707,12 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
             validation = validate_parsed_references(latex_references)
             if validation['is_valid'] or not checker.llm_extractor:
                 return latex_references
+
+    if detect_bibtex_format(bibliography_text):
+        # As in the CLI and WebUI: BibTeX goes to a model only in the LLM-only mode.
+        references = checker.parse_references(bibliography_text)
+        if references:
+            return references
 
     if checker.llm_extractor:
         references = extraction_batcher.extract_references(checker, bibliography_text)
@@ -2462,6 +2308,10 @@ def _apply_bulk_results(root_checker: Any, results: Sequence[BulkPaperResult]) -
     root_checker.extraction_failures = [
         entry for entry in root_checker.errors if is_extraction_failure_record(entry)
     ]
+    root_checker.incomplete_extractions = [
+        {'source': result.input_spec, 'problems': list(result.extraction_problems)}
+        for result in results if result.extraction_problems
+    ]
     root_checker.single_paper_mode = False
     root_checker.current_paper_info = None
     root_checker.fatal_error = False
@@ -2494,25 +2344,3 @@ def _print_bulk_final_summary(checker: Any) -> None:
         _safe_print(f'\nDetailed results saved to: {checker.verification_output_file}')
     if checker.report_file:
         _safe_print(f'Written report: {checker.report_file}')
-
-
-def _extract_json_payload(text: str) -> Any:
-    candidate = (text or '').strip()
-    if not candidate:
-        raise ValueError('empty response')
-
-    fence_match = re.search(r'```(?:json)?\s*(.*?)```', candidate, re.DOTALL | re.IGNORECASE)
-    if fence_match:
-        candidate = fence_match.group(1).strip()
-
-    for opener, closer in (('[', ']'), ('{', '}')):
-        start = candidate.find(opener)
-        end = candidate.rfind(closer)
-        if start != -1 and end != -1 and end > start:
-            snippet = candidate[start:end + 1]
-            try:
-                return json.loads(snippet)
-            except json.JSONDecodeError:
-                continue
-
-    return json.loads(candidate)

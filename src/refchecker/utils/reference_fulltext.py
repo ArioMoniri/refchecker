@@ -26,17 +26,10 @@ logger = logging.getLogger(__name__)
 # fall back to the TL;DR rather than ground on a near-empty document.
 _MIN_FULLTEXT_CHARS = 1500
 
-# Cap the returned text so a 60-page paper can't blow the chat context budget.
-# In ref-mode the fetched full text rides into the chat as a *message-history*
-# turn (``ArticleAssistant.groundingPreamble``), NOT through the ``grounding``
-# parameter — so the backend's only length guard,
-# ``article_chat.MAX_GROUNDING_CHARS`` (applied solely in
-# ``_build_document_block`` to the host-paper grounding), never truncates it.
-# This cap is therefore the REAL bound on the per-reference payload, kept in
-# lockstep with that chat grounding budget so the reference body + the always-
-# injected host-paper grounding stay within the model context window (and don't
-# silently inflate cost). It also bounds the cache entry size.
-_MAX_FULLTEXT_CHARS = 48_000  # == backend.article_chat.MAX_GROUNDING_CHARS
+# Bounds the cache entry and the text a caller works with. A text of this length
+# was cut; callers say so (the chat endpoint, ``claims.sources``). It is below
+# the chat's own limit (``llm.side_tasks.MAX_PAPER_CHARS``).
+_MAX_FULLTEXT_CHARS = 48_000
 
 # Per-identity TTL cache: {identity_key: (monotonic_ts, full_text_or_None)}.
 # A ``None`` value is cached too (negative cache) so a known-miss reference
