@@ -135,6 +135,9 @@ def corrected_reference(reference: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
     merged = {field: reference.get(field) for field in ('title', 'authors', 'year', 'venue', 'doi')}
     merged['url'] = reference.get('cited_url') or reference.get('url')
+    original = reference.get('original_reference')
+    if isinstance(original, dict) and 'doi' in original and not original['doi']:
+        merged['doi'] = None                   # the matched record's DOI, which the paper does not print
     cited = citation_line(merged)
     merged.update(fixes)
     merged['cited_text'] = cited

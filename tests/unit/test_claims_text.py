@@ -444,3 +444,12 @@ def test_table_rows_read_as_text_are_counted_not_checked():
 def test_prose_with_many_numbers_is_kept():
     text = 'Results\nThe odds were\n0.5 (0.3 to 0.9), 0.7 (0.4 to 1.1) and 3.4 (2.2 to 5.0)\nin the three groups [1].'
     assert '0.7 (0.4 to 1.1) and 3.4' in document_from_text(text).text
+
+
+def test_the_cited_text_holds_no_doi_the_paper_does_not_print():
+    row = tiers.existence_row({
+        'status': 'warning', 'title': 'Synthetic work', 'authors': ['Jane Roe'], 'year': 2020, 'venue': 'Preprint', 'doi': '10.5555/found',
+        'warnings': [{'warning_type': 'venue', 'warning_details': 'Venue mismatch', 'ref_venue_correct': 'J Example Stud'}],
+        'original_reference': {'title': 'Synthetic work', 'doi': ''}})
+    assert row['corrected']['cited_text'] == 'Jane Roe. (2020). Synthetic work. Preprint'
+    assert row['corrected']['text'] == 'Jane Roe. (2020). Synthetic work. J Example Stud'
