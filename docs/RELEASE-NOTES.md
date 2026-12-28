@@ -36,6 +36,7 @@ The newest build is first. For every build (including patch releases), see the
 - A group or study name set against a list of persons gives a note instead of an author error.
 - A citation that cannot be read into fields, for example in Chinese or Cyrillic script, is unverified with that reason.
 - A cited web page that does not answer is no longer called "non-existent".
+- Papers with the same file name in different folders keep separate entries in a bulk report.
 - Three AI-text detectors that always failed work again, and so does the side-by-side comparison.
 - A key goes only to the provider and address it was entered for. Deleting a model in use gives an error instead of switching provider.
 
