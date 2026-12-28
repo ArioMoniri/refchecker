@@ -39,7 +39,7 @@ beforeEach(() => {
   downloadAsFile.mockReset()
   useCheckStore.setState({ currentCheckId: null, references: [], statusFilter: [], status: 'idle' })
   useStyleStore.setState({ format: 'plaintext', styleOptions: {} })
-  useRecheckStore.setState({ running: {} })
+  useRecheckStore.setState({ running: {}, notStored: {} })
   useHistoryStore.setState({
     selectedCheckId: 7, history: [], detailCache: {},
     selectedCheck: { id: 7, status: 'completed', total_refs: 4, processed_refs: 4, results: withServerRefIds(REFS) },
@@ -114,6 +114,29 @@ describe('applying corrections', () => {
     expect(api.verifyReferenceInCheck).toHaveBeenLastCalledWith(7, '2', { overrides: expect.objectContaining({ year: 2016 }) })
     await waitFor(() => expect(health()).toBe(before))
     expect(useHistoryStore.getState().selectedCheck.results[1]).toMatchObject({ year: 2016, status: 'warning' })
+  })
+})
+
+describe('a correction accepted in an earlier visit', () => {
+  const cited = { title: REFS[1].title, authors: REFS[1].authors, year: 2016, venue: REFS[1].venue, doi: null, arxiv_id: null }
+
+  it('is shown as applied, beside the cited values, and can be restored', async () => {
+    useHistoryStore.setState({ selectedCheck: { id: 7, status: 'completed', results: withServerRefIds([REFS[0], { ...yearFixed, cited_before_fix: cited }]) } })
+    let answer
+    api.verifyReferenceInCheck.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    render(<Results />)
+    expect(card('Wrong year study').getByText(/correction applied, checked again: verified/)).toBeInTheDocument()
+    const [before, after] = [...screen.getByText(/\] Wrong year study/).closest('.rc-card').querySelectorAll('pre')].map((el) => el.textContent)
+    expect(before).toContain('2016')
+    expect(after).toContain('2015')
+
+    fireEvent.click(card('Wrong year study').getByRole('button', { name: /Restore/ }))
+    expect(api.verifyReferenceInCheck).toHaveBeenCalledWith(7, '2', { overrides: expect.objectContaining({ year: 2016 }) })
+    // No verdict is shown for the cited values until the new check answers.
+    expect(useHistoryStore.getState().selectedCheck.results[1]).toMatchObject({ year: 2016, status: 'pending' })
+    await act(async () => { answer({ data: { reference: REFS[1] } }) })
+    expect(useHistoryStore.getState().selectedCheck.results[1]).toMatchObject({ year: 2016, status: 'warning' })
+    expect(card('Wrong year study').getByRole('button', { name: 'Apply fix' })).toBeEnabled()
   })
 })
 

@@ -139,6 +139,19 @@ const STYLE_FONT = {
   plaintext: "'Charter', 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Times New Roman', Times, Georgia, serif",
 }
 
+/**
+ * A correction accepted in an earlier visit. The server keeps the cited values
+ * beside it, but not their verdict: that comes with the re-check after Restore.
+ */
+function storedDecision(ref) {
+  const { cited_before_fix: cited, ...rest } = ref || {}
+  if (!cited) return null
+  return {
+    status: 'applied', check: 'done', corrected: rest,
+    original: { ...rest, ...cited, status: 'pending', errors: [], warnings: [], suggestions: [] },
+  }
+}
+
 export default function CorrectionsView({ references, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress' }) {
   const format = useStyleStore(s => s.format)
   const setFormat = useStyleStore(s => s.setFormat)
@@ -187,7 +200,11 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
   // `original` is the row as it was at the click. The row changes when the
   // reference is checked again, so the cited text, the correction to export and
   // Restore are all read from `original`.
-  const [decisions, setDecisions] = useState({})
+  const [newDecisions, setDecisions] = useState({})
+  const decisions = useMemo(() => ({
+    ...Object.fromEntries((references || []).map((r, i) => [refRequestId(r, i), storedDecision(r)]).filter(([, d]) => d)),
+    ...newDecisions,
+  }), [references, newDecisions])
   const [editingKey, setEditingKey] = useState(null)
   const [editBuffer, setEditBuffer] = useState('')
   const [restoreError, setRestoreError] = useState(null)
@@ -219,6 +236,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
     isSuggesting,
     notice,
     clearNotice,
+    reportNotStored,
   } = useReferenceActions()
   const rechecks = useRunningRechecks(selectedCheckId)
 
@@ -277,7 +295,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
   const renderCorrected = (ref, i) => {
     const d = decisionFor(ref, i)
     if (d?.status === 'edited' && typeof d.text === 'string') return d.text
-    return render(d?.original || ref, i)
+    return render(d?.corrected || d?.original || ref, i)
   }
   const renderCited = (ref, i) => render(asCitedReference(decisionFor(ref, i)?.original || ref), i)
 
@@ -341,6 +359,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
         await checkAgain(k, metadataOf(corrected))
         updateDecision(k, { check: 'done' })
       } catch (e) {
+        if (await reportNotStored(e, original.title)) { setDecision(k, null); return }
         // Without an answer the server may still store the correction.
         updateDecision(k, { check: 'failed', refused: !!e?.response, reason: failureReason(e) })
       }
@@ -361,6 +380,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
       try {
         await checkAgain(k, metadataOf(decision.original))
       } catch (e) {
+        if (await reportNotStored(e, decision.original.title)) return
         setRestoreError(`The cited values are back on this screen, but the server may still have the correction. ${failureReason(e)}`.trim())
       }
     }
@@ -407,7 +427,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
   const saveEdit = (k) => {
     // An edit of an applied correction keeps the way back to the cited values.
     setDecisions(prev => {
-      const { original, titles, refused } = prev[k] || {}
+      const { original, titles, refused } = decisions[k] || {}
       return { ...prev, [k]: { status: 'edited', text: editBuffer, ...(original ? { original, titles, refused } : {}) } }
     })
     setEditingKey(null); setEditBuffer('')
@@ -474,7 +494,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
   return (
     <div className="space-y-3">
       {confirmDialog}
-      {notice && !notice.refId && <Notice tone={notice.tone} onDismiss={clearNotice}>{notice.text}</Notice>}
+      {notice && !notice.refId && <Notice tone={notice.tone} className="rc-notice-pinned" onDismiss={clearNotice}>{notice.text}</Notice>}
       {restoreError && <Notice tone="error" onDismiss={() => setRestoreError(null)}>{restoreError}</Notice>}
       {/* Toolbar */}
       <div className="p-3 rc-card space-y-2">

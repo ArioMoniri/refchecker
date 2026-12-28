@@ -8,7 +8,8 @@ describe('withServerRefIds', () => {
   it("keeps the server's own numbers, also after a removal left a gap", () => {
     expect(ids([{ index: 1 }, { index: 2 }, { index: 4 }, { index: 5 }])).toEqual(['1', '2', '4', '5'])
   })
-  it('prefers an id', () => {
+  it('prefers the uid, then an id', () => {
+    expect(ids([{ uid: 'r9', id: 'manual-7', index: 1 }])).toEqual(['r9'])
     expect(ids([{ index: 1 }, { id: 'manual-7', index: 2 }])).toEqual(['1', 'manual-7'])
   })
   it('names the position when a number is missing or shared', () => {

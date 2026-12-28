@@ -804,6 +804,8 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
 .rc-notice-icon { margin-top: 2px; color: var(--color-text-secondary); }
 .rc-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .rc-notice-title { font-weight: 500; }
+/* About the whole list: stays in view under the tab bar while the reader is further down. */
+.rc-notice-pinned { position: sticky; top: calc(var(--topbar-h) + 64px); z-index: calc(var(--z-toolbar) - 1); }
 .rc-notice-error { border-color: var(--color-error); }
 .rc-notice-error .rc-notice-icon, .rc-notice-error .rc-notice-title { color: var(--color-error); }
 .rc-notice-warning { border-color: var(--color-warning); }
@@ -1049,6 +1051,7 @@ summary.rc-text-btn { display: list-item; width: fit-content; cursor: pointer; }
   .rc-glass-bar-sticky .rc-seg-count, .rc-glass-bar-top .header-github-link { display: none; }
   .rc-glass-bar-top .rc-seg-item { padding: 0 5px; }
   .rc-glass-bar-sticky { position: relative; top: auto; }
+  .rc-notice-pinned { top: calc(var(--topbar-h) + 8px); }
   .rc-glass-bar-sticky::before { content: none; }
   .rc-glass-bar-top { padding: 0 8px !important; }
   .rc-glass-bar-top .rc-glass-bar-content, .rc-topbar-side { gap: 2px; }

@@ -85,14 +85,17 @@ the reason.
 
 ## Rows and their actions
 
-- `utils/referenceIdentity.js` holds the only two numbers a row has: `refNumber` for the reader and
-  `refRequestId` for the server, which counts from 1 and keeps gaps after a removal. Never send
-  `ref.index`: it is the position on screen.
+- `utils/referenceIdentity.js` holds the only two names a row has: `refNumber` for the reader and
+  `refRequestId` for the server, which is the `uid` the server gave the reference. The uid stays the
+  same through edits, removal, undo and renumbering. Never send `ref.index`: it is the position on
+  screen. The server stores an answer only for that uid, and only if the cited values are still the
+  ones that were checked. Otherwise it stores nothing, answers 409, and the notice above the list says so.
 - What an action answers, an error or a list of suggestions, opens in the row it was started from.
 - An answer belongs to the check it was asked for. The reader may have opened another one since, where
   the same number is a different reference: pass the check id along and drop what cannot be shown.
 - One request per reference at a time. `stores/useRecheckStore.js` knows which references are being
-  checked again; while one is, every action that would change it is disabled, in every tab.
+  checked again; while one is, every action that would change it is disabled, in every tab. Remove
+  stays available: the answer is then not stored.
 - Refreshing the open check leaves it on screen until the new data is there.
 - `CardBoundary` keeps one reference that cannot be drawn from taking the page with it.
 

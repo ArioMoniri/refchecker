@@ -70,7 +70,13 @@ export default function useReferenceActions() {
   // What went wrong (or why nothing happened) with the last action:
   // {tone: 'error'|'info', text, refId}. With a refId the view shows it in that
   // row, where the reader clicked; without one, above the list.
-  const [notice, setNotice] = useState(null)
+  const [ownNotice, setOwnNotice] = useState(null)
+  const notStored = useRecheckStore(s => s.notStored[selectedCheckId])
+  const notice = notStored ? { tone: 'error', text: notStored.join(' ') } : ownNotice
+  const setNotice = (next) => {
+    useRecheckStore.getState().clearNotStored(selectedCheckId)
+    setOwnNotice(next)
+  }
   const rechecks = useRunningRechecks(selectedCheckId)
   const rowKey = (ident) => `${selectedCheckId}:${ident}`
   // Every handler closes over the check it was started in. A panel, notice or
@@ -85,7 +91,7 @@ export default function useReferenceActions() {
 
   useEffect(() => {
     setRemovedRefs([])
-    setNotice(null)
+    setOwnNotice(null)
     setSuggestFor(null)
   }, [selectedCheckId])
 
@@ -99,6 +105,18 @@ export default function useReferenceActions() {
     // A check run in this session is drawn from the live store.
     const refreshed = useHistoryStore.getState().selectedCheck
     if (refreshed?.id === selectedCheckId) useCheckStore.getState().syncFromDetail?.(refreshed)
+  }
+
+  /**
+   * The server refused to store an answer because the reference was removed or
+   * changed meanwhile. Say so above the list, as the row may be gone, and show
+   * what is stored. Returns false for any other failure.
+   */
+  const reportNotStored = async (e, title) => {
+    if (e?.response?.status !== 409) return false
+    useRecheckStore.getState().reportNotStored(selectedCheckId, `${title || 'Reference without a title'}: ${failureReason(e)}`)
+    await reloadCheck()
+    return true
   }
 
   const handleAddRef = async (override) => {
@@ -122,7 +140,7 @@ export default function useReferenceActions() {
         doi: (eff.doi || '').trim() || null,
         arxiv_id: (eff.arxiv_id || '').trim() || null,
       })
-      const addedId = res?.data?.id ?? res?.data?.reference?.id ?? null
+      const addedId = res?.data?.reference?.uid ?? res?.data?.reference?.id ?? null
       setShowAdd(false)
       setNewRef(EMPTY_NEW)
       // Kick off live re-verification on the new ref so the UI doesn't
@@ -165,8 +183,10 @@ export default function useReferenceActions() {
       // The 0-based place in the whole list, not in a filtered one, so Undo
       // puts the reference back where it was.
       _originalPosition: refNumber(ref, i) - 1,
+      uid: ref.uid,
       title: ref.title || '',
-      authors: Array.isArray(ref.authors) ? ref.authors.join(', ') : (ref.authors || ''),
+      // Kept as a list: a name can contain a comma ("Roe, J.").
+      authors: ref.authors || [],
       year: ref.year ?? '',
       doi: ref.doi || '',
       arxiv_id: ref.arxiv_id || '',
@@ -204,9 +224,9 @@ export default function useReferenceActions() {
     // instead of staring at a spinning button for the 5-10s the
     // network roundtrip + re-verify takes.
     const optimisticId = `restoring-${snapshot._stashKey}`
-    const authorsArr = (snapshot.authors || '').trim()
-      ? snapshot.authors.split(',').map(s => s.trim()).filter(Boolean)
-      : []
+    const authorsArr = Array.isArray(snapshot.authors)
+      ? snapshot.authors
+      : snapshot.authors.split(',').map(s => s.trim()).filter(Boolean)
     const placeholder = {
       id: optimisticId,
       title: snapshot.title || '',
@@ -233,15 +253,17 @@ export default function useReferenceActions() {
         doi: (snapshot.doi || '').trim() || null,
         arxiv_id: (snapshot.arxiv_id || '').trim() || null,
         venue: (snapshot.venue || '').trim() || null,
+        // The same reference as before, so an answer still on its way finds it.
+        uid: snapshot.uid || null,
         // Send the original position so the backend inserts there,
         // not at the bottom. Falls back to append when None.
         insert_at_index: typeof snapshot._originalPosition === 'number' ? snapshot._originalPosition : null,
       })
-      const addedId = res?.data?.id ?? res?.data?.reference?.id ?? null
+      const addedId = res?.data?.reference?.uid ?? res?.data?.reference?.id ?? null
       // Re-verify runs in the background; the row reads "Not checked" until its
       // result is here.
       if (addedId != null) {
-        verifyReferenceInCheck(selectedCheckId, String(addedId)).then(reloadCheck, () => {})
+        verifyReferenceInCheck(selectedCheckId, String(addedId)).then(reloadCheck, (e) => reportNotStored(e, snapshot.title))
       }
       // reload picks up the real persisted row (with the server-assigned
       // manual-XXX id) and replaces our placeholder.
@@ -290,7 +312,7 @@ export default function useReferenceActions() {
       await verifyReferenceInCheck(selectedCheckId, ident)
       await reloadCheck()
     } catch (e) {
-      fail("Couldn't re-verify this reference", e, ident)
+      if (!await reportNotStored(e, ref.title)) fail("Couldn't re-verify this reference", e, ident)
     } finally {
       finish(selectedCheckId, ident)
     }
@@ -327,5 +349,6 @@ export default function useReferenceActions() {
     isRemoving,
     notice,
     clearNotice: () => setNotice(null),
+    reportNotStored,
   }
 }

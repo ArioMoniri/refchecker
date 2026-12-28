@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
-  removeReferenceFromCheck: vi.fn(), suggestAlternativeReference: vi.fn(), verifyReferenceInCheck: vi.fn(), getCheckDetail: vi.fn(),
+  addReferenceToCheck: vi.fn(), removeReferenceFromCheck: vi.fn(), suggestAlternativeReference: vi.fn(), verifyReferenceInCheck: vi.fn(), getCheckDetail: vi.fn(),
 }))
 vi.mock('../utils/api', async () => ({ ...await vi.importActual('../utils/api'), ...api }))
 
@@ -23,7 +23,7 @@ const pending = () => new Promise((res, rej) => { resolve = res; reject = rej })
 beforeEach(() => {
   Object.values(api).forEach((f) => f.mockReset().mockImplementation(pending))
   useCheckStore.setState({ currentCheckId: null, references: [], status: 'idle' })
-  useRecheckStore.setState({ running: {} })
+  useRecheckStore.setState({ running: {}, notStored: {} })
   useHistoryStore.setState({ selectedCheckId: 1, selectedCheck: check(1), history: [], detailCache: {} })
 })
 
@@ -65,6 +65,27 @@ it('still shows each result in the check it belongs to', async () => {
   act(() => { result.current.handleRemoveRef(row, 1) })
   await act(async () => { resolve({ data: {} }) })
   expect(result.current.removedRefs).toHaveLength(1)
+})
+
+it('says so when a result was not stored because the reference was removed, also after a visit to another check', async () => {
+  const { result } = renderHook(() => useReferenceActions())
+  act(() => { result.current.handleReverify(row, 1) })
+  open(2)
+  const detail = 'The result was not stored: the reference was removed while it was being checked.'
+  await act(async () => { reject({ response: { status: 409, data: { detail } } }) })
+  expect(result.current.notice).toBeNull()
+  open(1)
+  expect(result.current.notice).toEqual({ tone: 'error', text: `Check 1 study 2: ${detail}` })
+  act(() => result.current.clearNotice())
+  expect(result.current.notice).toBeNull()
+})
+
+it('Undo puts the same reference back, with its uid and its names as they were', async () => {
+  const { result } = renderHook(() => useReferenceActions())
+  act(() => { result.current.handleRemoveRef({ ...row, uid: 'r2', authors: ['Roe, J.', 'Doe, A.'] }, 1) })
+  await act(async () => { resolve({ data: {} }) })
+  act(() => { result.current.handleRestoreRef(result.current.removedRefs[0]) })
+  expect(api.addReferenceToCheck).toHaveBeenCalledWith(1, expect.objectContaining({ uid: 'r2', authors: ['Roe, J.', 'Doe, A.'] }))
 })
 
 it('sends one re-check of a reference at a time', async () => {
