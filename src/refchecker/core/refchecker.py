@@ -786,8 +786,10 @@ class ArxivReferenceChecker:
             # Update global LLM config with parallel processing overrides
             if 'parallel_chunks' in self.llm_config_override:
                 self.config.setdefault("llm", {})['parallel_chunks'] = self.llm_config_override['parallel_chunks']
+                provider_config['parallel_chunks'] = self.llm_config_override['parallel_chunks']
             if 'max_chunk_workers' in self.llm_config_override:
                 self.config.setdefault("llm", {})['max_chunk_workers'] = self.llm_config_override['max_chunk_workers']
+                provider_config['max_chunk_workers'] = self.llm_config_override['max_chunk_workers']
         else:
             llm_config = self.config.get("llm", {})
             provider_name = llm_config.get("provider")

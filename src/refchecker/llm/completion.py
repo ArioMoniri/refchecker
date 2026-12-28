@@ -18,18 +18,9 @@ from refchecker.llm import providers as p
 
 logger = logging.getLogger(__name__)
 
-STOP = 'stop'
-LENGTH = 'length'
-REFUSAL = 'refusal'
-FILTERED = 'filtered'
-UNKNOWN = 'unknown'
-
-_FINISH = {
-    'stop': STOP, 'end_turn': STOP, 'stop_sequence': STOP, 'completed': STOP,
-    'length': LENGTH, 'max_tokens': LENGTH, 'model_context_window_exceeded': LENGTH, 'max_output_tokens': LENGTH,
-    'refusal': REFUSAL, 'content_filter': FILTERED, 'safety': FILTERED, 'recitation': FILTERED,
-    'prohibited_content': FILTERED, 'blocklist': FILTERED, 'spii': FILTERED,
-}
+STOP, LENGTH, REFUSAL = model_compat.STOP, model_compat.LENGTH, model_compat.REFUSAL
+FILTERED, UNKNOWN = model_compat.FILTERED, model_compat.UNKNOWN
+_finish = model_compat.finish_reason
 
 
 @dataclass
@@ -60,11 +51,6 @@ def model_id(provider: Any) -> str:
                or DEFAULT_EXTRACTION_MODELS.get(provider_id(provider)) or '')
 
 
-def _finish(value: Any) -> str:
-    text = str(getattr(value, 'value', None) or getattr(value, 'name', None) or value or '').lower()
-    return _FINISH.get(text.rsplit('.', 1)[-1], UNKNOWN)
-
-
 def _tokens(usage: Any, *names: str) -> Optional[int]:
     """Sum of the named counters, or None when the provider sent none of them."""
     values = [getattr(usage, name, None) for name in names]
@@ -83,7 +69,7 @@ def _openai_reply(provider: Any, name: str, model: str, system: str, user: str, 
         provider.client, name, model,
         [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
         max_tokens, temperature, timeout=timeout)
-    p._record_provider_usage('openai', model, response, 'curation')
+    p._record_provider_usage(name, model, response, usage_tracker.get_current_flow())
     p._track_openai_usage(response, model)
     choice = response.choices[0]
     finish = _finish(choice.finish_reason)
@@ -101,7 +87,7 @@ def _anthropic_reply(provider: Any, model: str, system: str, user: str, max_toke
     response = p.anthropic_message(
         provider.client, model, max_tokens, temperature, system=system,
         messages=[{'role': 'user', 'content': user}], timeout=timeout)
-    p._record_provider_usage('anthropic', model, response, 'curation')
+    p._record_provider_usage('anthropic', model, response, usage_tracker.get_current_flow())
     p._track_anthropic_usage(response, model)
     usage = getattr(response, 'usage', None)
     return LLMReply(
@@ -116,7 +102,7 @@ def _google_reply(provider: Any, model: str, system: str, user: str, max_tokens:
 
     params = {'max_output_tokens': max_tokens, 'temperature': temperature}
     response = p.google_generate_content(provider.client, model, user, {'system_instruction': system}, params)
-    p._record_provider_usage('google', model, response, 'curation')
+    p._record_provider_usage('google', model, response, usage_tracker.get_current_flow())
     p._track_google_usage(response, model)
     candidates = getattr(response, 'candidates', None) or []
     usage = getattr(response, 'usage_metadata', None)
@@ -132,9 +118,9 @@ def _litellm_reply(provider: Any, model: str, system: str, user: str, max_tokens
                    timeout: float) -> LLMReply:
     response = provider.client.completion(
         messages=[{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
-        max_tokens=max_tokens, temperature=temperature, timeout=timeout,
+        max_tokens=model_compat.litellm_token_budget(model, max_tokens), temperature=temperature, timeout=timeout,
         **p.litellm_call_kwargs(model, provider.api_key, provider.endpoint))
-    p._record_provider_usage('litellm', model, response, 'curation')
+    p._record_provider_usage('litellm', model, response, usage_tracker.get_current_flow())
     p._track_litellm_usage(response, model)
     choice = response.choices[0]
     usage = getattr(response, 'usage', None)
@@ -152,7 +138,7 @@ def _chatgpt_reply(provider: Any, model: str, system: str, user: str) -> LLMRepl
     provider.client.api_key = provider.api_key
     # Raises when the stream ends early, so a returned answer is complete.
     text, response, _urls = stream_responses_call(provider.client, model=model, instructions=system, input_text=user)
-    p._record_provider_usage('chatgpt', model, response, 'curation')
+    p._record_provider_usage('chatgpt', model, response, usage_tracker.get_current_flow())
     p._track_openai_usage(response, model)
     usage = getattr(response, 'usage', None)
     return LLMReply(text, STOP, _tokens(usage, 'input_tokens'), _tokens(usage, 'output_tokens'),
