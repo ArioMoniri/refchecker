@@ -122,11 +122,11 @@ def test_output_files_are_replaced_only_when_complete(cli, capsys, tmp_path):
     assert [path.name for path in errors.parent.iterdir()] == ['errors.txt']
 
 
-def test_repeated_references_are_counted_and_checked_once(cli, capsys, tmp_path):
+def test_every_listed_reference_is_counted_and_a_repeat_is_named(cli, capsys, tmp_path):
     (tmp_path / 'twice.bib').write_text(BIB + '\n' + BIB.split('\n')[0].replace('ref1', 'again'))
     assert cli('--paper', 'twice.bib', '--no-llm') == 0
     out = capsys.readouterr().out
-    assert 'Total references processed: 6' in out and '1 repeated in the list' in out
+    assert 'Total references processed: 7' in out and '1 of 7 entries repeat a work listed earlier' in out
 
 
 @pytest.mark.parametrize('extra', [[], ['--disable-parallel']])

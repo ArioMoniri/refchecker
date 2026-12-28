@@ -138,3 +138,41 @@ def test_first_author_with_a_particle_is_not_an_author_error():
         [{'name': 'Anna von Rossum'}, {'name': 'I. Laher'}, {'name': 'J. Choy'}],
     )
     assert match, message
+
+
+FIELDS_ONLY = {'author': 'Doe', 'year': '2020', 'article-title': 'Widget repair outcomes', 'journal-title': 'J Example Med',
+               'volume': '12', 'first-page': '300'}
+
+
+@pytest.mark.parametrize('changes, expected', [
+    ({}, 'Doe (2020) Widget repair outcomes. J Example Med 12:300'),
+    ({'issue': '3'}, 'Doe (2020) Widget repair outcomes. J Example Med 12(3):300'),
+    ({'volume': ''}, 'Doe (2020) Widget repair outcomes. J Example Med p. 300'),
+    ({'first-page': ''}, 'Doe (2020) Widget repair outcomes. J Example Med 12'),
+    ({'article-title': 'Do widgets heal?'}, 'Doe (2020) Do widgets heal? J Example Med 12:300'),
+    ({'volume': '', 'first-page': '', 'journal-title': ''}, 'Doe (2020) Widget repair outcomes'),
+])
+def test_assembled_crossref_citation_keeps_the_cited_location(changes, expected):
+    reference = _crossref_reference({**FIELDS_ONLY, **changes})
+    assert reference['raw_text'] == expected
+    assert reference['raw_text_synthesized'] is True
+
+
+@pytest.mark.parametrize('reference', [
+    _crossref_reference({**FIELDS_ONLY, 'issue': '3'}),
+    parse_jats_reference(ET.fromstring(
+        '<ref><element-citation publication-type="journal"><person-group person-group-type="author"><name><surname>Doe</surname>'
+        '<given-names>J</given-names></name></person-group><article-title>Widget repair outcomes</article-title>'
+        '<source>J Example Med</source><year>2020</year><volume>12</volume><issue>3</issue><fpage>300</fpage>'
+        '</element-citation></ref>')),
+], ids=['crossref', 'jats'])
+def test_export_row_shows_the_deposited_location(reference):
+    from refchecker.core.place_check import testability
+    from refchecker.core.research_export import build_reference_row, reference_from_row
+
+    row = build_reference_row({}, 1, reference, [], '', None)
+    assert (row['ref_volume'], row['ref_issue'], row['ref_first_page']) == ('12', '3', '300')
+    assert all(part in row['raw_text'] for part in ('J Example Med', '12', '3', '300'))
+    assert testability(reference) == {'place_testable': True, 'place_missing_fields': ['doi']}
+    assert row['place_testable'] is True
+    assert reference_from_row(row)['cited_issue'] == '3'

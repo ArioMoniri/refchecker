@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { GitHubLogo } from '../common/BrandIcons'
 import { LogoMark, Spinner } from '../common/Icon'
@@ -12,6 +12,13 @@ export default function LoginPage() {
   const { providers, loginWithGoogle, loginWithGithub, loginWithMicrosoft, loginWithChatGPT, error } = useAuthStore()
   const [isRedirecting, setIsRedirecting] = useState(false)
   const [redirectTarget, setRedirectTarget] = useState(null)
+
+  // Back from the provider's page, the browser may show this page as it was left.
+  useEffect(() => {
+    const reset = (e) => { if (e.persisted) setIsRedirecting(false) }
+    window.addEventListener('pageshow', reset)
+    return () => window.removeEventListener('pageshow', reset)
+  }, [])
 
   const handleGoogle = () => {
     setIsRedirecting(true)

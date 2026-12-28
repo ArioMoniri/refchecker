@@ -16,6 +16,7 @@ from fuzzywuzzy import fuzz
 from bs4 import BeautifulSoup
 
 from refchecker.utils.text_utils import normalize_text, calculate_title_similarity
+from refchecker.utils.url_utils import get_public, public_session
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ class PDFPaperChecker:
     """
     
     def __init__(self):
-        self.session = requests.Session()
+        self.session = public_session()
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         })
@@ -152,7 +153,7 @@ class PDFPaperChecker:
         try:
             logger.debug(f"Downloading PDF from: {url}")
             
-            response = self.session.get(url, timeout=timeout, stream=True)
+            response = get_public(url, self.session, timeout=timeout, stream=True)
             response.raise_for_status()
             
             # Check if content is actually a PDF
@@ -189,7 +190,7 @@ class PDFPaperChecker:
         try:
             logger.debug(f"Searching for PDF links in page: {url}")
             
-            response = self.session.get(url, timeout=15)
+            response = get_public(url, self.session, timeout=15)
             response.raise_for_status()
             
             # Check if the response itself is a PDF (after redirects)

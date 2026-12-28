@@ -41,7 +41,7 @@ describe('AIDetectionVisuals per-sentence "view in document" button (R03)', () =
     )
 
     // Expand the page row to reveal its per-sentence list.
-    fireEvent.click(screen.getByText('Page 1'))
+    fireEvent.click(screen.getByText('Part 1'))
 
     const sentence = screen.getByText('Page one flagged sentence.')
     const row = sentence.closest('div')
@@ -62,8 +62,8 @@ describe('AIDetectionVisuals per-sentence "view in document" button (R03)', () =
       />,
     )
 
-    // Open the collapsible "Top AI / Human sentences" section (off by default).
-    fireEvent.click(screen.getByText(/Top AI \/ Human sentences/i))
+    // Open the collapsible "Highest and lowest scoring sentences" section (off by default).
+    fireEvent.click(screen.getByText(/Highest and lowest scoring sentences/i))
 
     const aiSentence = screen.getByText('Top AI sentence one.')
     const li = aiSentence.closest('li')
@@ -89,7 +89,7 @@ describe('AIDetectionVisuals per-sentence "view in document" button (R03)', () =
       />,
     )
 
-    fireEvent.click(screen.getByText('Page 1'))
+    fireEvent.click(screen.getByText('Part 1'))
 
     const locatable = screen.getByText('Page one flagged sentence.').closest('div')
     expect(within(locatable).queryByRole('button', { name: /view this sentence in the document/i })).not.toBeNull()
@@ -100,7 +100,7 @@ describe('AIDetectionVisuals per-sentence "view in document" button (R03)', () =
 
   it('renders no per-sentence buttons when onViewSentence is not provided', () => {
     render(<AIDetectionVisuals detection={detection} />)
-    fireEvent.click(screen.getByText('Page 1'))
+    fireEvent.click(screen.getByText('Part 1'))
     expect(screen.queryAllByRole('button', { name: /view this sentence in the document/i })).toHaveLength(0)
   })
 })

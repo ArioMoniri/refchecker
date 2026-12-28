@@ -54,7 +54,7 @@ describe('checked-paper author cards', () => {
 
   it('shows the existing author card with real stats and Google Scholar link', async () => {
     render(<PaperAuthors checkId={42} />)
-    expect(screen.getByRole('status')).toHaveTextContent('Preloading paper authors and profiles')
+    expect(screen.getByRole('status')).toHaveTextContent('Looking up the authors of this paper')
     const name = await screen.findByRole('link', { name: 'Jane Doe' })
     expect(getPaperAuthors).toHaveBeenCalledWith(42)
     fireEvent.mouseEnter(name)

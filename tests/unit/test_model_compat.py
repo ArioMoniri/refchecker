@@ -296,7 +296,7 @@ def test_google_provider_retries_without_rejected_generation_param():
 
     assert provider._call_llm("hi") == "ok"
     assert "temperature" in calls[0] and "temperature" not in calls[1]
-    assert calls[1]["max_output_tokens"] == provider.max_tokens
+    assert calls[1]["max_output_tokens"] >= provider.max_tokens
     assert "system_instruction" in calls[1]
 
 

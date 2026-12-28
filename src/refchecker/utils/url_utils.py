@@ -88,6 +88,71 @@ def validate_remote_fetch_url(url: str) -> str:
     return url
 
 
+def _refuse_non_public_host(url: str, session: requests.Session) -> None:
+    """Check *url* without a lookup, except behind a proxy.
+
+    A direct connection is checked on the address it is made to, by the
+    session itself. A proxy makes the connection, so there the name is looked
+    up here; one that only the proxy can resolve is let through.
+    """
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or '').rstrip('.').lower()
+    if (parsed.scheme or '').lower() not in {'http', 'https'} or not hostname:
+        raise ValueError('Only HTTP(S) URLs are supported')
+    if hostname in _BLOCKED_HOSTS or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise ValueError(f'Refusing to fetch blocked host: {hostname}')
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        proxies = {**requests.utils.get_environ_proxies(url), **session.proxies}
+        if not requests.utils.select_proxy(url, proxies):
+            return
+        try:
+            addresses = {info[4][0] for info in socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)}
+        except (OSError, UnicodeError):
+            return
+        for address in addresses:
+            _ensure_public_ip(address)
+    else:
+        _ensure_public_ip(hostname)
+
+
+def public_session() -> requests.Session:
+    """A session for addresses that come from a paper or a user: it connects to public hosts only."""
+    from refchecker.retrieval.fetch import pin_session
+
+    return pin_session(requests.Session())
+
+
+def get_public(url: str, session: Optional[requests.Session] = None, **kwargs) -> requests.Response:
+    """GET *url*, following redirects, and refuse any hop to a non-public host.
+
+    *session* must come from :func:`public_session`. A refusal is a
+    ``requests.exceptions.InvalidURL``, so callers handle it like any other
+    failed request.
+    """
+    from refchecker.retrieval.fetch import FetchError
+
+    if session is None:
+        with public_session() as own:
+            return get_public(url, own, **kwargs)
+    current = url
+    for _ in range(_MAX_REDIRECTS + 1):
+        try:
+            _refuse_non_public_host(current, session)
+            response = session.get(current, allow_redirects=False, **kwargs)
+        except requests.exceptions.RequestException:
+            raise
+        except (FetchError, ValueError) as exc:
+            raise requests.exceptions.InvalidURL(str(exc)) from exc
+        location = response.headers.get('location') if _is_redirect_response(response.status_code) else None
+        if not location:
+            return response
+        response.close()
+        current = urljoin(current, location)
+    raise requests.exceptions.TooManyRedirects(f'Too many redirects for URL: {url}')
+
+
 def _is_redirect_response(status_code: int) -> bool:
     return status_code in {301, 302, 303, 307, 308}
 

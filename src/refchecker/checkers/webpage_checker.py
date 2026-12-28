@@ -8,6 +8,7 @@ from typing import Dict, Optional, Tuple, List, Any
 from bs4 import BeautifulSoup
 import time
 from refchecker.utils.text_utils import strip_latex_commands
+from refchecker.utils.url_utils import get_public, public_session
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ class WebPageChecker:
             request_delay: Delay between requests to be respectful to servers
         """
         self.request_delay = request_delay
-        self.session = requests.Session()
+        self.session = public_session()
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -125,7 +126,7 @@ class WebPageChecker:
         
         try:
             logger.debug(f"Making request to: {url}")
-            response = self.session.get(url, timeout=timeout, allow_redirects=True)
+            response = get_public(url, self.session, timeout=timeout)
             self.last_request_time = time.time()
             logger.debug(f"Request successful: {response.status_code}, content-type: {response.headers.get('content-type', 'unknown')}")
             return response

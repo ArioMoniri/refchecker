@@ -2,6 +2,8 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from refchecker.core.bulk_pipeline import (
     BulkPaperResult,
     BulkLLMExtractionBatcher,
@@ -11,61 +13,6 @@ from refchecker.core.bulk_pipeline import (
     extract_bibliography_bulk,
     parse_references_bulk,
 )
-
-
-class _FakeExtractionProvider:
-    def _call_llm(self, prompt):
-        assert 'ITEM 0' in prompt
-        assert 'ITEM 1' in prompt
-        return (
-            '[\n'
-            '  {"index": 0, "references": ["A One#Paper One#Venue One#2024#https://one"]},\n'
-            '  {"index": 1, "references": ["B Two#Paper Two#Venue Two#2025#https://two"]}\n'
-            ']'
-        )
-
-
-class _FakeExtractionChecker:
-    def __init__(self):
-        self.llm_extractor = SimpleNamespace(llm_provider=_FakeExtractionProvider())
-
-    def _process_llm_extracted_references(self, references):
-        return [{'raw': reference} for reference in references]
-
-
-class _EmptyItemExtractionProvider:
-    def _call_llm(self, prompt):
-        assert 'ITEM 0' in prompt
-        assert 'ITEM 1' in prompt
-        return (
-            '[\n'
-            '  {"index": 0, "references": ["A One#Paper One#Venue One#2024#https://one"]},\n'
-            '  {"index": 1, "references": []}\n'
-            ']'
-        )
-
-
-class _InvalidJsonExtractionProvider:
-    def _call_llm(self, prompt):
-        assert 'ITEM 0' in prompt
-        assert 'ITEM 1' in prompt
-        return 'I found references, but this is not the requested JSON array.'
-
-
-class _FallbackExtractionChecker:
-    def __init__(self, provider=None):
-        self.single_calls = []
-        self.llm_extractor = SimpleNamespace(
-            llm_provider=provider or _EmptyItemExtractionProvider(),
-            extract_references=self._extract_single,
-        )
-
-    def _extract_single(self, bibliography_text):
-        self.single_calls.append(bibliography_text)
-        return ['Fallback Author#Fallback Paper#Fallback Venue#2026#https://fallback']
-
-    def _process_llm_extracted_references(self, references):
-        return [{'raw': reference} for reference in references]
 
 
 class _EmptyExtractionBatcher:
@@ -100,51 +47,29 @@ class _DiagnosticChecker:
         return []
 
 
-def test_bulk_llm_extraction_batcher_processes_multiple_items():
-    batcher = BulkLLMExtractionBatcher(enabled=False)
-    checker = _FakeExtractionChecker()
+def test_bulk_sends_one_reference_list_per_request_through_the_shared_extractor():
+    from refchecker.core.refchecker import ArxivReferenceChecker
+    from refchecker.llm.base import ReferenceExtractor
+    from refchecker.llm.providers import OpenAIProvider
 
-    results = batcher._process_batch([
-        SimpleNamespace(checker=checker, bibliography_text='refs one'),
-        SimpleNamespace(checker=checker, bibliography_text='refs two'),
-    ])
+    class _Provider(OpenAIProvider):
+        prompts = []
 
-    assert results == [
-        [{'raw': 'A One#Paper One#Venue One#2024#https://one'}],
-        [{'raw': 'B Two#Paper Two#Venue Two#2025#https://two'}],
-    ]
+        def is_available(self):
+            return True
 
+        def _call_llm(self, prompt):
+            self.prompts.append(prompt)
+            return 'A Roe*et al.#Example paper one#Example Journal#2024#https://one.example'
 
-def test_bulk_llm_extraction_batcher_retries_empty_items_individually():
-    batcher = BulkLLMExtractionBatcher(enabled=False)
-    checker = _FallbackExtractionChecker()
-
-    results = batcher._process_batch([
-        SimpleNamespace(checker=checker, bibliography_text='refs one'),
-        SimpleNamespace(checker=checker, bibliography_text='refs two'),
-    ])
-
-    assert results == [
-        [{'raw': 'A One#Paper One#Venue One#2024#https://one'}],
-        [{'raw': 'Fallback Author#Fallback Paper#Fallback Venue#2026#https://fallback'}],
-    ]
-    assert checker.single_calls == ['refs two']
-
-
-def test_bulk_llm_extraction_batcher_retries_invalid_json_batch_individually():
-    batcher = BulkLLMExtractionBatcher(enabled=False)
-    checker = _FallbackExtractionChecker(provider=_InvalidJsonExtractionProvider())
-
-    results = batcher._process_batch([
-        SimpleNamespace(checker=checker, bibliography_text='refs one'),
-        SimpleNamespace(checker=checker, bibliography_text='refs two'),
-    ])
-
-    assert results == [
-        [{'raw': 'Fallback Author#Fallback Paper#Fallback Venue#2026#https://fallback'}],
-        [{'raw': 'Fallback Author#Fallback Paper#Fallback Venue#2026#https://fallback'}],
-    ]
-    assert checker.single_calls == ['refs one', 'refs two']
+    checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)
+    checker.llm_extractor = ReferenceExtractor(_Provider({'api_key': 'test-key'}))
+    text = 'Roe A, et al. Example paper one. Example Journal. 2024.'
+    alone = checker.parse_references(text)
+    assert alone[0]['title'] == 'Example paper one'
+    bulk = [BulkLLMExtractionBatcher().extract_references(checker, text) for _ in range(2)]
+    assert bulk == [alone] * 2
+    assert len(set(_Provider.prompts)) == 1
 
 
 def test_parse_references_bulk_records_zero_reference_diagnostic():
@@ -218,15 +143,19 @@ def test_bulk_progress_reporter_prints_timestamped_completion(capsys):
             total_info_found=0,
             total_unverified_refs=3,
             errors=[],
+            extraction_problems=['1 of 4 parts of the reference list could not be read.'],
+            repeated_references=[{'number': 9, 'repeats': 2, 'title': 'Imaginary shunts'}],
         )
     )
 
     output = capsys.readouterr().out.strip()
+    assert 'Reference extraction: 1 of 4 parts' in output
     assert '1/3' in output
     assert 'paper-1' in output
     assert 'refs=10' in output
     assert 'errors=2' in output
     assert 'Totals: refs=10' in output
+    assert 'Reference 9 lists the same work as reference 2: Imaginary shunts' in output
 
 
 def test_verification_cache_hit_and_miss():
@@ -274,6 +203,22 @@ def test_verification_cache_variant_lookups():
     # But exact same normalized key hits
     ref_a_exact = {'title': '  attention is all you need  ', 'authors': ['Ashish Vaswani'], 'year': '2017'}
     assert cache.get(ref_a_exact) is result_a
+
+    # A citation with another venue, DOI or author list gets its own comparison
+    for field, value in (('venue', 'Imaginary Letters'), ('doi', '10.5555/other'), ('authors', ['Ashish Vaswani', 'Ann Roe'])):
+        assert cache.get({**ref_a, field: value}) is None and not cache.holds({**ref_a, field: value})
+
+
+@pytest.mark.parametrize('first,second,shared', [
+    ('Roe A', 'Doe A', False), ('Ann Roe', 'Bob Roe', False), ('Roe, Ann', 'Roe, Bob', False), ('Roe JA', 'Doe JA', False),
+    ('Ann Roe', 'A. Roe', True), ('J. A. Roe', 'Jo Ann Roe', True),
+])
+def test_a_verdict_is_not_reused_for_other_people(first, second, shared):
+    """An author error (or none) of one citation must not reach another that names someone else."""
+    cache, verdict = BulkVerificationCache(), ([], 'https://doi.org/10.5555/a', {})
+    cite = lambda name: {'title': 'Imaginary shunts in a fictional cohort', 'authors': [name], 'year': 2020, 'doi': '10.5555/a'}  # noqa: E731
+    cache.put(cite(first), verdict)
+    assert (cache.get(cite(second)) is verdict) is shared
 
 
 def test_verification_cache_skips_short_titles():

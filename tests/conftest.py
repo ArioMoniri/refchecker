@@ -333,3 +333,25 @@ def _no_live_locator_lookups(request, monkeypatch):
 
     monkeypatch.setattr(locator_check.LocatorChecker, "_pubmed_records", _offline)
     monkeypatch.setattr(locator_check.LocatorChecker, "_crossref_records", _offline)
+
+
+from refchecker.core.place_check import PlaceChecker  # noqa: E402
+
+#: The real lookup, for the tests of the check itself (test_place_check.py).
+PLACE_CHECK = PlaceChecker.check
+
+
+@pytest.fixture(autouse=True)
+def _no_live_place_lookups(request, monkeypatch):
+    """Keep the check of the cited page and DOI off the network in unit tests.
+
+    It reports every lookup as failed, which adds no note to a result.
+    """
+    if "network" in request.keywords:
+        return
+    from refchecker.core import place_check
+
+    def _offline(self, reference, **_options):
+        return dict(place_check.empty_columns(reference), place_result=place_check.LOOKUP_FAILED)
+
+    monkeypatch.setattr(place_check.PlaceChecker, "check", _offline)

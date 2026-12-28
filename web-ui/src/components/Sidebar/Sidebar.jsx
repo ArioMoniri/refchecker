@@ -132,7 +132,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
 
       <nav className="flex-1 flex flex-col overflow-hidden min-h-0" aria-label="History">
         <h2 className="rc-label px-4 pt-3 pb-2">History</h2>
-        <HistoryList />
+        <HistoryList onOpen={onMobileClose} />
       </nav>
 
       <div className="flex-shrink-0 px-2 py-2 border-t">

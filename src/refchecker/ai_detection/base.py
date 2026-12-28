@@ -202,8 +202,16 @@ def make_unavailable(reason: str, backend: Optional[str] = None,
     )
 
 
+#: Detail for ``unsupported_language``.
+LANGUAGE_DETAIL = (
+    "This detector was trained on English only. On other languages its score means nothing, "
+    "so none is given."
+)
+
+
 def make_inconclusive(reason: str, backend: Optional[str] = None,
-                      word_count: int = 0) -> AIDetectionResult:
+                      word_count: int = 0,
+                      detail: Optional[str] = None) -> AIDetectionResult:
     """Ran, but the input is below the reliability floor → abstain."""
     return AIDetectionResult(
         band=BAND_INCONCLUSIVE,
@@ -211,21 +219,79 @@ def make_inconclusive(reason: str, backend: Optional[str] = None,
         backend_used=backend,
         operating_point=OPERATING_POINT,
         abstain_reason=reason,
+        abstain_detail=detail or (LANGUAGE_DETAIL if reason == "unsupported_language" else None),
         word_count=word_count,
     )
 
 
+# Reasons whose detail is written for the reader. Other details are raw errors.
+_READER_REASONS = ("unsupported_language", "not_enough_memory",
+                   "unknown_detector", "unknown_service")
+
+
+def abstain_note(result: Dict[str, Any]) -> str:
+    """Why a detector gave no score, in plain words ("" when it gave one)."""
+    if result.get("abstain_reason") not in _READER_REASONS:
+        return ""
+    return str(result.get("abstain_detail") or "")
+
+
+def result_notes(result: Dict[str, Any]) -> List[str]:
+    """What a report must add to band and summary: the reason for a missing
+    score and, when several detectors ran, what each of them said."""
+    notes = [abstain_note(result)] if abstain_note(result) else []
+    multi = result.get("multi")
+    rows = multi.get("detectors") if isinstance(multi, dict) else None
+    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    if len(rows) > 1:
+        for row in rows:
+            score = row.get("overall_score")
+            said = (f"{row.get('band')}, score {round(score * 100)} of 100"
+                    if isinstance(score, (int, float))
+                    else "no score" + (f". {abstain_note(row)}" if abstain_note(row) else ""))
+            notes.append(f"{row.get('label') or row.get('key')}: {said}")
+    return notes
+
+
 # ── Text utilities ────────────────────────────────────────────────────────
 
-_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+# Letters of any script. A lone non-ASCII letter is more often a symbol
+# (alpha, mu) than a word, so it does not count as prose.
+_WORD_RE = re.compile(r"(?:[A-Za-z]|[^\W\d_]{2})[^\W\d_'\u2019\-]*(?:['\u2019\-][^\W\d_]+)*[\-']?")
+# Chinese and Japanese are written without spaces: about two characters a word.
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _TOKEN_RE = re.compile(r"\S+")
 
 
 def count_words(text: str) -> int:
-    """Count prose-like word tokens (letters only)."""
+    """Count prose-like word tokens (letters only, any script)."""
     if not text:
         return 0
-    return len(_WORD_RE.findall(text))
+    cjk = len(_CJK_RE.findall(text))
+    if cjk:
+        text = _CJK_RE.sub(" ", text)
+    return len(_WORD_RE.findall(text)) + cjk // 2
+
+
+#: Frequent English words that other languages do not share.
+_ENGLISH_MARKERS = frozenset((
+    "the of and to was were with that for by from this which are is be been has have not these "
+    "than their between or we").split())
+#: Running English prose has well over a quarter of its words in the set above;
+#: other languages stay in the low single digits.
+_ENGLISH_MIN_SHARE = 0.12
+
+
+def is_english(text: str) -> bool:
+    """Whether ``text`` reads as English prose, judged by its small words."""
+    if not text:
+        return False
+    if len(_CJK_RE.findall(text)) > 0.1 * len(text):
+        return False
+    words = [w.lower() for w in _WORD_RE.findall(text)]
+    if not words:
+        return False
+    return sum(w in _ENGLISH_MARKERS for w in words) / len(words) >= _ENGLISH_MIN_SHARE
 
 
 def nonprose_fraction(text: str) -> float:
@@ -239,8 +305,7 @@ def nonprose_fraction(text: str) -> float:
     tokens = _TOKEN_RE.findall(text)
     if not tokens:
         return 1.0
-    prose = _WORD_RE.findall(text)
-    return max(0.0, 1.0 - (len(prose) / len(tokens)))
+    return max(0.0, 1.0 - (count_words(text) / len(tokens)))
 
 
 def should_abstain(text: str) -> Optional[str]:

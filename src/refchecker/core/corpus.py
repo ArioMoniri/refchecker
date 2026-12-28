@@ -823,9 +823,11 @@ def parse_jats_reference(ref: ET.Element) -> Optional[Dict[str, Any]]:
         # citation string that could be re-parsed.
         'raw_text_synthesized': _local(citation.tag) == 'element-citation',
         # Kept apart from 'volume'/'pages' so no checker compares them: they
-        # feed only the occupied-locator check of the research export.
+        # feed only the checks of what stands at the cited place.
         'cited_volume': _text(_find_first(citation, 'volume')),
         'cited_first_page': _text(_find_first(citation, 'fpage')),
+        'cited_last_page': _text(_find_first(citation, 'lpage')),
+        'cited_issue': _text(_find_first(citation, 'issue')),
     }
     if doi:
         reference['doi_source'] = 'cited'
@@ -988,6 +990,18 @@ def _convert_ids_eutils(identifier: str, session: Any = None) -> Dict[str, str]:
 # Crossref deposited references
 # ---------------------------------------------------------------------------
 
+def _assembled_citation(item: Dict[str, Any], author: str, title: str, venue: str) -> str:
+    """A readable citation from deposited fields: ``Doe (2020) Title. J Example Med 12(3):300``."""
+    volume, issue, page = (str(item.get(key) or '').strip() for key in ('volume', 'issue', 'first-page'))
+    place = volume + (f'({issue})' if issue else '') + (f':{page}' if page and (volume or issue) else '')
+    if page and not place:
+        place = f'p. {page}'
+    if title and (venue or place) and title[-1] not in '.?!':
+        title += '.'
+    year = f"({item.get('year')})" if item.get('year') else ''
+    return ' '.join(part for part in (author, year, title, venue, place) if part)
+
+
 def _crossref_reference(item: Dict[str, Any]) -> Dict[str, Any]:
     unstructured = _undouble(item.get('unstructured') or '')
     title = (item.get('article-title') or '').strip()
@@ -1000,9 +1014,7 @@ def _crossref_reference(item: Dict[str, Any]) -> Dict[str, Any]:
     author = (item.get('author') or '').strip()
     year = _extract_year(str(item.get('year') or ''))
     doi = (item.get('DOI') or '').strip()
-    raw_text = unstructured or ' '.join(
-        part for part in (author, f"({item.get('year')})" if item.get('year') else '', title, venue) if part
-    )
+    raw_text = unstructured or _assembled_citation(item, author, title, venue)
     if not year and unstructured:
         year = _extract_year(unstructured)
     reference: Dict[str, Any] = {
@@ -1019,6 +1031,7 @@ def _crossref_reference(item: Dict[str, Any]) -> Dict[str, Any]:
         'crossref_doi_asserted_by': item.get('doi-asserted-by', ''),
         'cited_volume': str(item.get('volume') or '').strip(),
         'cited_first_page': str(item.get('first-page') or '').strip(),
+        'cited_issue': str(item.get('issue') or '').strip(),
         # No citation string was deposited: raw_text was assembled from the
         # structured fields, so it must not be re-parsed or searched as one.
         'raw_text_synthesized': not unstructured,

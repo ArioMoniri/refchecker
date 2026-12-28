@@ -2,6 +2,8 @@ import { useMemo } from 'react'
 import ReferenceCard from '../ReferenceCard/ReferenceCard'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { applyStatusFilter } from '../../utils/referenceStatus'
+import RemovedRefsStrip from './RemovedRefsStrip'
+import { getVerdict } from '../../utils/verdicts'
 import { applyStyleToReference } from '../../utils/styleIssues'
 import { refNumber, refRequestId } from '../../utils/referenceIdentity'
 import useReferenceActions from '../../hooks/useReferenceActions'
@@ -24,7 +26,7 @@ import NoReferences from './NoReferences'
  * @param {boolean} isCheckComplete the run has ended, whether it finished, failed or was cancelled
  * @param {string} runStatus 'completed' | 'cancelled' | 'error' | 'in_progress'
  */
-export default function ReferenceList({ references, isLoading, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress' }) {
+export default function ReferenceList({ references, isLoading, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress', aiOnly = false }) {
   const statusFilter = useCheckStore(s => s.statusFilter)
   const clearStatusFilter = useCheckStore(s => s.clearStatusFilter)
   const openSettings = useSettingsStore(s => s.openSettings)
@@ -82,7 +84,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
   if (!references || references.length === 0) {
     return (
       <div className="rc-card">
-        <NoReferences runStatus={runStatus} onOpenSettings={() => openSettings('General')} />
+        <NoReferences runStatus={runStatus} aiOnly={aiOnly} onOpenSettings={() => openSettings('General')} />
       </div>
     )
   }
@@ -96,7 +98,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
         </h3>
         {statusFilter.length > 0 && (
           <span className="rc-hint">
-            Showing {filteredReferences.length} ({statusFilter.join(', ')})
+            Showing {filteredReferences.length} ({statusFilter.map(f => getVerdict(f).label.toLowerCase()).join(', ')})
           </span>
         )}
         {selectedCheckId && (
@@ -124,7 +126,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
 
       <RemovedRefsStrip
         removedRefs={removedRefs}
-        busyKey={busyKey}
+        busy={!!busyKey}
         onRestore={handleRestoreRef}
         onClear={clearRemovedRefs}
       />
@@ -139,7 +141,9 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
         {filteredReferences.map((ref, displayIndex) => {
           const ident = refRequestId(ref, displayIndex)
           return (
-            <div key={`ref-${ref.index ?? displayIndex}-${displayIndex}`} data-reference-row>
+            // By identity: what is open or typed in a card stays with its reference
+            // when the list is filtered or one is removed.
+            <div key={ident} data-reference-row>
               <CardBoundary number={refNumber(ref, displayIndex)} title={ref.title} resetOn={ref}>
                 <ReferenceCard
                   reference={ref}
@@ -174,69 +178,6 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
         })}
       </div>
       )}
-    </div>
-  )
-}
-
-/**
- * Inline "Removed (N) — Undo" strip rendered above the references list.
- * Stash is scoped per-check (see useReferenceActions) so switching to
- * another history item starts fresh. Each entry has an Undo button that
- * calls addReferenceToCheck + verify, restoring the ref and moving the
- * health badge back.
- */
-function RemovedRefsStrip({ removedRefs, busyKey, onRestore, onClear }) {
-  if (!removedRefs || removedRefs.length === 0) return null
-  // Block Undo only while another global action (Add / Restore) is in
-  // flight. Per-row actions (Re-verify / Suggest / Remove) live in
-  // their own sets and don't conflict with the global busy slot, so
-  // Undo can run in parallel with them. Clear stays enabled — it's
-  // purely local.
-  const restoring = !!busyKey
-  return (
-    <div
-      className="px-4 py-2 border-t text-xs flex items-center gap-2 flex-wrap"
-      style={{
-        borderColor: 'var(--color-border)',
-        background: 'var(--color-bg-tertiary)',
-        color: 'var(--color-text-secondary)',
-      }}
-    >
-      <span style={{ fontWeight: 500 }}>
-        Removed ({removedRefs.length})
-      </span>
-      <span style={{ color: 'var(--color-text-muted)' }}>
-        Choose one to put it back and verify it again.
-      </span>
-      <div className="flex flex-wrap gap-1.5 ml-auto">
-        {removedRefs.slice(0, 6).map(snap => {
-          const label = (snap.title || snap.doi || snap.arxiv_id || '(untitled)').toString()
-          const short = label.length > 48 ? `${label.slice(0, 48)}…` : label
-          return (
-            <button
-              key={snap._stashKey}
-              onClick={() => onRestore(snap)}
-              disabled={restoring}
-              className="rc-btn rc-btn-sm rc-btn-outline rc-control"
-              title={`Undo remove: ${label}`}
-            >
-              <Icon name="undo" size={12} /> {short}
-            </button>
-          )
-        })}
-        {removedRefs.length > 6 && (
-          <span style={{ color: 'var(--color-text-muted)' }}>
-            +{removedRefs.length - 6} more
-          </span>
-        )}
-        <button
-          onClick={onClear}
-          className="rc-btn rc-btn-sm rc-btn-ghost rc-control"
-          title="Discard the undo list"
-        >
-          Clear
-        </button>
-      </div>
     </div>
   )
 }

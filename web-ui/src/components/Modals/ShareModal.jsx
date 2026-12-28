@@ -5,7 +5,10 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { buildReferenceSummary } from '../../utils/referenceStatus'
-import { filterIssuesForStyle } from '../../utils/formatters'
+import { applyStyleToReference } from '../../utils/styleIssues'
+import { fileErrorText, errorText } from '../../utils/errorText'
+import useCopy from '../../hooks/useCopy'
+import { useConfirm } from '../common/useConfirm'
 import { downloadBlob } from '../../utils/download'
 import GlassDialog from '../common/GlassDialog'
 import Icon from '../common/Icon'
@@ -40,7 +43,8 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
   const [isPublic, setIsPublic] = useState(false)
   const [shareUrl, setShareUrl] = useState('')
   const [error, setError] = useState('')
-  const [copied, setCopied] = useState(false)
+  const { copy, label: copyLabel } = useCopy()
+  const [confirm, confirmDialog] = useConfirm()
 
   // Walkthrough animation control. R23: the canvas now PLAYS ONCE and FREEZES
   // on its final frame, so it must STAY MOUNTED —
@@ -66,8 +70,8 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
   //
   // R48: the canonical summary is STYLE-AWARE (matching StatsSection/HealthBadge):
   // the active citation style can suppress style-conforming warnings, which moves
-  // the verified/warning boundary. We replicate StatsSection's filterIssuesForStyle
-  // pass so the summary passed to the export is identical to the report card the
+  // the verified/warning boundary. We apply the style as StatsSection does,
+  // so the summary passed to the export is identical to the report card the
   // user is looking at — that is what removes the export's verified/warning
   // off-by-one (30/8/82% badge vs 29/9/80% export).
   const styleFormat = useStyleStore((s) => s.format)
@@ -81,13 +85,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
     const rawStatus = (selectedCheck?.status || '').toLowerCase()
     const isComplete = rawStatus ? !['in_progress', 'pending', 'checking', 'queued', 'processing', 'started'].includes(rawStatus) : true
     // Style-filter each ref's issues exactly as StatsSection does before counting.
-    const refs = (Array.isArray(rawRefs) ? rawRefs : []).map((r) => {
-      if (!r) return r
-      const fe = filterIssuesForStyle(r.errors, r, styleFormat)
-      const fw = filterIssuesForStyle(r.warnings, r, styleFormat)
-      if (fe === r.errors && fw === r.warnings) return r
-      return { ...r, errors: fe, warnings: fw }
-    })
+    const refs = (Array.isArray(rawRefs) ? rawRefs : []).map((r) => applyStyleToReference(r, styleFormat))
     // Pull whatever aggregate stats the surface already has so progress totals
     // are honoured; reference buckets are recomputed from the refs themselves.
     const aggregate = selectedCheck || checkStore.stats || {}
@@ -117,7 +115,9 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
   // Section include/exclude checkboxes (the export "what to include" controls).
   const [sections, setSections] = useState({ summary: true, ai: true, issues: true, references: true })
   const toggleSection = (k) => setSections((s) => ({ ...s, [k]: !s[k] }))
-  const includeList = Object.entries(sections).filter(([, v]) => v).map(([k]) => k)
+  const includeList = Object.entries(sections).filter(([k, v]) => v && (k !== 'ai' || summary.aiOn)).map(([k]) => k)
+  // The server reads an empty choice as "everything", so nothing may be sent then.
+  const nothingChosen = includeList.length === 0
 
   const SECTION_DEFS = [
     { id: 'summary', label: 'Summary & verdict', always: false },
@@ -142,21 +142,19 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
 
   const handleDownload = async () => {
     setBusy('download'); setError('')
-    const minShow = new Promise((r) => setTimeout(r, 1800))
     try {
       const opts = { fmt, corrections, include: includeList.length ? includeList : undefined }
       // R48: hand the FE's canonical (style-aware) summary to the single-check
       // export so its counts + citation-health match the badge / report card.
       // Batch exports aggregate many checks server-side, so they keep the
       // server computation.
-      const req = isBatch
+      const res = await (isBatch
         ? exportBatchFile(batchId, opts)
-        : exportCheckFile(checkId, { ...opts, summary: summary.canonical, filteredRefs: filteredRefs() })
-      const [res] = await Promise.all([req, minShow])
+        : exportCheckFile(checkId, { ...opts, summary: summary.canonical, filteredRefs: filteredRefs() }))
       const ext = FORMATS.find((f) => f.id === fmt)?.ext || 'html'
       downloadBlob(res.data, `${safeName(title || (isBatch ? 'batch-report' : 'report'))}.${ext}`)
     } catch (e) {
-      setError(e?.response?.data?.detail || e?.message || 'Export failed')
+      setError(`The report could not be made. ${await fileErrorText(e)}`)
     } finally { setBusy(null) }
   }
 
@@ -179,26 +177,26 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
       const res = await publishCheck(checkId, { adapter: 'github_gist', token, public: isPublic, ...reportOpts() })
       setShareUrl(res.data?.url || '')
     } catch (e) {
-      setError(e?.response?.data?.detail || e?.message || 'Publish failed')
+      setError(`The report was not published. ${errorText(e)}`)
     } finally { setBusy(null) }
   }
 
   // Quick link: zero-config anonymous host — no domain, no token.
   const handleQuickLink = async () => {
+    const ok = await confirm({
+      title: 'Upload this report to a public host?',
+      description: 'The report goes to tmpfiles.org as a PDF. Anyone who has the link can open it, and it cannot be taken back from here. The host deletes it after a while.',
+      actionLabel: 'Upload and get link',
+    })
+    if (!ok) return
     setBusy('quicklink'); setError(''); setShareUrl(''); setShareNote('')
     try {
       const res = await publishCheck(checkId, { adapter: 'quick_link', ...reportOpts() })
       setShareUrl(res.data?.url || '')
-      setShareNote('Anonymous PDF report link — no account or domain needed. Public to anyone with the URL and expires after a while.')
+      setShareNote('PDF report on tmpfiles.org. Anyone with this link can open it until the host deletes it.')
     } catch (e) {
-      setError(e?.response?.data?.detail || e?.message || 'Quick link failed')
+      setError(`No link was made. ${errorText(e)}`)
     } finally { setBusy(null) }
-  }
-
-  const copy = () => {
-    if (!shareUrl) return
-    navigator.clipboard?.writeText(shareUrl)
-    setCopied(true); setTimeout(() => setCopied(false), 1500)
   }
 
   return (
@@ -212,6 +210,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
         : 'Export a self-contained report, or publish a link anyone can view.'}
       footer={<button type="button" onClick={onClose} className="rc-btn rc-btn-form rc-btn-secondary rc-control">Done</button>}
     >
+        {confirmDialog}
         <div className="space-y-5">
           {/* Walkthrough video — the animated summary for THIS check, shown in
               the download banner (auto-generated per check, reflects its real
@@ -272,26 +271,28 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
             </div>
           )}
 
+          {nothingChosen && <p role="status" className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>Choose at least one section to put in the report.</p>}
+
           {/* Export actions */}
           <div className="flex gap-2 flex-wrap">
-            <button type="button" onClick={handleDownload} disabled={busy === 'download' || includeList.length === 0}
+            <button type="button" onClick={handleDownload} disabled={!!busy || nothingChosen}
               className="rc-btn rc-btn-form rc-btn-primary rc-control">
               <Icon name="download" size={14} />
               {busy === 'download' ? 'Preparing…' : `Download ${FORMATS.find((f) => f.id === fmt)?.label}`}
             </button>
             {!isBatch && (
-              <button type="button" onClick={handleQuickLink} disabled={busy === 'quicklink'}
+              <button type="button" onClick={handleQuickLink} disabled={!!busy || nothingChosen}
                 className="rc-btn rc-btn-form rc-btn-outline rc-control"
-                title="Get an instant anonymous link — no domain or token needed (ephemeral, public)">
+                title="Upload the PDF report to a public host and get a link. No account needed">
                 <Icon name="external" size={14} />
                 {busy === 'quicklink' ? 'Creating link…' : 'Quick link'}
               </button>
             )}
             {!isBatch && (
-              <button type="button" onClick={() => setPublishOpen((v) => !v)}
+              <button type="button" onClick={() => setPublishOpen((v) => !v)} aria-expanded={publishOpen}
                 className="rc-btn rc-btn-form rc-btn-outline rc-control">
                 <Icon name="upload" size={14} />
-                Publish to web
+                Publish to GitHub
               </button>
             )}
           </div>
@@ -300,7 +301,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
           {!isBatch && publishOpen && (
             <div className="rc-card p-3 space-y-2">
               <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-                Publishes the HTML to a GitHub Gist and returns a viewable link. Needs a personal access token with <code>gist</code> scope (stored locally, used only for this request).
+                Puts the HTML report in a GitHub Gist and gives a link to it. Needs a personal access token with <code>gist</code> scope. The token is kept in this browser and sent only to publish.
               </div>
               <input
                 type="password"
@@ -312,9 +313,9 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
               />
               <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
                 <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
-                Public gist (anyone can find it) — otherwise unlisted
+                Public gist, which anyone can find. If off, only people with the link can open it
               </label>
-              <button type="button" onClick={handlePublish} disabled={!token || busy === 'publish'}
+              <button type="button" onClick={handlePublish} disabled={!token.trim() || !!busy || nothingChosen}
                 className="rc-btn rc-btn-form rc-btn-primary rc-control">
                 {busy === 'publish' ? 'Publishing…' : 'Publish & get link'}
               </button>
@@ -327,8 +328,8 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
             <div className="flex items-center gap-2">
               <input readOnly aria-label="Share link" value={shareUrl}
                 className="rc-input flex-1" />
-              <button type="button" onClick={copy} className="rc-btn rc-btn-form rc-btn-outline rc-control">
-                {copied ? 'Copied' : 'Copy'}
+              <button type="button" onClick={() => copy(shareUrl)} className="rc-btn rc-btn-form rc-btn-outline rc-control">
+                {copyLabel('Copy')}
               </button>
             </div>
           )}

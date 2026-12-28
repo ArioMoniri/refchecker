@@ -32,19 +32,20 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Capability | Web | Desktop | CLI | API | Notes |
 |---|:---:|:---:|:---:|:---:|---|
 | Reference verification (S2 / OpenAlex / CrossRef / DBLP / ACL) | ✅ | ✅ | ✅ | ✅ | Core engine; identical results across surfaces |
+| What stands at the cited page and DOI of an unmatched reference | ✅ note on the card | ✅ | ✅ note | ✅ `reference_notes` | A remark, never a verdict; also in bulk, exports and the research export. See [below](#cited-page-and-doi) |
 | LLM extraction (Anthropic / OpenAI / Google / Azure / vLLM) | ✅ | ✅ | ✅ `--llm-provider` | ✅ | `--no-llm` for regex/structural only |
 | Live model list (query the provider for its current models) | ✅ | ✅ | ✅ `--list-models [PROVIDER]` | ✅ `POST /api/llm-configs/models` | Any model id can still be typed; a built-in list is shown, and labelled, only when the provider cannot be queried |
 | Hallucination detection (deep web search) | ✅ | ✅ | ✅ `--check-hallucinations` | ✅ | Needs a web-search-capable provider |
 | Inline-citation numbering / ordering check | ✅ | ✅ | ✅ `--check-citation-order` | ✅ | Scheme-aware; **abstains** when unclear |
-| Retraction screening (OpenAlex) | ✅ | ✅ | ✅ `--check-retractions` | ✅ | Flags only refs OpenAlex reports retracted |
+| Notices: retractions, concerns, corrections, journal version of preprints | ✅ | ✅ | ✅ `--check-retractions` (single and bulk) | ✅ | Crossref with Retraction Watch, OpenAlex, arXiv |
 | Gap-finder / co-citation suggestions | ✅ | ✅ | ✅ `--suggest-missing` | ✅ | OpenAlex-resolved real works only |
 | Cross-source enrichment (counts / abstract / claim-TL;DR / funding / author metrics incl. ORCID · h-index) | ✅ | ✅ | ✅ on by default (`--no-enrich`) | ✅ | Mirrors the web/API default |
 | Add-to-reference-list (dedup + renumbered list + tracked PDF diff) | ✅ | ✅ | — | — | Interactive editing surface |
 | Similar papers + "Cites & Refs" + common-works view | ✅ | ✅ | — | — | Interactive UI surface |
 | Seen-library graphs (radial + Obsidian-style 3D) | ✅ | ✅ | — | — | Interactive UI surface |
 | Native PDF viewers (find · in-PDF citation links · color coding · pinch-zoom) | ✅ | ✅ | — | — | Interactive UI surface |
-| AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,api}` + `--ai-detection-consent` | ✅ | Consent required; never proof of misconduct |
-| Watermark & provenance checks (opt-in, advisory) | ✅ | ✅ | ✅ `--watermark-profile` · `--provenance-metadata` | ✅ | Own-key SynthID-Text only; vendor detectors not publicly available; "not detected" ≠ human |
+| AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,llm-judge,api}` + `--ai-detection-consent` | ✅ | Consent required; never proof of misconduct |
+| AI marks & chatbot traces (opt-in, advisory) | ✅ | ✅ | ✅ `--chatbot-traces` · `--provenance-metadata` · `--openai-provenance` · `--watermark-profile` · `--list-watermark-providers` | ✅ | Leftover chatbot text, Content Credentials, OpenAI picture marks, own-key SynthID-Text; cannot read the text watermarks of Claude, ChatGPT or Gemini; "none found" ≠ human |
 | Multi-detector compare (RAID-informed roster, checkbox export) | ✅ | ✅ | ✅ `--detectors key1,key2` · `--list-detectors` | ✅ | Per-detector scores shown honestly; no synthetic ensemble; uninstalled ⇒ abstains |
 | Add a Hugging Face detector by id · search the Hub | ✅ | ✅ | ✅ `--add-detector hf:<repo>` · `--search-detectors` | ✅ | Never runs repo code; uncalibrated until calibrated |
 | Detector calibration on known-human text | shows status | shows status | ✅ `--calibrate-detector KEY --human-text PATH` | ✅ | The corpus is a local folder, so calibration runs from the CLI |
@@ -74,6 +75,13 @@ CrossRef, DBLP, and ACL Anthology**, compares titles / authors / years / venues 
 DOIs / arXiv IDs / URLs, and tolerates formatting variation. When verification is
 inconclusive it abstains (`unverified`) rather than guess.
 
+**A work listed twice.** Every listed entry is checked and counted, in the web
+app, on the command line and in bulk runs. The later entry carries the note
+"Same work as reference N, listed again", which is not counted as a warning. Two
+entries with one title are the same work unless their DOI, first author, year
+(more than one apart) or volume says otherwise. The research export names the first entry in
+`repeats_ref_index`.
+
 ```bash
 # Web-parity single-paper check (reuses ProgressRefChecker)
 refchecker-webui check --paper 2406.01234
@@ -83,6 +91,26 @@ refchecker-webui check --paper ./paper.pdf --json
 academic-refchecker --paper 1706.03762
 academic-refchecker --paper ./paper.pdf --llm-provider anthropic
 ```
+
+### Cited page and DOI
+
+When no source has a reference, RefChecker looks up what is published at the
+cited journal, volume and page, and which work the cited DOI names. The finding is
+one sentence under the reference, the same in the web app, the CLI, bulk runs
+and exports:
+
+```
+❓ Could not verify: Barriers of the moon
+ℹ️  Note: Page 300 of volume 12 belongs to another article: “Gadget calibration in imaginary wards” (pages 295-305, doi:10.5555/jem.12.295).
+```
+
+A second note names another article by the same first author in that journal and
+volume, in case the citation mixed up two works. Both are hints to check by
+hand. They do not change the status, the counts or the hallucination verdict. When
+the evidence is not clear, for example because the authors overlap or page
+numbers repeat in each issue, the note says so. Nothing is shown when nothing
+was found or a source did not answer. The rules and the export columns are in
+[RESEARCH.md](RESEARCH.md#cited-page-and-doi).
 
 ### Hallucination detection
 
@@ -111,15 +139,40 @@ refchecker-webui check --paper ./paper.pdf --check-citation-order --json
 # JSON key: citation_order { scheme, abstained, badge, issues[] }
 ```
 
-### Retraction screening
+### Notices about cited works
 
-Flags cited references that **OpenAlex** reports as retracted — real signal only,
-no heuristics.
+`--check-retractions` (web: **Check for retractions**) looks up what was
+published about each cited work since:
+
+| Status | Meaning |
+|---|---|
+| `retracted`, `withdrawn` | A retraction (also a partial one), withdrawal or removal notice, or a record title marked `RETRACTED:`, `WITHDRAWN:` or `REMOVED:` |
+| `concern` | An expression of concern |
+| `corrected` | A correction, erratum or corrigendum |
+| `title_differs` | There is a notice on the DOI, but the record has another title: check the DOI. Not counted as retracted |
+| `clean` | Crossref answered, the record has the cited title, and it has no notice |
+| `unknown` | No record, a record with another title and no notice, or a source did not answer (`lookup_failed` says which). Never shown as clean |
+| `no_doi` | No DOI or arXiv id, cited or matched |
+
+A work cited as a preprint is also reported when it has a journal version
+(Crossref `is-preprint-of`, or the DOI on the arXiv record), with any notice on
+that version. A reference that already says "retracted" is marked
+`acknowledged`. A reinstatement cancels the notices before it.
+
+Sources: Crossref, which includes [Retraction Watch](https://www.crossref.org/documentation/retrieve-metadata/retraction-watch/),
+OpenAlex and arXiv, in batches. No key and no model are needed. A notice does not
+change a reference's verification status, and "clean" does not prove that a work
+was never corrected or retracted.
 
 ```bash
-refchecker-webui check --paper ./refs.bib --check-retractions
-# JSON key: retractions { checked, with_doi, retracted, source, results[] }
+academic-refchecker --paper ./paper.pdf --check-retractions --retractions-output out/paper
+academic-refchecker --paper-list papers.txt --check-retractions --retractions-output out/run
+refchecker-webui check --paper ./refs.bib --check-retractions   # --json key: retractions
 ```
+
+`--retractions-output PREFIX` writes `PREFIX.notices.csv` (one row per reference)
+and `PREFIX.notices.jsonl` (one line per paper). In a web batch, run the check on
+each paper; there is no batch button.
 
 ### Gap-finder / co-citation suggestions
 
@@ -279,34 +332,37 @@ refchecker-webui check --remove-detector hf:owner/model
 
 In the web UI the same search box and "Add by id" field are under **Settings → AI Detection**.
 
-### Watermark & provenance checks (opt-in, advisory)
+### AI marks & chatbot traces (opt-in, advisory)
 
-Two independent, local checks, off by default:
+Separate checks, off by default, that look for things AI tools leave behind
+instead of judging writing style:
 
-- **SynthID-Text with your own keys** — tests the body text for a SynthID-Text
-  watermark using a key profile you supply (tokenizer, keys, n-gram length) and
-  reports `detected` (with a p-value), `not_detected` or `not_checkable`. It
-  applies only to models run with those keys. It **cannot** check text from
-  Gemini, Claude, ChatGPT or other hosted models, and `not_detected` is **not**
-  evidence of human authorship.
-- **PDF provenance metadata** — producer / creator tool, declared digital-source
-  type, and whether a C2PA manifest marker is present (signature not validated).
-  The metadata is easily removed or forged; treat it as context only.
+- **Leftover chatbot text**: citation codes such as `oaicite`, links with
+  `utm_source=chatgpt.com`, sentences such as "As an AI language model, I …" and
+  unfilled blanks, each quoted with its page. Also runs with AI-text detection.
+- **Content Credentials (C2PA)**: validates the signature in the PDF and its
+  JPEG pictures and names the signer. Needs the `provenance` extra.
+- **OpenAI marks in pictures**: sends the PDF's pictures, never its text, to
+  OpenAI with your own key.
+- **SynthID-Text with your own keys**: for models run with keys you hold.
+- **PDF metadata**: the producing program, and whether it names an AI tool.
 
-Vendor detectors (Google SynthID Detector, Anthropic, OpenAI) are not offered:
-their detection access is granted by each vendor and is not public, so
-RefChecker lists only the check it can run and says the rest in its disclaimer.
+A finding means a tool was probably used at that spot; finding nothing is not
+evidence of human authorship. The text watermarks of Claude, ChatGPT and Gemini
+cannot be read here: only the companies can do that. The app says so, with links
+to request access.
 
 ```bash
 refchecker-webui check --list-watermark-providers
-refchecker-webui check --save-watermark-profile ./profile.json
-refchecker-webui check --paper ./paper.pdf --watermark-profile NAME --provenance-metadata
+refchecker-webui check --paper ./paper.pdf --chatbot-traces --provenance-metadata
+refchecker-webui check --paper ./paper.pdf --openai-provenance
+refchecker-webui check --paper ./paper.pdf --watermark-profile NAME
 ```
 
-Web: Settings → AI Detection → Watermark & provenance. The result is stored with
-the check and included in exports. See the README section
-[Watermark & Provenance Checks](../README.md#watermark--provenance-checks) for
-the profile format and how to read a result.
+Web: Settings → AI Detection → AI marks & chatbot traces. The result is stored
+with the check and included in exports. The limits of each check, the profile
+format and how to read a result are in the README section
+[AI Marks & Chatbot Traces](../README.md#ai-marks--chatbot-traces).
 
 ### Per-reference chat (full-text grounded) & Summarize
 

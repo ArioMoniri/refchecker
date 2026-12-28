@@ -34,6 +34,7 @@ from .base import (
     band_from_probability,
     band_rank,
     operating_point_text,
+    is_english,
     iter_windows,
     make_inconclusive,
     make_unavailable,
@@ -117,6 +118,86 @@ def _token_budget(config, hint=None) -> int:
     return max(16, budget)
 
 
+class NotEnoughMemory(MemoryError):
+    """The detector's model would not fit in the memory that is free."""
+
+
+def available_memory_mb() -> Optional[int]:
+    """Free memory in MB, or None when the system does not tell us cheaply."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as fh:
+            free = next(int(line.split()[1]) // 1024 for line in fh if line.startswith("MemAvailable"))
+        try:                                    # a container may be allowed less
+            with open("/sys/fs/cgroup/memory.max", encoding="ascii") as fh:
+                limit = fh.read().strip()
+            with open("/sys/fs/cgroup/memory.current", encoding="ascii") as fh:
+                used = int(fh.read())
+            if limit != "max":
+                free = min(free, max(0, int(limit) - used) // (1024 * 1024))
+        except (OSError, ValueError):
+            pass
+        return free
+    except (OSError, ValueError, StopIteration):
+        pass
+    try:
+        import ctypes
+
+        class _Status(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                (name, ctypes.c_ulonglong) for name in
+                ("total", "avail", "total_page", "avail_page", "total_virt", "avail_virt", "avail_ext")]
+
+        status = _Status(length=ctypes.sizeof(_Status))
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
+            return int(status.avail // (1024 * 1024))
+    except Exception:  # noqa: BLE001 — not Windows
+        pass
+    return None
+
+
+def _needed_memory_mb(model_dir) -> int:
+    """Rough need: the checkpoint is held twice while it is copied into the
+    model, plus working room."""
+    from pathlib import Path as _Path
+    sizes = [p.stat().st_size for name in ("model.onnx", "model.safetensors", "pytorch_model.bin")
+             if (p := _Path(str(model_dir)) / name).is_file()]
+    return int(max(sizes) / (1024 * 1024) * 2) + 400 if sizes else 0
+
+
+def _make_room(key: str, model_dir) -> None:
+    """Refuse to load a model that will not fit, because running out of memory
+    ends the whole program. Other loaded detectors are dropped first."""
+    global _engine
+    need = _needed_memory_mb(model_dir)
+    free = available_memory_mb()
+    if free is None or need <= free:
+        return
+    if _engines or _engine is not None:         # caller holds _engine_lock
+        import gc
+        _engines.clear()
+        _engine = None
+        gc.collect()
+        free = available_memory_mb() or free
+    if need > free:
+        raise NotEnoughMemory(
+            f"{key} needs about {need / 1024:.1f} GB of free memory and {free / 1024:.1f} GB is free. "
+            "Close other programs, or pick a smaller detector.")
+
+
+def failure_reason(exc: BaseException, default: str) -> str:
+    """``not_enough_memory`` for every way a model runs out of memory."""
+    text = str(exc).lower()
+    if isinstance(exc, MemoryError) or "not enough memory" in text or "out of memory" in text:
+        return "not_enough_memory"
+    return default
+
+
+def wrong_language(entry: Optional[Dict], body: str) -> bool:
+    """The built-in detectors were trained on English only. What a user-added
+    detector was trained on is not known here, so it is allowed to run."""
+    return not (entry or {}).get("custom") and not is_english(body)
+
+
 class LocalDetectorBackend(DetectionBackend):
     name = "local"
 
@@ -158,6 +239,8 @@ class LocalDetectorBackend(DetectionBackend):
         if not model_manager.deps_available():
             return make_unavailable("deps_not_installed", self.name, wc)
         reason = should_abstain(body)
+        if not reason and wrong_language(self._entry, body):
+            reason = "unsupported_language"
         if reason:
             return make_inconclusive(reason, self.name, wc)
 
@@ -177,7 +260,8 @@ class LocalDetectorBackend(DetectionBackend):
                 diagnostics.record({"event": "model_load_failed", "detail": detail})
             except Exception:  # noqa: BLE001
                 pass
-            return make_unavailable("model_load_failed", self.name, wc, detail=detail)
+            return make_unavailable(failure_reason(exc, "model_load_failed"), self.name, wc,
+                                    detail=str(exc) if isinstance(exc, NotEnoughMemory) else detail)
 
         # Only score windows that independently clear the SAME reliability
         # floors the document had to clear (>= MIN_WORDS prose, non-prose
@@ -198,7 +282,7 @@ class LocalDetectorBackend(DetectionBackend):
         except Exception as exc:  # noqa: BLE001
             detail = _format_load_error(exc)
             logger.warning("Local detector inference failed: %s", detail)
-            return make_unavailable("inference_failed", self.name, wc, detail=detail)
+            return make_unavailable(failure_reason(exc, "inference_failed"), self.name, wc, detail=detail)
 
         doc_score = round(sum(probs) / len(probs), 3)
         raw_band = band_for_threshold(doc_score, high_cut)
@@ -407,9 +491,9 @@ def _viz_payloads(engine, body: str, windows: List[str], probs: List[float],
 
 def _summary(band: str, score, n_windows: int) -> str:
     base = {
-        "low": "No strong indicators of AI-generated prose.",
-        "medium": "Some indicators present; not conclusive.",
-        "high": "Multiple indicators present — this is NOT proof of AI authorship.",
+        "low": "Little in this text looks like AI text to this detector. That does not show a person wrote it.",
+        "medium": "Some passages look like AI text to this detector; not conclusive.",
+        "high": "Much of this text looks like AI text to this detector. That is NOT proof of AI authorship.",
     }.get(band, "")
     if score is None:
         return f"{base} (assessed {n_windows} text window{'s' if n_windows != 1 else ''})"
@@ -488,6 +572,7 @@ def _get_engine():
             runtime_manager.ensure_on_path()
         except Exception as exc:  # noqa: BLE001
             logger.debug("ensure_on_path before engine load failed: %s", exc)
+        _make_room(model_manager.DEFAULT_DETECTOR, model_manager.model_path())
         _engine = _build_engine_at(model_manager.model_path(), head="custom_mean_pool")
         return _engine
 
@@ -524,6 +609,7 @@ def load(detector_key: str):
             runtime_manager.ensure_on_path()
         except Exception as exc:  # noqa: BLE001
             logger.debug("ensure_on_path before engine load failed: %s", exc)
+        _make_room(key, model_manager.detector_dir(key))
         built = _build_engine_at(model_manager.detector_dir(key),
                                  head=str(entry.get("head")),
                                  hints=_entry_hints(entry))
@@ -533,8 +619,12 @@ def load(detector_key: str):
 
 def unload(detector_key: str) -> None:
     """Drop a cached engine (after its weights are removed or re-registered)."""
+    global _engine
+    key = (detector_key or "").strip().lower()
     with _engine_lock:
-        _engines.pop((detector_key or "").strip().lower(), None)
+        _engines.pop(key, None)
+        if key == model_manager.DEFAULT_DETECTOR:
+            _engine = None
 
 
 def _load_checkpoint_state_dict(model_dir: str):
@@ -559,6 +649,37 @@ def _load_checkpoint_state_dict(model_dir: str):
     return None
 
 
+def _bare_roberta(model_dir: str):
+    """``(config, tokenizer)`` for a checkpoint that ships its own small config
+    without a model type: a RoBERTa encoder with one linear layer, ``dense``, on
+    the first token (SuperAnnotate/ai-detector; its published class is
+    ``RobertaClassifier`` in superannotateai/generated_text_detector). ``None``
+    for every other checkpoint. The encoder's size is read from the weights."""
+    import json
+    import os
+    try:
+        with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("model_type") or "roberta" not in str(raw.get("pretrain_checkpoint")).lower():
+        return None
+    from transformers import RobertaConfig, RobertaTokenizerFast
+    state = _load_checkpoint_state_dict(model_dir) or {}
+    if "dense.weight" not in state or "roberta.embeddings.word_embeddings.weight" not in state:
+        return None
+    vocab, hidden = state["roberta.embeddings.word_embeddings.weight"].shape
+    layers = {k.split(".")[3] for k in state if k.startswith("roberta.encoder.layer.")}
+    config = RobertaConfig(
+        vocab_size=vocab, hidden_size=hidden, num_hidden_layers=len(layers),
+        num_attention_heads=hidden // 64,
+        intermediate_size=state["roberta.encoder.layer.0.intermediate.dense.weight"].shape[0],
+        max_position_embeddings=state["roberta.embeddings.position_embeddings.weight"].shape[0],
+        type_vocab_size=state["roberta.embeddings.token_type_embeddings.weight"].shape[0],
+        layer_norm_eps=1e-5, pad_token_id=1, bos_token_id=0, eos_token_id=2)
+    return config, RobertaTokenizerFast.from_pretrained(model_dir, local_files_only=True)
+
+
 class _TorchEngine:
     """transformers + torch runtime: desklib-style mean-pool heads and
     standard ``*ForSequenceClassification`` heads.
@@ -569,12 +690,17 @@ class _TorchEngine:
     """
 
     def __init__(self, model_dir: str, hints: Optional[Dict] = None):
+        import os
         import warnings
         import torch
         from transformers import AutoTokenizer, AutoConfig, AutoModel
         import torch.nn as nn
 
         self.torch = torch
+        # One core stays free: with every core taken, torch's threads wait on
+        # each other and both the check and the app slow to a crawl.
+        if not os.environ.get("OMP_NUM_THREADS"):
+            torch.set_num_threads(max(1, (os.cpu_count() or 2) - 1))
         # The engine is a process-wide singleton (see _get_engine), so during a
         # BATCH run several worker threads call score() on the SAME tokenizer +
         # model at once. The HF fast tokenizer is a Rust object that raises
@@ -597,7 +723,9 @@ class _TorchEngine:
             # revision" — a network call that, on a flaky connection, could hang
             # this load far past the AI-detection budget. Belt to the existing
             # asyncio.wait_for(480) suspenders: load is purely local I/O now.
-            self.tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+            bare = _bare_roberta(model_dir)
+            self.tokenizer = bare[1] if bare else AutoTokenizer.from_pretrained(
+                model_dir, local_files_only=True)
 
         # Plain nn.Module — deliberately NOT a transformers PreTrainedModel.
         # Subclassing PreTrainedModel dragged in its version-fragile construction
@@ -622,6 +750,15 @@ class _TorchEngine:
                 counts = torch.clamp(mask.sum(1), min=1e-9)
                 pooled = summed / counts
                 return self.classifier(pooled)
+
+        class _FirstTokenModel(nn.Module):
+            def __init__(self, config, n_out=1):
+                super().__init__()
+                self.roberta = AutoModel.from_config(config, add_pooling_layer=False)
+                self.dense = nn.Linear(config.hidden_size, n_out)
+
+            def forward(self, input_ids, attention_mask=None, **_):
+                return self.dense(self.roberta(input_ids, attention_mask=attention_mask)[0][:, 0, :])
 
         hints = hints or {}
         # Explicit class orientation from the registry entry (a built-in entry
@@ -654,7 +791,7 @@ class _TorchEngine:
         # removes the source-format step entirely (we do our own strict checks).
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            config = AutoConfig.from_pretrained(model_dir, local_files_only=True)
+            config = bare[0] if bare else AutoConfig.from_pretrained(model_dir, local_files_only=True)
         self._max_tokens = _token_budget(config, hints.get("max_tokens"))
         state_dict = _load_checkpoint_state_dict(model_dir)
 
@@ -672,7 +809,15 @@ class _TorchEngine:
             and "classifier.weight" in state_dict
             and any(k.startswith("model.") for k in state_dict)
         )
-        if is_mean_pool:
+        if bare:
+            model = _FirstTokenModel(config, int(state_dict["dense.weight"].shape[0]))
+            missing = model.load_state_dict(state_dict, strict=False).missing_keys
+            if missing:
+                raise ValueError(f"{len(missing)} weights are missing; refusing to score with a "
+                                 "partially-initialised model.")
+            model.eval()
+            self.model = model
+        elif is_mean_pool:
             n_out = int(state_dict["classifier.weight"].shape[0])
             if n_out > 1:
                 # Multi-class mean-pool head (e.g. human / ai / ai_edited /

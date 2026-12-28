@@ -135,4 +135,12 @@ describe('GraphLibraryView — R32 clickable radial DOIs', () => {
     fireEvent.click(link)
     expect(openExternal).toHaveBeenCalledWith('https://doi.org/10.5555/ABC.1')
   })
+
+  it('shows markup in a title as text', async () => {
+    render(<GraphLibraryView onClose={vi.fn()} />)
+    await screen.findByTestId('force-graph-3d')
+    const label = fg3dProps.current.nodeLabel({ label: '<img src=x onerror=alert(1)>', times_seen: 1, status: 'verified' })
+    expect(label.children).toHaveLength(0)
+    expect(label.textContent).toContain('<img src=x')
+  })
 })

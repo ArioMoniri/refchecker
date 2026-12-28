@@ -308,42 +308,46 @@ def test_failed_search_is_not_cached_as_no_results(clock, tmp_path):
 # The batch endpoint (bulk pre-resolution)
 # ---------------------------------------------------------------------------
 
-class _BatchChecker:
-    db_path = None
-    semantic_scholar_api_key = 'placeholder-key'
-
-    @staticmethod
-    def check_independent_arxiv_id_mismatch(reference, paper_data):
-        return []
+ARXIV_REFERENCES = [
+    {'title': 'Imaginary shunts', 'url': 'https://arxiv.org/abs/2101.00001'}, {'title': 'Invented rivers', 'doi': '10.48550/arXiv.2101.00002'},
+    {'title': 'A journal article', 'doi': '10.5555/journal'},
+]
 
 
-def test_batch_endpoint_is_paced_and_retried(clock, monkeypatch):
+def _batch_client(script):
     calls = []
 
-    def fake_post(url, **kwargs):
-        calls.append((url, kwargs.get('headers')))
-        if len(calls) < 3:
-            return _response(429, headers={'Retry-After': '3'})
-        return _response(200, [PAPER])
+    class Session:
+        headers = {}
 
-    monkeypatch.setattr(requests, 'post', fake_post)
-    cache = bulk_pipeline.BulkVerificationCache()
-    reference = dict(REFERENCE)
-    resolved = bulk_pipeline._batch_prefetch_ss_metadata([reference], _BatchChecker(), cache)
-    assert resolved == 1
-    assert len(calls) == 3 and calls[0][0].endswith('/paper/batch')
-    # The checker's key is sent, and the Retry-After waits were honoured.
-    assert calls[0][1] == {'x-api-key': 'placeholder-key'}
-    assert clock.sleeps.count(pytest.approx(3.0)) == 2
-    assert cache.get(reference) is not None
+        @staticmethod
+        def post(url, **kwargs):
+            calls.append((url, kwargs['json']['ids']))
+            return script(len(calls))
+
+        @staticmethod
+        def get(url, **_kwargs):
+            calls.append((url, None))
+            return _response(404)
+
+    s2 = NonArxivReferenceChecker()
+    s2._session = Session()
+    return s2, calls
 
 
-def test_batch_endpoint_exhaustion_falls_through_to_per_reference_checks(clock, monkeypatch):
-    calls = []
-    monkeypatch.setattr(requests, 'post', lambda url, **kwargs: calls.append(url) or _response(429))
-    cache = bulk_pipeline.BulkVerificationCache()
-    reference = dict(REFERENCE)
-    assert bulk_pipeline._batch_prefetch_ss_metadata([reference], _BatchChecker(), cache) == 0
-    assert len(calls) == 6
-    # Nothing cached and no trace written: the reference is verified normally.
-    assert cache.get(reference) is None and '_source_trace' not in reference
+def test_batch_endpoint_is_paced_and_retried(clock):
+    s2, calls = _batch_client(lambda n: _response(429, headers={'Retry-After': '3'}) if n < 3 else _response(200, [PAPER, None]))
+    checker = type('Checker', (), {'non_arxiv_checker': type('Hybrid', (), {'semantic_scholar': s2})})
+    assert bulk_pipeline._batch_prefetch_ss_metadata(ARXIV_REFERENCES, checker, bulk_pipeline.BulkVerificationCache()) == 1
+    assert len(calls) == 3 and calls[0][0].endswith('/paper/batch') and clock.sleeps.count(pytest.approx(3.0)) == 2
+    # A publication DOI is Crossref's to answer.
+    assert calls[0][1] == ['ARXIV:2101.00001', 'DOI:10.48550/arXiv.2101.00002']
+    assert s2.get_paper_by_arxiv_id('2101.00001v2')['title'] == PAPER['title'] and len(calls) == 3
+    # An id without a record is asked for on its own.
+    assert s2.get_paper_by_doi('10.48550/arXiv.2101.00002') is None and len(calls) == 4
+
+
+def test_a_failed_batch_leaves_the_lookups_to_the_references(clock):
+    s2, calls = _batch_client(lambda _n: _response(429))
+    assert s2.prefetch_papers(ARXIV_REFERENCES) == 0 and len(calls) == 6
+    assert not s2._memo and not s2._api_failed

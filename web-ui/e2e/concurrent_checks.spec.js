@@ -18,7 +18,7 @@ test.describe('Concurrent Paper Checks @backend', () => {
       }
     });
 
-    await page.goto('http://localhost:5173');
+    await page.goto('/');
     await page.waitForLoadState('networkidle');
     await page.waitForTimeout(1000);
   });

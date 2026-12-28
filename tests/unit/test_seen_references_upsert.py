@@ -55,3 +55,26 @@ def test_seen_refs_upsert_records_and_dedups():
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def test_times_seen_counts_checks_not_writes(tmp_path):
+    ref = {'title': 'A study of widgets', 'authors': ['Jane Roe'], 'year': 2020, 'status': 'verified', 'doi': '10.5555/abc'}
+
+    async def run():
+        db = Database(str(tmp_path / 'seen.db'))
+        await db.init_db()
+        assert await db.times_reference_seen(ref) == 0
+        for title in ('First paper', 'Second paper'):
+            check = await db.create_pending_check(paper_title=title, paper_source=title, source_type='text')
+            await db.upsert_verified_reference(ref, check_id=check)      # as the result arrives
+            await db.update_check_results(
+                check_id=check, paper_title=title, total_refs=1, errors_count=0, warnings_count=0, suggestions_count=0,
+                unverified_count=0, refs_with_errors=0, refs_with_warnings_only=0, refs_verified=1, results=[ref], status='completed')
+        assert await db.times_reference_seen(ref) == 2
+        await db.upsert_verified_reference(ref)                          # verified again by hand
+        assert await db.times_reference_seen(ref) == 2
+        for _ in range(2):
+            assert (await db.backfill_seen_references())['inserted'] == 0
+            assert await db.times_reference_seen(ref) == 2
+
+    _run(run())

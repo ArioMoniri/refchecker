@@ -6,10 +6,17 @@ from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 import logging
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 
+from .errors import classify, log_text, redact_secrets
+
 logger = logging.getLogger(__name__)
+
+
+#: How often a passage is halved when the answer to it was cut off.
+_MAX_SPLITS = 2
 
 
 class LLMProvider(ABC):
@@ -138,7 +145,10 @@ class LLMProvider(ABC):
         
         # Try to get provider-specific max_tokens, fall back to general config
         provider_name = self.__class__.__name__.lower().replace('provider', '')
-        model_max_tokens = config.get('llm', {}).get(provider_name, {}).get('max_tokens', self.max_tokens)
+        model_max_tokens = (self.config.get('max_tokens')
+                            or config.get('llm', {}).get(provider_name, {}).get('max_tokens', self.max_tokens))
+        problems: List[str] = []
+        self._publish_problems(problems)
         
         # Check if bibliography is too long and needs chunking
         estimated_tokens = len(bibliography_text) // 4  # Rough estimate
@@ -159,57 +169,92 @@ class LLMProvider(ABC):
                 self.progress_callback(0, len(chunks))
             
             # Process chunks in parallel
-            all_references = self._process_chunks_parallel(chunks)
+            all_references = self._process_chunks_parallel(chunks, problems)
             
-            # Remove duplicates while preserving order based on reference numbers
-            seen_ref_nums = set()
-            unique_references = []
-            for ref in all_references:
-                # Extract reference number for more robust deduplication
-                ref_num_match = re.search(r'\[(\d+)\]', ref)
-                if ref_num_match:
-                    ref_num = ref_num_match.group(1)
-                    if ref_num not in seen_ref_nums:
-                        seen_ref_nums.add(ref_num)
-                        unique_references.append(ref)
-                    else:
-                        logger.debug(f"Skipping duplicate reference [{ref_num}]: {ref[:100]}...")
-                else:
-                    # Fallback to segment-based deduplication for references without numbers
-                    # Split into segments separated by '#' and compare first two (author list and title)
-                    segments = ref.split('#')
-                    if len(segments) >= 2:
-                        # Normalize author names by removing spaces around periods in initials
-                        # This handles cases like "D.Iosifidis" vs "D. Iosifidis"
-                        author_normalized = re.sub(r'\s*\.\s*', '.', segments[0].strip().lower())
-                        title_normalized = segments[1].strip().lower()
-                        
-                        author_title_key = (author_normalized, title_normalized)
-                        if author_title_key not in seen_ref_nums:
-                            seen_ref_nums.add(author_title_key)
-                            unique_references.append(ref)
-                        else:
-                            logger.debug(f"Skipping duplicate reference (same author+title): {ref[:100]}...")
-                    else:
-                        # No segments, fallback to full text deduplication
-                        ref_normalized = ref.strip().lower()
-                        if ref_normalized not in seen_ref_nums:
-                            seen_ref_nums.add(ref_normalized)
-                            unique_references.append(ref)
-            
+            unique_references = self._without_duplicates(all_references, bibliography_text)
             logger.debug(f"Extracted {len(unique_references)} unique references from {len(chunks)} chunks")
             unique_references = self._repair_truncated_arxiv_dois(unique_references, bibliography_text)
             return self._restore_et_al(unique_references, bibliography_text)
         else:
             # Process normally for short bibliographies
-            prompt = self._create_extraction_prompt(bibliography_text)
-            response_text = self._call_llm_cached(
-                prompt,
-                cache_predicate=lambda text: bool(self._parse_llm_response(text)),
-            )
-            refs = self._parse_llm_response(response_text)
+            refs = self._extract_passage(bibliography_text, problems)
             refs = self._repair_truncated_arxiv_dois(refs, bibliography_text)
             return self._restore_et_al(refs, bibliography_text)
+
+    def _publish_problems(self, problems: List[str]) -> None:
+        self.__dict__.setdefault('_problems', threading.local()).items = problems
+
+    @property
+    def extraction_problems(self) -> List[str]:
+        """Why this thread's last extraction may be incomplete. Empty when nothing went wrong."""
+        return list(getattr(self.__dict__.get('_problems'), 'items', None) or [])
+
+    @staticmethod
+    def _without_duplicates(references: List[str], source_text: str = '') -> List[str]:
+        """Overlapping passages give the same reference twice; keep the first.
+
+        An entry that *source_text* itself prints twice stays twice.
+        """
+        from refchecker.utils.repeated_references import listed_again
+        # Remove duplicates while preserving order based on reference numbers
+        seen_ref_nums = set()
+        unique_references = []
+        for ref in references:
+            # Extract reference number for more robust deduplication
+            ref_num_match = re.search(r'\[(\d+)\]', ref)
+            if ref_num_match:
+                ref_num = ref_num_match.group(1)
+                if ref_num not in seen_ref_nums:
+                    seen_ref_nums.add(ref_num)
+                    unique_references.append(ref)
+                else:
+                    logger.debug(f"Skipping duplicate reference [{ref_num}]: {ref[:100]}...")
+            else:
+                # Fallback to segment-based deduplication for references without numbers
+                # Split into segments separated by '#' and compare first two (author list and title)
+                segments = ref.split('#')
+                if len(segments) >= 2:
+                    # Normalize author names by removing spaces around periods in initials
+                    # This handles cases like "D.Iosifidis" vs "D. Iosifidis"
+                    author_normalized = re.sub(r'\s*\.\s*', '.', segments[0].strip().lower())
+                    title_normalized = segments[1].strip().lower()
+
+                    author_title_key = (author_normalized, title_normalized)
+                    kept = sum(1 for other in unique_references if title_normalized in other.lower())
+                    if author_title_key not in seen_ref_nums or listed_again(title_normalized, kept, source_text):
+                        seen_ref_nums.add(author_title_key)
+                        unique_references.append(ref)
+                    else:
+                        logger.debug(f"Skipping duplicate reference (same author+title): {ref[:100]}...")
+                else:
+                    # No segments, fallback to full text deduplication
+                    ref_normalized = ref.strip().lower()
+                    if ref_normalized not in seen_ref_nums:
+                        seen_ref_nums.add(ref_normalized)
+                        unique_references.append(ref)
+        return unique_references
+
+    def _extract_passage(self, text: str, problems: List[str], splits: int = 0) -> List[str]:
+        """References of one passage. A cut-off answer is asked for again in halves."""
+        response_text = self._call_llm_cached(
+            self._create_extraction_prompt(text),
+            cache_predicate=lambda reply: bool(self._parse_llm_response(reply)),
+        )
+        # Read before any further call on this thread changes it.
+        finish = getattr(self, 'last_finish_reason', 'unknown')
+        references = self._parse_llm_response(response_text)
+        if finish == 'length':
+            halves = self._chunk_bibliography(text, len(text) // 8 + 1) if splits < _MAX_SPLITS else []
+            if len(halves) > 1:
+                logger.info('LLM answer was cut off; asking again in %d parts', len(halves))
+                found = [ref for half in halves for ref in self._extract_passage(half, problems, splits + 1)]
+                return self._without_duplicates(found, text)
+            problems.append('The answer of the model was cut off, so references may be missing.')
+        elif finish in ('refusal', 'filtered'):
+            problems.append('The model declined to read a part of the reference list.')
+        elif response_text and response_text.strip() and not references:
+            problems.append('The answer of the model was not in the expected format.')
+        return references
 
     @staticmethod
     def _repair_truncated_arxiv_dois(references: List[str], bibliography_text: str) -> List[str]:
@@ -336,7 +381,7 @@ class LLMProvider(ABC):
                 restored.append(ref)
         return restored
 
-    def _process_chunks_parallel(self, chunks: List[str]) -> List[str]:
+    def _process_chunks_parallel(self, chunks: List[str], problems: Optional[List[str]] = None) -> List[str]:
         """
         Process chunks in parallel using ThreadPoolExecutor
         
@@ -346,19 +391,21 @@ class LLMProvider(ABC):
         Returns:
             List of all extracted references from all chunks
         """
+        problems = problems if problems is not None else []
+        failures: List[Exception] = []
         # Get configuration for parallel processing
         from refchecker.config.settings import get_config
         config = get_config()
         
         # Check if parallel processing is enabled
         llm_config = config.get('llm', {})
-        parallel_enabled = llm_config.get('parallel_chunks', True)
-        max_workers = llm_config.get('max_chunk_workers', 4)
+        parallel_enabled = self.config.get('parallel_chunks', llm_config.get('parallel_chunks', True))
+        max_workers = max(1, int(self.config.get('max_chunk_workers') or llm_config.get('max_chunk_workers', 4)))
         
         # If parallel processing is disabled, fall back to sequential
         if not parallel_enabled:
             logger.info("Parallel chunk processing disabled, using sequential processing")
-            return self._process_chunks_sequential(chunks)
+            return self._process_chunks_sequential(chunks, problems)
         
         # Limit max_workers based on number of chunks
         effective_workers = min(max_workers, len(chunks))
@@ -397,16 +444,14 @@ class LLMProvider(ABC):
                     _scope_cm = _ut.FlowScope(_outer_flow)
                     _scope_cm.__enter__()
                 logger.debug(f"Processing chunk {chunk_index + 1}/{len(chunks)}")
-                prompt = self._create_extraction_prompt(chunk_text)
-                response_text = self._call_llm_cached(
-                    prompt,
-                    cache_predicate=lambda text: bool(self._parse_llm_response(text)),
-                )
-                chunk_references = self._parse_llm_response(response_text)
+                if any(classify(failure).fatal for failure in failures):
+                    return chunk_index, []      # it would fail the same way
+                chunk_references = self._extract_passage(chunk_text, problems)
                 logger.debug(f"Chunk {chunk_index + 1} extracted {len(chunk_references)} references")
                 return chunk_index, chunk_references
             except Exception as e:
-                logger.error(f"Failed to process chunk {chunk_index + 1}: {e}")
+                logger.error("Failed to process chunk %d: %s", chunk_index + 1, log_text(e))
+                failures.append(e)
                 return chunk_index, []
             finally:
                 if _scope_cm is not None:
@@ -449,6 +494,7 @@ class LLMProvider(ABC):
         for i in range(len(chunks)):
             if i in chunk_results:
                 all_references.extend(chunk_results[i])
+        self._report_failed_chunks(failures, len(chunks), problems)
         
         processing_time = time.time() - start_time
         logger.debug(f"Parallel chunk processing completed in {processing_time:.2f}s, "
@@ -456,7 +502,18 @@ class LLMProvider(ABC):
         
         return all_references
     
-    def _process_chunks_sequential(self, chunks: List[str]) -> List[str]:
+    @staticmethod
+    def _report_failed_chunks(failures: List[Exception], total: int, problems: List[str]) -> None:
+        """Raise when nothing could be read or no call can succeed; otherwise say what is missing."""
+        if not failures:
+            return
+        fatal = next((failure for failure in failures if classify(failure).fatal), None)
+        if fatal is not None or len(failures) >= total:
+            raise fatal or failures[0]
+        problems.append(f'{len(failures)} of {total} parts of the reference list could not be read. '
+                        f'{classify(failures[0]).message}')
+
+    def _process_chunks_sequential(self, chunks: List[str], problems: Optional[List[str]] = None) -> List[str]:
         """
         Process chunks sequentially (fallback method)
         
@@ -466,6 +523,8 @@ class LLMProvider(ABC):
         Returns:
             List of all extracted references from all chunks
         """
+        problems = problems if problems is not None else []
+        failures: List[Exception] = []
         logger.info(f"Processing {len(chunks)} chunks sequentially")
         start_time = time.time()
         
@@ -473,19 +532,18 @@ class LLMProvider(ABC):
         for i, chunk in enumerate(chunks):
             logger.info(f"Processing chunk {i+1}/{len(chunks)}")
             try:
-                prompt = self._create_extraction_prompt(chunk)
-                response_text = self._call_llm_cached(
-                    prompt,
-                    cache_predicate=lambda text: bool(self._parse_llm_response(text)),
-                )
-                chunk_references = self._parse_llm_response(response_text)
+                chunk_references = self._extract_passage(chunk, problems)
                 all_references.extend(chunk_references)
                 logger.debug(f"Chunk {i+1} extracted {len(chunk_references)} references")
             except Exception as e:
-                logger.error(f"Failed to process chunk {i+1}: {e}")
+                logger.error("Failed to process chunk %d: %s", i + 1, log_text(e))
+                failures.append(e)
+                if classify(e).fatal:
+                    break
             if self.progress_callback:
                 self.progress_callback(i + 1, len(chunks))
         
+        self._report_failed_chunks(failures, len(chunks), problems)
         processing_time = time.time() - start_time
         logger.info(f"Sequential chunk processing completed in {processing_time:.2f}s, "
                    f"extracted {len(all_references)} total references")
@@ -500,6 +558,12 @@ class ReferenceExtractor:
         self.llm_provider = llm_provider
         self.fallback_enabled = fallback_enabled
         self.logger = logging.getLogger(__name__)
+        self._local = threading.local()
+
+    @property
+    def problems(self) -> List[str]:
+        """What to tell the user about this thread's last extraction. Empty when nothing went wrong."""
+        return list(getattr(self._local, 'problems', None) or [])
     
     def extract_references(self, bibliography_text: str, fallback_func=None, progress_callback=None) -> List[str]:
         """
@@ -513,6 +577,7 @@ class ReferenceExtractor:
         Returns:
             List of extracted references
         """
+        self._local.problems = []
         if not bibliography_text:
             return []
         
@@ -524,12 +589,16 @@ class ReferenceExtractor:
                 if progress_callback:
                     self.llm_provider.progress_callback = progress_callback
                 references = self.llm_provider.extract_references(bibliography_text)
+                self._local.problems = list(dict.fromkeys(getattr(self.llm_provider, 'extraction_problems', None) or []))
+                for problem in self._local.problems:
+                    self.logger.warning(problem)
                 if references:
                     return references
                 else:
                     self.logger.warning("LLM returned no references")
             except Exception as e:
-                self.logger.error(f"LLM reference extraction failed: {e}")
+                self._local.problems = [classify(e).message]
+                self.logger.error("LLM reference extraction failed: %s", log_text(e))
         
         # If LLM was specified but failed, check if fallback is allowed
         if not self.fallback_enabled:
@@ -572,5 +641,5 @@ def create_llm_provider(provider_name: str, config: Dict[str, Any]) -> Optional[
     try:
         return providers[provider_name](config)
     except Exception as e:
-        logger.error(f"Failed to create {provider_name} provider: {e}")
+        logger.error("Failed to create %s provider: %s", provider_name, redact_secrets(e, config.get('api_key')))
         return None

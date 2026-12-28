@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { listSeenReferences, clearSeenReferences, backfillSeenReferences } from '../../utils/api'
-import { openExternal } from '../../utils/tauriBridge'
+import { countLabel } from '../../utils/formatters'
+import { errorText } from '../../utils/errorText'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useViewStore } from '../../stores/useViewStore'
 import EmptyState from '../common/EmptyState'
@@ -15,61 +16,67 @@ const GraphLibraryView = lazyPanel(() => import('./GraphLibraryView'), { overlay
 /**
  * "Seen References" — a single global view of every reference RefChecker
  * has ever verified, deduped by DOI / arXiv ID / normalized title. Each
- * row carries a times_seen counter so the user can spot frequently-cited
- * sources at a glance and act as a personal "is this paper real?" cache.
+ * row counts the checks it was seen in, so frequently cited sources stand out.
  *
  * Backed by GET /api/references/seen. Search box hits the server-side
  * substring filter so the local memory stays bounded on large libraries.
  */
+const PAGE = 100
+
 export default function SeenReferencesView() {
-  const [items, setItems] = useState([])
-  const [total, setTotal] = useState(0)
-  const [dbPath, setDbPath] = useState('')
-  // v0.7.69: growth chip — surfaces NEW rows added in the last 24h/7d so
-  // a flat total (the "120 plateau" bug) is distinguishable from an old
-  // snapshot. Sourced from /api/references/seen response.
-  const [recentGrowth, setRecentGrowth] = useState({ last_24_hours: 0, last_7_days: 0 })
+  const [page, setPage] = useState(null) // the last answer of the server
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(null)
   const [error, setError] = useState(null)
   const [q, setQ] = useState('')
-  const [offset, setOffset] = useState(0)
-  // v0.7.70: manual backfill status — workaround/diagnostic for the
-  // "120 plateau" bug. While running, the button shows a busy state;
-  // when done, we surface walked/inserted/updated/skipped counts so the
-  // user can see whether their historic checks legitimately produce new
-  // identity keys.
+  // What is asked for: the search as last typed (after a pause) and the first row.
+  const [asked, setAsked] = useState({ q: '', offset: 0 })
   const [backfillBusy, setBackfillBusy] = useState(false)
   const [backfillStatus, setBackfillStatus] = useState(null)
   const [showGraph, setShowGraph] = useState(false)
-  const PAGE = 100
-  const debounceRef = useRef(null)
+  const latest = useRef(0)
+  const top = useRef(null)
   const [confirm, confirmDialog] = useConfirm()
 
-  const load = useCallback(async (override = {}) => {
-    setLoading(true); setError(null)
-    try {
-      const res = await listSeenReferences(PAGE, override.offset ?? offset, override.q ?? q)
-      setItems(res.data.items || [])
-      setTotal(res.data.total || 0)
-      setDbPath(res.data.db_path || '')
-      setRecentGrowth(res.data.recent_growth || { last_24_hours: 0, last_7_days: 0 })
-    } catch (e) {
-      setError(e?.response?.data?.detail || e?.message || 'Load failed')
-      setItems([])
-    } finally {
-      setLoading(false)
-    }
-  }, [offset, q])
+  const items = page?.items || []
+  const total = page?.total || 0
+  const matching = page?.matching ?? total
+  const growth = page?.recent_growth || {}
+  const canManage = page?.can_manage !== false
 
+  const load = useCallback(async () => {
+    const request = ++latest.current
+    setLoading(true)
+    try {
+      const { data } = await listSeenReferences(PAGE, asked.offset, asked.q)
+      if (request !== latest.current) return
+      setPage(data)
+      setLoadError(null)
+    } catch (e) {
+      if (request === latest.current) setLoadError(errorText(e))
+    } finally {
+      if (request === latest.current) setLoading(false)
+    }
+  }, [asked])
   useEffect(() => { load() }, [load])
 
-  // Refresh the library after any check finishes so newly-verified refs
-  // surface here without a manual reload.
+  const goTo = (offset) => {
+    setAsked((prev) => ({ ...prev, offset: Math.max(0, offset) }))
+    top.current?.scrollIntoView?.({ block: 'start' })
+  }
+  /** Back to the first row, whatever page is open. Always asks the server again. */
+  const reload = () => setAsked((prev) => ({ ...prev, offset: 0 }))
+
   useEffect(() => {
-    const onCheckDone = () => { load({ offset: 0 }); setOffset(0) }
-    window.addEventListener('refchecker:check-completed', onCheckDone)
-    return () => window.removeEventListener('refchecker:check-completed', onCheckDone)
-  }, [load])
+    const timer = setTimeout(() => setAsked((prev) => (prev.q === q.trim() ? prev : { q: q.trim(), offset: 0 })), 250)
+    return () => clearTimeout(timer)
+  }, [q])
+
+  // References of a check that just finished appear without a manual refresh.
+  useEffect(() => {
+    window.addEventListener('refchecker:check-completed', reload)
+    return () => window.removeEventListener('refchecker:check-completed', reload)
+  }, [])
 
   const handleClearCache = async () => {
     const ok = await confirm({
@@ -79,58 +86,40 @@ export default function SeenReferencesView() {
       destructive: true,
     })
     if (!ok) return
+    setError(null)
     try {
       await clearSeenReferences()
-      await load({ offset: 0 })
-      setOffset(0)
+      reload()
     } catch (e) {
-      setError(`Couldn't clear the references. ${e?.response?.data?.detail || e?.message || ''}`.trim())
+      setError(`The references could not be cleared. ${errorText(e)}`)
     }
   }
 
-  // v0.7.70: manual backfill — re-walks every completed check_history
-  // row and upserts each ref. Safe (idempotent: duplicates merge). The
-  // diagnostic counters are the real value here: if walked_refs is high
-  // but inserted is 0, the upsert path is hitting ON CONFLICT every
-  // time → the identity-key cascade is collapsing too aggressively.
   const handleBackfill = async () => {
     const ok = await confirm({
       title: 'Add references from past checks?',
-      description: 'Every completed check is read again and its references are added here. Duplicates are merged.',
+      description: 'Every finished check in the history is read again. References that are missing here are added, and each one is counted once per check.',
       actionLabel: 'Add references',
     })
     if (!ok) return
     setBackfillBusy(true)
     setBackfillStatus('Reading past checks')
+    setError(null)
     try {
-      const res = await backfillSeenReferences()
-      const d = res?.data || {}
-      setBackfillStatus(
-        `Done. Read ${d.walked_checks ?? 0} checks `
-        + `(${d.walked_refs ?? 0} refs): ${d.inserted ?? 0} new, `
-        + `${d.updated ?? 0} already known, ${d.skipped_no_identity ?? 0} skipped (no identity)`
-        + (d.duration_seconds != null ? ` · ${d.duration_seconds}s` : '')
-      )
-      await load({ offset: 0 })
-      setOffset(0)
+      const { data: d = {} } = await backfillSeenReferences()
+      setBackfillStatus([
+        `Read ${countLabel(d.walked_refs ?? 0, 'reference')} from ${countLabel(d.walked_checks ?? 0, 'check')}: ${d.inserted ?? 0} added, the others were already here.`,
+        d.skipped_no_identity ? `${d.skipped_no_identity} could not be added: no DOI, arXiv ID or usable title.` : '',
+        d.errors ? `${d.errors} could not be saved. Try again.` : '',
+      ].filter(Boolean).join(' '))
+      reload()
     } catch (e) {
-      setBackfillStatus(
-        'Could not read past checks: ' + (e?.response?.data?.detail || e?.message || 'unknown error')
-      )
+      setBackfillStatus(null)
+      setError(`Past checks could not be read. ${errorText(e)}`)
     } finally {
       setBackfillBusy(false)
     }
   }
-
-  useEffect(() => {
-    // Debounce the search input so we don't hit the server on every keystroke.
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-    debounceRef.current = setTimeout(() => { setOffset(0); load({ offset: 0, q }) }, 250)
-    return () => debounceRef.current && clearTimeout(debounceRef.current)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q])
-
-  const verifiedCount = useMemo(() => items.filter(i => i.status === 'verified').length, [items])
 
   const parseAuthors = (raw) => {
     if (!raw) return ''
@@ -170,31 +159,17 @@ export default function SeenReferencesView() {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" ref={top}>
       {confirmDialog}
       <div className="rc-card p-4 flex items-center justify-between gap-3 flex-wrap">
         <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-          <strong style={{ color: 'var(--color-text-primary)', fontWeight: 500 }}>{total}</strong> unique references seen
-          {q ? ` (filtered: ${items.length} shown)` : items.length < total ? ` (showing ${items.length})` : ''}
-          {' · '}<span>{verifiedCount} verified on this page</span>
-          {/* v0.7.69: growth chip — answers "is this counter actually
-              moving?" without digging through backend logs. If a user
-              just ran a 100-paper batch and last_24h is 0, the upstream
-              identity-key collision bug is back. */}
-          {(recentGrowth.last_24_hours > 0 || recentGrowth.last_7_days > 0) && (
-            <>
-              {' · '}
-              <span
-                title={`${recentGrowth.last_24_hours} new in last 24h, ${recentGrowth.last_7_days} new in last 7 days`}
-                
-              >
-                +{recentGrowth.last_24_hours} in 24h · +{recentGrowth.last_7_days} in 7d
-              </span>
-            </>
-          )}
-          {dbPath && (
+          <strong style={{ color: 'var(--color-text-primary)', fontWeight: 500 }}>{page ? total : '…'}</strong> unique {total === 1 ? 'reference' : 'references'} seen
+          {asked.q && page ? ` · ${matching} ${matching === 1 ? 'matches' : 'match'} the search` : ''}
+          {(growth.last_24_hours > 0 || growth.last_7_days > 0) && ` · ${growth.last_24_hours} new in the last 24 hours, ${growth.last_7_days} in the last 7 days`}
+          {page?.shared && <div style={{ marginTop: 4 }}>Everyone on this server shares this list.{canManage ? '' : ' Only an administrator can clear it.'}</div>}
+          {page?.db_path && (
             <div style={{ color: 'var(--color-text-muted)', marginTop: 4 }}>
-              <span title={dbPath}>Cache file: <code>{dbPath.split('/').slice(-2).join('/')}</code></span>
+              <span title={page.db_path}>Saved in <code>{page.db_path.split(/[\\/]/).slice(-2).join('/')}</code></span>
             </div>
           )}
         </div>
@@ -208,10 +183,11 @@ export default function SeenReferencesView() {
             className="rc-input" style={{ width: 260, height: 28 }}
           />
           <button
-            onClick={() => load({ offset: 0 })}
+            onClick={reload}
+            disabled={loading}
             className="rc-iconbtn rc-control"
             aria-label="Refresh"
-            title="Refresh from server"
+            title="Refresh"
           >
             <Icon name="refresh" />
           </button>
@@ -219,7 +195,7 @@ export default function SeenReferencesView() {
             onClick={() => setShowGraph(true)}
             disabled={total === 0}
             className="rc-btn rc-btn-outline rc-control"
-            title="Explore the whole library as a 3D graph (nodes sized by times seen, edges = shared authors/venue)"
+            title="Show the library as a 3D graph: larger means seen in more checks, lines join works that share authors or a venue"
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
               <circle cx="5" cy="6" r="2" /><circle cx="19" cy="7" r="2" /><circle cx="12" cy="18" r="2" />
@@ -227,34 +203,40 @@ export default function SeenReferencesView() {
             </svg>
             3D graph
           </button>
-          <button
+          {canManage && <><button
             onClick={handleBackfill}
             disabled={backfillBusy}
             className="rc-btn rc-btn-outline rc-control"
-            title="Re-walk every completed check and re-upsert its refs (idempotent — safe to repeat)"
+            title="Read every finished check in the history again and add what is missing here"
           >
             {backfillBusy ? 'Adding' : 'Add from past checks'}
           </button>
           <button
             onClick={handleClearCache}
             className="rc-btn rc-btn-danger rc-control"
-            title="Delete every cached entry"
+            disabled={total === 0}
+            title="Remove every reference from this list"
           >
-            Clear cache
-          </button>
+            Clear list
+          </button></>}
         </div>
       </div>
 
       {backfillStatus && <Notice onDismiss={backfillBusy ? undefined : () => setBackfillStatus(null)}>{backfillStatus}</Notice>}
+      {loadError && (
+        <Notice tone="error" action={<button type="button" className="rc-btn rc-btn-outline rc-control" onClick={reload}>Retry</button>}>
+          {`The list could not be loaded. ${loadError}`}
+        </Notice>
+      )}
       {error && <Notice tone="error" onDismiss={() => setError(null)}>{error}</Notice>}
 
       {loading && items.length === 0 ? (
         <div className="rc-card p-4 flex items-center gap-2" role="status" style={{ color: 'var(--color-text-secondary)' }}><Spinner /> Loading</div>
-      ) : items.length === 0 ? (
+      ) : !page ? null : items.length === 0 ? (
         <div className="rc-card">
-          {q
+          {asked.q
             ? <EmptyState title="No seen reference matches this search" />
-            : <EmptyState title="No references seen yet">Run a check, and the references it verifies are collected here.</EmptyState>}
+            : <EmptyState title="No references seen yet">References of every check are collected here, with their latest result.</EmptyState>}
         </div>
       ) : (
         <div className="rc-card divide-y">
@@ -278,7 +260,7 @@ export default function SeenReferencesView() {
                   </div>
                 </div>
                 <div className="text-xs flex-shrink-0 text-right" style={{ color: 'var(--color-text-muted)' }}>
-                  seen {it.times_seen}×
+                  seen in {countLabel(it.times_seen || 1, 'check')}
                   {it.last_seen_check_id && (
                     <div className="mt-0.5">
                       <button
@@ -296,21 +278,10 @@ export default function SeenReferencesView() {
                     </div>
                   )}
                 </div>
-                <a
-                  href={url || '#'}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(e) => {
-                    if (!url) { e.preventDefault(); return }
-                    if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__) {
-                      e.preventDefault()
-                      openExternal(url)
-                    }
-                  }}
-                  aria-disabled={!url || undefined}
-                  className="text-xs flex-shrink-0"
-                  title={url ? 'Open external link' : 'No outbound URL — ref has no DOI / arXiv ID and no title to search by'}
-                >Open</a>
+                {url && <a href={url} target="_blank" rel="noreferrer" className="text-xs flex-shrink-0"
+                  title={it.doi || it.arxiv_id || it.verified_url ? 'Open the record of this work' : 'Search Semantic Scholar for this title'}>
+                  {it.doi || it.arxiv_id || it.verified_url ? 'Open' : 'Search'}
+                </a>}
               </div>
             )
           })}
@@ -318,20 +289,20 @@ export default function SeenReferencesView() {
       )}
 
       {/* Pagination */}
-      {total > PAGE && (
+      {matching > PAGE && (
         <div className="flex items-center justify-center gap-2 pt-2">
           <button
-            disabled={offset === 0}
-            onClick={() => { const o = Math.max(0, offset - PAGE); setOffset(o); load({ offset: o }) }}
+            disabled={loading || asked.offset === 0}
+            onClick={() => goTo(asked.offset - PAGE)}
             className="rc-btn rc-btn-outline rc-control"
             type="button"
-          >Prev</button>
+          >Previous</button>
           <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            {offset + 1}–{Math.min(offset + items.length, total)} of {total}
+            {asked.offset + 1}–{Math.min(asked.offset + PAGE, matching)} of {matching}
           </div>
           <button
-            disabled={offset + items.length >= total}
-            onClick={() => { const o = offset + PAGE; setOffset(o); load({ offset: o }) }}
+            disabled={loading || asked.offset + PAGE >= matching}
+            onClick={() => goTo(asked.offset + PAGE)}
             className="rc-btn rc-btn-outline rc-control"
             type="button"
           >Next</button>

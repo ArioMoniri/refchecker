@@ -1,3 +1,4 @@
+import { errorText } from '../../utils/errorText'
 import { useState } from 'react'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
@@ -44,7 +45,7 @@ export default function SemanticScholarConfig() {
       logger.info('SemanticScholarConfig', 'API key saved in memory for this tab')
     } catch (err) {
       logger.error('SemanticScholarConfig', 'Failed to save key', err)
-      setError(err.response?.data?.detail || 'Failed to validate API key')
+      setError(errorText(err))
     } finally {
       setIsValidating(false)
       setIsSaving(false)
@@ -61,7 +62,7 @@ export default function SemanticScholarConfig() {
       logger.info('SemanticScholarConfig', 'API key cleared from this tab')
     } catch (err) {
       logger.error('SemanticScholarConfig', 'Failed to delete key', err)
-      setError(err.response?.data?.detail || 'Failed to delete API key')
+      setError(errorText(err))
     } finally {
       setIsSaving(false)
     }

@@ -58,7 +58,7 @@ describe('GapFinder — R33 styling + R52 fixed-header collapse', () => {
     getCheckGaps.mockResolvedValue({ data: { suggestions: [{ openalex_id: 'W1', title: 'A co-cited work', co_citations: 4 }] } })
     render(<GapFinder checkId={CHECK_ID} references={refsWithDoi} />)
     fireEvent.click(screen.getByRole('button'))
-    await screen.findByText(/work your references cite that you might add/i)
+    await screen.findByText(/work your references cite and your list does not/i)
 
     // The legacy "▸ show" / "▾ hide" text affordance is gone (replaced by a chevron).
     expect(screen.queryByText(/▸ show/)).toBeNull()
@@ -113,7 +113,7 @@ describe('GapFinder — R39 friendly 404', () => {
     render(<GapFinder checkId={CHECK_ID} references={refsWithDoi} />)
     fireEvent.click(screen.getByRole('button'))
 
-    await screen.findByText('Gap analysis failed: upstream 503')
+    await screen.findByText('Gap analysis failed: upstream 503.')
     // Not masked by the 404 message.
     expect(screen.queryByText(/please update the app/)).toBeNull()
   })
@@ -310,4 +310,12 @@ describe('GapFinder — R18 commit renumber + download new list', () => {
 
     createSpy.mockRestore(); revokeSpy.mockRestore(); clickSpy.mockRestore()
   })
+})
+
+it('does not say "no gaps" when nothing could be compared', async () => {
+  getCheckGaps.mockResolvedValue({ data: { checked: 2, analyzed: 0, lookup_failed: 2, untitled: 0, suggestions: [] } })
+  render(<GapFinder checkId={CHECK_ID} references={refsWithDoi} />)
+  fireEvent.click(screen.getByRole('button'))
+  expect(await screen.findByText(/nothing could be compared/)).toBeInTheDocument()
+  expect(screen.getByText(/OpenAlex did not answer for 2 references/)).toBeInTheDocument()
 })

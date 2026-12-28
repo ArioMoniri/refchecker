@@ -19,7 +19,7 @@ The ``check`` subcommand reuses the real backend implementations — it never
 forks or re-implements the verification, hallucination, retraction, gap-finder,
 inline-citation, enrichment, or AI-detection logic. It calls exactly the code
 the web/API layer calls (``backend.refchecker_wrapper.ProgressRefChecker``,
-``backend.retraction.check_retractions``,
+``refchecker.notices.check_notices``,
 ``backend.inline_citation_checker.inline_citation_report``,
 ``backend.gap_finder.find_gaps``).
 """
@@ -403,7 +403,8 @@ def build_check_parser(subparsers=None):
 
     # --- retraction check (R56) --------------------------------------------
     parser.add_argument("--check-retractions", action="store_true",
-                        help="Flag cited references that OpenAlex reports as retracted (real signal only)")
+                        help="Look up retractions, withdrawals, expressions of concern, corrections and journal versions "
+                             "of cited preprints (Crossref with Retraction Watch, OpenAlex, arXiv)")
 
     # --- gap-finder / co-citation suggestions (R56) ------------------------
     parser.add_argument("--suggest-missing", action="store_true",
@@ -418,7 +419,12 @@ def build_check_parser(subparsers=None):
                         help="Opt out of cross-source enrichment backfill "
                              "(counts/abstract/tldr/funding). Enrichment is ON by default.")
 
-    # --- watermark / provenance checks (opt-in, local, advisory) ------------
+    # --- watermark / provenance checks (opt-in, advisory) -------------------
+    parser.add_argument("--chatbot-traces", action="store_true",
+                        help="Search for leftover chatbot text (citation codes such as oaicite, "
+                             "links with utm_source=chatgpt.com, 'As an AI language model, I ...') "
+                             "and quote it with its page. Also runs with --ai-detection and with "
+                             "any other watermark or provenance check.")
     parser.add_argument("--watermark-profile", default=None, metavar="NAME_OR_PATH",
                         help="Test the manuscript text for a SynthID-Text watermark made with "
                              "YOUR OWN keys: a stored profile name or a path to a profile JSON "
@@ -426,12 +432,20 @@ def build_check_parser(subparsers=None):
                              "Claude, ChatGPT or other hosted models; 'not detected' is not "
                              "evidence of human authorship.")
     parser.add_argument("--provenance-metadata", action="store_true",
-                        help="Report the PDF's producer/creator tool, XMP source type and "
-                             "whether a C2PA manifest is embedded. Context only: this metadata "
-                             "is trivially removed or forged.")
+                        help="Report the PDF's producer/creator tool and XMP source type, and "
+                             "validate the C2PA Content Credentials in the PDF and its JPEG "
+                             "pictures, naming the signer. Context only: metadata is easily "
+                             "removed.")
+    parser.add_argument("--openai-provenance", action="store_true",
+                        help="Send the PDF's PICTURES (never its text) to OpenAI, to look for "
+                             "OpenAI's own marks. This flag is your agreement to send them. "
+                             "Needs your OpenAI API key.")
+    parser.add_argument("--openai-provenance-key", default=None, metavar="KEY",
+                        help="OpenAI API key for --openai-provenance "
+                             "(default: the OPENAI_API_KEY environment variable).")
     parser.add_argument("--list-watermark-providers", action="store_true",
-                        help="List the watermark providers that can run and the stored key "
-                             "profiles, then exit. "
+                        help="List the watermark checks that can run, those that cannot and why, "
+                             "and the stored key profiles, then exit. "
                              "Honors --json. Needs no --paper.")
     parser.add_argument("--save-watermark-profile", default=None, metavar="PATH",
                         help="Validate a profile JSON and store it under its name, then exit.")
@@ -439,9 +453,11 @@ def build_check_parser(subparsers=None):
                         help="Delete a stored watermark profile, then exit.")
 
     # --- AI-generated-text detection (opt-in; R56) -------------------------
-    parser.add_argument("--ai-detection", choices=["local", "api"], default=None,
-                        help="Opt in to AI-generated-text detection on the manuscript body "
-                             "(local heuristic or external api backend). ADVISORY ONLY.")
+    parser.add_argument("--ai-detection", choices=["local", "llm-judge", "api"], default=None,
+                        help="Opt in to a score for AI-looking text in the manuscript body: "
+                             "local (an installed detector), llm-judge (the hallucination-check "
+                             "model, uncalibrated) or api (an outside service). ADVISORY ONLY: "
+                             "English text, and human writing can be flagged.")
     parser.add_argument("--ai-detection-consent", action="store_true",
                         help="Explicit consent to run AI-text detection (REQUIRED with --ai-detection)")
     parser.add_argument("--ai-detection-service", default="pangram",
@@ -982,6 +998,11 @@ def _build_checker(args):
         ai_detection_detectors=selected_detectors,
         watermark_profile=getattr(args, "watermark_profile", None),
         provenance_metadata=bool(getattr(args, "provenance_metadata", False)),
+        chatbot_traces=bool(getattr(args, "chatbot_traces", False)),
+        openai_provenance=bool(getattr(args, "openai_provenance", False)),
+        openai_provenance_api_key=(
+            (getattr(args, "openai_provenance_key", None) or os.environ.get("OPENAI_API_KEY"))
+            if getattr(args, "openai_provenance", False) else None),
         detection_mode=detection_mode,
         enrich_enabled=(not args.no_enrich),
         extra_sources=args.extra_sources,
@@ -1053,6 +1074,7 @@ async def _analyze_paper(args):
         "paper_source": result.get("paper_source") or paper_source,
         "source_type": source_type,
         "extraction_method": result.get("extraction_method"),
+        "extraction_problems": result.get("extraction_problems") or [],
         "summary": result.get("summary", {}),
         "references": refs,
     }
@@ -1082,8 +1104,9 @@ async def _analyze_paper(args):
 
     # --- retraction screening ----------------------------------------------
     if args.check_retractions:
-        from backend.retraction import check_retractions
-        output["retractions"] = check_retractions(refs)
+        from refchecker import notices
+        output["retractions"] = notices.check_notices(refs)
+        notices.attach_notices(refs, output["retractions"])
 
     # --- gap-finder / co-citation suggestions ------------------------------
     if args.suggest_missing:
@@ -1170,6 +1193,9 @@ def _print_human_report(output):
     print(f"  Unverified:   {s.get('unverified_count', 0)}")
     if s.get("hallucination_count") is not None:
         print(f"  Hallucinations: {s.get('hallucination_count', 0)}")
+    for number, ref in enumerate(output.get("references") or [], 1):
+        if ref.get("repeats_reference"):
+            print(f"  Reference {number} lists the same work as reference {ref['repeats_reference']}: {ref.get('title') or ''}")
     _print_flagged_references(output)
 
     co = output.get("citation_order")
@@ -1184,12 +1210,9 @@ def _print_human_report(output):
     rt = output.get("retractions")
     if rt is not None:
         print()
-        print(f"Retractions: {rt.get('retracted', 0)} retracted of "
-              f"{rt.get('with_doi', 0)} with DOI ({rt.get('checked', 0)} checked, "
-              f"source={rt.get('source')})")
-        for item in (rt.get("results") or []):
-            if item.get("status") == "retracted":
-                print(f"  - RETRACTED [{item.get('index')}]: {item.get('title')}")
+        from refchecker.notices import summary_lines as notice_lines
+        for line in notice_lines(rt):
+            print(line)
 
     sg = output.get("suggestions")
     if sg is not None:
@@ -1207,7 +1230,7 @@ def _print_human_report(output):
     if isinstance(wm, dict):
         from refchecker.watermark import summary_lines
         print()
-        print("Watermark / provenance (advisory)")
+        print("AI marks and chatbot traces (advisory)")
         for line in summary_lines(wm):
             print(f"  {line}")
 
@@ -1220,6 +1243,9 @@ def _print_human_report(output):
               f"backend={ai.get('backend_used') or ai.get('backend')}")
         if ai.get("summary"):
             print(f"  {ai['summary']}")
+        from refchecker.ai_detection.base import abstain_note
+        if abstain_note(ai):
+            print(f"  {abstain_note(ai)}")
         if ai.get("calibrated") is False and str(ai.get("backend_used") or "").startswith("local"):
             capped = " — band capped at medium" if ai.get("band_capped") else ""
             print(f"  UNCALIBRATED detector ({ai.get('detector_key') or 'local'}): "
@@ -1275,16 +1301,23 @@ def run_watermark_admin(args):
         return 0
 
     payload = {"providers": providers.list_providers(),
+               "cannot_check": providers.list_cannot_check(),
                "profiles": profiles.list_profiles(),
                "disclaimer": watermark.DISCLAIMER}
     if getattr(args, "json", False):
         json.dump(payload, sys.stdout, indent=2, ensure_ascii=False)
         sys.stdout.write("\n")
         return 0
-    print("Watermark providers")
+    print("Watermark checks that can run")
     for p in payload["providers"]:
         print(f"  {p['key']:<16} {p['label']}")
         print(f"      {p['description']}")
+    print()
+    print("Cannot be checked, and why")
+    for row in payload["cannot_check"]:
+        print(f"  {row['label']}")
+        print(f"      {row['reason']}")
+        print(f"      {row['link_label']}: {row['link']}")
     print()
     if payload["profiles"]:
         print("Stored key profiles (use with --watermark-profile NAME)")

@@ -3967,6 +3967,9 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
     # Some publishers deposit names in capitals ('LOUIS K. C. CHAN'); the
     # name matcher reads all-capital tokens as runs of initials.
     correct_names = [_decapitalise_author_name(name) for name in correct_names]
+    # A style may drop "Team" from a group author ("Gemma, Roe, A." for "Gemma Team").
+    _teams = {name.casefold(): name for name in correct_names if re.search(r'\steam$', name, re.I)}
+    cited_authors = [_teams.get(f'{str(name).strip()} team'.casefold(), name) for name in cited_authors]
 
     # Helper function to detect "et al" variations
     def is_et_al_variant(text):
@@ -6611,6 +6614,30 @@ def _extract_key_phrases(title: str) -> List[str]:
     return phrases
 
 
+# Conference acronyms that are not the initials of the full name.
+_VENUE_ACRONYM_NAMES = {
+    'KDD': r'knowledge discovery (?:and|&) data mining', 'AISTATS': r'artificial intelligence and statistics',
+    'EACL': r'european chapter of the (?:association for computational linguistics|acl)',
+    'WWW': r'(?:world wide web|the web) conference|conference on world wide web', 'COLT': r'conference (?:on )?(?:computational )?learning theory',
+}
+
+
+def _acronym_names_venue(acronym: str, name: str) -> bool:
+    """``AAAI`` for ``Proceedings of the AAAI Conference on Artificial Intelligence``.
+
+    The acronym must stand directly before "Conference" (or in parentheses), so
+    ``AAAI/ACM Conference on AI, Ethics, and Society`` is another venue.
+    """
+    match = re.fullmatch(r"([A-Z][A-Za-z]{2,9})(?:\s*[’']?\s?(?:\d{2}|\d{4}))?", acronym.strip())
+    if not match or match.group(1).upper() in ('ACM', 'IEEE', 'SIAM', 'USENIX') or not re.search(r'[A-Z]{3}', match.group(1)):
+        return False
+    known = _VENUE_ACRONYM_NAMES.get(match.group(1).upper())
+    if known and re.search(known, name, re.I) and not re.search(r'workshop|pacific-asia|european conference', name, re.I):
+        return True
+    short = re.escape(match.group(1))
+    return bool(re.search(rf"(?<![\w/&-]){short}\s+(?:\d{{4}}\s+)?(?:annual\s+|international\s+)?conference\b|\({short}(?:\s*[’'-]?\s?\d{{2,4}})?\)", name, re.I))
+
+
 def are_venues_substantially_different(venue1: str, venue2: str, citation_style: Optional[str] = None,
                                        paper_title: Optional[str] = None) -> bool:
     """
@@ -6655,6 +6682,13 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
         allowed = r'[^a-z0-9\ufffd]' if keep_unknown else r'[^a-z0-9]'
         return re.sub(allowed, '', folded.lower())
 
+    venue1, venue2 = _html.unescape(str(venue1)), _html.unescape(str(venue2))
+    if _acronym_names_venue(venue1, venue2) or _acronym_names_venue(venue2, venue1):
+        return False
+    # Indexes name a workshop by a code ('WMT@EACL'), which cannot be compared with its name.
+    for _code, _name in ((venue1, venue2), (venue2, venue1)):
+        if re.fullmatch(r'[A-Z][\w\-/]*@[A-Z][\w\-/]*(?:\s+\d{4})?', _code.strip()) and re.search(r'\bworkshop\b', _name, re.I):
+            return False
     _letters1, _letters2 = _venue_letters(venue1), _venue_letters(venue2)
     if _letters1 and _letters1 == _letters2:
         return False

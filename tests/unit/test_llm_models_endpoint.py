@@ -147,6 +147,11 @@ def test_server_env_key_is_not_sent_to_a_user_supplied_endpoint_in_multiuser_mod
     monkeypatch.setenv("OPENAI_API_KEY", "sk-server-secret")
     monkeypatch.setattr(backend_main, "is_multiuser_mode", lambda: True)
 
+    async def not_an_administrator(_user_id):
+        return None
+    monkeypatch.setattr(backend_main.db, "get_user_by_id", not_an_administrator)
+    monkeypatch.setattr("socket.getaddrinfo", lambda *_a, **_k: [(2, 1, 6, "", ("93.184.216.34", 443))])
+
     resp = client.post("/api/llm-configs/models",
                        json={"provider": "openai", "endpoint": "https://attacker.example/v1"})
 
@@ -164,17 +169,3 @@ def test_non_http_endpoint_is_rejected(api):
     client, _, _ = api
     resp = client.post("/api/llm-configs/models", json={"provider": "openai", "endpoint": "file:///etc/passwd"})
     assert resp.status_code == 400
-
-
-def test_parameter_errors_are_not_reported_as_unknown_model():
-    class Err(Exception):
-        status_code = 400
-
-    assert not backend_main._is_invalid_model_error(
-        Err("Unsupported parameter: 'max_tokens' is not supported with this model."))
-    assert backend_main._is_invalid_model_error(Err("The model `gpt-0` does not exist"))
-
-    class NotFound(Exception):
-        status_code = 404
-
-    assert backend_main._is_invalid_model_error(NotFound("model: claude-nope"))

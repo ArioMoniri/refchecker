@@ -55,7 +55,7 @@ const RUN = {
 }
 const REFERENCE = {
   ref_id: 'r1', position: 0, number: 1, title: 'A synthetic work', authors: ['Jane Roe'], year: 2020, cited_text: 'Roe J. A synthetic wrk. 2020.', tier: 'major',
-  tier_label: 'Major inconsistency', status: 'error', reason: null, reason_text: null, database: 'Crossref', retracted: null,
+  tier_label: 'Major inconsistency', status: 'error', reason: null, reason_text: null, database: 'Crossref', retracted: null, notice: null,
   issues: [{ severity: 'error', field: 'title', detail: 'Title mismatch', cited: 'A synthetic wrk', found: 'A synthetic work' }],
   corrected: { cited_text: 'Roe J. A synthetic wrk', text: 'Roe J. A synthetic work', changed: ['title'] },
 }
@@ -289,6 +289,21 @@ describe('workspace', () => {
     }
   })
 
+  it('shows a notice that was stored after the page was drawn', async () => {
+    api.getCitationCheck.mockResolvedValueOnce({ data: payload({ run: null }) })
+      .mockResolvedValue({ data: payload({ run: null, references: [{ ...REFERENCE, notice: 'Withdrawn', retracted: true }] }) })
+    render(<CitationCheckLauncher checkId={7} paperTitle="A paper" />)
+    await waitFor(() => expect(api.getCitationCheck).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Open citation check' }))
+    expect(await screen.findByText('Withdrawn')).toBeInTheDocument()
+  })
+
+  it('shows a notice found by the notice check, and nothing when none was looked up', async () => {
+    const dialog = await open(payload({ run: null, references: [{ ...REFERENCE, notice: 'Retracted', retracted: true }, { ...REFERENCE, ref_id: 'r2', number: 2, title: 'Another work' }] }))
+    expect(within(dialog).getAllByText('Retracted')).toHaveLength(1)
+    expect(within(dialog).getByText('Retracted').closest('li')).toHaveTextContent('1. A synthetic work')
+  })
+
   it('says before a run how many references need a file, and starts nothing that could check nothing', async () => {
     const found = { abstained: false, sentences: 7, references_cited: 4, claims_at_least: 9 }
     api.scanCitations.mockResolvedValue({ data: { ...found, references_need_file: 4 } })
@@ -299,6 +314,8 @@ describe('workspace', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Upload the full text for these references' }))
     expect(within(dialog).getByRole('tab', { name: /References/ })).toHaveAttribute('aria-selected', 'true')
     expect(within(dialog).getByRole('button', { name: /could not check$/ })).toHaveAttribute('aria-pressed', 'true')
+    // The control the link promises is on screen, not inside a closed row.
+    expect(within(dialog).getByRole('button', { name: 'Upload the full text' })).toBeInTheDocument()
   })
 
   it('shows why a claim has no result, and what a failed model call left undone', async () => {

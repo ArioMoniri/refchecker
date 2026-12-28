@@ -190,6 +190,7 @@ def test_pmc_checksum_mismatch_is_not_used():
     result, _session = find('PMC9990001', routes)
     assert status(result, 'pmc_xml') == m.UNAVAILABLE and 'checksum' in reason(result, 'pmc_xml')
     assert result.status == m.RESULT_COULD_NOT_CHECK
+    assert '1 source did not give an answer' in result.message
 
 
 def test_abstract_only_xml_is_not_full_text():

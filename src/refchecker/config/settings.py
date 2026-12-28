@@ -2,8 +2,12 @@
 Configuration settings for RefChecker
 """
 
+import copy
+import logging
 import os
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Callable, Optional
+
+logger = logging.getLogger(__name__)
 
 
 # ── API key resolution ────────────────────────────────────────────────
@@ -48,6 +52,55 @@ def resolve_endpoint(provider: str, override: Optional[str] = None) -> Optional[
     return None
 
 
+def endpoint_for_key(provider: str, api_key: Optional[str], endpoint: Optional[str] = None) -> Optional[str]:
+    """*endpoint*, or the one from the environment if it belongs to *api_key*.
+
+    ``OPENAI_CHAT_ENDPOINT`` belongs to the OpenAI key in the environment. A
+    different key that a user entered must not be sent there.
+    """
+    if endpoint:
+        return endpoint
+    if provider == 'openai' and api_key and api_key != resolve_api_key(provider):
+        return None
+    return resolve_endpoint(provider)
+
+
+def shared_server() -> bool:
+    """Whether the web app serves several accounts (``REFCHECKER_MULTIUSER``)."""
+    return os.getenv('REFCHECKER_MULTIUSER', '').strip().lower() in ('1', 'true', 'yes')
+
+
+def llm_only_extraction() -> bool:
+    """Whether BibTeX and LaTeX reference lists go to the LLM instead of the parser.
+
+    ``REFCHECKER_EXTRACTION_MODE=llm-only``; the web app sets it from its settings.
+    """
+    return os.getenv('REFCHECKER_EXTRACTION_MODE', '').strip().lower() == 'llm-only'
+
+
+_PROVIDER_PACKAGES = {
+    'openai': 'openai', 'chatgpt': 'openai', 'azure': 'openai', 'vllm': 'openai',
+    'anthropic': 'anthropic', 'google': 'google-genai', 'litellm': 'litellm',
+}
+
+
+def provider_requirements(provider: str) -> str:
+    """What *provider* needs before it can be used, for error messages."""
+    package = _PROVIDER_PACKAGES.get(provider)
+    if not package:
+        return 'It is not a supported provider.'
+    install = f"the Python package '{package}'"
+    if provider == 'vllm':
+        return f'It needs a running server at the endpoint that serves the model, and {install}.'
+    if provider == 'azure':
+        return f'It needs an API key, the endpoint of your resource and {install}.'
+    if provider == 'litellm':
+        return f"It needs {install} (pip install 'academic-refchecker[litellm]')."
+    if provider == 'chatgpt':
+        return f'It needs a connected ChatGPT account and {install}.'
+    return f'It needs an API key and {install}.'
+
+
 # ── Default models per provider ───────────────────────────────────────
 # Single source of truth for all model names used across the codebase.
 #
@@ -64,8 +117,9 @@ DEFAULT_EXTRACTION_MODELS: Dict[str, str] = {
     'chatgpt':   'gpt-6.1-sol',
     'anthropic': 'claude-sonnet-4-6',
     'google':    'gemini-3.1-flash-lite',
-    # Azure takes the *deployment* name, which the user chooses.
-    'azure':     'gpt-4.1',
+    # Azure takes the *deployment* name, which the user chooses. gpt-4.1 can no
+    # longer be deployed by new Azure customers and retires on 2027-04-14.
+    'azure':     'gpt-6-luna',
     'vllm':      'meta-llama/Llama-3.1-8B-Instruct',
     # LiteLLM model ids are ``<provider>/<model>`` (bedrock/..., vertex_ai/...).
     'litellm':   'anthropic/claude-sonnet-4-6',
@@ -76,8 +130,8 @@ DEFAULT_HALLUCINATION_MODELS: Dict[str, str] = {
     'chatgpt':   'gpt-6.1-sol',
     'anthropic': 'claude-sonnet-4-6',
     'google':    'gemini-3.1-flash-lite',
-    'azure':     'gpt-4.1',
-    'vllm':      'gpt-6-luna',
+    'azure':     'gpt-6-luna',
+    'vllm':      'meta-llama/Llama-3.1-8B-Instruct',
     'litellm':   'anthropic/claude-sonnet-4-6',
 }
 
@@ -92,11 +146,11 @@ DEFAULT_WEB_SEARCH_MODELS: Dict[str, str] = {
 # it are flagged as a fallback; it is never used to validate a model id.
 CURATED_FALLBACK_MODELS: Dict[str, list] = {
     'openai': [
-        'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna',
+        'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna',
     ],
     'chatgpt': ['gpt-6.1-sol'],
     'anthropic': [
-        'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5',
+        'claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6',
         'claude-haiku-5-5', 'claude-sonnet-4-6', 'claude-haiku-4-5',
     ],
     'google': [
@@ -106,7 +160,7 @@ CURATED_FALLBACK_MODELS: Dict[str, list] = {
     ],
     # Azure model ids are deployment names; these are the usual base names.
     'azure': [
-        'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna',
+        'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna',
     ],
     'vllm': [
         'meta-llama/Llama-3.3-70B-Instruct', 'meta-llama/Llama-3.1-8B-Instruct',
@@ -114,7 +168,7 @@ CURATED_FALLBACK_MODELS: Dict[str, list] = {
     ],
     # LiteLLM ids are "<provider>/<model>"; any id LiteLLM supports can be typed in.
     'litellm': [
-        'anthropic/claude-sonnet-5-5', 'anthropic/claude-sonnet-4-6',
+        'anthropic/claude-sonnet-5-6', 'anthropic/claude-sonnet-4-6',
         'openai/gpt-6-luna', 'gemini/gemini-3.1-flash-lite',
         'ollama/llama3.1',
     ],
@@ -237,9 +291,20 @@ DEFAULT_CONFIG = {
     }
 }
 
+def _env_number(name: str, cast: Callable[[str], Any], default: Any) -> Any:
+    """A number from the environment; the default, with a warning, when it is not one."""
+    try:
+        return cast(os.environ[name].strip())
+    except ValueError:
+        logger.warning("%s is not a number; it is ignored", name)
+        return default
+
+
 def get_config() -> Dict[str, Any]:
     """Get configuration with environment variable overrides"""
-    config = DEFAULT_CONFIG.copy()
+    # A deep copy: a shallow one would write environment values, keys included,
+    # into the defaults, where they would outlive the environment variable.
+    config = copy.deepcopy(DEFAULT_CONFIG)
     
     # Override with environment variables if present
     if os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
@@ -285,7 +350,8 @@ def get_config() -> Dict[str, Any]:
         config["llm"]["parallel_chunks"] = os.getenv("REFCHECKER_LLM_PARALLEL_CHUNKS").lower() == "true"
     
     if os.getenv("REFCHECKER_LLM_MAX_CHUNK_WORKERS"):
-        config["llm"]["max_chunk_workers"] = int(os.getenv("REFCHECKER_LLM_MAX_CHUNK_WORKERS"))
+        config["llm"]["max_chunk_workers"] = max(1, _env_number(
+            "REFCHECKER_LLM_MAX_CHUNK_WORKERS", int, config["llm"]["max_chunk_workers"]))
     
     # Model configuration
     if os.getenv("REFCHECKER_LLM_MODEL"):
@@ -296,11 +362,15 @@ def get_config() -> Dict[str, Any]:
     if os.getenv("REFCHECKER_LLM_MAX_TOKENS"):
         provider = config["llm"]["provider"]
         if provider in config["llm"]:
-            config["llm"][provider]["max_tokens"] = int(os.getenv("REFCHECKER_LLM_MAX_TOKENS"))
+            value = _env_number("REFCHECKER_LLM_MAX_TOKENS", int, config["llm"][provider].get("max_tokens"))
+            if value is not None:
+                config["llm"][provider]["max_tokens"] = value
     
     if os.getenv("REFCHECKER_LLM_TEMPERATURE"):
         provider = config["llm"]["provider"]
         if provider in config["llm"]:
-            config["llm"][provider]["temperature"] = float(os.getenv("REFCHECKER_LLM_TEMPERATURE"))
+            value = _env_number("REFCHECKER_LLM_TEMPERATURE", float, config["llm"][provider].get("temperature"))
+            if value is not None:
+                config["llm"][provider]["temperature"] = value
     
     return config

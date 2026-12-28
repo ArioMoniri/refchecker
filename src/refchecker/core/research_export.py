@@ -60,6 +60,9 @@ import time
 from collections import Counter, defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from refchecker.core.place_check import (
+    JOURNAL_COLUMNS, PLACE_COLUMNS, PLACE_NOTE_CODES, columns_for as place_columns_for, count_by_journal,
+)
 from refchecker.utils.source_trace import (
     DOMAIN_LIMITED_SOURCES,
     STATE_FAILED,
@@ -93,7 +96,11 @@ logger = logging.getLogger(__name__)
 # 6: outcomes not_a_public_work and not_indexed_expected (outcome_reason),
 #    titles read from the DOI record (title_*), matched_by, the second work
 #    of a possible deposit merge (merge_*), locator_same_first_author.
-SCHEMA_VERSION = 6
+# 7: place_* (what stands at the cited page and DOI, and whether that could
+#    be tested), author_near_miss*, ref_issue, and PREFIX.journals.csv.
+#    Repeated entries are kept (repeats_ref_index, n_repeated_references);
+#    n_duplicates_removed is always 0.
+SCHEMA_VERSION = 7
 #: Cited years before routine MEDLINE indexing (1966): a database negative is
 #: weak evidence for them (``pre_indexing_era``).
 PRE_INDEXING_YEAR = 1966
@@ -160,8 +167,8 @@ def is_transient_failure(reason: Optional[str]) -> bool:
 
 REFERENCE_COLUMNS = [
     'schema_version', 'paper_id', 'input_spec', 'paper_title', 'paper_year', 'paper_venue', 'paper_url',
-    'extraction_method', 'extraction_confidence', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
-    'ref_doi', 'ref_arxiv_id', 'ref_url', 'ref_volume', 'ref_first_page', 'reference_type', 'academic_like',
+    'extraction_method', 'extraction_confidence', 'ref_index', 'repeats_ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
+    'ref_doi', 'ref_arxiv_id', 'ref_url', 'ref_volume', 'ref_issue', 'ref_first_page', 'reference_type', 'academic_like',
     'pre_indexing_era',
     'outcome', 'outcome_reason', 'outcome_reason_text', 'verdict', 'error_codes', 'minor_error_codes', 'warning_codes', 'info_codes', 'error_details',
     'matched_source', 'matched_id', 'matched_url', 'matched_title', 'matched_authors', 'matched_year',
@@ -177,14 +184,14 @@ REFERENCE_COLUMNS = [
     'locator_same_first_author', 'locator_source',
     'locator_query',
     'flagged', 'flag_basis', 'from_cache', 'checked_at',
-]
+] + PLACE_COLUMNS
 
 PAPER_COLUMNS = [
     'paper_id', 'input_spec', 'spec_type', 'status', 'failure_reason', 'paper_title', 'paper_year',
     'paper_venue', 'paper_url', 'extraction_method', 'extraction_notes',
     'n_references', 'n_academic_like', 'n_low_confidence', 'n_verified', 'n_not_found', 'n_indeterminate', 'n_not_checked',
     'n_not_a_public_work', 'n_not_indexed_expected',
-    'n_with_errors', 'n_flagged', 'n_flagged_academic_like', 'n_duplicates_removed', 'elapsed_seconds',
+    'n_with_errors', 'n_flagged', 'n_flagged_academic_like', 'n_repeated_references', 'elapsed_seconds',
     'completed_at',
 ]
 
@@ -611,7 +618,10 @@ def _surname(name: str) -> str:
         return ''
     if ',' in name:
         return name.split(',', 1)[0].strip().lower()
-    return name.split(' ')[-1].strip().lower()
+    words = name.split(' ')
+    while len(words) > 1 and re.fullmatch(r'(?:[A-Z]\.?-?){1,3}', words[-1]):
+        words.pop()  # "Doe JA" keeps the surname first
+    return words[-1].strip().lower()
 
 
 def _matched_fields(verified_data: Optional[Dict[str, Any]], reference_url: Optional[str]) -> Dict[str, Any]:
@@ -885,9 +895,15 @@ def build_reference_row(
     min_negative_sources: int = 0,
     from_cache: bool = False,
     count_sources: Sequence[str] = (),
+    find_place: Optional[Callable[[], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Build the export row for one reference (before hallucination review)."""
+    """Build the export row for one reference (before hallucination review).
+
+    *find_place* looks up the cited place when the trace has no finding for it.
+    """
     trace = source_trace or {}
+    # The place findings have columns of their own.
+    errors = [error for error in errors or [] if error.get('info_type') not in PLACE_NOTE_CODES]
     error_codes, warning_codes, info_codes = _codes(errors)
     outcome = classify_outcome(errors, verified_data, reference_url, trace, min_negative_sources, count_sources)
     identifiable = bool(
@@ -952,6 +968,7 @@ def build_reference_row(
         # 'low' = fields came from the deterministic plain-text heuristics.
         'extraction_confidence': str(reference.get('extraction_confidence') or 'normal'),
         'ref_index': ref_index,
+        'repeats_ref_index': reference.get('repeats_reference') or '',
         'raw_text': reference.get('raw_text') or '',
         'ref_title': reference.get('title') or '',
         'ref_authors': [name for name in _author_names(reference.get('authors'))],
@@ -961,6 +978,7 @@ def build_reference_row(
         'ref_arxiv_id': _arxiv_id(reference),
         'ref_url': reference.get('url') or reference.get('cited_url') or '',
         'ref_volume': locator[1],
+        'ref_issue': str(reference.get('cited_issue') or reference.get('issue') or reference.get('number') or '').strip(),
         'ref_first_page': locator[2],
         'reference_type': reference_type,
         'academic_like': reference_type in ACADEMIC_TYPES,
@@ -1013,6 +1031,7 @@ def build_reference_row(
         'flag_basis': '',
         'from_cache': bool(from_cache),
         'checked_at': utc_now(),
+        **place_columns_for(reference, trace, verified_data, errors, find_place),
         # JSONL only (not a CSV column): the reference as it was verified, so
         # --retry-indeterminate can re-verify it exactly.
         'reference_input': reference_input(reference),
@@ -1036,7 +1055,7 @@ _REFERENCE_INPUT_KEYS = (
     'title', 'authors', 'year', 'venue', 'journal', 'booktitle', 'publisher', 'volume', 'issue', 'pages',
     'doi', 'url', 'cited_url', 'arxiv_id', 'pmid', 'pmcid', 'openalex_id', 'isbn', 'type', 'raw_text',
     'citation_note', 'raw_text_synthesized', 'first_author_only', 'crossref_doi_asserted_by', 'extraction_confidence',
-    'cited_volume', 'cited_first_page', 'doi_source', 'deposit_source',
+    'cited_volume', 'cited_first_page', 'cited_last_page', 'cited_issue', 'number', 'doi_source', 'deposit_source',
 )
 
 
@@ -1096,6 +1115,8 @@ def reference_from_row(row: Dict[str, Any]) -> Dict[str, Any]:
     reference['url'] = row.get('ref_url') or ''
     if row.get('ref_volume'):
         reference['cited_volume'] = str(row['ref_volume'])
+    if row.get('ref_issue'):
+        reference['cited_issue'] = str(row['ref_issue'])
     if row.get('ref_first_page'):
         reference['cited_first_page'] = str(row['ref_first_page'])
     if row.get('ref_url'):
@@ -1279,8 +1300,12 @@ def _aggregate(papers: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         'papers_with_ge1_flag': sum(1 for paper in ok if int(paper.get('n_flagged') or 0) >= 1),
         'papers_with_ge2_flags': sum(1 for paper in ok if int(paper.get('n_flagged') or 0) >= 2),
         'papers_with_ge4_flags': sum(1 for paper in ok if int(paper.get('n_flagged') or 0) >= 4),
-        'duplicates_removed': sum(int(paper.get('n_duplicates_removed') or 0) for paper in ok),
+        'repeated_references': sum(int(paper.get('n_repeated_references') or 0) for paper in ok),
     }
+
+
+def _is_unmatched(row: Dict[str, Any]) -> bool:
+    return row.get('outcome') in UNMATCHED_OUTCOMES or row.get('outcome') == OUTCOME_INDETERMINATE
 
 
 def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1346,6 +1371,11 @@ def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any
             name: dict(sorted(counts.items())) for name, counts in sorted(unmatched_source_counts.items())
         },
         'excluded_or_qualified_references': dict(sorted(excluded.items())),
+        # What the cited page and DOI of the unmatched references gave, and
+        # how many references of each journal could be tested at all.
+        'place_result_counts_unmatched': dict(sorted(Counter(
+            row['place_result'] for row in rows if row.get('place_result') and _is_unmatched(row)).items())),
+        'place_testability_by_journal': count_by_journal(rows, _is_unmatched),
         'notes': [
             'Flags are candidates for manual review, not findings of fabrication.',
             'Report both denominators: all references and academic-paper-like references.',
@@ -1450,6 +1480,7 @@ class ResearchExport:
     ``PREFIX.papers.csv``        per-paper table, rewritten at finalize
     ``PREFIX.summary.json``      overall / venue-year / method tables
     ``PREFIX.summary.csv``       the venue-year table as CSV
+    ``PREFIX.journals.csv``      per journal: how many cited places could be tested, and the results
     ``PREFIX.manifest.json``     run manifest (config, versions, counts)
     ``PREFIX.checkpoint.jsonl``  resume state (when no --report-file is set)
 
@@ -1467,6 +1498,7 @@ class ResearchExport:
         self.papers_csv = prefix + '.papers.csv'
         self.summary_json = prefix + '.summary.json'
         self.summary_csv = prefix + '.summary.csv'
+        self.journals_csv = prefix + '.journals.csv'
         self.manifest_json = prefix + '.manifest.json'
         self.checkpoint_jsonl = prefix + '.checkpoint.jsonl'
         self._lock = threading.Lock()
@@ -1536,6 +1568,7 @@ class ResearchExport:
         _write_json(self.summary_json, summary)
         strata_columns = ['venue', 'year'] + [key for key in _aggregate([]).keys()]
         write_csv(self.summary_csv, summary['by_venue_year'], strata_columns)
+        write_csv(self.journals_csv, summary['place_testability_by_journal'], JOURNAL_COLUMNS)
         return summary
 
     def write_manifest(self, manifest: Dict[str, Any]) -> None:

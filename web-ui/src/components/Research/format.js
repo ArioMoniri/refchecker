@@ -1,3 +1,5 @@
+import { errorText } from '../../utils/errorText'
+
 // Formatting helpers shared by the research and benchmark views.
 
 export const ACTIVE_STATUSES = new Set(['queued', 'running'])
@@ -62,9 +64,8 @@ export function formatTimestamp(ts) {
 /** The message to show for a failed request. */
 export function apiError(error, fallback = 'Request failed') {
   const detail = error?.response?.data?.detail
-  if (typeof detail === 'string') return detail
   if (Array.isArray(detail)) return detail.map((d) => d?.msg || String(d)).join('; ')
-  return error?.message || fallback
+  return error ? errorText(error) : fallback
 }
 
 /** Split pasted identifiers into non-empty, non-comment lines. */

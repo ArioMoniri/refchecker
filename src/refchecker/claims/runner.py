@@ -105,7 +105,7 @@ def reference_row(reference: Dict[str, Any], position: int, errors: Optional[Lis
     data = verified_data if isinstance(verified_data, dict) else {}
     external = data.get('externalIds') or {}
     return {
-        'index': reference.get('_list_position') or position + 1, 'original_reference': reference,
+        'index': position + 1, 'original_reference': reference,
         'title': reference.get('title') or reference.get('cited_url') or reference.get('url') or '',
         'authors': reference.get('authors') or [], 'year': reference.get('year') or None,
         'venue': reference.get('venue') or reference.get('journal'), 'cited_url': reference.get('cited_url') or reference.get('url'),
@@ -113,7 +113,7 @@ def reference_row(reference: Dict[str, Any], position: int, errors: Optional[Lis
         'arxiv_id': str(reference.get('arxiv_id') or external.get('ArXiv') or data.get('arxiv_id') or '').strip().lower() or None,
         'status': status, 'errors': problems, 'warnings': warnings, 'suggestions': suggestions,
         'matched_database': data.get('_matched_database'), 'hallucination_assessment': assessment,
-        'enrichment': build_enrichment(data) if data else {},
+        'enrichment': build_enrichment(data) if data else {}, 'retraction': reference.get('retraction'),
     }
 
 

@@ -752,6 +752,7 @@ export const useCheckStore = create((set, get) => ({
           refs_with_suggestions_only: data.refs_with_suggestions_only,
           refs_verified: data.refs_verified,
           extraction_method: data.extraction_method,
+          extraction_note: (data.extraction_problems || []).join(' ') || null,
         })
         // Session is done — remove from activeSessions so the WS isn't reconnected
         if (messageSessionId) store.unregisterSession(messageSessionId)

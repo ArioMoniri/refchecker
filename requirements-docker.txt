@@ -39,6 +39,7 @@ anthropic>=0.97.0
 google-genai>=1.73.1
 
 # Optional enhanced functionality
+c2pa-python>=0.39.2  # Validates C2PA Content Credentials
 lxml>=6.1.0
 
 # Note: Heavy dependencies excluded for smaller image:

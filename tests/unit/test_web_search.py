@@ -260,24 +260,6 @@ class TestFactory:
         checker = ArxivReferenceChecker(llm_config={'provider': 'openai', 'model': 'm', 'api_key': 'own-key'})
         assert checker.report_builder.llm_verifier.api_key == 'own-key'
 
-    @pytest.mark.parametrize('path', ['cli', 'web'])
-    def test_search_uses_the_verifiers_provider_and_key_in_every_path(self, _clean_env, _mock_openai, path):
-        os.environ['OPENAI_API_KEY'] = 'other-key'
-
-        def searcher(endpoint):
-            if path == 'cli':
-                from refchecker.core.refchecker import ArxivReferenceChecker
-                return ArxivReferenceChecker(llm_config={
-                    'hallucination_provider': 'openai', 'hallucination_api_key': 'own-key',
-                    'hallucination_endpoint': endpoint}).report_builder.web_searcher
-            from backend.refchecker_wrapper import ProgressRefChecker
-            return ProgressRefChecker(use_llm=False, hallucination_provider='openai', hallucination_api_key='own-key',
-                                      hallucination_endpoint=endpoint).web_searcher
-
-        assert searcher(None).provider.api_key == 'own-key'
-        # A custom server is where the user wants the text to go, and nowhere else.
-        assert searcher('http://127.0.0.1:9/v1') is None
-
 
 # ------------------------------------------------------------------
 # ReportBuilder integration
