@@ -7982,6 +7982,9 @@ def main():
     research.add_argument("--ncbi-api-key", type=str,
                           help="NCBI E-utilities API key for PMC/PubMed inputs (or set NCBI_API_KEY)")
 
+    from refchecker.curation.cli import add_arguments as add_dataset_arguments, run_command as run_dataset_command
+    add_dataset_arguments(parser)
+
     args = parser.parse_args()
 
     # Update notice (shared logic in refchecker.utils.update_check): one dim
@@ -8012,6 +8015,11 @@ def main():
         os.environ['REFCHECKER_CONTACT_EMAIL'] = args.contact_email
     if args.ncbi_api_key:
         os.environ['NCBI_API_KEY'] = args.ncbi_api_key
+
+    # Full-text finder and dataset curator (same engine as the web UI).
+    dataset_code = run_dataset_command(args, get_llm_api_key_interactive)
+    if dataset_code is not None:
+        return dataset_code
 
     from refchecker.core.research_cli import (
         build_research_run,

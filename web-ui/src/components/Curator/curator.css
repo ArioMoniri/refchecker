@@ -1,0 +1,16 @@
+/* Motion for the full text and datasets workspace. Opacity and transform only, played once. The variables are
+   the app's shared motion tokens; the fallbacks apply where a theme does not define them. */
+.curator-pane { animation: curatorPaneIn var(--dur-1, 160ms) var(--ease, ease-out); }
+.curator-reveal { animation: curatorReveal var(--dur-1, 160ms) var(--ease, ease-out); }
+.curator-stale { transition: opacity var(--dur-1, 120ms) var(--ease, ease); }
+
+/* The source comes from the right edge, where it stays. */
+@keyframes curatorPaneIn { from { opacity: 0; transform: translateX(8px); } }
+/* Steps and the run list drop from the control that opened them. */
+@keyframes curatorReveal { from { opacity: 0; transform: translateY(-4px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .curator-pane,
+  .curator-reveal { animation: none; }
+  .curator-stale { transition: none; }
+}

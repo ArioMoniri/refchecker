@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { isTauri } from '../../utils/tauriBridge'
+import { useCuratorStore } from '../../stores/useCuratorStore'
 
 /**
  * Full-window drag-drop overlay.
@@ -79,6 +80,7 @@ async function tauriPathToFile(path) {
 
 export default function GlobalDropZone() {
   const [active, setActive] = useState(false)
+  const curatorOpen = useCuratorStore((s) => s.isOpen)
   // Nested dragenter/leave counter. The value itself is never read (only the
   // functional setter mutates it to track depth), so the slot is discarded.
   const [, setCounter] = useState(0)
@@ -165,6 +167,12 @@ export default function GlobalDropZone() {
       console.info(`[GlobalDropZone] consumePaths(${source}) called with`,
         Array.isArray(paths) ? paths.length : '(not-array)', 'paths:', paths)
       if (!Array.isArray(paths) || paths.length === 0) return
+      if (useCuratorStore.getState().isOpen && source !== 'open-with') {
+        // The full-text and datasets workspace takes dropped files itself.
+        const files = await Promise.all(paths.map((path) => tauriPathToFile(path).catch(() => null)))
+        window.dispatchEvent(new CustomEvent('refchecker:curator-files', { detail: { files: files.filter(Boolean) } }))
+        return
+      }
       const usable = paths.find((p) => looksLikeAcceptedFile(p)) || paths[0]
       try {
         const file = await tauriPathToFile(usable)
@@ -287,7 +295,7 @@ export default function GlobalDropZone() {
     return () => cleanupFns.forEach((fn) => fn())
   }, [])
 
-  if (!active) return null
+  if (!active || curatorOpen) return null
 
   const inTauri = isTauri()
 

@@ -11323,12 +11323,20 @@ async def _launch_run(*, user_id: Optional[int], run_id: str, directory: Path, k
 
     if not await _acquire_user_check_slot(user_id):
         raise HTTPException(status_code=429, detail=f"Maximum concurrent checks ({MAX_CHECKS_PER_USER}) reached")
+    # Checked after the last await before the run is registered below, so that
+    # two requests for one run can never both start it.
+    if run_id in active_checks:
+        await _release_user_check_slot(user_id)
+        raise HTTPException(status_code=409, detail="This run is still in progress")
     stop_event = threading.Event()
     loop = asyncio.get_running_loop()
     last_write = [0.0]
 
     def progress(payload: Dict[str, Any]) -> None:
         now = time.monotonic()
+        # The newest progress is kept in memory; the file is written at most once a second.
+        if run_id in active_checks:
+            active_checks[run_id]["progress"] = payload
         done = payload.get("completed") == payload.get("total")
         if done or now - last_write[0] > 1.0:
             last_write[0] = now
@@ -11861,6 +11869,11 @@ async def start_benchmark(run_id: str, req: _BenchmarkStartRequest,
 
     await _launch_run(user_id=user_id, run_id=run_id, directory=directory, kind=rr.KIND_BENCHMARK, work=work)
     return rr.public_run(directory, rr.read_meta(directory))
+
+
+# Full-text finder and dataset curator (backend/curation_api.py).
+from .curation_api import router as curation_router  # noqa: E402
+app.include_router(curation_router)
 
 
 
