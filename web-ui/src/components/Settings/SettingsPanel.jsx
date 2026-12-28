@@ -606,7 +606,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         >
           <strong style={{ color: 'var(--color-text-primary)' }}>Read before enabling.</strong> AI-text
           detection is unreliable on academic, technical, and non-native-English writing, and on
-          human text polished with AI. Results are an advisory self-check — <strong>never</strong> proof
+          human text polished with AI. It can flag text that a person wrote. Results are an advisory self-check — <strong>never</strong> proof
           of misconduct, and never a basis for an accusation, grade, or decision.
         </div>
 
@@ -661,7 +661,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           {[
             ['local', 'Local model (offline)', 'An open detector that runs on your machine after a one-time download. Reproducible; see each detector below for whether it has a calibrated threshold.'],
             ['llm-judge', 'LLM judge (uses hallucination-check LLM)', 'Reuses the same provider, API key, and model selected for hallucination checks. No download, but scores are uncalibrated.'],
-            ['api', 'External API (Pangram / GPTZero)', 'Sends manuscript text to a third-party service. Requires a key and explicit consent.'],
+            ['api', 'External API (Pangram, GPTZero, Sapling or AssetFeed)', 'Sends the manuscript text to that company. Needs your key and your agreement.'],
           ].map(([id, label, desc]) => (
             <label key={id} className="flex items-start gap-2 py-1.5 cursor-pointer">
               <input
@@ -821,7 +821,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 Install one or more open-source detectors and run them side by side. Each shows its
                 own verdict — there is no blended “ensemble” score. Heavy (Tier-2) detectors download
                 multi-GB models and need extra RAM. A detector marked <em>uncalibrated</em> has no
-                documented low-false-positive threshold, so it can report at most “medium”.
+                documented low-false-positive threshold, so it can report at most “medium”. The listed
+                detectors were trained on English; other languages get no score.
               </div>
               {/* R61 — run-selection helper. Only INSTALLED detectors can be put
                   into the run set (the store guards this); an empty selection

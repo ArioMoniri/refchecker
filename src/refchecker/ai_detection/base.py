@@ -224,6 +224,35 @@ def make_inconclusive(reason: str, backend: Optional[str] = None,
     )
 
 
+# Reasons whose detail is written for the reader. Other details are raw errors.
+_READER_REASONS = ("unsupported_language", "not_enough_memory",
+                   "unknown_detector", "unknown_service")
+
+
+def abstain_note(result: Dict[str, Any]) -> str:
+    """Why a detector gave no score, in plain words ("" when it gave one)."""
+    if result.get("abstain_reason") not in _READER_REASONS:
+        return ""
+    return str(result.get("abstain_detail") or "")
+
+
+def result_notes(result: Dict[str, Any]) -> List[str]:
+    """What a report must add to band and summary: the reason for a missing
+    score and, when several detectors ran, what each of them said."""
+    notes = [abstain_note(result)] if abstain_note(result) else []
+    multi = result.get("multi")
+    rows = multi.get("detectors") if isinstance(multi, dict) else None
+    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    if len(rows) > 1:
+        for row in rows:
+            score = row.get("overall_score")
+            said = (f"{row.get('band')}, score {round(score * 100)} of 100"
+                    if isinstance(score, (int, float))
+                    else "no score" + (f". {abstain_note(row)}" if abstain_note(row) else ""))
+            notes.append(f"{row.get('label') or row.get('key')}: {said}")
+    return notes
+
+
 # ── Text utilities ────────────────────────────────────────────────────────
 
 # Letters of any script. A lone non-ASCII letter is more often a symbol

@@ -2,12 +2,13 @@ import { useState } from 'react'
 import Icon from '../common/Icon'
 
 /**
- * GPTZero-style visualizations for the AI-detection result. Everything here is
- * DESCRIPTIVE of the model's windowed outputs — never a probability that a
- * human wrote the text. Pure SVG/CSS, no chart dependency.
+ * Charts for the AI-detection result. Everything here describes the detector's
+ * scores, never who wrote the text: labels say "high/low score", not "AI/Human".
+ * Pure SVG/CSS, no chart dependency.
  */
 
 const SEG = { AI: 'var(--color-error)', Mixed: 'var(--color-warning)', Human: 'var(--color-success)' }
+const SEG_LABEL = { AI: 'High scores', Mixed: 'In between', Human: 'Low scores' }
 const BAND_COLOR = {
   high: 'var(--color-error)', medium: 'var(--color-warning)', low: 'var(--color-success)',
 }
@@ -35,7 +36,7 @@ function DetectorChip({ result }) {
     <span
       className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs border"
       style={{ borderColor: color, color: 'var(--color-text-secondary)' }}
-      title="This detector's own band/score — not a probability a human wrote the text"
+      title="This detector's own band and score. It is not the chance that AI wrote the text."
     >
       <span style={{ width: 8, height: 8, borderRadius: 8, background: color, flex: 'none' }} />
       <span style={{ color }}>{BAND_LABEL[band] || band}</span>
@@ -214,7 +215,7 @@ function Pills({ dist }) {
         <span key={k} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border"
           style={{ borderColor: SEG[k], color: 'var(--color-text-secondary)' }}>
           <span style={{ width: 7, height: 7, borderRadius: 7, background: SEG[k] }} />
-          {k} {Math.round((dist?.[k] ?? 0) * 100)}%
+          {SEG_LABEL[k]} {Math.round((dist?.[k] ?? 0) * 100)}%
         </span>
       ))}
     </div>
@@ -278,7 +279,7 @@ function PageRow({ p, onViewSentence, canViewSentence }) {
               style={{ transform: open ? 'none' : 'rotate(-90deg)', transition: 'transform var(--dur-2) var(--ease)' }}><polyline points="6 9 12 15 18 9" /></svg>
           )}
         </span>
-        <span className="text-xs tabular-nums" style={{ color: 'var(--color-text-muted)', minWidth: 44 }}>Page {p.page}</span>
+        <span className="text-xs tabular-nums" style={{ color: 'var(--color-text-muted)', minWidth: 44 }}>Part {p.page}</span>
         <span className="flex-1 h-2 rounded-full overflow-hidden" style={{ background: 'var(--color-bg-tertiary)' }}>
           <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: color }} />
         </span>
@@ -326,7 +327,7 @@ function SentenceList({ sentences, accent, onViewSentence, canViewSentence }) {
               />
               {pct != null && (
                 <span className="text-xs font-medium px-1.5 rounded"
-                  style={{ color: accent }} title="This sentence's own model score — not a probability a human wrote it">
+                  style={{ color: accent }} title="The detector's own score for this sentence. It is not the chance that AI wrote it.">
                   {pct}
                 </span>
               )}
@@ -382,7 +383,7 @@ export default function AIDetectionVisuals({
           <ConfidenceDonut dist={dist} scorePct={scorePct} />
           <div className="space-y-1.5">
             <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-              Distribution of model scores across text windows
+              How the passages of about 350 words scored
             </div>
             <Pills dist={dist} />
           </div>
@@ -393,7 +394,7 @@ export default function AIDetectionVisuals({
       {pages.length > 0 && (
         <div>
           <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>
-            Page-by-page <span title="Heuristic ~500-word pages, not exact PDF pages">(≈500-word pages)</span> · click a page for its sentences
+            Part by part (about 500 words each, not the PDF’s pages) · click a part for its sentences
           </div>
           <div className="space-y-1">
             {pages.map((p) => (
@@ -417,7 +418,7 @@ export default function AIDetectionVisuals({
               style={{ transform: showSentences ? 'none' : 'rotate(-90deg)', transition: 'transform var(--dur-2) var(--ease)' }}>
               <polyline points="6 9 12 15 18 9" />
             </svg>
-            Top AI / Human sentences
+            Highest and lowest scoring sentences
             <span style={{ color: 'var(--color-text-muted)' }}>({topAi.length + topHuman.length})</span>
           </button>
           {showSentences && (
@@ -429,7 +430,7 @@ export default function AIDetectionVisuals({
                 ? { background: 'var(--color-text-primary)', color: 'var(--color-bg-primary)', borderColor: 'var(--color-text-primary)' }
                 : { background: 'transparent', color: 'var(--color-text-secondary)', borderColor: 'var(--color-border)' }}>
               <span style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 7, background: SEG.AI, marginRight: 5 }} />
-              Top AI sentences
+              Highest scores
             </button>
             <button type="button" onClick={() => setTab('human')}
               className="rc-btn rc-btn-outline rc-control"
@@ -437,9 +438,13 @@ export default function AIDetectionVisuals({
                 ? { background: 'var(--color-text-primary)', color: 'var(--color-bg-primary)', borderColor: 'var(--color-text-primary)' }
                 : { background: 'transparent', color: 'var(--color-text-secondary)', borderColor: 'var(--color-border)' }}>
               <span style={{ display: 'inline-block', width: 7, height: 7, borderRadius: 7, background: SEG.Human, marginRight: 5 }} />
-              Top Human sentences
+              Lowest scores
             </button>
           </div>
+          <p className="text-xs mb-2" style={{ color: 'var(--color-text-muted)' }}>
+            One sentence is too short for a reliable score. Use these only to see where to read, never as
+            a verdict on a sentence.
+          </p>
           {tab === 'ai'
             ? <SentenceList sentences={topAi} accent={SEG.AI} onViewSentence={onViewSentence} canViewSentence={canViewSentence} />
             : <SentenceList sentences={topHuman} accent={SEG.Human} onViewSentence={onViewSentence} canViewSentence={canViewSentence} />}

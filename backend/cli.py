@@ -1081,6 +1081,9 @@ def _print_human_report(output):
               f"backend={ai.get('backend_used') or ai.get('backend')}")
         if ai.get("summary"):
             print(f"  {ai['summary']}")
+        from refchecker.ai_detection.base import abstain_note
+        if abstain_note(ai):
+            print(f"  {abstain_note(ai)}")
         if ai.get("calibrated") is False and str(ai.get("backend_used") or "").startswith("local"):
             capped = " — band capped at medium" if ai.get("band_capped") else ""
             print(f"  UNCALIBRATED detector ({ai.get('detector_key') or 'local'}): "

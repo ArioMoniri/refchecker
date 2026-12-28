@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { useWatermarkStore } from '../../stores/useWatermarkStore'
+import CannotCheckList from '../common/CannotCheckList'
+import { useKeyStore } from '../../stores/useKeyStore'
+import { OPENAI_PROVENANCE_KEY, useWatermarkStore } from '../../stores/useWatermarkStore'
 
 const muted = { color: 'var(--color-text-secondary)' }
 const primary = { color: 'var(--color-text-primary)' }
@@ -12,12 +14,57 @@ const PROFILE_PLACEHOLDER = `{
   "ngram_len": 5
 }`
 
+function Toggle({ label, checked, onChange, children }) {
+  return (
+    <label className="flex items-start justify-between gap-3">
+      <span>
+        <span className="text-sm font-medium" style={primary}>{label}</span>
+        <span className="block text-xs" style={muted}>{children}</span>
+      </span>
+      <input
+        type="checkbox"
+        aria-label={label}
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        style={{ width: 18, height: 18, flex: 'none', accentColor: 'var(--color-accent)' }}
+      />
+    </label>
+  )
+}
+
+function OpenAIKey() {
+  const [draft, setDraft] = useState('')
+  const { setKey, deleteKey, hasKey } = useKeyStore()
+  const saved = hasKey(OPENAI_PROVENANCE_KEY)
+  const save = () => { setKey(OPENAI_PROVENANCE_KEY, draft.trim()); setDraft('') }
+  return (
+    <div className="mt-2">
+      <div className="flex gap-2">
+        <input
+          type="password"
+          aria-label="OpenAI API key for the picture check"
+          value={draft}
+          placeholder={saved ? '•••••••• (saved)' : 'OpenAI API key'}
+          onChange={(e) => setDraft(e.target.value)}
+          className="rc-input flex-1"
+        />
+        <button type="button" className="rc-btn rc-btn-form rc-btn-secondary rc-control" disabled={!draft.trim()} onClick={save}>
+          Save key
+        </button>
+        {saved && (
+          <button type="button" className="rc-btn rc-btn-form rc-btn-outline rc-control" onClick={() => deleteKey(OPENAI_PROVENANCE_KEY)}>
+            Clear
+          </button>
+        )}
+      </div>
+      {!saved && <p className="text-xs mt-1" style={{ color: 'var(--color-warning)' }}>This check does not run until a key is saved.</p>}
+    </div>
+  )
+}
+
 /**
- * Settings block for the opt-in watermark / provenance checks.
- *
- * Deliberately blunt about scope: the only watermark test that can run is the
- * one for keys the user supplies, and the text above says what cannot be
- * checked. Nothing unusable is offered as a control.
+ * Settings block for the opt-in checks of AI marks and leftover chatbot text.
+ * Everything offered here can run; what cannot be checked is explained in words.
  */
 export default function WatermarkSettings({ canManage = true }) {
   const wm = useWatermarkStore()
@@ -36,20 +83,51 @@ export default function WatermarkSettings({ canManage = true }) {
   return (
     <div className="pt-3 mt-1 border-t space-y-3" style={border} data-testid="watermark-settings">
       <div>
-        <div className="font-medium" style={primary}>Watermark &amp; provenance</div>
+        <div className="font-medium" style={primary}>AI marks &amp; chatbot traces</div>
         <p className="text-sm mt-1" style={muted}>
-          A text watermark can only be tested with the keys it was made with. RefChecker can
-          test for a SynthID-Text watermark from <strong>a model you run with your own keys</strong>.
-          It <strong>cannot</strong> check text from Gemini, Claude, ChatGPT or other hosted models,
-          and “not detected” never means a text was written by a person.
+          These checks look for things AI tools leave behind. They do not guess from writing style.
+          Finding something means a tool was probably used at that spot, which can be allowed.
+          Finding nothing never means a text was written by a person.
         </p>
       </div>
+
+      <Toggle label="Find leftover chatbot text" checked={wm.chatbotTraces} onChange={wm.setChatbotTraces}>
+        Quotes citation codes such as “oaicite”, links with “utm_source=chatgpt.com”, and sentences
+        such as “As an AI language model, I …”, with their page. Runs on this computer or server.
+        Always on together with “Detect AI-generated text”.
+      </Toggle>
+
+      <Toggle label="Check the PDF’s origin notes" checked={wm.provenanceMetadata} onChange={wm.setProvenanceMetadata}>
+        Validates signed Content Credentials (C2PA) in the PDF and its JPEG pictures and names the
+        signer, for example OpenAI, Adobe or Claude. Also shows which program made the PDF. Both are
+        easily removed, so this is context, not evidence.
+        {wm.c2paLibrary === false && (
+          <span className="block mt-1" style={{ color: 'var(--color-warning)' }}>
+            Signatures cannot be validated here yet: run “pip install c2pa-python” on the server.
+          </span>
+        )}
+      </Toggle>
+
+      <div>
+        <Toggle label="Ask OpenAI about the pictures" checked={wm.openaiProvenance} onChange={wm.setOpenaiProvenance}>
+          By switching this on you agree that <strong>the pictures in the PDF, which may be
+          unpublished, are sent to OpenAI</strong>. The text is never sent. OpenAI answers whether a
+          picture carries its own marks, up to 20 pictures a check. Needs your OpenAI API key.
+        </Toggle>
+        {wm.openaiProvenance && <OpenAIKey />}
+      </div>
+
+      <CannotCheckList rows={wm.cannotCheck} />
 
       {/* Keyed SynthID-Text profile */}
       <div>
         <label className="block text-sm font-medium mb-1" style={primary} htmlFor="wm-profile">
           SynthID-Text key profile
         </label>
+        <p className="text-xs mb-1" style={muted}>
+          For groups that run their own model: tests the text for a SynthID-Text watermark made with
+          your keys. Leave this off if you do not have such keys.
+        </p>
         <select
           id="wm-profile"
           value={wm.profile}
@@ -119,24 +197,6 @@ export default function WatermarkSettings({ canManage = true }) {
           </div>
         )}
       </div>
-
-      {/* PDF provenance metadata */}
-      <label className="flex items-start justify-between gap-3">
-        <span>
-          <span className="text-sm font-medium" style={primary}>Read PDF provenance metadata</span>
-          <span className="block text-xs" style={muted}>
-            Reports the producing tool, any declared source type and whether a C2PA manifest is
-            embedded. This metadata is easily removed or forged, so it is context, not evidence.
-          </span>
-        </span>
-        <input
-          type="checkbox"
-          aria-label="Read PDF provenance metadata"
-          checked={wm.provenanceMetadata}
-          onChange={(e) => wm.setProvenanceMetadata(e.target.checked)}
-          style={{ width: 18, height: 18, accentColor: 'var(--color-accent)' }}
-        />
-      </label>
 
       {wm.error && (
         <div role="alert" className="text-xs rounded p-2" style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>
