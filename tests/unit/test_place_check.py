@@ -298,6 +298,9 @@ def test_a_failed_lookup_is_not_an_empty_place():
     for fails in (['pubmed'], ['crossref'], ['pubmed', 'crossref']):
         found = _find(empty, fails=fails)
         assert (found['place_result'], found['author_near_miss'], found['place_text']) == ('lookup_failed', 'lookup_failed', '')
+        assert [note['info_type'] for note in pc.notes(found)] == ['place_lookup_failed']
+        assert pc.notes(found)[0]['info_details'].startswith(
+            'A source did not answer, so the cited page and other articles by the first author could not be looked up.')
     assert _find(OTHER, fails=['pubmed'])['place_page_source'] == 'crossref'
 
 
@@ -480,3 +483,9 @@ def test_authors_in_another_script_are_not_called_other_people():
     record = {'title': 'Gadget calibration in imaginary wards', 'authors': ['Li, Ming']}
     reference = {'title': 'Invented shunts of the far north and their fictional barriers', 'authors': ['\u674e \u660e'], 'raw_text': ''}
     assert compare_work(reference, record) == (UNCLEAR, 'other_script')
+
+
+def test_a_result_with_an_unanswered_place_lookup_is_not_reused():
+    from refchecker.core.reference_status import lookup_incomplete
+    assert lookup_incomplete({'reference_notes': [{'code': 'place_lookup_failed', 'text': ''}]})
+    assert not lookup_incomplete({'reference_notes': [{'code': 'cited_place', 'text': ''}]})
