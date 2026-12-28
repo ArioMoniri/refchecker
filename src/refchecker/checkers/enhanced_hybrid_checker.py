@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from importlib import import_module
 from typing import Dict, List, Tuple, Optional, Any
 
+from refchecker.core.place_check import LATEST_START
 from refchecker.utils.database_config import DATABASE_LABELS, DATABASE_LOOKUP_ORDER
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.doi_utils import construct_doi_url, is_valid_doi_format, normalize_doi
@@ -110,6 +111,9 @@ class EnhancedHybridReferenceChecker:
                 logger.warning(log_message)
             return None
     
+    #: No place lookup starts later than this many seconds after the search for a reference began (None: no limit).
+    place_latest_start: Optional[float] = LATEST_START
+
     def __init__(self, semantic_scholar_api_key: Optional[str] = None,
                  db_path: Optional[str] = None,
                  db_paths: Optional[Dict[str, str]] = None,
@@ -2350,12 +2354,12 @@ class EnhancedHybridReferenceChecker:
 
     def find_cited_place(self, reference: Dict[str, Any], started: Optional[float] = None) -> Dict[str, Any]:
         """What stands at the cited page and DOI of an unmatched reference (see core.place_check). Never raises."""
-        from refchecker.core.place_check import LATEST_START
         failed = [entry.get('name') for entry in (reference.get('_source_trace') or {}).get('failed') or []]
+        limit = self.place_latest_start
         return self._place_checker().check(
             reference, pubmed=getattr(self, 'pubmed', None), use_crossref=bool(getattr(self, 'crossref', None)),
             email=getattr(self, 'contact_email', None), unavailable=failed,
-            deadline=None if started is None else started + LATEST_START)
+            deadline=None if started is None or limit is None else started + limit)
 
     def _try_locator_match(self, reference, attempted_apis, failed_apis):
         """Find a citation with a translated title by its place in the journal."""

@@ -300,7 +300,7 @@ def test_a_failed_lookup_is_not_an_empty_place():
         assert (found['place_result'], found['author_near_miss'], found['place_text']) == ('lookup_failed', 'lookup_failed', '')
         assert [note['info_type'] for note in pc.notes(found)] == ['place_lookup_failed']
         assert pc.notes(found)[0]['info_details'].startswith(
-            'A source did not answer, so the cited page and other articles by the first author could not be looked up.')
+            'No source answered in time, so the cited page and other articles by the first author could not be looked up.')
     assert _find(OTHER, fails=['pubmed'])['place_page_source'] == 'crossref'
 
 
@@ -489,3 +489,14 @@ def test_a_result_with_an_unanswered_place_lookup_is_not_reused():
     from refchecker.core.reference_status import lookup_incomplete
     assert lookup_incomplete({'reference_notes': [{'code': 'place_lookup_failed', 'text': ''}]})
     assert not lookup_incomplete({'reference_notes': [{'code': 'cited_place', 'text': ''}]})
+
+
+def test_the_cli_and_bulk_runs_look_up_the_place_after_a_slow_search(monkeypatch):
+    """Only the web app gives up on a reference after 90 seconds, so only it needs the early limit."""
+    from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
+    from refchecker.core.refchecker import ArxivReferenceChecker
+    given = []
+    monkeypatch.setattr(pc.PlaceChecker, 'check', lambda _self, _ref, **options: given.append(options['deadline']) or {})
+    EnhancedHybridReferenceChecker().find_cited_place({}, 100.0)
+    ArxivReferenceChecker(llm_config={'disabled': True}).non_arxiv_checker.find_cited_place({}, 100.0)
+    assert given == [100.0 + pc.LATEST_START, None]

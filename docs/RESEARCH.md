@@ -720,7 +720,8 @@ The findings never verify a reference, change its status or outcome, count as an
 error or reach the hallucination check. Lookups use PubMed and Crossref (and
 DataCite and doi.org for a DOI) within the usual request spacing. Answers are
 kept for the run, a source that fails twice in a row is left alone for 30 seconds,
-and no request is sent for a reference after 25 seconds.
+and no request is sent for a reference after 25 seconds. In the web app, which gives up
+on a reference after 90 seconds, no lookup starts later than 55 seconds after the search began.
 
 `PREFIX.journals.csv`, and `place_testability_by_journal` in the summary, count the
 rows per journal twice: by the journal of the citing paper (`journal_role`

@@ -63,7 +63,7 @@ NEAR_MISS_NONE = 'none'
 AT_THE_PLACE = 'at the cited journal, volume and page'
 PLACE_NOTE = 'cited_place'
 NEAR_MISS_NOTE = 'author_near_miss'
-#: A source did not answer, so nothing can be said of the place.
+#: No answer in time (a source failed, or the time for the reference was used up), so nothing can be said of the place.
 PLACE_FAILED_NOTE = 'place_lookup_failed'
 PLACE_NOTE_CODES = frozenset({PLACE_NOTE, NEAR_MISS_NOTE, PLACE_FAILED_NOTE})
 
@@ -1042,7 +1042,7 @@ def failed_sentence(row: Dict[str, Any]) -> str:
     if not failed:
         return ''
     listed = ' and '.join(filter(None, (', '.join(failed[:-1]), failed[-1])))
-    return f'A source did not answer, so {listed} could not be looked up. Check again later.'
+    return f'No source answered in time, so {listed} could not be looked up. Check again later.'
 
 
 def notes(row: Dict[str, Any]) -> List[Dict[str, Any]]:
