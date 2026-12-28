@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { textLabel } from '../../utils/formatters'
 import { errorText } from '../../utils/errorText'
 import { findSimilarPapers } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
@@ -379,7 +380,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
               // Hover tooltip: full title + year, the relation, and the real
               // overlap count (shared references / co-citation). Real data only.
               nodeLabel={(node) => {
-                if (node.isSource) return `${node.label} — this paper`
+                if (node.isSource) return textLabel(`${node.label} — this paper`)
                 const rel = node.relation === 'reference'
                   ? 'shares references'
                   : node.relation === 'citation'
@@ -392,10 +393,10 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
                   : (node.shared_refs_count
                     ? `shares ${node.shared_refs_count} ref${node.shared_refs_count === 1 ? '' : 's'}`
                     : null)
-                return [
+                return textLabel([
                   `${node.label}${node.year ? ` (${node.year})` : ''}`,
                   rel, overlap,
-                ].filter(Boolean).join(' · ')
+                ].filter(Boolean).join(' · '))
               }}
               // Centre "this paper" node is distinct: always the app green; the
               // selected node also highlights green. Every other node keeps its

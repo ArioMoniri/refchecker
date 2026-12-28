@@ -267,7 +267,7 @@ export const useHistoryStore = create((set, get) => ({
       }
     } catch (error) {
       logger.error('HistoryStore', 'Failed to fetch history', error)
-      set({ error: error.message, isLoading: false })
+      set({ error: errorText(error), isLoading: false })
     }
   },
   
@@ -680,7 +680,7 @@ export const useHistoryStore = create((set, get) => ({
       // `batchError` (not the shared `error`) so BatchSummaryView can
       // render a Retry affordance instead of an indefinite spinner.
       if (get().selectedBatchId === batchId) {
-        const msg = e?.response?.data?.detail || e?.message || 'Failed to load batch'
+        const msg = errorText(e)
         set({ isLoadingBatch: false, batchError: msg })
       } else {
         set({ isLoadingBatch: false })

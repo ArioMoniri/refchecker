@@ -10650,7 +10650,8 @@ async def usage_totals(current_user: UserInfo = Depends(require_user)):
 
 @app.delete("/api/usage/totals")
 async def reset_usage_totals(current_user: UserInfo = Depends(require_user)):
-    """Reset the per-provider counters to zero."""
+    """Reset the per-provider counters to zero. They count the whole server."""
+    _require_admin(current_user)
     from . import usage_tracker
     usage_tracker.reset_usage()
     usage_tracker.flush_persistence()

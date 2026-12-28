@@ -108,7 +108,11 @@ export const useAuthStore = create((set, _get) => {
     logout: async () => {
       try {
         await api.authLogout()
-      } catch (_) { /* ignore server-side logout errors */ }
+      } catch (e) {
+        // Only the server can end the session: the cookie is out of reach here.
+        logger.error('AuthStore', 'Logout failed', e)
+        set({ error: 'The server did not answer, so you may still be signed in on this computer. Reload the page, then sign out again.' })
+      }
       useKeyStore.getState().clearAll()
       set({ user: null })
       logger.info('AuthStore', 'Logged out')

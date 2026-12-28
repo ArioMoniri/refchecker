@@ -2089,3 +2089,10 @@ export function exportCorrectedListAsStyle(references, style, options = null) {
     ))
     .join('\n\n')
 }
+
+/** Text as an element: the graph library writes a string label into the page as HTML. */
+export function textLabel(text) {
+  const el = document.createElement('span')
+  el.textContent = text
+  return el
+}

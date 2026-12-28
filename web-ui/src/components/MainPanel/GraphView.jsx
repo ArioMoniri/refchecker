@@ -481,7 +481,7 @@ export default function GraphView({ references, paperTitle }) {
       await Promise.all([worker(), worker()])
       setAutoExpanded(unanswered < asked)
       setExpandNote([
-        unanswered > 0 && `Semantic Scholar did not answer for ${countLabel(unanswered, 'reference')}.`,
+        unanswered > 0 && `${countLabel(unanswered, 'reference')} could not be expanded because Semantic Scholar did not answer.`,
         eligibleNodes.length > asked && `Only the first ${asked} of ${eligibleNodes.length} references were expanded.`,
       ].filter(Boolean).join(' ') || null)
     } finally {

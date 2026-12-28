@@ -294,7 +294,7 @@ describe('AdminPanel', () => {
     mocks.getAdminOverview.mockRejectedValue({ response: { data: { detail: 'Admin access required' } } })
     render(<AdminPanel open onClose={() => {}} />)
 
-    expect(await screen.findByText('Admin access required')).toBeTruthy()
+    expect(await screen.findByText('Admin access required.')).toBeTruthy()
   })
 
   it('styles every control from the theme rather than hardcoded colours', async () => {
