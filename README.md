@@ -51,6 +51,8 @@
 
 RefChecker verifies citations against **Semantic Scholar**, **OpenAlex**, **CrossRef**, **DBLP**, **ACL Anthology** and **PubMed**, and uses LLM-powered deep web search to flag likely fabricated references. When the LLM finds a more likely source than the first database match, RefChecker re-verifies the citation against the LLM-found metadata before deciding whether it is an error or a hallucination. It supports single papers, bulk batches, and automated scanning of entire OpenReview venues.
 
+It can also check whether a cited work [supports the sentence that cites it](docs/CITATION_CHECK.md), [find open-access full text](docs/FULLTEXT_FINDER.md), and [build a table from a set of papers](docs/DATASET_CURATOR.md) with the source of every value.
+
 Use it three ways from one shared engine: a **[Web UI](#web-ui)** (also packaged as a native desktop app), a **[CLI](#cli)** for single papers and scripted runs, and an **[HTTP API](docs/web-ui.md)**. Start at **[Quick Start](#quick-start)**.
 
 *Built by Mark Russinovich with AI assistants (Cursor, GitHub Copilot, Claude Code). [Watch the deep dive video](https://www.youtube.com/watch?v=n929Alz-fjo).*
@@ -145,6 +147,10 @@ LLM extraction is generally more accurate, but PDFs can fall back to GROBID when
 | **Bulk checking** | Upload multiple files or a ZIP in the Web UI; use `--paper-list` or `--openreview` in the CLI |
 | **OpenReview scanning** | Fetch all accepted (or submitted) papers for a venue and scan them in one command |
 | **Reports** | JSON, JSONL, CSV, or text — with error details, corrections, and hallucination assessments |
+| **Citation check** | Opens the paper beside its references and claims. References are grouped by how well they match a record; each claim is compared with the cited work's open-access text, abstract or a PDF you supply. Every quote shown was found word for word in the source by code. Needs a language model; its accuracy has not been measured. See [docs/CITATION_CHECK.md](docs/CITATION_CHECK.md) |
+| **Full-text finder** | Finds a legal open-access copy and its supplementary files by DOI, PMID, PMCID, arXiv ID or title, and records what each source answered. Paywalls are not bypassed. See [docs/FULLTEXT_FINDER.md](docs/FULLTEXT_FINDER.md) |
+| **Dataset curator** | Extracts the fields you define from papers into a table. Each value keeps the quoted text, page or cell it came from. Needs a language model, and values need human review. See [docs/DATASET_CURATOR.md](docs/DATASET_CURATOR.md) |
+| **Kinds of "not found"** | Separates works that are not public (personal communications, data on file) and works the databases rarely hold (reports, some non-English articles) from references that no source has. See [docs/REFERENCE-KINDS.md](docs/REFERENCE-KINDS.md) |
 | **Corrections** | Auto-generates corrected BibTeX, plain-text, and bibitem entries for each error |
 | **Visual analysis** | **3D reference-library graph** (Obsidian-style), real per-paper **citation graph**, and a **native-feeling document viewer** with zoom + in-document find |
 | **Share & export** | **Self-contained HTML report**, **publish-to-web link** (GitHub Gist), an **animated video** walkthrough, and **RIS** export for Zotero / EndNote / Mendeley |
@@ -190,6 +196,10 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Local databases for offline / faster verification | ✅ | ✅ | ✅ `--database-dir` / `--s2-db` / … | ✅ | Same resolver across surfaces |
 | Structured machine-readable output | ✅ | ✅ | ✅ `--json` | ✅ (JSON responses) | Progress to **stderr**, JSON to **stdout** |
 | Bulk / batch checking | ✅ | ✅ | ✅ (`academic-refchecker --paper-list` / `--openreview`) | ✅ | See [Bulk Checking](#bulk-checking) |
+| Citation check (reference groups · claims compared with the cited work · JSON/CSV) | ✅ **Open citation check** in the results | ✅ | ✅ `--check-claims` · `--evaluate-claims` | ✅ | Claims need a language model and a limit you set; see [docs/CITATION_CHECK.md](docs/CITATION_CHECK.md) |
+| Open-access full-text finder | ✅ Sidebar → **Full text & datasets** | ✅ | ✅ `--find-full-text` | ✅ | See [docs/FULLTEXT_FINDER.md](docs/FULLTEXT_FINDER.md) |
+| Dataset curator (values with their source · XLSX/CSV) | ✅ Sidebar → **Full text & datasets** | ✅ | ✅ `--curate` · `--propose-schema` | ✅ | See [docs/DATASET_CURATOR.md](docs/DATASET_CURATOR.md) |
+| Optional sources (Europe PMC · Open Library) | ✅ Settings → General | ✅ | ✅ `--extra-sources` | ✅ | Off by default; see [docs/REFERENCE-KINDS.md](docs/REFERENCE-KINDS.md) |
 | Research export (per-reference CSV/JSONL · papers · summary · manifest; no-LLM mode, sampling, resume) | ✅ Bulk → **Research export** | ✅ | ✅ `--paper-list … --research-export PREFIX` | ✅ `POST /api/research/runs` | Same `refchecker.core.research_cli` run sequence on every surface; flags are candidates for review, not findings. See [docs/RESEARCH.md](docs/RESEARCH.md) |
 | Per-source answers and not-found rule (`source_answers` · `--not-found-min-sources K` · `--not-found-sources LIST`) | ✅ Bulk → **Research export** | ✅ | ✅ | ✅ `not_found_sources` form field | Failed, skipped and not-applicable sources never count as "not found"; see [docs/RESEARCH.md](docs/RESEARCH.md#not-found-or-could-not-check) |
 | Validation sheets + rater scoring (Wilson 95% CI · false-omission · Cohen's/Fleiss' kappa) | ✅ Research & Benchmark panel | ✅ | ✅ `--validation-sample N` · `--validation-score KEY SHEET…` | ✅ `/api/research/runs/{id}/validation-*` | Same `refchecker.core.validation` code |
@@ -295,6 +305,16 @@ pip install academic-refchecker[llm,webui]  # Web UI + CLI + LLM providers
 pip install academic-refchecker[llm]        # CLI + LLM providers; recommended for best extraction and hallucination checks
 pip install academic-refchecker             # CLI only; PDFs can still fall back to GROBID when available
 ```
+
+> **Do not install tags `v3.3.0` to `v3.4.4` of the ArioMoniri/refchecker fork with `pip install git+…`.**
+> Those tags point at older code and install version 3.1.0. The files attached to these releases are
+> correct, so install the wheel instead, for example:
+>
+> ```bash
+> pip install https://github.com/ArioMoniri/refchecker/releases/download/v3.4.2/academic_refchecker-3.4.2-py3-none-any.whl
+> ```
+>
+> Tags from `v3.4.5` on are correct.
 
 ### From Source (development)
 
@@ -1259,19 +1279,24 @@ Detailed project documentation lives under [docs/README.md](docs/README.md):
   `refchecker-webui check --help`.
 - [Multi-user & Teams setup](docs/MULTIUSER.md) — enable accounts, Teams, and
   presence from the in-app form (hot-reload) or via environment variables.
+- [Citation check](docs/CITATION_CHECK.md), [full-text finder](docs/FULLTEXT_FINDER.md),
+  [dataset curator](docs/DATASET_CURATOR.md) and
+  [kinds of references](docs/REFERENCE-KINDS.md).
+- [Design system](docs/DESIGN_SYSTEM.md) — how the interface is built.
 - [Web UI guide](docs/web-ui.md) and [Testing guide](docs/testing.md).
 
 ---
 
 ## Testing
 
-680+ tests covering unit, integration, and end-to-end scenarios.
+Unit, integration, and end-to-end tests for the Python core, and component tests for the web interface.
 
 ```bash
 pytest tests/                    # All tests
 pytest tests/unit/              # Unit only
 pytest tests/e2e/               # End-to-end (Playwright)
 pytest --cov=src tests/         # With coverage
+(cd web-ui && npx vitest run)  # Web interface
 make clean                      # Remove generated local artifacts (logs, debug output, cache, build files)
 ```
 
@@ -1282,3 +1307,6 @@ See [tests/README.md](tests/README.md) for details.
 ## License
 
 MIT License — see [LICENSE](LICENSE).
+
+Glass effects use [glisse](https://github.com/0kzh/glisse) by Kelvin Zhang (MIT). The design review
+method is adapted from [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky (CC BY 4.0).
