@@ -640,8 +640,8 @@ Each reference receives a verdict:
 
 | Verdict | Meaning |
 |---------|---------|
-| 🚩 **LIKELY** | Probably fabricated — no exact source was found, or the found source conflicts substantially with the citation |
-| ❓ **UNCERTAIN** | Inconclusive — may exist but could not be confirmed |
+| 🚩 **LIKELY** | Probably fabricated — a web search found no such source although one would be expected, or the found source conflicts substantially with the citation. A model that did not search cannot give this verdict only because a reference was not found |
+| ❓ **UNCERTAIN** | Inconclusive — may exist but could not be confirmed (for example an old, local or non-English work, or no search was made) |
 | ✅ **UNLIKELY** | Probably real — found on a dedicated page with matching title/authors, then rechecked against the cited metadata |
 
 Hallucination assessments appear inline in CLI output, in Web UI reference cards, and in structured reports (JSON/JSONL/CSV) via the `hallucination_assessment` field.

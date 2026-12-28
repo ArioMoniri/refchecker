@@ -688,3 +688,16 @@ def test_every_report_quotes_a_leftover_trace_the_same_way():
     assert line in export.serialize_check_to_markdown(check)
     assert line in export.serialize_batch_to_markdown([check])
     assert export._e(line) in export.serialize_check_to_html(check)
+
+
+@pytest.mark.parametrize("producer,named", [("Lombard Press PDF 2", False), ("Hubbard Typesetter", False), ("ChatGPT", True),
+                                            ("gpt-4o export", True), ("Google Gemini", True), ("bard/1.0", True)])
+def test_a_program_name_that_contains_an_ai_name_is_not_an_ai_tool(tmp_path, producer, named):
+    from pypdf import PdfWriter
+    from refchecker.watermark.provenance import read_pdf_provenance
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.add_metadata({"/Producer": producer})
+    path = tmp_path / "doc.pdf"
+    writer.write(str(path))
+    assert bool(read_pdf_provenance(str(path))["ai_tool_mentions"]) is named
