@@ -333,7 +333,13 @@ export default function CitationCheckWorkspace({ checkId, paperTitle, state, onC
     onStored: () => { if (hasModel && claims.length) startRun() },
   }
 
-  const showBlocked = () => { setTiers(['major', 'could_not_check']); setTab('references') }
+  const showBlocked = () => {
+    const blocked = data.references.filter((row) => ['major', 'could_not_check'].includes(row.tier) && !data.uploads?.[row.ref_id])
+    // The upload button is inside an open reference, so open the first one that needs a file.
+    setOpenReference((blocked.find((row) => row.status === 'hallucination') || blocked[0])?.ref_id ?? null)
+    setTiers(['major', 'could_not_check'])
+    setTab('references')
+  }
   const messages = []
   if (error) messages.push({ key: 'error', text: error, alert: true, action: ['Dismiss', clearError] })
   if (exportError) messages.push({ key: 'export', text: exportError, alert: true, action: ['Dismiss', () => setExportError(null)] })

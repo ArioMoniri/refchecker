@@ -825,3 +825,13 @@ def test_a_real_provider_client_sends_the_prompts(monkeypatch):
         server.shutdown()
     assert run['counts']['supported'] == 1 and run['usage']['input_tokens'] == 50
     assert received[0]['messages'][0]['content'] == prompts.JUDGE_SYSTEM and received[0]['temperature'] == 0
+
+
+@pytest.mark.parametrize('lines, said', [(20, 'too little for a full text'), (0, 'may be a scan')])
+def test_an_upload_with_little_text_is_not_called_a_scan(lines, said):
+    from refchecker.claims.sources import UploadError, source_from_upload
+    from tests.fixtures.claims_support import make_pdf
+
+    data = make_pdf([['Example sentence of a synthetic source.'] * lines])
+    with pytest.raises(UploadError, match=said):
+        source_from_upload({'title': 'Example study'}, data)
