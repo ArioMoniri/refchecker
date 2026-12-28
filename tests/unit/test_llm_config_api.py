@@ -155,13 +155,14 @@ def test_server_key_does_not_go_to_a_users_endpoint(web, monkeypatch):
     monkeypatch.setenv('AZURE_OPENAI_API_KEY', AZURE_KEY)
     monkeypatch.setenv('AZURE_OPENAI_ENDPOINT', 'https://server.example')
     monkeypatch.setattr(backend_main, 'is_multiuser_mode', lambda: True)
-    config_id = asyncio.run(web.db.create_llm_config(name='m', provider='azure', model='example-model', endpoint=web.server.url))
+    monkeypatch.setattr('socket.getaddrinfo', lambda *_a, **_k: [(2, 1, 6, '', ('93.184.216.34', 443))])
+    config_id = asyncio.run(web.db.create_llm_config(name='m', provider='azure', model='example-model', endpoint='https://user.example'))
     with pytest.raises(backend_main.HTTPException) as caught:
         resolve(config_id)
     assert 'Enter an API key' in caught.value.detail
-    assert resolve(config_id, api_key=KEY)[2:] == (KEY, web.server.url)
-    response = web.post('/api/llm-configs/validate', json={'provider': 'azure', 'model': 'example-model', 'endpoint': web.server.url})
-    assert response.status_code == 400
+    assert resolve(config_id, api_key=KEY)[2:] == (KEY, 'https://user.example')
+    response = web.post('/api/llm-configs/validate', json={'provider': 'azure', 'model': 'example-model', 'endpoint': 'https://user.example'})
+    assert response.status_code == 400 and 'Enter an API key' in response.json()['detail']
     assert web.server.calls == []
 
 

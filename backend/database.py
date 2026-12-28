@@ -215,7 +215,20 @@ _get_effective_reference_status = effective_reference_status
 
 
 # Bookkeeping of one check: never part of the shared library of seen references.
-_PER_CHECK_REFERENCE_FIELDS = ("uid", "cited_before_fix", "repeats_reference", "retraction")
+_PER_CHECK_REFERENCE_FIELDS = ("uid", "cited_before_fix", "repeats_reference", "retraction",
+                               "citation_contexts", "citation_context", "citation_count")
+
+
+def _for_library(result: Dict[str, Any]) -> Dict[str, Any]:
+    """*result* without what belongs to one check, such as sentences of its manuscript.
+
+    Every account shares the library. Also applied on reading, because entries
+    of earlier versions hold such sentences.
+    """
+    kept = {k: v for k, v in result.items() if k not in _PER_CHECK_REFERENCE_FIELDS}
+    if isinstance(kept.get("original_reference"), dict):
+        kept["original_reference"] = _for_library(kept["original_reference"])
+    return kept
 
 
 def with_reference_uids(results: Any) -> Any:
@@ -960,7 +973,7 @@ class Database:
                                         ref.get("verified_url"),
                                         ref.get("matched_db") or ref.get("_matched_database"),
                                         ref.get("status") or "",
-                                        json.dumps(ref, default=str),
+                                        json.dumps(_for_library(ref), default=str),
                                         check_id,
                                         paper_title,
                                     ),
@@ -2701,7 +2714,7 @@ class Database:
         # records the verdict; the UI can filter by status to hide
         # unverified ones when desired.
         result_json = json.dumps(
-            {**{k: v for k, v in ref.items() if k not in _PER_CHECK_REFERENCE_FIELDS},
+            {**_for_library(ref),
              "reference_notes": without_repeat_notes(ref.get("reference_notes"))}, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
@@ -2841,7 +2854,7 @@ class Database:
                 return None
             data = dict(row)
             try:
-                data["result"] = json.loads(data.get("result_json") or "{}")
+                data["result"] = _for_library(json.loads(data.pop("result_json", None) or "{}"))
             except Exception:
                 data["result"] = {}
             # A source that did not answer is no verdict: ask again.
@@ -3001,12 +3014,11 @@ class Database:
             return None
         data = dict(best)
         try:
-            data["result"] = json.loads(data.get("result_json") or "{}")
+            data["result"] = _for_library(json.loads(data.pop("result_json", None) or "{}"))
         except Exception:
             data["result"] = {}
         if not self._cached_citation_year_matches(ref, data["result"]):
             return None
-        data.pop("result_json", None)
         data["_fuzzy_match_score"] = best_score
         return data
 

@@ -244,6 +244,7 @@ def test_anything_that_looks_like_a_key_is_removed(text):
 
 def test_a_given_key_is_removed_whatever_it_looks_like():
     assert redact_secrets('failed for plainword', 'plainword') == 'failed for [key removed]'
+    assert redact_secrets('Incorrect API key provided: sk-example0123') == 'Incorrect API key provided: [key removed]'
     assert redact_secrets('The model example-model does not exist') == 'The model example-model does not exist'
 
 
