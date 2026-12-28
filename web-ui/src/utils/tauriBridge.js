@@ -19,10 +19,12 @@ export function isTauri() {
  * non-Tauri contexts so dev mode keeps working.
  */
 export async function openExternal(url) {
-  if (!url) return
+  // The address can come from a paper: file: or another scheme would start
+  // something on this computer (on Windows also from a network share).
+  if (!/^(https?:|mailto:|tel:)/i.test(url || '')) return
   if (isTauri()) {
     // Shell plugin first — it's a documented plugin permission with a
-    // scope (^https?://.+ / mailto:.+ / tel:.+ / file://.+) declared
+    // scope (^https?://.+ / mailto:.+ / tel:.+) declared
     // in capabilities/default.json. Works on every build without
     // needing an extra ACL grant for the custom `open_external`
     // command, which previously surfaced as "Command open_external
