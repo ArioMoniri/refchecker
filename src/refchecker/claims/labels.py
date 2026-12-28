@@ -215,6 +215,8 @@ TIER_LABELS: Dict[str, str] = {
 TIER_REASONS: Dict[str, str] = {
     'no_match': 'Not found in the sources that answered.',
     'no_match_some_failed': 'Not found in the sources that answered. At least one source did not answer, so this is not settled.',
+    'not_a_public_work': 'Not a public work, so no source was searched.',
+    'unparsed_reference': 'No title could be read from this citation, so no source was searched.',
     'source_failed': 'A source did not respond, so this is not settled. Try again later.',
     'not_finished': 'The check stopped before this reference.',
     'incomplete_result': 'The stored result is incomplete. Check the reference again.',

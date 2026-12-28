@@ -27,11 +27,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from .reference_status import (
-    FINAL_REFERENCE_STATUSES,
-    NOT_CHECKED_REFERENCE_STATUSES,
-    UNFINISHED_REFERENCE_STATUSES,
-)
+from .reference_status import effective_reference_status
 
 # Status / band colours are the RefChecker app's REAL design tokens
 # (web-ui/src/index.css). Keeping these identical to the live UI means a shared
@@ -639,13 +635,6 @@ def serialize_reference_list(refs: List[Dict[str, Any]], style: str = "plaintext
     return out
 
 
-def _norm_meta(value: Any) -> str:
-    """Lowercase + collapse to alnum-words — mirrors the web-ui's
-    normalizeForMetadataComparison (web-ui/src/utils/referenceStatus.js)."""
-    import re
-    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
-
-
 def _authors_list(authors: Any) -> List[str]:
     """The cited-author names as a flat list of strings (dicts -> name)."""
     if not authors:
@@ -661,99 +650,11 @@ def _authors_list(authors: Any) -> List[str]:
     return [o for o in out if o]
 
 
-def _author_matches(cited: str, found: str) -> bool:
-    ct = _norm_meta(cited).split()
-    ft = _norm_meta(found).split()
-    if not ct or not ft:
-        return False
-    if ct[-1] != ft[-1]:
-        return False
-    cj, fj = " ".join(ct), " ".join(ft)
-    if cj == fj or cj in fj or fj in cj:
-        return True
-    fg = {t for t in ft[:-1] if len(t) > 1}
-    return any(t in fg for t in ct[:-1] if len(t) > 1)
-
-
-def _authors_substantially_match(cited_authors: Any, found_text: Any) -> bool:
-    cited = _authors_list(cited_authors)
-    text = str(found_text or "").strip()
-    if not cited or not text or text.upper() == "NONE":
-        return False
-    found = ([p.strip() for p in text.split(";")] if ";" in text
-             else [p.strip() for p in text.split(",")])
-    found = [f for f in found if f]
-    if not found:
-        return False
-    matched = sum(1 for c in cited if any(_author_matches(c, f) for f in found))
-    required = (len(cited) - 1) if len(cited) >= 3 else len(cited)
-    return matched >= required
-
-
-def _llm_found_matches_citation(ref: Dict[str, Any]) -> bool:
-    """Mirror of llmFoundMetadataMatchesCitation (web-ui): the cheap LLM
-    hallucination pre-screen flagged this ref LIKELY, but the LLM-found record
-    actually matches the citation — a FALSE positive we must treat as verified,
-    exactly as the live Summary does."""
-    a = ref.get("hallucination_assessment")
-    if not isinstance(a, dict):
-        return False
-    if a.get("verdict") != "LIKELY" or not a.get("link"):
-        return False
-    if _norm_meta(a.get("found_title")) != _norm_meta(ref.get("title")):
-        return False
-    if not _authors_substantially_match(ref.get("authors"), a.get("found_authors")):
-        return False
-    yr = ref.get("year")
-    return (not yr) or (str(yr) in str(a.get("found_year") or ""))
-
-
 def _effective_status(ref: Dict[str, Any]) -> str:
-    """Authoritative per-reference status — the SAME precedence the in-app
-    Summary bar uses (web-ui/src/utils/referenceStatus.js getEffectiveReferenceStatus):
-    hallucination > error > warning > suggestion > verified, with the
-    false-hallucination LLM-match override and suggestion-only handling. Reports
-    are export snapshots of finished checks, so a reference still pending or
-    checking was never checked. Returns one of verified | error | warning |
-    suggestion | unverified | hallucinated | unchecked | unknown. The last two
-    mean "no result" and never count as verified.
-    """
-    base = str(ref.get("status") or "").strip().lower()
-    if base == "hallucinated":
-        base = "hallucination"
-    llm_match = _llm_found_matches_citation(ref)
-
-    # False-hallucination override: clearly-matching LLM metadata wins.
-    if base == "hallucination" and llm_match:
-        return "verified"
-    if base == "hallucination":
-        return "hallucinated"
-
-    has_suggestions = bool(ref.get("suggestions"))
-    if llm_match:
-        return "suggestion" if has_suggestions else "verified"
-
-    # Real (non-"unverified") error entries elevate the ref to error.
-    has_errors = any(
-        isinstance(e, dict) and (e.get("error_type") or "").lower() != "unverified"
-        for e in (ref.get("errors") or [])
-    )
-    has_warnings = bool(ref.get("warnings"))
-
-    if has_errors:
-        return "error"
-    if has_warnings:
-        return "warning"
-    if base in UNFINISHED_REFERENCE_STATUSES or base in NOT_CHECKED_REFERENCE_STATUSES:
-        return "unchecked"
-    if base not in FINAL_REFERENCE_STATUSES:
-        return "unknown"
-    if has_suggestions:
-        return "suggestion"
-    if base == "unverified":
-        return "unverified"
-    # Verified, or the backend labelled it but no concrete issue survives.
-    return "verified"
+    """The shared status, for a finished check. Reports say "hallucinated"."""
+    # An export is a snapshot: a review still marked as pending will not be shown.
+    status = effective_reference_status({**ref, "hallucination_check_pending": False})
+    return "hallucinated" if status == "hallucination" else status
 
 
 # --------------------------------------------------------------------------- #

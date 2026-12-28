@@ -16,9 +16,12 @@ from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
 from backend.reference_status import (
-    FINAL_REFERENCE_STATUSES,
     NOT_CHECKED_REFERENCE_STATUSES,
     UNFINISHED_REFERENCE_STATUSES,
+    base_reference_status,
+    effective_reference_status,
+    is_citation_error,
+    llm_found_the_cited_work,
 )
 
 # Module logger. Several call sites in this file (Seen-Refs backstop,
@@ -203,108 +206,9 @@ def get_logs_dir() -> Path:
     return log_dir
 
 
-def _base_reference_status(ref: Dict[str, Any]) -> str:
-    status = str(ref.get("status") or "").strip().lower()
-    return "hallucination" if status == "hallucinated" else status
-
-
-def _normalize_for_metadata_comparison(value: Any) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
-
-
-def _normalize_author_tokens(value: Any) -> List[str]:
-    return [token for token in _normalize_for_metadata_comparison(value).split(" ") if token]
-
-
-def _parse_found_authors(value: Any) -> List[str]:
-    text = str(value or "").strip()
-    if not text or text.upper() == "NONE":
-        return []
-    separator = ";" if ";" in text else ","
-    return [author.strip() for author in text.split(separator) if author.strip()]
-
-
-def _author_matches(cited_author: Any, found_author: Any) -> bool:
-    cited_tokens = _normalize_author_tokens(cited_author)
-    found_tokens = _normalize_author_tokens(found_author)
-    if not cited_tokens or not found_tokens:
-        return False
-
-    cited_last = cited_tokens[-1]
-    found_last = found_tokens[-1]
-    if cited_last != found_last:
-        return False
-
-    cited = " ".join(cited_tokens)
-    found = " ".join(found_tokens)
-    if cited == found or cited in found or found in cited:
-        return True
-
-    cited_given_tokens = [token for token in cited_tokens[:-1] if len(token) > 1]
-    found_given_tokens = {token for token in found_tokens[:-1] if len(token) > 1}
-    return any(token in found_given_tokens for token in cited_given_tokens)
-
-
-def _authors_substantially_match(cited_authors: Any, found_authors_text: Any) -> bool:
-    cited = [author for author in (cited_authors or []) if author]
-    found = _parse_found_authors(found_authors_text)
-    if not cited or not found:
-        return False
-
-    matched_count = sum(
-        1 for cited_author in cited
-        if any(_author_matches(cited_author, found_author) for found_author in found)
-    )
-    required_matches = len(cited) - 1 if len(cited) >= 3 else len(cited)
-    return matched_count >= required_matches
-
-
-def _llm_found_metadata_matches_citation(ref: Dict[str, Any]) -> bool:
-    assessment = ref.get("hallucination_assessment") or {}
-    return (
-        assessment.get("verdict") == "LIKELY"
-        and bool(assessment.get("link"))
-        and _normalize_for_metadata_comparison(assessment.get("found_title"))
-            == _normalize_for_metadata_comparison(ref.get("title"))
-        and _authors_substantially_match(ref.get("authors"), assessment.get("found_authors"))
-        and (not ref.get("year") or str(ref.get("year")) in str(assessment.get("found_year") or ""))
-    )
-
-
-def _get_effective_reference_status(ref: Dict[str, Any], is_complete: bool) -> str:
-    base_status = _base_reference_status(ref)
-    llm_match = _llm_found_metadata_matches_citation(ref)
-
-    if ref.get("hallucination_check_pending") and not ref.get("hallucination_assessment"):
-        return "checking"
-    if base_status == "unverified" and not ref.get("hallucination_assessment") and not is_complete:
-        return "checking"
-    if base_status == "hallucination" and llm_match:
-        return "verified"
-    if base_status == "hallucination":
-        return "hallucination"
-    if llm_match:
-        return "suggestion" if ref.get("suggestions") else "verified"
-
-    errors = ref.get("errors") or []
-    warnings = ref.get("warnings") or []
-    suggestions = ref.get("suggestions") or []
-    has_errors = any(str((error or {}).get("error_type") or "").lower() != "unverified" for error in errors)
-    if has_errors:
-        return "error"
-    if warnings:
-        return "warning"
-    if base_status in UNFINISHED_REFERENCE_STATUSES:
-        return "unchecked" if is_complete else ("pending" if base_status == "pending" else "checking")
-    if base_status in NOT_CHECKED_REFERENCE_STATUSES:
-        return "unchecked"
-    if base_status not in FINAL_REFERENCE_STATUSES:
-        return "pending" if not base_status and not is_complete else "unknown"
-    if suggestions:
-        return "suggestion"
-    if base_status in {"error", "warning", "suggestion"}:
-        return "verified"
-    return base_status
+_base_reference_status = base_reference_status
+_llm_found_metadata_matches_citation = llm_found_the_cited_work
+_get_effective_reference_status = effective_reference_status
 
 
 def _compute_reference_buckets_from_results(
@@ -364,8 +268,7 @@ def _compute_reference_buckets_from_results(
 
         if effective_status != "hallucination" and not llm_match:
             errors_count += sum(
-                1 for error in errors
-                if str((error or {}).get("error_type") or "").lower() != "unverified"
+                1 for error in errors if is_citation_error(error)
             )
             warnings_count += len(warnings)
         if effective_status != "hallucination":

@@ -1,7 +1,7 @@
 // The lookup failed; the citation itself was not found to differ. Mirrors
-// LOOKUP_FAILURES in src/refchecker/claims/tiers.py.
+// LOOKUP_FAILURES in src/refchecker/core/reference_status.py.
 const LOOKUP_FAILURES = ['api_failure', 'processing_failed', 'check_failed']
-const isLookupFailure = (issue) => LOOKUP_FAILURES.includes((issue?.error_type || '').toLowerCase())
+export const isLookupFailure = (issue) => LOOKUP_FAILURES.includes((issue?.error_type || '').toLowerCase())
 
 const FINAL_STATUSES = ['error', 'warning', 'suggestion', 'unverified', 'verified', 'hallucination']
 const UNFINISHED_STATUSES = ['pending', 'checking', 'in_progress', 'queued', 'processing', 'started']
@@ -109,7 +109,8 @@ export const isFinalUnverified = (reference = {}) => (
  *
  * Safe to apply to its own output. A reference nobody checked is 'unchecked'
  * and a status this version does not know is 'unknown': neither is ever a pass.
- * backend/database.py and backend/export.py mirror these rules.
+ * Mirrors effective_reference_status in src/refchecker/core/reference_status.py;
+ * both run against tests/fixtures/reference_status_cases.json.
  */
 export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = false) => {
   const baseStatus = baseStatusOf(reference)

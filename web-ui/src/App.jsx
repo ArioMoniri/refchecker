@@ -5,7 +5,6 @@ import DebugPanel from './components/DebugPanel'
 import LiveWebSocketManager from './components/LiveWebSocketManager'
 import LoginPage from './components/Auth/LoginPage'
 import UserMenu from './components/Auth/UserMenu'
-import CuratorWorkspace from './components/Curator/CuratorWorkspace'
 import TeamMenu from './components/Auth/TeamMenu'
 import SupportMenu from './components/common/SupportMenu'
 import UpdateBanner from './components/common/UpdateBanner'
@@ -14,6 +13,7 @@ import SegmentedControl from './components/common/SegmentedControl'
 import Icon, { LogoMark, Spinner } from './components/common/Icon'
 import { GitHubLogo } from './components/common/BrandIcons'
 import lazyPanel from './components/common/lazyPanel'
+import { useCuratorStore } from './stores/useCuratorStore'
 import { applyGlassMode, applyTheme, THEME_KEY } from './utils/appearance'
 import { useViewStore } from './stores/useViewStore'
 import { useResearchStore } from './stores/useResearchStore'
@@ -28,6 +28,7 @@ const UPSTREAM_GITHUB_URL = 'https://github.com/markrussinovich/refchecker'
 
 const SettingsPanel = lazyPanel(() => import('./components/Settings/SettingsPanel'), { overlay: true })
 const AdminPanel = lazyPanel(() => import('./components/Admin/AdminPanel'), { overlay: true })
+const CuratorWorkspace = lazyPanel(() => import('./components/Curator/CuratorWorkspace'), { overlay: true })
 const ResearchPanel = lazyPanel(() => import('./components/Research/ResearchPanel'), { overlay: true })
 
 function App() {
@@ -86,6 +87,7 @@ function App() {
   const settingsUsed = useOnce(useSettingsStore(s => s.isSettingsOpen))
   const researchUsed = useOnce(useResearchStore(s => s.isOpen))
   const adminUsed = useOnce(adminOpen)
+  const curatorUsed = useOnce(useCuratorStore(s => s.isOpen))
 
   // Mobile sidebar drawer state
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -244,7 +246,7 @@ function App() {
       {researchUsed && <ResearchPanel />}
 
       {/* Full-text finder + dataset curator (opened from the sidebar) */}
-      <CuratorWorkspace />
+      {curatorUsed && <CuratorWorkspace />}
     </div>
   )
 }

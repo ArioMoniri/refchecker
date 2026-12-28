@@ -24,7 +24,7 @@ const notIndexed = {
 describe('kinds of unverified references', () => {
   it('shows a work that is not public at once, without a spinner', () => {
     render(<ReferenceCard reference={notPublic} index={0} isCheckComplete={false} />)
-    expect(screen.getByRole('img', { name: 'Unverified, not a public work' })).toBeInTheDocument()
+    expect(screen.getByText('Unverified')).toBeInTheDocument()
     expect(screen.getByText('Not a public work')).toBeInTheDocument()
     expect(screen.getByText(NOT_PUBLIC)).toBeInTheDocument()
     expect(screen.queryByText(/Could not verify/)).toBeNull()
@@ -53,13 +53,22 @@ describe('kinds of unverified references', () => {
     expect(screen.getByText(/Some sources did not answer, so this result is incomplete/)).toBeInTheDocument()
   })
 
+  it('never says "not found" when the lookup itself failed', () => {
+    render(<ReferenceCard index={0} isCheckComplete reference={{
+      title: 'Imaginary shunts', status: 'error', warnings: [], errors: [{ error_type: 'api_failure', error_details: 'OpenAlex returned HTTP 503' }],
+    }} />)
+    expect(screen.getByText(/^Could not check: a source did not answer/)).toBeInTheDocument()
+    expect(screen.getByText('OpenAlex returned HTTP 503')).toBeInTheDocument()
+    expect(screen.queryByText(/not found|Error:/)).toBeNull()
+  })
+
   it('leaves works that are not public out of the health score', () => {
     const verified = { title: 'A', status: 'verified', errors: [], warnings: [] }
     const { rerender } = render(<HealthBadge references={[verified, notPublic]} />)
     expect(screen.getByText('100%')).toBeInTheDocument()
     expect(screen.getByTitle(/1 total · 1 not public, left out/)).toBeInTheDocument()
     rerender(<HealthBadge references={[notPublic]} />)
-    expect(screen.getByText('—')).toBeInTheDocument()
+    expect(screen.getByText('not available')).toBeInTheDocument()
   })
 
   it('names the kinds in the CSV and counts them in the text report', () => {
@@ -113,7 +122,7 @@ describe('kinds of unverified references', () => {
       title: 'Imaginary shunts', status: 'unverified', errors: [{ error_type: 'unverified', error_details: 'Paper not found by any checker' }],
     }} />)
     expect(screen.getByText('Could not verify: Imaginary shunts')).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: 'Unverified' })).toBeInTheDocument()
+    expect(screen.getByText('Unverified')).toBeInTheDocument()
   })
 })
 

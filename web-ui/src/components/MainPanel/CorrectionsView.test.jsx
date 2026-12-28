@@ -87,8 +87,8 @@ describe('CorrectionsView — references without a correction', () => {
 
   it('numbers references as the reference cards do, from 1', () => {
     render(<CorrectionsView isCheckComplete references={[...FLAGGED_REFS, unverified('ref-4')]} />)
-    expect(screen.getByText(/A Flagged Reference/, { selector: 'strong' })).toHaveTextContent('[1] A Flagged Reference')
-    expect(screen.getByText(/Imaginary ref-4/, { selector: 'strong' })).toHaveTextContent('[5] Imaginary ref-4')
+    expect(screen.getByTitle('A Flagged Reference')).toHaveTextContent('[1] A Flagged Reference')
+    expect(screen.getByTitle('Imaginary ref-4')).toHaveTextContent('[5] Imaginary ref-4')
   })
 
   it('offers no fix when nothing would change, and says why a work may be missing', () => {

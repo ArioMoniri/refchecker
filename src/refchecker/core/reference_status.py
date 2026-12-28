@@ -17,14 +17,15 @@ came back as an error through the normal batch flow.
 Both callers now share the implementation below.
 """
 
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from refchecker.core.not_found_kind import NOTHING_SEARCHED_KINDS
 from refchecker.utils.error_utils import MERGE_FIELDS, is_note
 
 
-# The per-reference statuses, shared by the history counters (database.py) and
-# the report export (export.py). web-ui/src/utils/referenceStatus.js mirrors
-# them. Anything outside these sets is "unknown" and never counts as verified.
+# The per-reference statuses. web-ui/src/utils/referenceStatus.js mirrors them.
+# Anything outside these sets is "unknown" and never counts as verified.
 FINAL_REFERENCE_STATUSES = frozenset(
     {"error", "warning", "suggestion", "unverified", "verified", "hallucination"})
 UNFINISHED_REFERENCE_STATUSES = frozenset(
@@ -32,6 +33,109 @@ UNFINISHED_REFERENCE_STATUSES = frozenset(
 # The run ended, or gave up on the reference, before there was a result.
 NOT_CHECKED_REFERENCE_STATUSES = frozenset(
     {"unchecked", "not_checked", "cancelled", "canceled", "timeout", "timed_out", "skipped"})
+
+#: Findings that say a lookup failed. The citation itself was not found to differ.
+LOOKUP_FAILURES = frozenset({"api_failure", "processing_failed", "check_failed"})
+
+
+def base_reference_status(ref: Dict[str, Any]) -> str:
+    """The stored status in its current spelling, '' when there is none."""
+    status = str(ref.get("status") or "").strip().lower()
+    return "hallucination" if status == "hallucinated" else status
+
+
+def is_citation_error(issue: Any) -> bool:
+    """True for an entry of ``errors`` that says the citation is wrong."""
+    if not isinstance(issue, dict):
+        return False
+    kind = str(issue.get("error_type") or "").lower()
+    return kind != "unverified" and kind not in LOOKUP_FAILURES
+
+
+def _words(value: Any) -> List[str]:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).split()
+
+
+def _names(authors: Any) -> List[str]:
+    if isinstance(authors, str):
+        authors = [authors]
+    names = [author.get("name") if isinstance(author, dict) else author for author in authors or []]
+    return [str(name) for name in names if name]
+
+
+def _found_names(value: Any) -> List[str]:
+    text = str(value or "").strip()
+    if not text or text.upper() == "NONE":
+        return []
+    return [part.strip() for part in text.split(";" if ";" in text else ",") if part.strip()]
+
+
+def _same_author(cited: str, found: str) -> bool:
+    cited_words, found_words = _words(cited), _words(found)
+    if not cited_words or not found_words or cited_words[-1] != found_words[-1]:
+        return False
+    cited_text, found_text = " ".join(cited_words), " ".join(found_words)
+    if cited_text in found_text or found_text in cited_text:
+        return True
+    given = {word for word in found_words[:-1] if len(word) > 1}
+    return any(word in given for word in cited_words[:-1] if len(word) > 1)
+
+
+def llm_found_the_cited_work(ref: Dict[str, Any]) -> bool:
+    """The model flagged the reference, but the record it found is the cited work."""
+    assessment = ref.get("hallucination_assessment")
+    if not isinstance(assessment, dict) or assessment.get("verdict") != "LIKELY" or not assessment.get("link"):
+        return False
+    if _words(assessment.get("found_title")) != _words(ref.get("title")):
+        return False
+    cited, found = _names(ref.get("authors")), _found_names(assessment.get("found_authors"))
+    if not cited or not found:
+        return False
+    matched = sum(1 for author in cited if any(_same_author(author, other) for other in found))
+    if matched < (len(cited) - 1 if len(cited) >= 3 else len(cited)):
+        return False
+    year = ref.get("year")
+    return not year or str(year) in str(assessment.get("found_year") or "")
+
+
+def effective_reference_status(ref: Dict[str, Any], is_complete: bool = True) -> str:
+    """The one status shown and counted for a stored reference, on every surface.
+
+    Used by the history counters, the exported reports and the citation check.
+    ``getEffectiveReferenceStatus`` in web-ui/src/utils/referenceStatus.js
+    mirrors it, and tests/fixtures/reference_status_cases.json runs against
+    both. 'unchecked' and 'unknown' mean "no result" and never count as a pass.
+    """
+    base = base_reference_status(ref)
+    assessment = ref.get("hallucination_assessment")
+    if ref.get("hallucination_check_pending") and not assessment:
+        return "checking"
+    if (base == "unverified" and not assessment and not is_complete
+            and ref.get("unverified_kind") not in NOTHING_SEARCHED_KINDS):
+        return "checking"
+    matched = llm_found_the_cited_work(ref)
+    if base == "hallucination":
+        return "verified" if matched else "hallucination"
+    if matched:
+        return "suggestion" if ref.get("suggestions") else "verified"
+
+    errors = ref.get("errors") or []
+    if any(is_citation_error(issue) for issue in errors):
+        return "error"
+    if ref.get("warnings"):
+        return "warning"
+    if any(isinstance(issue, dict) and str(issue.get("error_type") or "").lower() in LOOKUP_FAILURES for issue in errors):
+        return "unverified"
+    if base in UNFINISHED_REFERENCE_STATUSES:
+        return "unchecked" if is_complete else ("pending" if base == "pending" else "checking")
+    if base in NOT_CHECKED_REFERENCE_STATUSES:
+        return "unchecked"
+    if base not in FINAL_REFERENCE_STATUSES:
+        return "pending" if not base and not is_complete else "unknown"
+    if ref.get("suggestions"):
+        return "suggestion"
+    # Flagged by the checker, but no issue is left.
+    return "verified" if base in {"error", "warning", "suggestion"} else base
 
 
 def sanitize_errors(errors: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:

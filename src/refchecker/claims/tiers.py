@@ -1,9 +1,8 @@
 """Reference existence, shown as three tiers plus "could not check".
 
 This is a view of the verification result the app already has. It makes no
-lookup and no model call. ``effective_status`` mirrors
-``getEffectiveReferenceStatus`` in ``web-ui/src/utils/referenceStatus.js``;
-``tests/fixtures/citation_tiers.json`` runs against both.
+lookup and no model call. The status comes from ``core/reference_status.py``;
+``tests/fixtures/citation_tiers.json`` runs against this and the web UI.
 """
 
 from __future__ import annotations
@@ -11,12 +10,10 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
-from .labels import (TIER_CONSISTENT, TIER_COULD_NOT_CHECK, TIER_LABELS, TIER_MAJOR, TIER_MINOR, TIER_REASONS, TIERS)
+from refchecker.core.reference_status import (LOOKUP_FAILURES, base_reference_status, effective_reference_status,
+                                              llm_found_the_cited_work)
 
-_FINAL = ('error', 'warning', 'suggestion', 'unverified', 'verified', 'hallucination')
-_RUNNING = ('in_progress', 'queued', 'processing', 'started')
-#: Findings that say the lookup failed, not that the citation differs.
-LOOKUP_FAILURES = ('api_failure', 'processing_failed', 'check_failed')
+from .labels import (TIER_CONSISTENT, TIER_COULD_NOT_CHECK, TIER_LABELS, TIER_MAJOR, TIER_MINOR, TIER_REASONS, TIERS)
 
 _TIER_BY_STATUS = {
     'verified': TIER_CONSISTENT,
@@ -27,81 +24,8 @@ _TIER_BY_STATUS = {
 }
 
 
-def _norm(value: Any) -> str:
-    return re.sub(r'[^a-z0-9]+', ' ', str(value or '').lower()).strip()
-
-
-def _found_authors(value: Any) -> List[str]:
-    text = str(value or '').strip()
-    if not text or text.upper() == 'NONE':
-        return []
-    return [part.strip() for part in text.split(';' if ';' in text else ',') if part.strip()]
-
-
-def _author_matches(cited: Any, found: str) -> bool:
-    cited_tokens, found_tokens = _norm(cited).split(), _norm(found).split()
-    if not cited_tokens or not found_tokens or cited_tokens[-1] != found_tokens[-1]:
-        return False
-    cited_text, found_text = ' '.join(cited_tokens), ' '.join(found_tokens)
-    if cited_text in found_text or found_text in cited_text:
-        return True
-    given = {token for token in found_tokens[:-1] if len(token) > 1}
-    return any(token in given for token in cited_tokens[:-1] if len(token) > 1)
-
-
-def llm_match(reference: Dict[str, Any]) -> bool:
-    """The model flagged the reference, but what it found is the cited work."""
-    assessment = reference.get('hallucination_assessment') or {}
-    if assessment.get('verdict') != 'LIKELY' or not assessment.get('link'):
-        return False
-    if _norm(assessment.get('found_title')) != _norm(reference.get('title')):
-        return False
-    cited = [author for author in (reference.get('authors') or []) if author]
-    found = _found_authors(assessment.get('found_authors'))
-    if not cited or not found:
-        return False
-    matched = sum(1 for author in cited if any(_author_matches(author, other) for other in found))
-    if matched < (len(cited) - 1 if len(cited) >= 3 else len(cited)):
-        return False
-    year = reference.get('year')
-    return not year or str(year) in str(assessment.get('found_year') or '')
-
-
 def _error_types(reference: Dict[str, Any]) -> List[str]:
     return [str((item or {}).get('error_type') or '').lower() for item in (reference.get('errors') or [])]
-
-
-def effective_status(reference: Dict[str, Any], is_complete: bool = True) -> str:
-    """The status whose icon the app shows for this reference."""
-    base = str(reference.get('status') or '').strip().lower()
-    assessment = reference.get('hallucination_assessment')
-    matched = llm_match(reference)
-    if reference.get('hallucination_check_pending') and not assessment:
-        return 'checking'
-    if base == 'unverified' and not assessment and not is_complete:
-        return 'checking'
-    if base == 'hallucination':
-        return 'verified' if matched else 'hallucination'
-    if matched:
-        return 'suggestion' if reference.get('suggestions') else 'verified'
-    types = _error_types(reference)
-    if any(kind != 'unverified' and kind not in LOOKUP_FAILURES for kind in types):
-        return 'error'
-    if reference.get('warnings'):
-        return 'warning'
-    if any(kind in LOOKUP_FAILURES for kind in types):
-        return 'unverified'
-    if reference.get('suggestions'):
-        return 'suggestion'
-    if base in ('error', 'warning', 'suggestion'):
-        return 'verified'
-    if base in _FINAL:
-        return base
-    if base == 'pending' or base == 'checking' or base in _RUNNING:
-        if is_complete:
-            return 'unchecked'
-        return 'pending' if base == 'pending' else 'checking'
-    return 'verified'
 
 
 def _incomplete(reference: Dict[str, Any], status: str) -> bool:
@@ -111,9 +35,9 @@ def _incomplete(reference: Dict[str, Any], status: str) -> bool:
     findings that the chosen citation style hides. Here the row is as stored,
     so nothing shows that the details match.
     """
-    if status != 'verified' or llm_match(reference):
+    if status != 'verified' or llm_found_the_cited_work(reference):
         return False
-    return str(reference.get('status') or '').strip().lower() != 'verified'
+    return base_reference_status(reference) != 'verified'
 
 
 def tier_for_status(status: str) -> str:
@@ -142,11 +66,14 @@ def _issues(reference: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _could_not_check_reason(reference: Dict[str, Any], status: str) -> str:
-    if status == 'verified':
+    if status in ('verified', 'unknown'):
         return 'incomplete_result'
     if status in ('pending', 'checking', 'unchecked'):
         return 'not_finished'
-    if any(kind in LOOKUP_FAILURES for kind in _error_types(reference)):
+    kind = reference.get('unverified_kind')
+    if kind in ('not_a_public_work', 'unparsed_reference'):
+        return kind
+    if any(code in LOOKUP_FAILURES for code in _error_types(reference)):
         return 'source_failed'
     # The verifier names the sources that did not answer in the finding itself.
     details = ' '.join(str((item or {}).get('error_details') or '') for item in reference.get('errors') or [])
@@ -157,7 +84,7 @@ def _could_not_check_reason(reference: Dict[str, Any], status: str) -> str:
 
 def existence_row(reference: Dict[str, Any], is_complete: bool = True) -> Dict[str, Any]:
     """The existing verification result of one reference, as a tier."""
-    status = effective_status(reference, is_complete)
+    status = effective_reference_status(reference, is_complete)
     tier = TIER_COULD_NOT_CHECK if _incomplete(reference, status) else tier_for_status(status)
     reason = _could_not_check_reason(reference, status) if tier == TIER_COULD_NOT_CHECK else None
     assessment = reference.get('hallucination_assessment') or {}

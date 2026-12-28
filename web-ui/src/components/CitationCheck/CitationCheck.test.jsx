@@ -138,7 +138,7 @@ describe('workspace', () => {
     const dialog = await open()
     expect(within(dialog).getByRole('listbox', { name: 'Claims' })).toBeInTheDocument()
     expect(within(dialog).getAllByRole('option')).toHaveLength(4)
-    expect(within(dialog).getByText('2 of 3 sentences located')).toBeInTheDocument()
+    expect(await within(dialog).findByText('2 of 3 sentences located')).toBeInTheDocument()
     expect(api.startCitationCheck).not.toHaveBeenCalled()
     expect(document.activeElement).toHaveTextContent('Citation check')
   })

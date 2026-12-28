@@ -140,7 +140,9 @@ export default function VerdictBlock({
   suggestions = [],
   hiddenByStyle = [],  // differences the citation style allows: shown, not counted
   styleName,
-  kind, kindReason, onOpenLink,
+  kind, kindReason,    // why no source holds it, or none was searched (core/not_found_kind.py)
+  lookupFailed = false, // no answer came, so nothing is known about the reference
+  onOpenLink,
   pendingNote,         // progress of the hallucination check
 }) {
   if (!assessment && unverifiedReason == null && !errors.length && !warnings.length && !suggestions.length && !hiddenByStyle.length && !pendingNote) return null
@@ -189,6 +191,11 @@ export default function VerdictBlock({
               <>
                 <div>{kindReason}</div>
                 {kind === 'not_indexed_expected' && <div>Sources: <LinkedText text={unverifiedReason} /></div>}
+              </>
+            ) : lookupFailed ? (
+              <>
+                <div>Could not check: a source did not answer. Check the reference again later.</div>
+                <div className="rc-hint"><LinkedText text={unverifiedReason} /></div>
               </>
             ) : (
               <>

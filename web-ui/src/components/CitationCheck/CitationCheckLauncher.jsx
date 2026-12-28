@@ -1,9 +1,11 @@
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import CitationCheckWorkspace from './CitationCheckWorkspace'
+import lazyPanel from '../common/lazyPanel'
 import { countsLine } from './citationCheck'
 import { useCitationCheck } from './useCitationCheck'
 import './citationCheck.css'
+
+const CitationCheckWorkspace = lazyPanel(() => import('./CitationCheckWorkspace'), { overlay: true })
 
 /** Bring the reference's row in the Corrections tab into view, once that tab has been drawn. */
 function showCorrection(row, tries = 60) {

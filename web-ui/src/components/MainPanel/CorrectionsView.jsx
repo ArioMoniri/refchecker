@@ -874,7 +874,7 @@ export default function CorrectionsView({ references, isCheckComplete = false, r
                 </div>
                 <div className="p-3" style={{ borderLeft: '1px solid var(--color-border)', minWidth: 0 }}>
                   <div className="text-xs mb-1 flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
-                    Suggested correction
+                    {hasFix || decision ? 'Suggested correction' : 'No correction to suggest'}
                     {decision?.status === 'edited' && <span style={{ color: 'var(--color-accent)' }}>(edited)</span>}
                   </div>
                   {editingKey === key ? (

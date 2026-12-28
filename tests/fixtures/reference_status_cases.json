@@ -21,5 +21,12 @@
   {"name": "an object property name", "ref": {"status": "__proto__"}, "done": "unknown", "running": "unknown"},
   {"name": "unknown", "ref": {"status": "unknown"}, "done": "unknown", "running": "unknown"},
   {"name": "empty", "ref": {"status": ""}, "done": "unknown", "running": "pending"},
-  {"name": "missing", "ref": {}, "done": "unknown", "running": "pending"}
+  {"name": "missing", "ref": {}, "done": "unknown", "running": "pending"},
+  {"name": "only a failed lookup (api_failure)", "ref": {"status": "error", "errors": [{"error_type": "api_failure"}]}, "done": "unverified", "running": "unverified"},
+  {"name": "only a failed lookup (processing_failed)", "ref": {"status": "error", "errors": [{"error_type": "processing_failed"}]}, "done": "unverified", "running": "unverified"},
+  {"name": "only a failed lookup (check_failed)", "ref": {"status": "error", "errors": [{"error_type": "check_failed"}]}, "done": "unverified", "running": "unverified"},
+  {"name": "a failed lookup and a real error", "ref": {"status": "error", "errors": [{"error_type": "api_failure"}, {"error_type": "author"}]}, "done": "error", "running": "error"},
+  {"name": "a failed lookup and a warning", "ref": {"status": "error", "errors": [{"error_type": "api_failure"}], "warnings": [{"error_type": "year"}]}, "done": "warning", "running": "warning"},
+  {"name": "not a public work is final at once", "ref": {"status": "unverified", "unverified_kind": "not_a_public_work"}, "done": "unverified", "running": "unverified"},
+  {"name": "often not indexed still gets a review", "ref": {"status": "unverified", "unverified_kind": "not_indexed_expected"}, "done": "unverified", "running": "checking"}
 ]

@@ -15,6 +15,11 @@
   {"name": "never finished", "reference": {"status": "pending"}, "status": "unchecked", "tier": "could_not_check", "reason": "not_finished"},
   {"name": "error status without a listed error", "reference": {"status": "error"}, "status": "verified", "tier": "could_not_check", "reason": "incomplete_result"},
   {"name": "warning status with empty lists", "reference": {"status": "warning", "errors": [], "warnings": []}, "status": "verified", "tier": "could_not_check", "reason": "incomplete_result"},
-  {"name": "no status", "reference": {"title": "Synthetic work"}, "status": "verified", "tier": "could_not_check", "reason": "incomplete_result"},
-  {"name": "review pending", "reference": {"status": "unverified", "hallucination_check_pending": true}, "status": "checking", "tier": "could_not_check", "reason": "not_finished"}
+  {"name": "no status", "reference": {"title": "Synthetic work"}, "status": "unknown", "tier": "could_not_check", "reason": "incomplete_result"},
+  {"name": "review pending", "reference": {"status": "unverified", "hallucination_check_pending": true}, "status": "checking", "tier": "could_not_check", "reason": "not_finished"},
+  {"name": "a stored status nobody knows", "reference": {"status": "weird"}, "status": "unknown", "tier": "could_not_check", "reason": "incomplete_result"},
+  {"name": "hallucinated, the older spelling", "reference": {"status": "hallucinated"}, "status": "hallucination", "tier": "major"},
+  {"name": "timed out", "reference": {"status": "timeout"}, "status": "unchecked", "tier": "could_not_check", "reason": "not_finished"},
+  {"name": "not a public work", "reference": {"status": "unverified", "unverified_kind": "not_a_public_work", "errors": [{"error_type": "unverified"}]}, "status": "unverified", "tier": "could_not_check", "reason": "not_a_public_work"},
+  {"name": "no title could be read", "reference": {"status": "unverified", "unverified_kind": "unparsed_reference", "errors": [{"error_type": "unverified"}]}, "status": "unverified", "tier": "could_not_check", "reason": "unparsed_reference"}
 ]

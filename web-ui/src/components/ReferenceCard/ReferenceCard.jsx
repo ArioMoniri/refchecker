@@ -16,6 +16,7 @@ import {
 import {
   getEffectiveReferenceStatus,
   hasTitle,
+  isLookupFailure,
   llmFoundMetadataMatchesCitation,
   NO_TITLE,
 } from '../../utils/referenceStatus'
@@ -163,6 +164,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const kind = status === 'unverified' || (reference.unverified_kind === 'not_a_public_work' && status !== 'hallucination')
     ? reference.unverified_kind : null
   const unverifiedDetails = reference.errors?.find(e => e?.error_type === 'unverified')?.error_details
+  // The lookup itself failed: say so, and never that the work was not found.
+  const lookupFailure = unverifiedDetails ? null : reference.errors?.find(isLookupFailure)
   const noTitleRead = !hasTitle(reference) && !reference.cited_url && Boolean(originalReference?.raw_text)
 
   // Subscribe to the shared citation-style store so the card re-renders
@@ -321,7 +324,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     }, activeFormat)
   })
   const displayErrors = (reference.errors || [])
-    .filter(issue => issue.error_type && issue.error_type !== 'unverified')
+    .filter(issue => issue.error_type && issue.error_type !== 'unverified' && !isLookupFailure(issue))
     .filter(() => !foundMetadataMatchesCitation)
     .filter(issue => {
       // Same style-aware suppression for errors typed as 'venue'.
@@ -468,11 +471,12 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           title={noTitleRead ? 'no title found in this citation' : reference.title}
           kind={kind}
           kindReason={reference.unverified_reason}
+          lookupFailed={Boolean(lookupFailure)}
           onOpenLink={handleExternalClick}
           assessment={reference.hallucination_assessment?.verdict === 'LIKELY' && !foundMetadataMatchesCitation
             ? reference.hallucination_assessment : null}
-          unverifiedReason={status === 'unverified'
-            ? (unverifiedDetails || 'Paper not found by any checker')
+          unverifiedReason={status === 'unverified' || lookupFailure
+            ? (unverifiedDetails || lookupFailure?.error_details || 'Paper not found by any checker')
             : null}
           errors={displayErrors}
           warnings={displayWarnings}
