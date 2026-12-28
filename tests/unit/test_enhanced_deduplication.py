@@ -237,3 +237,12 @@ class TestEnhancedDeduplication:
         assert any('Awq:' in title for title in titles), "Should keep first AWQ occurrence"
         assert any('Different Paper' in title for title in titles), "Should keep different paper"
         assert not any(title.startswith('AWQ:') for title in titles), "Should not keep duplicate AWQ"
+
+    @pytest.mark.parametrize('second,kept', [
+        ({}, 1), ({'doi': '10.5555/b'}, 2), ({'doi': 'https://doi.org/10.5555/A'}, 1), ({'doi': '', 'year': 2001, 'authors': ['B Doe']}, 2),
+        ({'doi': '', 'year': 2001}, 1), ({'doi': '', 'authors': ['Alder, B.']}, 1), ({'doi': None, 'authors': [{'name': 'Ann Roe'}]}, 1),
+    ])
+    def test_works_that_share_a_title_are_both_checked(self, second, kept):
+        """'Editorial' by Roe 1999 and 'Editorial' by Doe 2001, or one title with two DOIs, are two entries."""
+        first = {'title': 'Editorial', 'authors': ['A Roe'], 'year': 1999, 'doi': '10.5555/a'}
+        assert len(self.checker._deduplicate_bibliography_entries([first, {**first, **second}])) == kept

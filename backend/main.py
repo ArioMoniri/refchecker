@@ -3430,20 +3430,19 @@ async def get_check_health(check_id: int, current_user: UserInfo = Depends(requi
 
 @app.get("/api/check/{check_id}/retractions")
 async def get_check_retractions(check_id: int, current_user: UserInfo = Depends(require_user)):
-    """Flag cited references that OpenAlex reports as retracted (real signal only).
+    """Retractions, withdrawals, concerns, corrections and journal versions of cited preprints.
 
-    On-demand (one batched OpenAlex query). References with no DOI -> 'no_doi';
-    DOIs not found -> 'unknown'; never a fabricated retraction.
+    On demand, through the shared core (refchecker.notices). No identifier ->
+    'no_doi'; no record or no answer -> 'unknown', never 'clean'.
     """
     try:
         # Team-aware read (R26): retraction check operates on the already-shared
         # reference list, so a team member viewing the shared check may run it.
         check = await _get_accessible_check_or_404(check_id, current_user)
         from backend import export as _export
-        from backend.retraction import check_retractions
+        from refchecker import notices
         refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
-        result = await asyncio.to_thread(check_retractions, refs)
-        return result
+        return await asyncio.to_thread(notices.check_notices, refs)
     except HTTPException:
         raise
     except Exception as e:

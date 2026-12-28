@@ -1280,3 +1280,17 @@ class TestLigatureExpansion:
     def test_mixed_ligatures_and_diacritics(self):
         """Ligatures combined with diacritics should both be normalized."""
         assert normalize_diacritics('Rényi diﬀerential privacy') == 'Renyi differential privacy'
+
+
+@pytest.mark.parametrize('short,full,different', [
+    ('AAAI', 'Proceedings of the AAAI Conference on Artificial Intelligence', False), ('AAAI 2023', 'AAAI Conference on Artificial Intelligence', False),
+    ('KDD', 'Proceedings of the 25th ACM SIGKDD International Conference on Knowledge Discovery & Data Mining', False),
+    ('EACL', 'Proceedings of the 16th Conference of the European Chapter of the Association for Computational Linguistics', False),
+    ('AISTATS', 'International Conference on Artificial Intelligence and Statistics', False), ('WWW', 'Proceedings of The Web Conference 2020', False),
+    ('COLT', 'Annual Conference Computational Learning Theory', False), ('EXCL', 'Example Conference on Shunts (EXCL 2021)', False),
+    ('AAAI', 'AAAI/ACM Conference on AI, Ethics, and Society', True), ('IJCAI', 'Proceedings of the AAAI Conference on Artificial Intelligence', True),
+    ('KDD', 'Pacific-Asia Conference on Knowledge Discovery and Data Mining', True), ('ICML', 'AAAI Conference on Artificial Intelligence', True),
+])
+def test_conference_acronym_and_full_name(short, full, different):
+    from refchecker.utils.text_utils import are_venues_substantially_different as differ
+    assert differ(short, full) is different and differ(full, short) is different

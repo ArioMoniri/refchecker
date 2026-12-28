@@ -352,7 +352,7 @@ class ArxivReferenceChecker:
         self.fatal_error = False
         self.fatal_error_message = None
         self.last_download_error = None
-        # Set by the CLI with --check-claims (refchecker.claims.runner.ClaimCheckJob).
+        # Set by the CLI with --check-claims or --check-retractions (ClaimCheckJob, NoticeJob or both).
         self.claim_check = None
         self._claim_check_results = {}
         self.semantic_scholar_api_key = semantic_scholar_api_key
@@ -5717,7 +5717,22 @@ class ArxivReferenceChecker:
             return bibliography
             
         unique_refs = []
-        seen_titles = set()
+        seen_titles = {}
+
+        def different_works(ref, seen):
+            """Works that share a title ('Editorial', 'Introduction') are told apart by DOI, year or first author."""
+            def values(entry):
+                authors = entry.get('authors') or []
+                first = authors[0] if isinstance(authors, list) and authors else ''
+                if isinstance(first, dict):
+                    first = first.get('name') or ''
+                doi = re.search(r'10\.\S+', str(entry.get('doi') or '').lower().rstrip('.'))
+                return (doi[0] if doi else '', str(entry.get('year') or ''),
+                        frozenset(re.findall(r'[^\W\d_]{3,}', str(first).lower())))
+            (doi_a, year_a, name_a), (doi_b, year_b, name_b) = values(ref), values(seen)
+            if doi_a and doi_b:
+                return doi_a != doi_b
+            return bool(year_a and year_b and year_a != year_b and name_a and name_b and not name_a & name_b)
         
         for ref in bibliography:
             title = ref.get('title', '').strip()
@@ -5730,11 +5745,12 @@ class ArxivReferenceChecker:
             normalized_title = title.lower().strip()
             
             # Check if we've seen this title before (case-insensitive)
-            if normalized_title in seen_titles:
+            seen = seen_titles.setdefault(normalized_title, [])
+            if any(not different_works(ref, earlier) for earlier in seen):
                 logger.debug(f"Skipping duplicate reference: '{title}'")
             else:
                 unique_refs.append(ref)
-                seen_titles.add(normalized_title)
+                seen.append(ref)
                 
         return unique_refs
     
@@ -8009,6 +8025,8 @@ def main():
 
     from refchecker.claims.runner import add_arguments as add_claim_arguments
     add_claim_arguments(parser, evaluation=True)
+    from refchecker.notices.job import add_arguments as add_notice_arguments
+    add_notice_arguments(parser)
 
     args = parser.parse_args()
 
@@ -8196,6 +8214,8 @@ def main():
             args, provider=args.llm_provider, model=args.llm_model, api_key=api_key, endpoint=args.llm_endpoint,
             cache_dir=args.cache, several=bool(args.research_export or (input_specs and len(input_specs) > 1)),
         )
+        from refchecker.notices.job import group, job_from_args as notice_job_from_args
+        claim_check = group(claim_check, notice_job_from_args(args))
     except ValueError as e:
         print(f"Error: {e}")
         return 1
