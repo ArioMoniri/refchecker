@@ -1186,6 +1186,9 @@ class ProgressRefChecker:
                  ai_detection_detectors: Optional[List[str]] = None,
                  watermark_profile: Optional[str] = None,
                  provenance_metadata: bool = False,
+                 chatbot_traces: bool = False,
+                 openai_provenance: bool = False,
+                 openai_provenance_api_key: Optional[str] = None,
                  paperclip_api_key: Optional[str] = None,
                  detection_mode: str = "both",
                  enrich_enabled: bool = True,
@@ -1233,11 +1236,17 @@ class ProgressRefChecker:
             str(k).strip().lower() for k in (ai_detection_detectors or []) if str(k).strip()
         ]
         self.paperclip_api_key = paperclip_api_key
-        # Watermark / provenance checks (opt-in, local, advisory). A profile
-        # name or path enables the keyed SynthID-Text test on the body text;
-        # provenance_metadata reads the PDF's producer/XMP/C2PA metadata.
+        # Watermark / provenance checks (opt-in, advisory). A profile name or
+        # path enables the keyed SynthID-Text test on the body text;
+        # provenance_metadata reads the PDF's metadata and Content Credentials;
+        # chatbot_traces searches for leftover chatbot text. All are local
+        # except openai_provenance, the user's agreement to send the PDF's
+        # pictures (never its text) to OpenAI with their own key.
         self.watermark_profile = (watermark_profile or "").strip() or None
         self.provenance_metadata = bool(provenance_metadata)
+        self.chatbot_traces = bool(chatbot_traces)
+        self.openai_provenance = bool(openai_provenance)
+        self.openai_provenance_api_key = (openai_provenance_api_key or "").strip() or None
         # Cross-source enrichment backfill is ON by default (mirrors the web/API
         # default). The CLI exposes a `--no-enrich` opt-out which sets this to
         # False so verification results carry no backfilled counts/abstract/tldr.
@@ -2970,19 +2979,22 @@ class ProgressRefChecker:
                                     pdf_path: Optional[str]) -> Optional[Dict[str, Any]]:
         """Run the opt-in watermark / provenance checks; None when not requested.
 
-        Local only (no text leaves the machine) and advisory. Never fails the
-        check: a check that cannot run reports ``not_checkable`` itself, and any
-        unexpected error is logged and dropped.
+        The text never leaves the machine; the pictures do only with
+        ``openai_provenance``. The search for leftover chatbot text also runs
+        whenever AI-text detection is on. Never fails the check: a check that
+        cannot run reports ``not_checkable`` itself, and any unexpected error
+        is logged and dropped.
         """
-        profile = getattr(self, "watermark_profile", None)
-        want_metadata = bool(getattr(self, "provenance_metadata", False))
-        if not profile and not want_metadata:
-            return None
         try:
             from refchecker.watermark import run_watermark_checks
             result = await asyncio.to_thread(
-                run_watermark_checks, paper_text, profile=profile,
-                pdf_path=pdf_path, provenance_metadata=want_metadata)
+                run_watermark_checks, paper_text,
+                profile=getattr(self, "watermark_profile", None), pdf_path=pdf_path,
+                provenance_metadata=bool(getattr(self, "provenance_metadata", False)),
+                chatbot_traces=bool(getattr(self, "chatbot_traces", False)
+                                    or getattr(self, "ai_detection_enabled", False)),
+                openai_provenance=bool(getattr(self, "openai_provenance", False)),
+                openai_api_key=getattr(self, "openai_provenance_api_key", None))
         except Exception as e:  # noqa: BLE001
             logger.warning("Watermark/provenance check failed (non-fatal): %s", type(e).__name__)
             return None

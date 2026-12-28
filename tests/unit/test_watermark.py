@@ -120,18 +120,28 @@ def test_score_bits_never_reports_a_probability_above_one():
 def test_only_runnable_providers_are_listed():
     """No placeholder rows: every listed provider can actually run."""
     rows = providers.list_providers()
-    assert [r["key"] for r in rows] == ["synthid-keyed"]
+    assert [r["key"] for r in rows] == ["synthid-keyed", "openai-images"]
     assert all(r["available"] is True and "status" not in r and "reason" not in r for r in rows)
 
 
-def test_no_vendor_endpoint_is_configured_anywhere():
-    """No provider may carry a guessed URL or key name."""
-    for key, p in providers.PROVIDERS.items():
-        assert not ({"url", "endpoint", "api_url", "api_key_env"} & set(p)), key
+def test_only_the_documented_vendor_endpoint_is_called():
+    """No guessed URL: OpenAI's picture check is the only published one."""
     import pathlib
-    src = "".join(f.read_text(encoding="utf-8")
-                  for f in pathlib.Path(watermark.__file__).parent.glob("*.py"))
-    assert "http://" not in src and "https://" not in src
+    import re
+    called = set()
+    for f in pathlib.Path(watermark.__file__).parent.glob("*.py"):
+        source = f.read_text(encoding="utf-8")
+        called |= set(re.findall(r'_?URL = "(https?://[^"]+)"', source))
+        if f.name not in ("openai_provenance.py", "providers.py"):
+            assert "https://" not in source and "requests" not in source, f.name
+    assert called == {"https://api.openai.com/v1/content_provenance_checks"}
+
+
+def test_what_cannot_be_checked_is_named_with_reason_and_link():
+    rows = {r["key"]: r for r in providers.list_cannot_check()}
+    assert set(rows) == {"claude-text", "openai-text", "gemini-text"}
+    assert all(r["reason"] and r["link"].startswith("https://") and r["link_label"] for r in rows.values())
+    assert "private preview" in rows["claude-text"]["reason"]
 
 
 def test_disclaimer_says_what_cannot_be_checked():
@@ -385,6 +395,10 @@ def test_summary_lines_cover_every_outcome():
     assert "PDF metadata: Word\n" in text and "names an AI tool in creator: ChatGPT" in text
     assert "signature not validated" in text and text.endswith(watermark.DISCLAIMER)
 
+    assert "signature not validated" not in "\n".join(watermark.summary_lines({
+        "pdf_metadata": {"available": True, "c2pa": {"present": True}},
+        "content_credentials": {"available": True, "items": [], "images": {"checked": 0}}}))
+
     lines = watermark.summary_lines({"checks": [], "pdf_metadata": {"available": False, "reason": "no_pdf"}})
     assert lines == ["PDF metadata: not available (no_pdf)"]
 
@@ -422,16 +436,27 @@ def test_wrapper_runs_nothing_by_default():
 def test_wrapper_runs_the_checks_and_emits_the_result(monkeypatch, tmp_path):
     seen = {}
 
-    def fake(text, *, profile=None, pdf_path=None, provenance_metadata=False):
-        seen.update(text=text, profile=profile, pdf_path=pdf_path, meta=provenance_metadata)
+    def fake(text, **options):
+        seen.update(options, text=text)
         return {"checks": [], "disclaimer": "d"}
 
     monkeypatch.setattr(watermark, "run_watermark_checks", fake)
     checker, events = _bare_checker(watermark_profile="lab", provenance_metadata=True)
     result = asyncio.run(checker._run_watermark_checks("body", "/p.pdf"))
     assert result == {"checks": [], "disclaimer": "d"}
-    assert seen == {"text": "body", "profile": "lab", "pdf_path": "/p.pdf", "meta": True}
+    assert seen == {"text": "body", "profile": "lab", "pdf_path": "/p.pdf", "provenance_metadata": True,
+                    "chatbot_traces": False, "openai_provenance": False, "openai_api_key": None}
     assert events == [("watermark_result", {"checks": [], "disclaimer": "d", "check_id": 7})]
+
+
+@pytest.mark.parametrize("attrs,runs", [
+    ({}, False), ({"chatbot_traces": True}, True), ({"ai_detection_enabled": True}, True)])
+def test_leftover_chatbot_text_is_searched_when_asked_or_with_ai_detection(attrs, runs):
+    checker, events = _bare_checker(**attrs)
+    result = asyncio.run(checker._run_watermark_checks("Rates fell oaicite:2 in 2021.", None))
+    assert bool(result) is runs and bool(events) is runs
+    if runs:
+        assert result["chatbot_traces"]["status"] == "found"
 
 
 def test_wrapper_never_fails_the_check(monkeypatch):
@@ -456,7 +481,7 @@ def test_cli_lists_providers(profile_dir, capsys):
     rc, out, _ = _cli(["--list-watermark-providers", "--json"], capsys)
     payload = json.loads(out)
     assert rc == 0 and payload["profiles"] == []
-    assert [p["key"] for p in payload["providers"]] == ["synthid-keyed"]
+    assert [p["key"] for p in payload["providers"]] == ["synthid-keyed", "openai-images"]
 
     rc, out, _ = _cli(["--list-watermark-providers"], capsys)
     assert rc == 0 and "synthid-keyed" in out and "NOT AVAILABLE" not in out
@@ -492,15 +517,20 @@ def test_cli_passes_the_options_to_the_shared_checker(monkeypatch):
     import backend.refchecker_wrapper as wrapper
     monkeypatch.setattr(wrapper, "ProgressRefChecker", FakeChecker)
     args = cli.parse_args(["check", "--paper", "x.pdf", "--watermark-profile", "lab",
-                           "--provenance-metadata"])
+                           "--provenance-metadata", "--chatbot-traces", "--openai-provenance"])
     args._selected_detectors = []
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
     cli._build_checker(args)
     assert captured["watermark_profile"] == "lab" and captured["provenance_metadata"] is True
+    assert captured["chatbot_traces"] is True and captured["openai_provenance"] is True
+    assert captured["openai_provenance_api_key"] == "sk-env"
 
     args = cli.parse_args(["check", "--paper", "x.pdf"])
     args._selected_detectors = []
     cli._build_checker(args)
     assert captured["watermark_profile"] is None and captured["provenance_metadata"] is False
+    assert captured["chatbot_traces"] is False and captured["openai_provenance"] is False
+    assert captured["openai_provenance_api_key"] is None      # an unrelated key is not picked up
 
 
 def test_cli_report_prints_the_shared_summary(capsys):
@@ -512,7 +542,7 @@ def test_cli_report_prints_the_shared_summary(capsys):
     cli._print_human_report({"summary": {}, "references": [], "paper_source": "p",
                              "source_type": "file", "watermark": result})
     out = capsys.readouterr().out
-    assert "Watermark / provenance (advisory)" in out
+    assert "AI marks and chatbot traces (advisory)" in out
     for line in watermark.summary_lines(result):
         assert line in out
 
@@ -536,7 +566,7 @@ def client(profile_dir, monkeypatch):
 def test_api_roster_and_profile_lifecycle(client):
     body = client.get("/api/watermark/providers").json()
     assert body["profiles"] == [] and body["disclaimer"] == watermark.DISCLAIMER
-    assert [p["key"] for p in body["providers"]] == ["synthid-keyed"]
+    assert [p["key"] for p in body["providers"]] == ["synthid-keyed", "openai-images"]
 
     r = client.post("/api/watermark/profiles", json=_profile())
     assert r.status_code == 200 and r.json()["profile"]["name"] == "lab"
@@ -582,6 +612,9 @@ def test_api_check_options_reach_the_checker():
     if fields is not None:
         assert "watermark_profile" in fields and "provenance_metadata" in fields
     src = inspect.getsource(backend_main)
+    for name in ("chatbot_traces", "openai_provenance", "openai_provenance_api_key"):
+        assert name in inspect.signature(backend_main.run_check).parameters
+        assert src.count(f"{name}: ") == 5            # two JSON bodies, two forms, the runner
     assert src.count("watermark_profile=watermark_profile, provenance_metadata=provenance_metadata") == 3
 
 
@@ -625,20 +658,33 @@ def test_exports_carry_the_watermark_section():
     from backend import export
     check = _check_with_watermark()
     md = export.serialize_check_to_markdown(check)
-    assert "## Watermark / provenance (advisory)" in md
+    assert "## AI marks and chatbot traces (advisory)" in md
     assert "DETECTED (p = 1e-30" in md and "Not checked" not in md
     assert watermark.DISCLAIMER in md
 
     html = export.serialize_check_to_html(check)
-    assert "Watermark / provenance (advisory)" in html and "DETECTED" in html
+    assert "AI marks and chatbot traces (advisory)" in html and "DETECTED" in html
     assert "<b>marked</b>" not in html and "&lt;b&gt;marked&lt;/b&gt;" in html
 
     batch_md = export.serialize_batch_to_markdown([check, {"paper_title": "Plain", "results": []}])
-    assert batch_md.count("Watermark / provenance (advisory)") == 1
+    assert batch_md.count("AI marks and chatbot traces (advisory)") == 1
 
 
 def test_exports_omit_the_section_when_not_run_or_not_selected():
     from backend import export
-    assert "Watermark" not in export.serialize_check_to_markdown({"paper_title": "P", "results": []})
+    heading = export._WATERMARK_HEADING
+    assert heading not in export.serialize_check_to_markdown({"paper_title": "P", "results": []})
     md = export.serialize_check_to_markdown(_check_with_watermark(), sections={"summary", "references"})
-    assert "Watermark" not in md
+    assert heading not in md
+
+
+def test_every_report_quotes_a_leftover_trace_the_same_way():
+    """CLI, bulk and single exports render the one shared sentence."""
+    from backend import export
+    result = watermark.run_watermark_checks("Rates fell oaicite:2 in 2021.", chatbot_traces=True)
+    check = {"paper_title": "P", "results": [], "watermark": result}
+    line = next(x.strip() for x in watermark.summary_lines(result) if "oaicite:2" in x)
+    assert "line 1 of the extracted text" in line
+    assert line in export.serialize_check_to_markdown(check)
+    assert line in export.serialize_batch_to_markdown([check])
+    assert export._e(line) in export.serialize_check_to_html(check)

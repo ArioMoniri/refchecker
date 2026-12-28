@@ -44,7 +44,7 @@ if ($env:SKIP_WEB -ne "1") {
 Write-Host "▶ Installing PyInstaller and project deps..."
 & $Python -m pip install --upgrade pip
 & $Python -m pip install pyinstaller
-& $Python -m pip install -e "$RepoRoot[webui,llm]"
+& $Python -m pip install -e "$RepoRoot[webui,llm,provenance]"
 
 # Embed the commit being built (refchecker/_build_info.py) for research manifests.
 & $Python "$RepoRoot\scripts\write_build_info.py"

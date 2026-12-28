@@ -247,6 +247,9 @@ DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
         "threshold": None,
         "threshold_source": None,
         "max_tokens": 512,
+        # The repo's config names no classes; its model card says Label_1 is
+        # AI-generated.
+        "ai_index": 1,
         "license": "MIT",
         "raid_note": "Legacy (2024). Tiny RAID-tuned classifier; CPU-friendly "
                      "but trained on old generators.",
@@ -265,6 +268,9 @@ DETECTOR_REGISTRY: Dict[str, Dict[str, object]] = {
         "tier": 1,
         "threshold": None,
         "threshold_source": None,
+        # The repo's config labels the classes only "0" and "1"; the authors'
+        # README and usage code (github.com/yafuly/MAGE) say 0 is machine text.
+        "ai_index": 0,
         "license": "Apache-2.0",
         "raid_note": "Legacy (ACL 2024). Third-party benchmarks report it "
                      "cannot reach a low false-positive rate on modern human "
@@ -837,7 +843,7 @@ def _download_worker() -> None:
         _log_line("ERROR: download did not complete or is incomplete — see the log above.")
         with _lock:
             _status = {"state": "error", "repo": MODEL_REPO,
-                       "message": "Download failed or stalled — see the log below."}
+                       "message": _explain_download_error("\n".join(map(str, get_log())))}
     try:
         from . import diagnostics
         with _lock:
@@ -886,6 +892,7 @@ def delete_model() -> Dict[str, object]:
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)
         _status = {"state": "idle", "repo": MODEL_REPO, "message": "Model removed."}
+    _unload_engine(DEFAULT_DETECTOR)     # free its memory too
     return model_status()
 
 
@@ -1130,6 +1137,23 @@ def _write_detector_info(key: str) -> None:
         pass
 
 
+def _explain_download_error(log_text: str) -> str:
+    """The cause of a failed download in plain words, from its log."""
+    text = log_text.lower()
+    if "429" in text and "rate limit" in text:
+        return ("Hugging Face is limiting downloads from your network right now. Wait a few "
+                "minutes and try again, or set HF_TOKEN to a Hugging Face account token.")
+    if "gated" in text or "401 client error" in text or "403 client error" in text:
+        return ("Hugging Face refused access to this model. Accept its terms on the model page "
+                "and set HF_TOKEN to your account token.")
+    if "no space left" in text:
+        return "The disk is full. Free some space and try again."
+    if any(s in text for s in ("connecterror", "connectionerror", "name resolution",
+                               "getaddrinfo", "timed out", "readtimeout")):
+        return "Hugging Face could not be reached. Check the internet connection and try again."
+    return "Download failed or incomplete. The details are in the log."
+
+
 def _detector_download_worker(key: str) -> None:
     """Background download of a non-default detector via in-process
     snapshot_download (Xet disabled), mirroring ``_download_in_process``."""
@@ -1185,7 +1209,7 @@ def _detector_download_worker(key: str) -> None:
         _detector_log(key, "ERROR: download did not complete — see log.")
         with _lock:
             _detector_status[key] = {"state": "error", "log": log,
-                                     "message": "Download failed or incomplete."}
+                                     "message": _explain_download_error("\n".join(map(str, log)))}
     try:
         from . import diagnostics
         with _lock:
