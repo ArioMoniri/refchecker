@@ -547,6 +547,7 @@ class LLMHallucinationVerifier:
                 tools=[{'type': 'web_search'}],
             )
             _record_hallucination_usage('chatgpt', self.model, response)
+            self._note_search(bool(web_urls) or self._responses_searched(response))
             return text, web_urls
 
         # R04: the web-search Responses call can be slow — give it a longer
@@ -582,7 +583,14 @@ class LLMHallucinationVerifier:
                         seen_urls.add(url)
                         web_urls.append(url)
 
+        self._note_search(bool(web_urls) or self._responses_searched(resp))
         return '\n'.join(text_parts).strip(), web_urls
+
+    @staticmethod
+    def _responses_searched(response) -> bool:
+        """True when a Responses API answer contains a web search that ran."""
+        return any(getattr(item, 'type', '') == 'web_search_call' and getattr(item, 'status', '') != 'failed'
+                   for item in getattr(response, 'output', None) or [])
 
     def _call_openai_chat(self, system_prompt: str, user_prompt: str) -> tuple:
         """OpenAI / Azure / vLLM chat completions (no web search)."""
@@ -624,6 +632,7 @@ class LLMHallucinationVerifier:
         text_parts: List[str] = []
         web_urls: List[str] = []
         seen_urls: set = set()
+        searched = False
 
         for block in resp.content:
             block_type = getattr(block, 'type', '')
@@ -638,13 +647,16 @@ class LLMHallucinationVerifier:
                         seen_urls.add(url)
                         web_urls.append(url)
             elif block_type == 'web_search_tool_result':
-                # Extract URLs from web search results
-                for result in getattr(block, 'content', None) or []:
+                # Extract URLs from web search results; an error is no list
+                results = getattr(block, 'content', None)
+                searched = searched or isinstance(results, (list, tuple))
+                for result in results if isinstance(results, (list, tuple)) else []:
                     url = getattr(result, 'url', '') or ''
                     if url and url not in seen_urls:
                         seen_urls.add(url)
                         web_urls.append(url)
 
+        self._note_search(bool(web_urls) or searched)
         return '\n'.join(text_parts).strip(), web_urls
 
     def _call_anthropic_chat(self, system_prompt: str, user_prompt: str) -> tuple:
@@ -713,6 +725,9 @@ class LLMHallucinationVerifier:
             if isinstance(results, list):
                 for result in results:
                     add_url(result)
+        searches = fields.get('web_search_results')
+        if searches and not web_urls:      # LiteLLM tells of failed searches only for Anthropic
+            self._note_search(any(isinstance(block.get('content'), list) for block in searches))
 
         return (message.content or '').strip(), web_urls
 
@@ -756,6 +771,7 @@ class LLMHallucinationVerifier:
         )
 
         text, web_urls = self._extract_google_grounding(resp)
+        self._note_search(bool(web_urls) or self._google_searched(resp))
 
         # If the model returned a LIKELY verdict without grounding, it
         # answered from parametric knowledge only — which is unreliable.
@@ -774,6 +790,7 @@ class LLMHallucinationVerifier:
                 purpose='grounded hallucination search retry',
             )
             text2, web_urls2 = self._extract_google_grounding(resp2)
+            self._note_search(bool(web_urls2) or self._google_searched(resp) or self._google_searched(resp2))
             if web_urls2:
                 logger.debug('Gemini retry produced %d grounding URLs', len(web_urls2))
                 return text2.strip(), web_urls2
@@ -781,6 +798,11 @@ class LLMHallucinationVerifier:
                 logger.debug('Gemini retry still ungrounded — using original response')
 
         return text.strip(), web_urls
+
+    @staticmethod
+    def _google_searched(resp) -> bool:
+        return any(getattr(getattr(candidate, 'grounding_metadata', None), 'web_search_queries', None)
+                   for candidate in getattr(resp, 'candidates', None) or [])
 
     @staticmethod
     def _extract_google_grounding(resp) -> tuple:
@@ -862,7 +884,7 @@ class LLMHallucinationVerifier:
         self.__dict__.setdefault('_search_state', threading.local()).available = available
 
     def _searched(self) -> bool:
-        """Whether this thread's last answer came from a model that could search the web."""
+        """Whether this thread's last answer came with a web search (True when the provider does not tell)."""
         return getattr(self.__dict__.get('_search_state'), 'available', True)
 
     def _chat_without_search(self, call, system_prompt: str, user_prompt: str) -> tuple:
@@ -1188,11 +1210,13 @@ class LLMHallucinationVerifier:
 
     @staticmethod
     def _downgrade_unsearched_likely(verdict: str, explanation: str, error_entry: Dict[str, Any]) -> tuple:
-        """"Not found", judged by a model that could not search, is no evidence of fabrication."""
-        if verdict != 'LIKELY' or (error_entry.get('error_type') or '').lower() != 'unverified':
+        """"Not found", judged by a model that did not search, is no evidence of fabrication."""
+        kinds = {str(error_entry.get('error_type') or '').lower(),
+                 *(str(issue.get('error_type') or '').lower() for issue in error_entry.get('_original_errors') or [])}
+        if verdict != 'LIKELY' or 'unverified' not in kinds or error_entry.get('ref_authors_correct'):
             return verdict, explanation
         return 'UNCERTAIN', explanation + (
-            ' (Verdict downgraded: the model had no web search, so it cannot tell a fabricated '
+            ' (Verdict downgraded: no web search was made, so the model cannot tell a fabricated '
             'reference from one the databases do not hold.)')
 
     @staticmethod

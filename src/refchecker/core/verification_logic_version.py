@@ -98,7 +98,8 @@ History:
    16 - Hallucination check: a model without web search no longer calls a
         reference LIKELY fabricated only because no database holds it, the
         last VERDICT line counts, a sentence that merely contains "likely" is
-        not a verdict, and Azure OpenAI searches the web.
+        not a verdict, and Azure OpenAI searches the web. The same holds for a
+        model that has a search but did not use it.
 """
 
 VERIFICATION_LOGIC_VERSION = 16
