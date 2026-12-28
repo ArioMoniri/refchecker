@@ -178,7 +178,7 @@ class TestLightweightCliCheckerState:
             checker.fatal_error = True
             return []
 
-        checker._parse_references_regex = failed_deterministic_fallback
+        checker._parse_references_heuristic = failed_deterministic_fallback
         bibliography = "\n".join([
             "[1] Alice Smith. First extracted reference. Journal. 2024.",
             "[2] Bob Jones. Second reference that the LLM missed. Conference. 2023.",

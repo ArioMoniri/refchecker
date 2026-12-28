@@ -1312,7 +1312,7 @@ class ProgressRefChecker:
                 h_endpoint = hallucination_endpoint
             elif llm_provider and llm_provider in HALLUCINATION_CAPABLE_PROVIDERS:
                 h_provider = llm_provider
-                h_model = llm_model
+                h_model = hallucination_model or llm_model
                 h_api_key = api_key
                 h_endpoint = endpoint
             else:
@@ -1345,6 +1345,8 @@ class ProgressRefChecker:
                     )
         except Exception as e:
             logger.debug(f'Hallucination verifier init failed: {e}')
+        from refchecker.checkers.web_search import web_search_for_verifier
+        self.web_searcher = web_search_for_verifier(self.hallucination_verifier)
         # Web UI Semantic Scholar keys are supplied per request from the browser.
         ss_api_key = semantic_scholar_api_key
         if ss_api_key:

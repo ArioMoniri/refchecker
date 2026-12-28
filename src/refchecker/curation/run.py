@@ -155,7 +155,7 @@ class RunFolder:
     def config(self) -> Dict[str, Any]:
         config = _read(self._file('run.json'))
         if config is None:
-            raise RunError('This folder does not hold a dataset run.')
+            raise RunError(f'{self.path} does not hold a dataset run.')
         return config
 
     def exists(self) -> bool:

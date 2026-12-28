@@ -21,6 +21,7 @@ from refchecker.core import corpus
 from refchecker.curation.schema import Schema, SchemaError, load_schema
 from refchecker.retrieval import FinderOptions, UploadedFile
 from refchecker.retrieval.documents import SUPPORTED_UPLOADS
+from refchecker.utils.cli_support import output_path_error, print_error
 
 EXIT_OK, EXIT_ERROR, EXIT_STOPPED = 0, 1, 130
 
@@ -87,7 +88,9 @@ def _local_files(spec: str) -> Optional[List[str]]:
 def load_inputs(args: Any) -> List[Tuple[str, List[UploadedFile]]]:
     """``(identifier or title, files)`` for each paper of --paper / --paper-list."""
     if bool(args.paper) == bool(args.paper_list):
-        raise ValueError('use either --paper or --paper-list')
+        raise ValueError('use only one of --paper and --paper-list' if args.paper else 'give --paper or --paper-list')
+    if args.paper == '-':
+        raise ValueError('--paper - is only for checking references; save the document to a file first')
     if args.paper:
         entries = [corpus.CorpusEntry(spec=args.paper)]
         base = os.getcwd()
@@ -100,11 +103,16 @@ def load_inputs(args: Any) -> List[Tuple[str, List[UploadedFile]]]:
                     for name in entry.metadata.get('files', '').split(';') if name.strip()]
         paths = _local_files(entry.spec)
         if paths is None:
+            if entry.spec.lower().endswith(SUPPORTED_UPLOADS) and '://' not in entry.spec \
+                    and not corpus.doi_from_url(entry.spec) and not entry.spec.startswith('10.'):
+                raise ValueError(f'File not found: {entry.spec}')
             inputs.append((entry.spec, attached))
             continue
         if not paths:
             raise ValueError(f'no {", ".join(SUPPORTED_UPLOADS)} files in {entry.spec}')
         for path in paths:
+            if not path.lower().endswith(SUPPORTED_UPLOADS):
+                raise ValueError(f'{path} cannot be read here: use {", ".join(SUPPORTED_UPLOADS)}, or a DOI, PMID, PMCID, arXiv ID or title')
             inputs.append(('', [_read_file(path), *attached]))
     return inputs
 
@@ -201,6 +209,11 @@ def run_proposal(args: Any, ask_key: Callable[[str], Optional[str]]) -> int:
 
     if os.path.exists(args.schema_output):
         raise ValueError(f'{args.schema_output} already exists; choose another file with --schema-output')
+    problem = output_path_error(args.schema_output)
+    if problem:
+        raise ValueError(problem)
+    if not args.propose_schema.strip():
+        raise ValueError('--propose-schema needs a description of the table, for example "sample size and dose per study arm"')
     schema, _usage = propose_schema(_provider(args, ask_key), args.propose_schema)
     with open(args.schema_output, 'w', encoding='utf-8') as handle:
         json.dump(schema.to_dict(), handle, indent=2, ensure_ascii=False)
@@ -311,7 +324,7 @@ def run_curation(args: Any, ask_key: Callable[[str], Optional[str]]) -> int:
 def run_command(args: Any, ask_key: Callable[[str], Optional[str]]) -> Optional[int]:
     """Run the command the arguments ask for, or return None when they ask for none."""
     chosen = [name for name, value in (
-        ('--find-full-text', args.find_full_text), ('--curate', args.curate), ('--propose-schema', args.propose_schema),
+        ('--find-full-text', args.find_full_text), ('--curate', args.curate), ('--propose-schema', args.propose_schema is not None),
         ('--curate-export-only', args.curate_export_only)) if value]
     if not chosen:
         return None
@@ -320,13 +333,13 @@ def run_command(args: Any, ask_key: Callable[[str], Optional[str]]) -> Optional[
             raise ValueError(f"use only one of {' and '.join(chosen)}")
         if args.find_full_text:
             return run_finder(args)
-        if args.propose_schema:
+        if args.propose_schema is not None:
             return run_proposal(args, ask_key)
         return run_curation(args, ask_key)
     except SchemaError as exc:
         for item in exc.errors:
             place = f"Field {item['field'] + 1}: " if item['field'] is not None else ''
-            print(f"Error: {place}{item['message']}", file=sys.stderr)
+            print_error(f"{place}{item['message']}")
     except (ValueError, OSError) as exc:
-        print(f'Error: {exc}', file=sys.stderr)
+        print_error(exc)
     return EXIT_ERROR

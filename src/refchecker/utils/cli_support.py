@@ -31,6 +31,8 @@ last_error = ''
 
 def print_error(message: Any) -> None:
     global last_error
+    if isinstance(message, OSError) and message.filename and message.strerror:
+        message = f'{message.filename}: {message.strerror}'
     last_error = str(message)
     print(f'Error: {message}', file=sys.stderr)
 

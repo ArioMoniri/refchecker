@@ -407,7 +407,7 @@ class ArxivReferenceChecker:
                     # --hallucination-model alone overrides the model while
                     # sharing the extraction provider and key.
                     h_model = (llm_config or {}).get('hallucination_model') or (llm_config or {}).get('model')
-                    h_api_key = None   # let verifier resolve from env
+                    h_api_key = (llm_config or {}).get('api_key')  # else the verifier reads the environment
                     h_endpoint = (llm_config or {}).get('endpoint')
                 else:
                     # Main provider (e.g. vllm) does not support hallucination;
@@ -439,26 +439,8 @@ class ArxivReferenceChecker:
             except Exception as exc:
                 logger.debug(f'LLM hallucination verifier init failed: {exc}')
 
-        # Initialize optional web search — prefer the hallucination provider
-        # (which is a full API provider) over the main extraction provider.
-        web_searcher = None
-        web_search_provider = (
-            (llm_config or {}).get('hallucination_provider')
-            or (llm_config or {}).get('provider')
-        )
-        try:
-            if llm_disabled:
-                # Deterministic mode: web search is LLM-backed, so it stays off.
-                raise RuntimeError('LLM use disabled')
-            from refchecker.checkers.web_search import create_web_search_checker
-            searcher = create_web_search_checker(preferred_provider=web_search_provider)
-            if searcher.available:
-                web_searcher = searcher
-                logger.debug(f'Web search verification enabled (provider: {searcher._provider_name})')
-            else:
-                logger.debug('Web search not available (no API key)')
-        except Exception as exc:
-            logger.debug(f'Web search init failed: {exc}')
+        from refchecker.checkers.web_search import web_search_for_verifier
+        web_searcher = None if llm_disabled else web_search_for_verifier(llm_verifier)
 
         self.report_builder = ReportBuilder(
             report_file=report_file,
@@ -5122,7 +5104,7 @@ class ArxivReferenceChecker:
                                 processed_references = chunked_processed
 
                         fatal_error_before_fallback = self.fatal_error
-                        deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
+                        deterministic_references = self._parse_references_heuristic('\n'.join(numbered_entries))
                         if len(deterministic_references) > len(processed_references):
                             logger.warning(
                                 "Using deterministic numbered-reference fallback "
@@ -5157,7 +5139,7 @@ class ArxivReferenceChecker:
             return heuristic_references
 
         if expected_numbered_count:
-            deterministic_references = self._parse_references_regex('\n'.join(numbered_entries))
+            deterministic_references = self._parse_references_heuristic('\n'.join(numbered_entries))
             if deterministic_references:
                 logger.warning(
                     "Using deterministic numbered-reference extraction "
@@ -7803,22 +7785,27 @@ def _api_key_reader(args):
     return read
 
 
-#: Options that change nothing unless another option is given: (attribute, needed attribute).
+#: Options that change nothing without another option: (attribute, attributes of which one is needed).
 _DEPENDENT_OPTIONS = (
     ('openreview_list_only', 'openreview'), ('openreview_output_file', 'openreview'),
     ('benchmark_label_column', 'benchmark'), ('benchmark_fabricated_values', 'benchmark'),
     ('benchmark_text_column', 'benchmark'), ('benchmark_group_column', 'benchmark'),
     ('benchmark_sample', 'benchmark'), ('benchmark_output', 'benchmark'),
     ('openalex_since', 'update_databases'), ('openalex_min_year', 'update_databases'),
+    ('curate_include_unverified', 'curate', 'curate_export_only'), ('curate_retry_failed', 'curate'),
+    ('curate_max_calls', 'curate'), ('curate_max_tokens', 'curate'), ('curate_max_usd', 'curate'),
+    ('no_supplements', 'find_full_text', 'curate'),
+    ('claims_predictions', 'evaluate_claims'), ('claims_eval_output', 'evaluate_claims'),
 )
 _REPORT_EXTENSIONS = {'.csv': 'csv', '.jsonl': 'jsonl', '.ris': 'ris'}
 
 
 def _output_option_error(args):
     """Check the combination of output options before any work is done."""
-    for name, needed in _DEPENDENT_OPTIONS:
-        if getattr(args, name) and not getattr(args, needed):
-            return f"--{name.replace('_', '-')} has no effect without --{needed.replace('_', '-')}"
+    for name, *needed in _DEPENDENT_OPTIONS:
+        if getattr(args, name) and not any(getattr(args, option) for option in needed):
+            choices = ' or '.join(f"--{option.replace('_', '-')}" for option in needed)
+            return f"--{name.replace('_', '-')} has no effect without {choices}"
     if args.openalex_since:
         try:
             datetime.date.fromisoformat(args.openalex_since)
@@ -7853,6 +7840,8 @@ def _main():
     supported_openreview_help = 'Supported OpenReview shorthands: iclr, icml, aistats, uai, corl'
 
     parser = CliParser(
+        usage="academic-refchecker --paper PAPER [options]\n"
+              "       academic-refchecker --paper-list FILE [options]",
         prog="academic-refchecker",
         description=(
             "RefChecker — verify the references in an academic paper against "
@@ -7882,97 +7871,103 @@ def _main():
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    inputs = parser.add_argument_group('input')
+    output = parser.add_argument_group('output')
+    models = parser.add_argument_group('language model')
+    sources = parser.add_argument_group('sources')
+    running = parser.add_argument_group('running')
+    benchmark = parser.add_argument_group('benchmark')
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--debug", action="store_true",
+    output.add_argument("--debug", action="store_true",
                         help="Verbose logging on stderr; also saves a log and the extracted text in ./logs and ./debug")
-    parser.add_argument("--paper", type=str,
+    inputs.add_argument("--paper", type=str,
                         help="Paper to check: arXiv ID or URL, DOI, PMID, PMCID, PDF or OpenReview URL, or a local file "
                              "(.pdf, .tex, .bbl, .bib, or .txt with one reference per entry). '-' reads the "
                              "document from standard input. A folder or a glob checks every file in it")
-    parser.add_argument("--paper-list", type=str,
+    inputs.add_argument("--paper-list", type=str,
                         help="Path to a list of papers for bulk scans: one identifier per line (arXiv id/URL, DOI, "
                              "PMID, PMCID, OpenAlex id, file, directory or glob), or a .csv/.tsv with an identifier "
                              "column (id, doi, pmcid, pmid, arxiv_id, openalex_id, url, path) plus optional "
                              "venue/year columns")
-    parser.add_argument("--openreview", type=str,
+    inputs.add_argument("--openreview", type=str,
                         help=f"Fetch papers for a supported OpenReview venue shorthand such as iclr2024 and run a bulk scan. {supported_openreview_help}")
-    parser.add_argument("--openreview-status", choices=["accepted", "submitted"], default="accepted",
+    inputs.add_argument("--openreview-status", choices=["accepted", "submitted"], default="accepted",
                         help="OpenReview paper set to fetch with --openreview (default: accepted)")
-    parser.add_argument("--openreview-list-only", action="store_true",
+    inputs.add_argument("--openreview-list-only", action="store_true",
                         help="Fetch OpenReview papers into a generated list file and exit without running verification")
-    parser.add_argument("--openreview-output-file", type=str,
+    inputs.add_argument("--openreview-output-file", type=str,
                         help="Path for the generated OpenReview paper list created by --openreview")
-    parser.add_argument("--semantic-scholar-api-key", type=str,
+    sources.add_argument("--semantic-scholar-api-key", type=str,
                         help="Semantic Scholar API key (optional, raises rate limits). Also read from SEMANTIC_SCHOLAR_API_KEY")
-    parser.add_argument("--s2-rps", type=float, default=None, metavar="RATE",
+    sources.add_argument("--s2-rps", type=float, default=None, metavar="RATE",
                         help="Semantic Scholar requests per second, shared by all worker threads "
                              "(default: 1.0 with an API key, 0.5 without; or REFCHECKER_S2_RPS)")
-    parser.add_argument("--s2-max-attempts", type=int, default=None, metavar="N",
+    sources.add_argument("--s2-max-attempts", type=int, default=None, metavar="N",
                         help="Attempts per Semantic Scholar request on HTTP 429/5xx or a timeout, honouring "
                              "Retry-After, else exponential back-off (default: 6; or REFCHECKER_S2_MAX_ATTEMPTS)")
-    parser.add_argument("--db-path", type=str,
+    sources.add_argument("--db-path", type=str,
                         help="(Deprecated) Path to local Semantic Scholar database")
-    parser.add_argument("--database-dir", type=str,
+    sources.add_argument("--database-dir", type=str,
                         help="Directory containing local databases named semantic_scholar.db, openalex.db, crossref.db, dblp.db, acl_anthology.db")
-    parser.add_argument("--s2-db", type=str,
+    sources.add_argument("--s2-db", type=str,
                         help="Path to local Semantic Scholar database file")
-    parser.add_argument("--openalex-db", type=str,
+    sources.add_argument("--openalex-db", type=str,
                         help="Path to local OpenAlex database file")
-    parser.add_argument("--crossref-db", type=str,
+    sources.add_argument("--crossref-db", type=str,
                         help="Path to local CrossRef database file")
-    parser.add_argument("--dblp-db", type=str,
+    sources.add_argument("--dblp-db", type=str,
                         help="Path to local DBLP database file")
-    parser.add_argument("--acl-db", type=str,
+    sources.add_argument("--acl-db", type=str,
                         help="Path to local ACL Anthology database file")
-    parser.add_argument("--update-databases", action="store_true",
+    sources.add_argument("--update-databases", action="store_true",
                         help="Install/update configured local databases (if used without --paper/--paper-list/--openreview, updates and exits)")
-    parser.add_argument("--openalex-since", type=str,
+    sources.add_argument("--openalex-since", type=str,
                         help="Only ingest OpenAlex snapshot partitions newer than YYYY-MM-DD during --update-databases")
-    parser.add_argument("--openalex-min-year", type=int,
+    sources.add_argument("--openalex-min-year", type=int,
                         help="Only ingest OpenAlex works published in this year or later during --update-databases")
-    parser.add_argument("--output-file", nargs='?', const='reference_errors.txt', type=str,
+    output.add_argument("--output-file", nargs='?', const='reference_errors.txt', type=str,
                         help="Also write the discrepancies with corrected references as text to PATH "
                              "(reference_errors.txt when no PATH is given)")
-    parser.add_argument("--report-file", type=str, metavar="PATH",
+    output.add_argument("--report-file", type=str, metavar="PATH",
                         help="Write structured results to PATH; '-' writes them to stdout and moves all other output "
                              "to stderr")
-    parser.add_argument("--report-format", choices=["text", "json", "jsonl", "csv", "ris"], default=None,
+    output.add_argument("--report-format", choices=["text", "json", "jsonl", "csv", "ris"], default=None,
                         help="Report format (default: json). Without --report-file the report goes to stdout. "
                              "'ris' writes the verifier-corrected entries for import into Zotero / EndNote / Mendeley")
-    parser.add_argument("--json", action="store_true",
+    output.add_argument("--json", action="store_true",
                         help="Print the result as one JSON document on stdout (same as --report-file - --report-format json)")
 
     # Benchmark mode: score the checker against labelled real/fabricated references
-    parser.add_argument("--benchmark", type=str, metavar="FILE",
+    benchmark.add_argument("--benchmark", type=str, metavar="FILE",
                         help="Score RefChecker against a labelled CSV/JSONL/JSON file of references "
                              "(reports TP/FP/FN/TN, precision, recall and false-positive rate)")
-    parser.add_argument("--benchmark-label-column", type=str, metavar="COLUMN",
+    benchmark.add_argument("--benchmark-label-column", type=str, metavar="COLUMN",
                         help="Column holding the ground-truth label (default: auto-detect label/manual_label/GT)")
-    parser.add_argument("--benchmark-fabricated-values", type=str, metavar="V1,V2",
+    benchmark.add_argument("--benchmark-fabricated-values", type=str, metavar="V1,V2",
                         help="Comma-separated label values meaning 'fabricated' "
                              "(default: hallucinated,fabricated,problematic,fake,invalid,false,0,no)")
-    parser.add_argument("--benchmark-text-column", type=str, metavar="COLUMN",
+    benchmark.add_argument("--benchmark-text-column", type=str, metavar="COLUMN",
                         help="Column holding the raw citation string, used when a row has no structured title")
-    parser.add_argument("--benchmark-group-column", type=str, metavar="COLUMN",
+    benchmark.add_argument("--benchmark-group-column", type=str, metavar="COLUMN",
                         help="Optional column to break results down by (e.g. hallucination_type)")
-    parser.add_argument("--benchmark-sample", type=positive_int, metavar="N",
+    benchmark.add_argument("--benchmark-sample", type=positive_int, metavar="N",
                         help="Evaluate a deterministic sample of N references, stratified by label and group")
-    parser.add_argument("--benchmark-seed", type=int, default=0,
+    benchmark.add_argument("--benchmark-seed", type=int, default=0,
                         help="Random seed for --benchmark-sample (default: 0)")
-    parser.add_argument("--benchmark-max-failed-sources", type=int, default=0, metavar="N",
+    benchmark.add_argument("--benchmark-max-failed-sources", type=int, default=0, metavar="N",
                         help="Trust a 'not found' result when at most N sources failed (rate limit, outage); "
                              "otherwise it is reported as indeterminate (default: 0)")
-    parser.add_argument("--benchmark-output", type=str, metavar="PREFIX",
+    benchmark.add_argument("--benchmark-output", type=str, metavar="PREFIX",
                         help="Write PREFIX.results.jsonl (per reference, resumable) and PREFIX.summary.json")
     
     # LLM configuration arguments
-    parser.add_argument("--llm-provider", type=str, choices=["openai", "chatgpt", "anthropic", "google", "azure", "vllm", "litellm"],
+    models.add_argument("--llm-provider", type=str, choices=["openai", "chatgpt", "anthropic", "google", "azure", "vllm", "litellm"],
                         help="Enable LLM with specified provider (openai, chatgpt, anthropic, google, azure, vllm, litellm)")
-    parser.add_argument("--llm-model", type=str,
+    models.add_argument("--llm-model", type=str,
                         help="LLM model id to use (overrides the provider default). Any id the provider "
                              "serves is accepted, including models released after this version; "
                              "see --list-models")
-    parser.add_argument("--list-models", nargs='?', const='', default=None, metavar="PROVIDER",
+    models.add_argument("--list-models", nargs='?', const='', default=None, metavar="PROVIDER",
                         choices=['', 'openai', 'chatgpt', 'anthropic', 'google', 'gemini', 'azure', 'vllm', 'litellm', 'all'],
                         help="List the models the provider currently serves for your API key (live "
                              "query, newest first) and exit. PROVIDER defaults to --llm-provider, "
@@ -7980,35 +7975,35 @@ def _main():
                              "key/endpoint resolution as a check; --report-format json prints JSON. "
                              "A curated offline list is shown, and labelled FALLBACK, only if the "
                              "live query fails")
-    parser.add_argument("--llm-endpoint", type=str,
+    models.add_argument("--llm-endpoint", type=str,
                         help="Endpoint for the LLM provider (overrides default endpoint)")
-    parser.add_argument("--llm-api-key", type=str,
+    models.add_argument("--llm-api-key", type=str,
                         help="API key for --llm-provider. An environment variable is safer: other users of the "
                              "computer can see command lines")
-    parser.add_argument("--llm-parallel-chunks", action="store_true", default=None,
+    models.add_argument("--llm-parallel-chunks", action="store_true", default=None,
                         help="Enable parallel processing of LLM chunks (default: enabled)")
-    parser.add_argument("--llm-no-parallel-chunks", action="store_true",
+    models.add_argument("--llm-no-parallel-chunks", action="store_true",
                         help="Disable parallel processing of LLM chunks")
-    parser.add_argument("--llm-max-chunk-workers", type=positive_int,
+    models.add_argument("--llm-max-chunk-workers", type=positive_int,
                         help="Maximum number of workers for parallel LLM chunk processing (default: 4)")
-    parser.add_argument("--hallucination-provider", type=str,
+    models.add_argument("--hallucination-provider", type=str,
                         choices=["openai", "chatgpt", "anthropic", "google", "azure", "litellm"],
                         help="Separate LLM provider for hallucination checking (defaults to --llm-provider if it supports hallucination)")
-    parser.add_argument("--hallucination-model", type=str,
+    models.add_argument("--hallucination-model", type=str,
                         help="Model id to use for hallucination checking (defaults to --llm-model when the "
                              "provider is shared, else the provider's default). Any id is accepted")
-    parser.add_argument("--hallucination-endpoint", type=str,
+    models.add_argument("--hallucination-endpoint", type=str,
                         help="Endpoint for the hallucination LLM provider")
-    parser.add_argument("--hallucination-api-key", type=str,
+    models.add_argument("--hallucination-api-key", type=str,
                         help="API key for the hallucination provider (else read from its environment variable)")
-    parser.add_argument("--check-hallucinations", action="store_true",
+    models.add_argument("--check-hallucinations", action="store_true",
                         help="Stop with an error when the LLM hallucination check cannot run. Without this option it "
                              "runs whenever the provider supports it and a key is set")
-    parser.add_argument("--cache", type=str, metavar="DIR",
+    output.add_argument("--cache", type=str, metavar="DIR",
                         help="Cache PDFs and extracted bibliographies in DIR to speed up repeated runs")
-    parser.add_argument("--disable-parallel", action="store_true",
+    running.add_argument("--disable-parallel", action="store_true",
                         help="Disable parallel processing and run sequentially")
-    parser.add_argument("--max-workers", type=positive_int, default=6,
+    running.add_argument("--max-workers", type=positive_int, default=6,
                         help="Maximum number of worker threads for parallel processing (default: 6)")
     parser.add_argument("--check-update", action="store_true",
                         help="Check for a newer RefChecker release, print its release notes, and exit")
@@ -8016,7 +8011,7 @@ def _main():
                         help="List the locally saved crash reports and exit (nothing is ever sent; "
                              "set REFCHECKER_NO_CRASH_REPORTS=1 to stop recording them)")
 
-    parser.add_argument("--extra-sources", type=str, default=None, metavar="LIST",
+    sources.add_argument("--extra-sources", type=str, default=None, metavar="LIST",
                         help="Also ask these sources when the standard ones have no match: europe_pmc, open_library "
                              "(books). Off by default; each adds requests and time. Their 'no match' counts toward "
                              "--not-found-min-sources only when --not-found-sources names them")
@@ -8107,7 +8102,7 @@ def _main():
         args.report_file = '-'
     if args.report_file != '-':
         return _run_command(args)
-    if args.find_full_text or args.curate or args.propose_schema or args.curate_export_only or args.evaluate_claims \
+    if args.find_full_text or args.curate or args.propose_schema is not None or args.curate_export_only or args.evaluate_claims \
             or args.validation_score:
         parser.error("this command writes its own files; --json, --report-format and --report-file do not apply")
 

@@ -585,3 +585,19 @@ def is_academic_url(url: str) -> bool:
 def _extract_academic_urls_from_results(results: List[Dict[str, str]]) -> List[str]:
     """Filter search results to those on academic domains."""
     return [r['link'] for r in results if is_academic_url(r.get('link', ''))]
+
+
+def web_search_for_verifier(verifier: Any) -> Optional[WebSearchChecker]:
+    """The separate web search of a hallucination verifier, or ``None``.
+
+    It uses the verifier's own provider and key and no other. With a custom
+    endpoint there is none: references must not go to a server the user did
+    not choose.
+    """
+    if verifier is None or not verifier.available or verifier.endpoint:
+        return None
+    for cls in _PROVIDER_CLASSES:
+        if verifier.provider in ('openai', 'anthropic', 'google') and cls.name == _LLM_TO_SEARCH_PROVIDER[verifier.provider]:
+            provider = cls(api_key=verifier.api_key)
+            return WebSearchChecker(provider) if provider.available else None
+    return None

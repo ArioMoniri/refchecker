@@ -509,4 +509,4 @@ def test_labelled_claims_can_be_judged_first(tmp_path, monkeypatch, capsys, stub
     assert result['classes']['supported']['tp'] == 1 and result['classes']['contradicted']['tp'] == 1
     assert result['model'] == 'gpt-4o' and result['label_file_sha256'] and result['repeat_agreement']['same_verdict_in_all_runs']['value'] == 1.0
     assert run_cli(monkeypatch, '--evaluate-claims', labels) == 1
-    assert 'predictions file' in capsys.readouterr().out
+    assert 'predictions file' in capsys.readouterr().err
