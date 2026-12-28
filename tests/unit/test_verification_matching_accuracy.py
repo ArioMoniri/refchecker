@@ -491,7 +491,40 @@ ATLAS_AGREEING = (
 )
 
 
+def _classic(year, venue, errors):
+    title = 'Imaginary structure of an example acid'
+    return ({'title': title, 'year': year, 'venue': venue, 'authors': [{'name': 'Jane Roe'}]}, errors, f'https://example.org/{year}')
+
+
+CLASSIC_REFERENCE = {'title': 'Imaginary structure of an example acid', 'authors': ['Roe, J.'], 'year': 1953, 'venue': 'J Example Stud'}
+_OTHER_VENUE = {'warning_type': 'venue', 'warning_details': 'Venue mismatch:\n cited: J Example Stud\n actual: Annals of Examples'}
+
+
+def _other_year(year):
+    return {'warning_type': 'year', 'warning_details': 'Year mismatch', 'ref_year_correct': str(year)}
+
+
 class TestHybridSecondOpinion:
+    @pytest.mark.parametrize('found', [
+        _classic(1993, 'Annals of Examples', [_other_year(1993), _OTHER_VENUE]),   # a reprint
+        _classic(1953, 'J Exampel Stud', [_OTHER_VENUE]),                          # misspelled in one index
+        _classic(1993, 'J Example Stud', [_other_year(1993)]),                     # wrong year in one index
+    ])
+    def test_a_reprint_or_index_fault_is_not_held_against_a_correct_citation(self, found):
+        agreeing = _classic(1953, 'J Example Stud', [])
+        checker = _hybrid(semantic_scholar=_Stub(found), openalex=_Stub(agreeing))
+        result, _incomplete = checker._verify_non_arxiv_parallel(dict(CLASSIC_REFERENCE), [], [])
+        assert result == agreeing
+        # Nobody holds an agreeing record: the difference is reported.
+        checker = _hybrid(semantic_scholar=_Stub(found), openalex=_Stub((None, [], None)))
+        assert checker._verify_non_arxiv_parallel(dict(CLASSIC_REFERENCE), [], [])[0] == found
+
+    def test_a_year_one_off_does_not_ask_further_sources(self):
+        found, other = _classic(1954, 'J Example Stud', [_other_year(1954)]), _Stub(None)
+        checker = _hybrid(semantic_scholar=_Stub(found), openalex=other)
+        assert checker._verify_non_arxiv_parallel(dict(CLASSIC_REFERENCE), [], [])[0] == found
+        assert other.calls == 0
+
     def test_agreeing_source_wins_over_disputed_first_match(self):
         checker = _hybrid(semantic_scholar=_Stub(ATLAS_DISPUTED), openalex=_Stub(ATLAS_AGREEING))
         result, _incomplete = checker._verify_non_arxiv_parallel(dict(ATLAS_REFERENCE), [], [])
