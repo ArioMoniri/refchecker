@@ -1,4 +1,23 @@
+// The lookup failed; the citation itself was not found to differ. Mirrors
+// LOOKUP_FAILURES in src/refchecker/core/reference_status.py.
+const LOOKUP_FAILURES = ['api_failure', 'processing_failed', 'check_failed']
+export const isLookupFailure = (issue) => LOOKUP_FAILURES.includes((issue?.error_type || '').toLowerCase())
+
 const FINAL_STATUSES = ['error', 'warning', 'suggestion', 'unverified', 'verified', 'hallucination']
+const UNFINISHED_STATUSES = ['pending', 'checking', 'in_progress', 'queued', 'processing', 'started']
+// The run ended, or gave up on this reference, before there was a result.
+const NOT_CHECKED_STATUSES = ['unchecked', 'not_checked', 'cancelled', 'canceled', 'timeout', 'timed_out', 'skipped']
+
+const baseStatusOf = (reference) => {
+  const status = String(reference?.status || '').trim().toLowerCase()
+  return status === 'hallucinated' ? 'hallucination' : status
+}
+
+/** True when the checker returned something for this reference. */
+const hasResult = (reference) => {
+  const status = baseStatusOf(reference)
+  return !!status && !UNFINISHED_STATUSES.includes(status) && !NOT_CHECKED_STATUSES.includes(status)
+}
 
 export const normalizeForMetadataComparison = (value) => String(value || '')
   .toLowerCase()
@@ -85,8 +104,16 @@ export const isFinalUnverified = (reference = {}) => (
   NOTHING_SEARCHED_KINDS.includes(reference?.unverified_kind)
 )
 
+/**
+ * The one status shown for a reference.
+ *
+ * Safe to apply to its own output. A reference nobody checked is 'unchecked'
+ * and a status this version does not know is 'unknown': neither is ever a pass.
+ * Mirrors effective_reference_status in src/refchecker/core/reference_status.py;
+ * both run against tests/fixtures/reference_status_cases.json.
+ */
 export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = false) => {
-  const baseStatus = (reference.status || '').trim().toLowerCase()
+  const baseStatus = baseStatusOf(reference)
   const llmMatch = llmFoundMetadataMatchesCitation(reference)
 
   if (reference.hallucination_check_pending && !reference.hallucination_assessment) {
@@ -116,34 +143,31 @@ export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = fa
   }
 
   const hasErrors = Array.isArray(reference.errors) && reference.errors.some(
-    e => (e?.error_type || '').toLowerCase() !== 'unverified'
+    e => (e?.error_type || '').toLowerCase() !== 'unverified' && !isLookupFailure(e)
   )
   const hasWarnings = Array.isArray(reference.warnings) && reference.warnings.length > 0
   const hasSuggestions = Array.isArray(reference.suggestions) && reference.suggestions.length > 0
 
   if (hasErrors) return 'error'
   if (hasWarnings) return 'warning'
-  if (hasSuggestions) return 'suggestion'
+  // A failed lookup leaves the reference unchecked, not in error.
+  if (Array.isArray(reference.errors) && reference.errors.some(isLookupFailure)) return 'unverified'
 
-  if (baseStatus === 'error' || baseStatus === 'warning' || baseStatus === 'suggestion') {
-    return 'verified'
-  }
-
-  if (FINAL_STATUSES.includes(baseStatus)) {
-    return baseStatus
-  }
-
-  if (baseStatus === 'pending' || baseStatus === 'checking' ||
-      ['in_progress', 'queued', 'processing', 'started'].includes(baseStatus)) {
-    if (isCheckComplete) {
-      return 'unchecked'
-    }
+  if (UNFINISHED_STATUSES.includes(baseStatus)) {
+    if (isCheckComplete) return 'unchecked'
     return baseStatus === 'pending' ? 'pending' : 'checking'
   }
+  if (NOT_CHECKED_STATUSES.includes(baseStatus)) return 'unchecked'
+  if (!FINAL_STATUSES.includes(baseStatus)) {
+    return !baseStatus && !isCheckComplete ? 'pending' : 'unknown'
+  }
 
-  return 'verified'
+  if (hasSuggestions) return 'suggestion'
+  // Flagged by the checker, but no issue is left (all of them are allowed by
+  // the citation style, or were withdrawn by the LLM check).
+  if (['error', 'warning', 'suggestion'].includes(baseStatus)) return 'verified'
+  return baseStatus
 }
-
 
 /**
  * Compute reference-level summary stats from a list of references.
@@ -166,17 +190,8 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
     return null
   }
 
-  const totalProcessed = references.filter(r => {
-    const s = (r?.status || '').toLowerCase()
-    if (!s || ['pending', 'checking', 'in_progress', 'queued', 'processing', 'started'].includes(s)) return false
-    return true
-  }).length
-
-  const processed = references.filter(r => {
-    const s = (r?.status || '').toLowerCase()
-    if (!s || ['pending', 'checking', 'in_progress', 'queued', 'processing', 'started'].includes(s)) return false
-    return true
-  })
+  const processed = references.filter(hasResult)
+  const totalProcessed = processed.length
 
   const finalized = processed.filter(r => {
     const s = (r?.status || '').toLowerCase()
@@ -196,6 +211,10 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
   let notIndexed = 0
   let hallucinated = 0
   let verified = 0
+  // Never checked, or a status nobody can read. Not a pass and not scored.
+  const withoutResult = references.filter(r => (
+    ['unchecked', 'unknown'].includes(getEffectiveReferenceStatus(r || {}, isCheckComplete))
+  )).length
 
   for (const r of processed) {
     const s = getEffectiveReferenceStatus(r, isCheckComplete)
@@ -207,7 +226,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
     // hallucinated bucket, not to errors/warnings (those error entries
     // are evidence of the hallucination).
     if (s !== 'hallucination' && !llmMatch) {
-      errorsCount += (r?.errors?.filter(e => e.error_type !== 'unverified') || []).length
+      errorsCount += (r?.errors?.filter(e => e?.error_type !== 'unverified' && !isLookupFailure(e)) || []).length
       warningsCount += (r?.warnings || []).length
     }
     if (s !== 'hallucination') {
@@ -220,7 +239,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
 
     if (
       s === 'unverified' ||
-      (s !== 'checking' && r?.errors?.some(e => e.error_type === 'unverified')) ||
+      (s !== 'checking' && r?.errors?.some(e => e?.error_type === 'unverified')) ||
       // A ref backend-labeled `status === 'unverified'` that hasn't yet
       // entered the hallucination LLM phase has its effective status
       // overridden to 'checking' (see getEffectiveReferenceStatus L76)
@@ -267,6 +286,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
     notIndexed,
     hallucinated,
     verified,
+    withoutResult,
   }
 }
 
@@ -295,10 +315,10 @@ const numberOr = (value, fallback = 0) => (
 export const buildReferenceSummary = ({ stats = {}, references = [], isComplete = false } = {}) => {
   const refs = Array.isArray(references) ? references : []
   const derived = refs.length > 0 ? computeReferenceStats(refs, isComplete) : null
-  const rawTotalRefs = numberOr(stats.total_refs, refs.length)
+  const rawTotalRefs = Math.max(numberOr(stats.total_refs), refs.length)
   const rawProcessedRefs = stats.processed_refs !== undefined
     ? numberOr(stats.processed_refs)
-    : (isComplete && rawTotalRefs > 0 ? rawTotalRefs : numberOr(derived?.totalProcessed))
+    : numberOr(derived?.totalProcessed, isComplete ? rawTotalRefs : 0)
 
   // total_refs may be an early extraction estimate; the real reference set
   // (after de-dup/merge/re-extraction) can be larger, which would make
@@ -324,6 +344,7 @@ export const buildReferenceSummary = ({ stats = {}, references = [], isComplete 
       // Kinds within `unverified`.
       notPublic: derived?.notPublic ?? 0,
       notIndexed: derived?.notIndexed ?? 0,
+      withoutResult: derived?.withoutResult ?? 0,
     },
     issues: {
       errors: derived?.errorsCount ?? numberOr(stats.errors_count),
@@ -354,7 +375,7 @@ export function applyStatusFilter(references, statusFilter, isCheckComplete = fa
         case 'error':
           if (status === 'hallucination') return false
           if (hasMetaMatch) return false
-          return (ref.errors || []).some(e => e.error_type !== 'unverified')
+          return (ref.errors || []).some(e => e?.error_type !== 'unverified')
         case 'warning':
           if (status === 'hallucination') return false
           if (hasMetaMatch) return false
@@ -364,7 +385,7 @@ export function applyStatusFilter(references, statusFilter, isCheckComplete = fa
         case 'unverified':
           if (status === 'checking') return false
           if (status === 'unverified' || status === 'hallucination') return true
-          if ((ref.errors || []).some(e => e.error_type === 'unverified')) return true
+          if ((ref.errors || []).some(e => e?.error_type === 'unverified')) return true
           return ref.hallucination_assessment?.verdict === 'LIKELY' && !hasMetaMatch
         case 'hallucination':
           if (status === 'hallucination') return true

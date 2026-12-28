@@ -8,6 +8,7 @@ import OnboardingBanner from './OnboardingBanner'
 import FieldGuide from './FieldGuide'
 import GlobalDropZone from './GlobalDropZone'
 import SeenReferencesView from './SeenReferencesView'
+import CitationCheckLauncher from '../CitationCheck/CitationCheckLauncher'
 import BatchSummaryView from './BatchSummaryView'
 import GraphView from './GraphView'
 import SimilarPapersPanel from './SimilarPapersPanel'
@@ -456,6 +457,15 @@ export default function MainPanel() {
         {/* Opt-in watermark / provenance checks */}
         {showContent && displayWatermark && (
           <WatermarkPanel key={`wm-${selectedCheckId}`} result={displayWatermark} />
+        )}
+
+        {showContent && isComplete && (
+          <CitationCheckLauncher
+            key={`cc-${selectedCheckId}`}
+            checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
+            paperTitle={displayPaperTitle}
+            onOpenCorrections={() => setResultsTab('corrections')}
+          />
         )}
 
         {/* References / Corrections tabs */}

@@ -66,6 +66,9 @@ optional = [
     "scikit-learn>=1.8.0",
     "joblib>=1.5.3",
 ]
+claims = [
+    "pymupdf>=1.27.2.3",  # Reads the manuscript and the cited PDFs for --check-claims
+]
 litellm = [
     "litellm>=1.97.0,<1.106.0",
 ]

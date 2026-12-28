@@ -1441,6 +1441,8 @@ class ProgressRefChecker:
             # Add DOI URL if available
             doi = external_ids.get('DOI') or verified_data.get('doi')
             if doi:
+                # OpenAlex gives the DOI as a link already.
+                doi = re.sub(r'^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)', '', str(doi).strip(), flags=re.I)
                 doi_url = f"https://doi.org/{doi}"
                 if not any(u.get('url') == doi_url for u in authoritative_urls):
                     authoritative_urls.append({"type": "doi", "url": doi_url})

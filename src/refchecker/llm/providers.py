@@ -360,8 +360,20 @@ class LLMProviderMixin:
         
         return text
 
+    def _usage_kind(self) -> str:
+        """Label for the process-wide usage totals ("extraction" unless configured)."""
+        return (getattr(self, "config", None) or {}).get("usage_kind") or "extraction"
+
     def _get_system_prompt(self) -> str:
-        """System prompt with extraction rules - kept separate from user content to prevent echo-back"""
+        """System prompt sent with every call.
+
+        A provider created with ``system_prompt`` in its config serves another
+        task (e.g. the citation check) and sends that text instead of the
+        bibliography-extraction rules below.
+        """
+        override = (getattr(self, "config", None) or {}).get("system_prompt")
+        if override:
+            return override
         return (
             "You are a bibliographic reference extractor. You output ONLY structured "
             "reference data in the exact format specified. Never explain, describe, or "
@@ -691,7 +703,7 @@ class OpenAIProvider(LLMProviderMixin, LLMProvider):
                 ],
                 self.max_tokens, self.temperature,
             )
-            _record_provider_usage("openai", _model, response, "extraction")
+            _record_provider_usage("openai", _model, response, self._usage_kind())
             _track_openai_usage(response, _model)
             return response.choices[0].message.content or ""
 
@@ -746,7 +758,7 @@ class ChatGPTProvider(LLMProviderMixin, LLMProvider):
             instructions=self._get_system_prompt(),
             input_text=prompt,
         )
-        _record_provider_usage("chatgpt", model, response, "extraction")
+        _record_provider_usage("chatgpt", model, response, self._usage_kind())
         _track_openai_usage(response, model)
         return text
 
@@ -787,7 +799,7 @@ class AnthropicProvider(LLMProviderMixin, LLMProvider):
                     {"role": "user", "content": prompt}
                 ],
             )
-            _record_provider_usage("anthropic", _model, response, "extraction")
+            _record_provider_usage("anthropic", _model, response, self._usage_kind())
             _track_anthropic_usage(response, _model)
             if getattr(response, 'stop_reason', None) == 'refusal':
                 logger.warning("Anthropic model %s declined the request", _model)
@@ -836,7 +848,7 @@ class GoogleProvider(LLMProviderMixin, LLMProvider):
                 ),
                 purpose='reference extraction',
             )
-            _record_provider_usage("google", _model, response, "extraction")
+            _record_provider_usage("google", _model, response, self._usage_kind())
             _track_google_usage(response, _model)
             # Handle empty responses (content safety filter or other issues)
             if not response.candidates:
@@ -896,7 +908,7 @@ class AzureProvider(LLMProviderMixin, LLMProvider):
                 ],
                 self.max_tokens, self.temperature,
             )
-            _record_provider_usage("openai", _model, response, "extraction")
+            _record_provider_usage("openai", _model, response, self._usage_kind())
             _track_openai_usage(response, _model)
             return response.choices[0].message.content or ""
 
@@ -944,7 +956,7 @@ class LiteLLMProvider(LLMProviderMixin, LLMProvider):
                 timeout=120.0,
                 **litellm_call_kwargs(_model, self.api_key, self.endpoint),
             )
-            _record_provider_usage("litellm", _model, response, "extraction")
+            _record_provider_usage("litellm", _model, response, self._usage_kind())
             _track_litellm_usage(response, _model)
             return response.choices[0].message.content or ""
 
@@ -1417,7 +1429,7 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
 
             # vLLM exposes the same `usage` shape as OpenAI when running in
             # OpenAI-compatible server mode, so the same helper works.
-            _record_provider_usage("openai", self.model_name, response, "extraction")
+            _record_provider_usage("openai", self.model_name, response, self._usage_kind())
             _track_openai_usage(response, self.model_name)
 
             content = response.choices[0].message.content

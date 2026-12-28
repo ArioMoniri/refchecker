@@ -27,6 +27,8 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from .reference_status import effective_reference_status
+
 # Status / band colours are the RefChecker app's REAL design tokens
 # (web-ui/src/index.css). Keeping these identical to the live UI means a shared
 # report is recognisably the same product, not a generic look-alike. The full
@@ -43,6 +45,8 @@ _STATUS_COLOR = {
     "unverified": "#8e8ea0",
     "hallucinated": "#dc6b1d",
     "suggestion": "#8b5cf6",
+    "unchecked": "#8e8ea0",
+    "unknown": "#8e8ea0",
 }
 _BAND_COLOR = {"high": "#ef4146", "medium": "#f59e0b", "low": "#10a37f"}
 _SEG = {"AI": "#ef4146", "Mixed": "#f59e0b", "Human": "#10a37f"}
@@ -57,6 +61,8 @@ _STATUS_EMOJI = {
     "unverified": "⚪",
     "hallucinated": "🟠",
     "suggestion": "🟣",
+    "unchecked": "⚪",
+    "unknown": "⚪",
 }
 _STATUS_LABEL = {
     "verified": "Verified",
@@ -65,6 +71,8 @@ _STATUS_LABEL = {
     "unverified": "Unverified",
     "hallucinated": "Likely hallucinated",
     "suggestion": "Suggestion",
+    "unchecked": "Not checked",
+    "unknown": "Unknown",
 }
 # Geometric status markers that render CLEANLY in the PyMuPDF (fitz.Story) PDF
 # pipeline — the colour-emoji glyphs above are mapped to garbled fallback
@@ -78,6 +86,8 @@ _STATUS_MARK = {
     "unverified": "○",
     "hallucinated": "◆",
     "suggestion": "●",
+    "unchecked": "–",
+    "unknown": "?",
 }
 
 # Sections a caller may include/exclude (the export "checkboxes").
@@ -625,13 +635,6 @@ def serialize_reference_list(refs: List[Dict[str, Any]], style: str = "plaintext
     return out
 
 
-def _norm_meta(value: Any) -> str:
-    """Lowercase + collapse to alnum-words — mirrors the web-ui's
-    normalizeForMetadataComparison (web-ui/src/utils/referenceStatus.js)."""
-    import re
-    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
-
-
 def _authors_list(authors: Any) -> List[str]:
     """The cited-author names as a flat list of strings (dicts -> name)."""
     if not authors:
@@ -647,99 +650,11 @@ def _authors_list(authors: Any) -> List[str]:
     return [o for o in out if o]
 
 
-def _author_matches(cited: str, found: str) -> bool:
-    ct = _norm_meta(cited).split()
-    ft = _norm_meta(found).split()
-    if not ct or not ft:
-        return False
-    if ct[-1] != ft[-1]:
-        return False
-    cj, fj = " ".join(ct), " ".join(ft)
-    if cj == fj or cj in fj or fj in cj:
-        return True
-    fg = {t for t in ft[:-1] if len(t) > 1}
-    return any(t in fg for t in ct[:-1] if len(t) > 1)
-
-
-def _authors_substantially_match(cited_authors: Any, found_text: Any) -> bool:
-    cited = _authors_list(cited_authors)
-    text = str(found_text or "").strip()
-    if not cited or not text or text.upper() == "NONE":
-        return False
-    found = ([p.strip() for p in text.split(";")] if ";" in text
-             else [p.strip() for p in text.split(",")])
-    found = [f for f in found if f]
-    if not found:
-        return False
-    matched = sum(1 for c in cited if any(_author_matches(c, f) for f in found))
-    required = (len(cited) - 1) if len(cited) >= 3 else len(cited)
-    return matched >= required
-
-
-def _llm_found_matches_citation(ref: Dict[str, Any]) -> bool:
-    """Mirror of llmFoundMetadataMatchesCitation (web-ui): the cheap LLM
-    hallucination pre-screen flagged this ref LIKELY, but the LLM-found record
-    actually matches the citation — a FALSE positive we must treat as verified,
-    exactly as the live Summary does."""
-    a = ref.get("hallucination_assessment")
-    if not isinstance(a, dict):
-        return False
-    if a.get("verdict") != "LIKELY" or not a.get("link"):
-        return False
-    if _norm_meta(a.get("found_title")) != _norm_meta(ref.get("title")):
-        return False
-    if not _authors_substantially_match(ref.get("authors"), a.get("found_authors")):
-        return False
-    yr = ref.get("year")
-    return (not yr) or (str(yr) in str(a.get("found_year") or ""))
-
-
 def _effective_status(ref: Dict[str, Any]) -> str:
-    """Authoritative per-reference status — the SAME precedence the in-app
-    Summary bar uses (web-ui/src/utils/referenceStatus.js getEffectiveReferenceStatus):
-    hallucination > error > warning > suggestion > verified, with the
-    false-hallucination LLM-match override and suggestion-only handling. Reports
-    are export snapshots of completed checks, so transient pending/checking
-    states collapse to their finalized value. Returns one of
-    verified | error | warning | suggestion | unverified | hallucinated.
-    """
-    base = (ref.get("status") or "").strip().lower()
-    llm_match = _llm_found_matches_citation(ref)
-
-    # False-hallucination override: clearly-matching LLM metadata wins.
-    if base == "hallucination" and llm_match:
-        return "verified"
-    if base == "hallucination":
-        return "hallucinated"
-
-    has_suggestions = bool(ref.get("suggestions"))
-    if llm_match:
-        return "suggestion" if has_suggestions else "verified"
-
-    # Real (non-"unverified") error entries elevate the ref to error.
-    has_errors = any(
-        isinstance(e, dict) and (e.get("error_type") or "").lower() != "unverified"
-        for e in (ref.get("errors") or [])
-    )
-    has_warnings = bool(ref.get("warnings"))
-
-    if has_errors:
-        return "error"
-    if has_warnings:
-        return "warning"
-    if has_suggestions:
-        return "suggestion"
-
-    if base in ("error", "warning", "suggestion"):
-        # Backend labelled it but no concrete issues survive -> verified.
-        return "verified"
-    if base == "unverified":
-        return "unverified"
-    if base in _STATUS_COLOR:  # verified / hallucinated / unverified
-        return base
-    # pending / checking / queued / unknown on a completed report -> verified
-    # (the check is done; an item with no surviving issue is clean).
-    return "verified"
+    """The shared status, for a finished check. Reports say "hallucinated"."""
+    # An export is a snapshot: a review still marked as pending will not be shown.
+    status = effective_reference_status({**ref, "hallucination_check_pending": False})
+    return "hallucinated" if status == "hallucination" else status
 
 
 # --------------------------------------------------------------------------- #
@@ -781,6 +696,7 @@ def _coerce_canonical_summary(summary: Any) -> Optional[Dict[str, int]]:
     hallucinated = _int(refs.get("hallucinated"))
     suggestion = _int(refs.get("suggestions"))
     not_public = _int(refs.get("notPublic"))
+    no_result = _int(refs.get("withoutResult"))
     total = _int(summary.get("totalRefs"),
                  verified + warning + error + unverified + hallucinated + suggestion)
     return {
@@ -791,6 +707,7 @@ def _coerce_canonical_summary(summary: Any) -> Optional[Dict[str, int]]:
         "hallucinated": hallucinated,
         "suggestion": suggestion,
         "not_public": not_public,  # within "unverified"
+        "no_result": min(no_result, total),
         "total": total,
     }
 
@@ -892,6 +809,7 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
             "unverified": canonical["unverified"],
             "hallucinated": canonical["hallucinated"],
             "suggestion": canonical["suggestion"],
+            "no_result": canonical["no_result"],
         }
     else:
         total_refs = len(refs)
@@ -899,9 +817,14 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
         health_warn = refs_warn
         health_halluc = counts["hallucinated"]
         stats = {"total": total_refs, "warning_major": warning_major,
-                 "orphans": len(orphans), **counts, "verified": verified_display}
+                 "orphans": len(orphans), **counts, "verified": verified_display,
+                 "no_result": counts.get("unchecked", 0) + counts.get("unknown", 0)}
     headline, severity = _verdict(stats, ai)
-    health = compute_health(total_refs - not_public, verified_display, health_err, health_warn, health_halluc)
+    if stats["no_result"]:
+        headline += f" {stats['no_result']} of {stats['total']} have no result."
+    # References without a result, and works that are not public, are left out.
+    health = compute_health(total_refs - stats["no_result"] - not_public, verified_display,
+                            health_err, health_warn, health_halluc)
     return {
         "title": title, "ts": ts, "ai": ai, "watermark": watermark, "rows": rows, "stats": stats,
         "sections": sections, "corrections": corrections,
