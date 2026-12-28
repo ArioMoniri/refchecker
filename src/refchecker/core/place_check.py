@@ -326,7 +326,7 @@ def _share_a_name(cited: Sequence[str], found: Sequence[str], raw_text: str) -> 
 def compare_work(reference: Dict[str, Any], record: Dict[str, Any]) -> Tuple[str, str]:
     """``(cited_work | other_work | unclear, reason)`` for a record found by place or DOI."""
     from refchecker.checkers.locator_match import _shared_words, same_first_author
-    from refchecker.core.not_found_kind import is_non_latin
+    from refchecker.core.not_found_kind import _NON_LATIN_RE, is_non_latin
     from refchecker.utils.text_utils import calculate_title_similarity
     title, raw_text = str(reference.get('title') or ''), str(reference.get('raw_text') or '')
     titles = [str(value) for value in (record.get('title'), record.get('vernacular_title')) if value]
@@ -343,7 +343,8 @@ def compare_work(reference: Dict[str, Any], record: Dict[str, Any]) -> Tuple[str
     cited, found = _person_names(reference.get('authors')), _person_names(record.get('authors'))
     if not cited or not found or _GROUP_RE.search(cited[0]) or _GROUP_RE.search(found[0]):
         return UNCLEAR, 'authors_unknown'
-    if is_non_latin(' '.join([title] + cited)) != is_non_latin(' '.join(titles[:1] + found)):
+    if is_non_latin(' '.join([title] + cited)) != is_non_latin(' '.join(titles[:1] + found)) \
+            or bool(_NON_LATIN_RE.search(''.join(cited))) != bool(_NON_LATIN_RE.search(''.join(found))):
         return UNCLEAR, 'other_script'
     if _share_a_name(cited, found, raw_text):
         return UNCLEAR, 'shared_author'
