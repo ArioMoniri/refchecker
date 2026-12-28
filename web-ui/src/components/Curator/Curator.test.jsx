@@ -318,7 +318,7 @@ describe('CuratorWorkspace', () => {
   it('says how to replace a file that cannot be read', async () => {
     mocks.getDataset.mockResolvedValue({ data: { ...RUN, papers: [RUN.papers[0], paper('p0002', 'no_text', { spec: '', label: 'scan.pdf', upload_names: ['scan.pdf'], reason: 'The file has no text layer.' })] } })
     await open({ datasetRunId: RUN.run_id })
-    expect(await screen.findByText(/To use another file, choose Duplicate and edit/)).toBeInTheDocument()
+    expect(await screen.findByText(/To use another file, choose Duplicate and edit; the copy reads all papers again/)).toBeInTheDocument()
   })
 
   it('shows papers of a resumed run as waiting or working, never as stopped', async () => {

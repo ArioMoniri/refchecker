@@ -3,7 +3,7 @@ import Button from '../common/Button'
 import Modal from '../common/Modal'
 import { ErrorText, Field, ProgressBar } from '../Research/ui'
 import { apiError } from '../Research/format'
-import { inputClass, inputStyle } from '../Research/requests'
+import { inputClass, inputStyle } from './inputs'
 import { cancelCurationRun, deleteCurationRun, resumeDataset } from '../../utils/api'
 import { collectLlmRequestFields, compactFields } from '../../utils/llmRequestFields'
 import { useCuratorStore } from '../../stores/useCuratorStore'
@@ -148,7 +148,7 @@ export default function DatasetRun({ runId, wide, onDeleted, onStatusChange, run
         {active && <Button type="button" size="sm" variant="outline" disabled={stopping} onClick={() => setDialog('stop')}>{stopping ? 'Stopping' : 'Stop'}</Button>}
         {!active && unfinished > 0 && <Button type="button" size="sm" variant="outline" onClick={() => (budget ? setDialog('limits') : resume())}>Resume</Button>}
         {!active && unfinished === 0 && retryable > 0 && <Button type="button" size="sm" variant="outline" onClick={() => resume({ retry_failed: true })}>Retry {plural(retryable, 'paper')}</Button>}
-        <Button type="button" size="sm" variant="outline" onClick={() => (draft && !draftIsEmpty(draft) ? setDialog('replace') : duplicate())} title="Copies the fields and identifiers. Uploaded files must be added again.">Duplicate and edit</Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => (draft && !draftIsEmpty(draft) ? setDialog('replace') : duplicate())} title="Copies the fields and identifiers. Uploaded files must be added again, and the copy reads all papers again.">Duplicate and edit</Button>
         <Button type="button" size="sm" variant="ghost" disabled={active} onClick={() => setDialog('delete')}>Delete</Button>
         <Button type="button" size="sm" disabled={!summary.rows} onClick={() => setDialog('export')}>Export</Button>
       </div>
