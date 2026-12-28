@@ -5717,7 +5717,22 @@ class ArxivReferenceChecker:
             return bibliography
             
         unique_refs = []
-        seen_titles = set()
+        seen_titles = {}
+
+        def different_works(ref, seen):
+            """Works that share a title ('Editorial', 'Introduction') are told apart by DOI, year or first author."""
+            def values(entry):
+                authors = entry.get('authors') or []
+                first = authors[0] if isinstance(authors, list) and authors else ''
+                if isinstance(first, dict):
+                    first = first.get('name') or ''
+                doi = re.search(r'10\.\S+', str(entry.get('doi') or '').lower().rstrip('.'))
+                return (doi[0] if doi else '', str(entry.get('year') or ''),
+                        frozenset(re.findall(r'[^\W\d_]{3,}', str(first).lower())))
+            (doi_a, year_a, name_a), (doi_b, year_b, name_b) = values(ref), values(seen)
+            if doi_a and doi_b:
+                return doi_a != doi_b
+            return bool(year_a and year_b and year_a != year_b and name_a and name_b and not name_a & name_b)
         
         for ref in bibliography:
             title = ref.get('title', '').strip()
@@ -5730,11 +5745,12 @@ class ArxivReferenceChecker:
             normalized_title = title.lower().strip()
             
             # Check if we've seen this title before (case-insensitive)
-            if normalized_title in seen_titles:
+            seen = seen_titles.setdefault(normalized_title, [])
+            if any(not different_works(ref, earlier) for earlier in seen):
                 logger.debug(f"Skipping duplicate reference: '{title}'")
             else:
                 unique_refs.append(ref)
-                seen_titles.add(normalized_title)
+                seen.append(ref)
                 
         return unique_refs
     
