@@ -326,6 +326,8 @@ def test_an_elided_author_list_matches_the_full_one():
     everyone = ref['authors'][:19] + ['Nora Extra', 'Paul Further', 'Zoe Yew']
     assert compare_authors(ref['authors'], everyone)[0]
     assert not compare_authors(ref['authors'], everyone[1:])[0]
+    assert compare_authors(['OpenShunt', 'A. Roe', 'et al'], ['OpenShunt Team', 'Ann Roe', 'Ben Doe'])[0]
+    assert not compare_authors(['OtherShunt', 'A. Roe', 'et al'], ['OpenShunt Team', 'Ann Roe', 'Ben Doe'])[0]
 
 
 @pytest.mark.parametrize('head,authors', [

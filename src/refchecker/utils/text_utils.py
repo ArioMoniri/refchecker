@@ -3967,6 +3967,9 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
     # Some publishers deposit names in capitals ('LOUIS K. C. CHAN'); the
     # name matcher reads all-capital tokens as runs of initials.
     correct_names = [_decapitalise_author_name(name) for name in correct_names]
+    # A style may drop "Team" from a group author ("Gemma, Roe, A." for "Gemma Team").
+    _teams = {name.casefold(): name for name in correct_names if re.search(r'\steam$', name, re.I)}
+    cited_authors = [_teams.get(f'{str(name).strip()} team'.casefold(), name) for name in cited_authors]
 
     # Helper function to detect "et al" variations
     def is_et_al_variant(text):
