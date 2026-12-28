@@ -109,7 +109,8 @@ volume, in case the citation mixed up two works. Both are hints to check by
 hand. They do not change the status, the counts or the hallucination verdict. When
 the evidence is not clear, for example because the authors overlap or page
 numbers repeat in each issue, the note says so. Nothing is shown when nothing
-was found or a source did not answer. The rules and the export columns are in
+was found. When no source answered in time, the note says which lookup is missing, and
+the result is not reused for a later check. The rules and the export columns are in
 [RESEARCH.md](RESEARCH.md#cited-page-and-doi).
 
 ### Hallucination detection

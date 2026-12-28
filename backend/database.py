@@ -3118,6 +3118,7 @@ class Database:
         the regular cache-hit path with no need to flag a discrepancy.
         """
         import re as _re
+        from refchecker.utils.text_utils import are_venues_substantially_different
         title = (ref.get("title") or "").strip().lower()
         if len(title) < 12:
             return []
@@ -3192,7 +3193,7 @@ class Database:
                         "cited": ref_authors_str[:120],
                     })
             cached_venue = (r["venue"] or "").strip().lower()
-            if cached_venue and ref_venue and cached_venue != ref_venue:
+            if cached_venue and ref_venue and are_venues_substantially_different(ref_venue, cached_venue):
                 diffs.append({"field": "venue", "cached": r["venue"], "cited": ref.get("venue")})
             if diffs:
                 out.append({

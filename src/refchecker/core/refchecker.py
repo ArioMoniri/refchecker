@@ -462,6 +462,8 @@ class ArxivReferenceChecker:
             debug_mode=debug_mode,
             cache_dir=cache_dir,
         )
+        # Nothing cuts a slow reference off here, as the web app does after 90 seconds.
+        self.non_arxiv_checker.place_latest_start = None
         if self.db_paths:
             local_services = []
             for key in ('s2', 'openalex', 'crossref', 'dblp'):

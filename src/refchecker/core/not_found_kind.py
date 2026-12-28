@@ -35,6 +35,10 @@ UNPARSED_SENTENCE = ('Could not check: no title could be read from this citation
                      'Compare it with the original text.')
 
 
+UNREAD_SENTENCE = ('Could not check: this citation could not be read into fields (authors, title, journal), '
+                   'so it was looked up only as a whole. Check it by hand.')
+
+
 class Cue(NamedTuple):
     #: ``personal_communication``, ``language_marker``, ...
     code: str
@@ -324,6 +328,20 @@ def _place_sentence(title: str, same_first_author: Optional[bool]) -> str:
     return f'Another article stands {place}: \u201c{title}\u201d'
 
 
+def _is_unread(reference: Dict[str, Any]) -> bool:
+    """True when the parser left a citation in a non-Latin script in one piece, as its title."""
+    title, raw = (re.sub(r'\s+', ' ', str(reference.get(key) or '')).strip() for key in ('title', 'raw_text'))
+    if reference.get('authors') or not is_non_latin(title) or not re.search(r'[.\u3002\uff0e]\s*\S', title):
+        return False
+    return len(re.sub(r'\W', '', title)) >= 0.6 * len(re.sub(r'\W', '', raw))
+
+
+def lookup_failed_text(entry: Dict[str, Any]) -> str:
+    """The details of an unverified entry when they say that a source did not answer, else ''."""
+    from refchecker.core.reference_status import lookup_incomplete
+    return str(entry.get('error_details') or '') if lookup_incomplete({'errors': [entry]}) else ''
+
+
 def describe_unmatched(reference: Dict[str, Any], errors: Optional[List[Dict[str, Any]]],
                        verified_data: Optional[Dict[str, Any]], url: Optional[str], locator_checker: Any = None) -> None:
     """Add ``not_indexed_expected`` to an unmatched result, in place.
@@ -341,6 +359,10 @@ def describe_unmatched(reference: Dict[str, Any], errors: Optional[List[Dict[str
     if any(error.get('error_type') in ('doi', 'arxiv_id', 'url') for error in errors or []):
         return
     from refchecker.core.research_export import OUTCOME_NOT_FOUND, classify_outcome
+    if _is_unread(reference):
+        failed = lookup_failed_text(entry)
+        entry.update(unparsed_error(), error_details=f'{UNREAD_SENTENCE} {failed}'.strip(), unverified_reason=UNREAD_SENTENCE)
+        return
     if classify_outcome(errors, None, url, reference.get('_source_trace')) != OUTCOME_NOT_FOUND:
         return
     if not (reference.get('title') or '').strip() and reference.get('deposit_source') == 'pubmed_reference_list' \

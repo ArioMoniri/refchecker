@@ -38,15 +38,15 @@ def test_cache_hit_uses_this_papers_original_not_previous_citation(monkeypatch):
     assert result["authors"] == ["Verified Author"]
 
 
-def test_cross_check_retains_distinct_prior_venues_in_one_warning(monkeypatch):
+def test_cross_check_retains_distinct_prior_venues_in_one_note(monkeypatch):
     monkeypatch.setattr(db, "lookup_verified_reference", AsyncMock(return_value=None))
     monkeypatch.setattr(db, "find_verified_by_fuzzy", AsyncMock(return_value=None))
     entries = [{
         "cached_title": "A paper", "cached_identity": str(i),
         "diffs": [{"field": "venue", "cited": "arXiv", "cached": venue}],
     } for i, venue in enumerate(["CAMLIS", "CAMLIS 2024, pages 48-62", "CAMLIS"])]
-    monkeypatch.setattr(db, "cross_check_seen_refs", AsyncMock(return_value=entries))
     instance = checker()
+    instance._seen_differently = {0: entries}
     instance._check_reference_sync = lambda *_args: {"status": "verified", "warnings": []}
     reference = {"title": "A paper", "venue": "arXiv"}
 
@@ -56,10 +56,7 @@ def test_cross_check_retains_distinct_prior_venues_in_one_warning(monkeypatch):
         )
 
     result = asyncio.run(run())
-    assert len(result["warnings"]) == 1
-    warning = result["warnings"][0]
-    assert len(warning["diffs"]) == 2
-    assert warning["cached_matches"] == entries
-    assert "previously: CAMLIS;" in warning["warning_details"]
-    assert "previously: CAMLIS 2024, pages 48-62" in warning["warning_details"]
-    assert result["original_reference"] == reference
+    assert result["warnings"] == [] and result["status"] == "verified"  # a note: counts stay as in the CLI
+    [note] = result["reference_notes"]
+    assert note["code"] == "cited_differently"
+    assert note["text"].count("CAMLIS 2024, pages 48-62") == 1 and note["text"].count("earlier CAMLIS") == 2

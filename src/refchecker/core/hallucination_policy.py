@@ -635,6 +635,11 @@ def _compute_author_overlap(
         cited = _split_author_string(cited_authors)
     correct = _split_author_string(correct_authors)
 
+    # A group against persons cannot be compared: that is no low overlap.
+    from refchecker.utils.text_utils import group_names
+    if any(name.strip().lower() not in _TEAM_NAMES for name in group_names(cited) + group_names(correct)):
+        return None
+
     # Strip team-name prefixes from both lists
     cited = _strip_team_names(cited)
     correct = _strip_team_names(correct)

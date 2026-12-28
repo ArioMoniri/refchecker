@@ -24,13 +24,17 @@ The newest build is first. For every build (including patch releases), see the
 - **Prompts** mark the text of a paper as data, so that it cannot give the model instructions.
 - **AI-text scores** are no longer given for text that is not in English, and are worded as scores, not as authorship.
 - **Research export schema 7**: `place_*`, `author_near_miss*`, `ref_issue` and `repeats_ref_index` columns, and counts per journal in `PREFIX.journals.csv`. `n_duplicates_removed` is always 0, because repeats are kept (`n_repeated_references`).
-- Verification logic version 16: references checked by an earlier version are looked up again once, so first checks after the update take longer.
+- Verification logic version 17: references checked by an earlier version are looked up again once, so first checks after the update take longer.
 - **Limits**: a cited page over 10 MB, a cited PDF over 60 MB or a paper over 100 MB is reported as too large.
 
 **Fixes**
 - Counts and statuses agree between the summary, lists, sidebar and exports. Undo puts a reference back in its place, and cancel says when it failed.
 - More citation styles are read correctly without a model, and different works with the same title are no longer skipped.
 - Citations assembled from Crossref fields keep the volume, issue and page.
+- A reprint, or a journal name misspelled in one database, no longer counts against a correct citation: another source is asked first.
+- "Cited differently in an earlier check" is now a note in the web app instead of a warning, so its counts match the command line.
+- A group or study name set against a list of persons gives a note instead of an author error.
+- A citation that cannot be read into fields, for example in Chinese or Cyrillic script, is unverified with that reason.
 - A cited web page that does not answer is no longer called "non-existent".
 - Three AI-text detectors that always failed work again, and so does the side-by-side comparison.
 - A key goes only to the provider and address it was entered for. Deleting a model in use gives an error instead of switching provider.

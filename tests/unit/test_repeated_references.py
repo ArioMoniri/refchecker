@@ -121,6 +121,13 @@ def test_single_bulk_and_web_report_the_same_entries(verified, web_results, tmp_
         assert [record['ref_title'] for record in records] == [TITLE.title()]
 
 
+def test_two_entries_of_one_list_are_not_an_earlier_check(web_results):
+    """Whatever finishes first: only a later check compares itself with this one."""
+    outcome, _db = web_results
+    assert 'cited_differently' not in str(outcome['references'])
+    assert outcome['summary']['warnings_count'] == 1
+
+
 def test_an_identical_repeat_is_looked_up_once_in_bulk(verified, tmp_path):
     path, asked = verified
     path.write_text(BIB.replace('year={2021}', 'year={2020}, doi={10.5555/a}').replace(TITLE.title(), TITLE), encoding='utf-8')

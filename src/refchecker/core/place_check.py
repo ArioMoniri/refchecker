@@ -63,7 +63,9 @@ NEAR_MISS_NONE = 'none'
 AT_THE_PLACE = 'at the cited journal, volume and page'
 PLACE_NOTE = 'cited_place'
 NEAR_MISS_NOTE = 'author_near_miss'
-PLACE_NOTE_CODES = frozenset({PLACE_NOTE, NEAR_MISS_NOTE})
+#: No answer in time (a source failed, or the time for the reference was used up), so nothing can be said of the place.
+PLACE_FAILED_NOTE = 'place_lookup_failed'
+PLACE_NOTE_CODES = frozenset({PLACE_NOTE, NEAR_MISS_NOTE, PLACE_FAILED_NOTE})
 
 #: Read from the citation alone, for every reference.
 TESTABILITY_COLUMNS = ['place_testable', 'place_missing_fields']
@@ -1033,10 +1035,21 @@ def near_miss_sentence(row: Dict[str, Any]) -> str:
             f'The closest title is {article}. The citation may mean one of them. This is a hint, not a match.')
 
 
+def failed_sentence(row: Dict[str, Any]) -> str:
+    """Which lookups got no answer: silence would read as "nothing found"."""
+    failed = [name for column, name in (('place_page_result', 'the cited page'), ('place_doi_result', 'the cited DOI'),
+                                        ('author_near_miss', 'other articles by the first author')) if row.get(column) == LOOKUP_FAILED]
+    if not failed:
+        return ''
+    listed = ' and '.join(filter(None, (', '.join(failed[:-1]), failed[-1])))
+    return f'No source answered in time, so {listed} could not be looked up. Check again later.'
+
+
 def notes(row: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The findings as notes on the result (see ``error_utils.is_note``)."""
     return [{'info_type': code, 'info_details': text, 'note': True}
-            for code, text in ((PLACE_NOTE, row['place_text']), (NEAR_MISS_NOTE, row['author_near_miss_text'])) if text]
+            for code, text in ((PLACE_NOTE, row['place_text']), (NEAR_MISS_NOTE, row['author_near_miss_text']),
+                               (PLACE_FAILED_NOTE, failed_sentence(row))) if text]
 
 
 def _doi_names_another_work(errors: Optional[Sequence[Dict[str, Any]]]) -> bool:
