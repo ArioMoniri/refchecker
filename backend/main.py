@@ -1054,6 +1054,7 @@ async def _resolve_llm_config_for_request(
         endpoint = endpoint_for_key(provider, effective_api_key, endpoint)
     if provider == "chatgpt":
         endpoint = None
+    await _ensure_allowed_endpoint(provider, endpoint, user_id)
 
     if require_hallucination_capable:
         _ensure_hallucination_capable_provider(provider)
@@ -1100,6 +1101,33 @@ def _refuse_env_key_for_foreign_endpoint(provider: str, endpoint: Optional[str])
 
     if is_multiuser_mode() and endpoint and endpoint != resolve_endpoint(provider) and resolve_api_key(provider):
         raise HTTPException(status_code=400, detail="Enter an API key for this endpoint.")
+
+
+async def _ensure_allowed_endpoint(provider: Optional[str], endpoint: Optional[str], user_id: Optional[int]) -> None:
+    """In a multi-user deployment only administrators may point the server at its own network.
+
+    Everyone else may use a public https address, or the endpoint set in the
+    server's environment. The clients follow no redirect there
+    (``refchecker.llm.clients``), and with https a name that is later moved to
+    an internal host fails the certificate check.
+    """
+    from refchecker.config.settings import resolve_endpoint
+
+    endpoint = (endpoint or "").strip()
+    if not endpoint or not is_multiuser_mode() or endpoint == resolve_endpoint(_normalize_llm_provider_name(provider)):
+        return
+    user = await db.get_user_by_id(user_id) if user_id else None
+    if user and user.get("is_admin"):
+        return
+    try:
+        if not endpoint.lower().startswith("https://"):
+            raise ValueError("not https")
+        await asyncio.to_thread(validate_remote_fetch_url, endpoint)
+    except ValueError as exc:
+        # One answer for every reason: it must not tell which internal names exist.
+        raise HTTPException(status_code=400, detail=(
+            "This model endpoint cannot be used here. On a server with several accounts it must be a public https:// "
+            "address; only an administrator can use a model server inside the network.")) from exc
 
 
 async def _validate_llm_connection_or_raise(
@@ -6401,6 +6429,7 @@ async def create_llm_config(
     try:
         user_id = get_user_id_filter(current_user)
         _ensure_allowed_web_llm_provider(config.provider)
+        await _ensure_allowed_endpoint(config.provider, config.endpoint, user_id)
         # In single-user mode, store the API key in the database
         store_key = config.api_key if not is_multiuser_mode() else None
         if not store_key:
@@ -6469,6 +6498,8 @@ async def update_llm_config(
         key = store_key if store_key is not None else existing_config.get('api_key')
         changed = (provider_changed or bool(store_key) or model != existing_config.get('model')
                    or endpoint != (existing_config.get('endpoint') or ''))
+        if endpoint != (existing_config.get('endpoint') or ''):
+            await _ensure_allowed_endpoint(provider, endpoint, user_id)
         if key and changed and not is_multiuser_mode():
             await _validate_llm_connection_or_raise(
                 provider=provider,
@@ -6559,6 +6590,7 @@ async def validate_llm_config(
     provider = _normalize_llm_provider_name(config.provider)
     api_key = (config.api_key or "").strip() or None
     endpoint = (config.endpoint or "").strip() or None
+    await _ensure_allowed_endpoint(provider, endpoint, user_id)
     if not api_key and config.config_id is not None and not _is_env_llm_config_id(config.config_id):
         # The browser never gets a stored key back, so it names the saved configuration.
         try:
@@ -10639,6 +10671,7 @@ async def list_llm_models(req: _ListModelsRequest, current_user: UserInfo = Depe
     _ensure_allowed_web_llm_provider(provider)
     if endpoint and not re.match(r"^https?://", endpoint, re.IGNORECASE):
         raise HTTPException(status_code=400, detail="Endpoint must be an http(s) URL")
+    await _ensure_allowed_endpoint(provider, endpoint, user_id)
 
     if not api_key and provider not in ("chatgpt", "litellm"):
         api_key = await _reuse_provider_key_for_new_config(provider=provider, user_id=user_id)

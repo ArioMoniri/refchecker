@@ -99,6 +99,13 @@ PAPERCLIP_API_KEY=...          # enables the Paperclip secondary tier
 > `SEMANTIC_SCHOLAR_API_KEY` and `PAPERCLIP_API_KEY` are included — variables
 > not in the list never reach the container even if set on the host.
 
+> **Model endpoints:** a signed-in user may point a model configuration at a
+> public `https://` address only. An endpoint inside your network (a local model
+> server, for example) can be used by administrators, or by everyone when you set
+> it for the server with `OPENAI_CHAT_ENDPOINT` or `AZURE_OPENAI_ENDPOINT` and the
+> matching key. Redirects from an endpoint are not followed. Single-user and
+> desktop use have no such limit.
+
 By default the callback URL is derived from `SITE_URL` as
 `<SITE_URL>/api/auth/callback/{google,github,microsoft}`; override per provider
 (`GOOGLE_REDIRECT_URI`, `GITHUB_REDIRECT_URI`, `MS_REDIRECT_URI`) only if you
