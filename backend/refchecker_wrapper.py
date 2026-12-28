@@ -1287,16 +1287,16 @@ class ProgressRefChecker:
                     self.llm = provider
                     logger.info(f"LLM provider '{llm_provider}' initialized and available")
                 else:
-                    logger.warning(f"LLM provider '{llm_provider}' created but NOT available (no valid API key). "
-                                   f"Checked: config api_key={'present' if api_key else 'MISSING'}, "
-                                   f"env REFCHECKER_ANTHROPIC_API_KEY={'set' if os.getenv('REFCHECKER_ANTHROPIC_API_KEY') else 'unset'}, "
-                                   f"env ANTHROPIC_API_KEY={'set' if os.getenv('ANTHROPIC_API_KEY') else 'unset'}")
+                    logger.warning("LLM provider '%s' is not available (api_key=%s, endpoint=%s)", llm_provider,
+                                   'present' if api_key else 'missing', 'set' if endpoint else 'default')
             except Exception as e:
                 logger.error("Failed to initialize LLM: %s", log_text(e, api_key or ""))
             if self.llm is None:
+                reason = ("the vLLM server does not answer or does not serve this model"
+                          if llm_provider.strip().lower() == "vllm" else "missing key, endpoint or package")
                 self.extraction_problems.append(
-                    f"The selected model ({llm_model or llm_provider}) could not be used (missing key, endpoint or "
-                    "package), so the references were read without a model.")
+                    f"The selected model ({llm_model or llm_provider}) could not be used ({reason}), so the references "
+                    "were read without a model.")
 
         # Initialize reference checker
         self.hallucination_verifier = None
@@ -1694,6 +1694,35 @@ class ProgressRefChecker:
         logger.info(f"Emitting progress: {event_type} - {str(data)[:200]}")
         if self.progress_callback:
             await self.progress_callback(event_type, data)
+
+    def _hallucination_checker_id(self) -> Optional[str]:
+        """The model that checks for made-up references in this run, or None."""
+        verifier = self.hallucination_verifier
+        if not verifier or not getattr(verifier, 'available', False):
+            return None
+        return f"{verifier.provider}/{verifier.model}"
+
+    def _mark_hallucination_checked(self, result: Dict[str, Any]) -> None:
+        """Note which model the finished result comes from (None: no model).
+
+        A result without the note is not finished: the model still has to
+        answer, or it failed. It is then checked again next time.
+        """
+        assessment = result.get('hallucination_assessment')
+        if not (isinstance(assessment, dict) and assessment.get('failed')):
+            result['hallucination_checked_by'] = self._hallucination_checker_id()
+
+    def _seen_result_applies(self, result: Dict[str, Any]) -> bool:
+        """Whether a stored result is what this run would find.
+
+        A problem or a model's verdict stored by a run with another model (or
+        without one) is not: the model chosen now has to look at it.
+        """
+        if not (result.get('hallucination_assessment') or result.get('errors') or result.get('warnings')
+                or result.get('status') in ('unverified', 'hallucination')):
+            return True
+        return 'hallucination_checked_by' in result and (
+            result['hallucination_checked_by'] == self._hallucination_checker_id())
 
     async def _check_cancelled(self):
         if self.cancel_event and self.cancel_event.is_set():
@@ -3815,9 +3844,12 @@ class ProgressRefChecker:
             try:
                 from .database import db as _db
                 cached = await _db.lookup_verified_reference(reference)
+                if cached and isinstance(cached.get("result"), dict) and not self._seen_result_applies(cached["result"]):
+                    cached = None
                 if not (cached and isinstance(cached.get("result"), dict) and cached["result"]):
                     fuzzy = await _db.find_verified_by_fuzzy(reference)
-                    if fuzzy and isinstance(fuzzy.get("result"), dict) and fuzzy["result"]:
+                    if (fuzzy and isinstance(fuzzy.get("result"), dict) and fuzzy["result"]
+                            and self._seen_result_applies(fuzzy["result"])):
                         cached = fuzzy
                         logger.debug(
                             "Fuzzy cache hit (score=%s) for ref '%s' — short-circuited LLM/network",
@@ -4177,6 +4209,8 @@ class ProgressRefChecker:
                 # Emit result immediately. emit_progress() now upserts
                 # the verified ref into the global identity cache as a
                 # side effect, so we no longer need to do it here.
+                if not is_pending_hallucination_check:
+                    self._mark_hallucination_checked(result)
                 emit_start = time.time()
                 await self.emit_progress("reference_result", result)
                 await self.emit_progress("progress", {
@@ -4250,10 +4284,12 @@ class ProgressRefChecker:
                         refs_with_warnings_only += d['refs_with_warnings_only']
                         refs_with_suggestions_only += d['refs_with_suggestions_only']
                         results[c_idx] = resolved
+                        self._mark_hallucination_checked(resolved)
                         await self.emit_progress("reference_result", resolved)
                     elif outcome == 'skip':
                         # No hallucination check needed — no stat change
                         c_result['hallucination_check_pending'] = False
+                        self._mark_hallucination_checked(c_result)
                         await self.emit_progress("reference_result", c_result)
                     else:
                         # needs_async — will go to LLM/ArXiv pool
@@ -4365,6 +4401,7 @@ class ProgressRefChecker:
                                 continue
 
                             updated['hallucination_check_pending'] = False
+                            self._mark_hallucination_checked(updated)
 
                             # Adjust stats: subtract old contribution, add new
                             d = self._compute_deferred_ref_deltas(updated, old_result, is_complete=False)

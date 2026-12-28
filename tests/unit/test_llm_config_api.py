@@ -212,3 +212,49 @@ def test_paperclip_key_is_stored_applied_and_removed(web):
     assert web.put('/api/settings/paperclip', json={'api_key': 'pc-secret-2'}).status_code == 200
     assert web.delete('/api/settings/paperclip').status_code == 200
     assert 'PAPERCLIP_API_KEY' not in os.environ
+
+
+def test_a_recheck_uses_the_models_of_the_check(web, monkeypatch):
+    extraction = add(web, model='extract')
+    add(web, model='verify')
+    started = []
+
+    async def run_check(*args, **options):
+        started.append((args[4:8], options))
+    monkeypatch.setattr(backend_main, 'run_check', run_check)
+
+    async def original(**fields):
+        return await web.db.create_pending_check('T', 'https://arxiv.org/abs/0000.00000', 'url', llm_provider='openai', llm_model='extract',
+                                                 hallucination_provider='openai', hallucination_model='verify', **fields)
+    check_id = asyncio.run(original())
+    asyncio.run(original(batch_id='b1', batch_label='B'))
+    endpoint = f'{web.server.url}/v1'
+    for url in (f'/api/recheck/{check_id}', '/api/recheck/batch/b1'):
+        assert web.post(url).status_code == 200
+        models, options = started.pop()
+        assert models == ('openai', 'extract', KEY, endpoint)
+        assert (options['hallucination_model'], options['hallucination_api_key'], options['hallucination_endpoint']) == ('verify', KEY, endpoint)
+    backend_main.active_checks.clear()
+
+
+def test_a_seen_reference_is_checked_again_by_another_model():
+    from types import SimpleNamespace
+    from backend.refchecker_wrapper import ProgressRefChecker
+
+    checker = ProgressRefChecker(llm_provider=None, use_llm=False)
+
+    def choose(model):
+        checker.hallucination_verifier = model and SimpleNamespace(available=True, provider='openai', model=model)
+    problem = {'status': 'unverified', 'errors': [{'error_type': 'unverified'}]}
+    choose('a')
+    assert not checker._seen_result_applies(problem)            # no model has looked at it
+    checker._mark_hallucination_checked(problem)
+    assert checker._seen_result_applies(problem)
+    for other in ('b', None):
+        choose(other)
+        assert not checker._seen_result_applies(problem)
+        assert checker._seen_result_applies({'status': 'verified', 'errors': [], 'warnings': []})
+    failed = {**problem, 'hallucination_assessment': {'verdict': 'UNCERTAIN', 'failed': True}}
+    failed.pop('hallucination_checked_by')
+    checker._mark_hallucination_checked(failed)
+    assert not checker._seen_result_applies(failed)

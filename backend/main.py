@@ -958,6 +958,26 @@ def _env_llm_config_from_id(config_id: LLMConfigId) -> Optional[Dict[str, Any]]:
     return _env_llm_config_for_provider(provider)
 
 
+async def _llms_of_check(original: Dict[str, Any], user_id: Optional[int]) -> tuple[tuple, tuple]:
+    """Provider, model, key and endpoint of an earlier check's two models.
+
+    A history row has only the provider and the model. The key and the endpoint
+    come from the saved configuration of that model, else from the environment.
+    """
+    configs = await db.get_llm_configs(user_id=user_id)
+
+    async def resolve(provider: Optional[str], model: Optional[str], hallucination: bool) -> tuple:
+        if not provider:
+            return None, None, None, None
+        saved = next((c["id"] for c in configs if c["provider"] == provider and (c.get("model") or None) == (model or None)), None)
+        return await _resolve_llm_config_for_request(
+            user_id=user_id, use_llm=True, llm_config_id=saved, llm_provider=provider, llm_model=model, api_key=None,
+            require_hallucination_capable=hallucination)
+
+    return (await resolve(original.get("llm_provider"), original.get("llm_model"), False),
+            await resolve(original.get("hallucination_provider"), original.get("hallucination_model"), True))
+
+
 async def _resolve_llm_config_for_request(
     *,
     user_id: int,
@@ -5211,8 +5231,8 @@ async def recheck(
             "url" if source.startswith("http") or "arxiv" in source.lower() else "file"
         )
         
-        llm_provider = original.get("llm_provider", "anthropic")
-        llm_model = original.get("llm_model")
+        extraction, hallucination = await _llms_of_check(original, user_id)
+        llm_provider, llm_model, api_key, endpoint = extraction
 
         if not await _acquire_user_check_slot(user_id):
             await _log_usage_event_safe(
@@ -5244,6 +5264,8 @@ async def recheck(
             source_type=source_type,
             llm_provider=llm_provider,
             llm_model=llm_model,
+            hallucination_provider=hallucination[0],
+            hallucination_model=hallucination[1],
             original_filename=original.get("original_filename"),
             user_id=user_id,
             started_at=utcnow_sqlite(),
@@ -5285,11 +5307,15 @@ async def recheck(
                 source_type,
                 llm_provider,
                 llm_model,
-                None,  # no API key for recheck (not available without re-auth)
-                None,  # no endpoint for recheck
+                api_key,
+                endpoint,
                 True,
                 cancel_event,
                 user_id,
+                hallucination_provider=hallucination[0],
+                hallucination_model=hallucination[1],
+                hallucination_api_key=hallucination[2],
+                hallucination_endpoint=hallucination[3],
                 # AI-generated-text detection is intentionally NOT replayed on
                 # recheck: it is a live client-side preference (useAiDetectionStore),
                 # never persisted per-check, so there is nothing to restore. A
@@ -6105,19 +6131,22 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
         new_label = f"Re-check: {original_label}"
         
         checks = []
-        for original in original_checks:
+        # Before the first check starts, so that a missing model starts none.
+        models = [await _llms_of_check(original, user_id) for original in original_checks]
+        for original, (extraction, hallucination) in zip(original_checks, models):
             session_id = str(uuid.uuid4())
             source = original["paper_source"]
             source_type = original.get("source_type", "url")
-            llm_provider = original.get("llm_provider", "anthropic")
-            llm_model = original.get("llm_model")
-            
+            llm_provider, llm_model, api_key, endpoint = extraction
+
             check_id = await db.create_pending_check(
                 paper_title=original.get("paper_title", "Re-checking..."),
                 paper_source=source,
                 source_type=source_type,
                 llm_provider=llm_provider,
                 llm_model=llm_model,
+                hallucination_provider=hallucination[0],
+                hallucination_model=hallucination[1],
                 batch_id=new_batch_id,
                 batch_label=new_label,
                 original_filename=original.get("original_filename"),
@@ -6128,7 +6157,11 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
             task = asyncio.create_task(
                 run_check(
                     session_id, check_id, source, source_type,
-                    llm_provider, llm_model, None, None, True, cancel_event, user_id
+                    llm_provider, llm_model, api_key, endpoint, True, cancel_event, user_id,
+                    hallucination_provider=hallucination[0],
+                    hallucination_model=hallucination[1],
+                    hallucination_api_key=hallucination[2],
+                    hallucination_endpoint=hallucination[3],
                 )
             )
             active_checks[session_id] = {
@@ -8120,6 +8153,8 @@ async def verify_single_reference(
                    and not e.get("is_warning") and not e.get("is_suggestion")]
 
     updated = dict(target)
+    # No model looks at this result; the next full check asks the chosen one.
+    updated.pop("hallucination_checked_by", None)
     # A title read from the DOI record, the kind of a "not found", and notes:
     # the same fields the batch path returns.
     from refchecker.utils.error_utils import apply_reference_updates, result_remarks

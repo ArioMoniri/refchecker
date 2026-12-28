@@ -1361,13 +1361,15 @@ class vLLMProvider(LLMProviderMixin, LLMProvider):
             import requests
             
             # First check if server is responding
-            response = requests.get(f"{self.server_url}/health", timeout=10)
+            key = self.config.get("api_key")
+            headers = {"Authorization": f"Bearer {key}"} if key else {}
+            response = requests.get(f"{self.server_url}/health", timeout=10, headers=headers)
             if response.status_code != 200:
                 logger.debug(f"Health check failed: {response.status_code}")
                 return False
             
             # Check if the correct model is loaded
-            response = requests.get(f"{self.server_url}/v1/models", timeout=10)
+            response = requests.get(f"{self.server_url}/v1/models", timeout=10, headers=headers)
             if response.status_code == 200:
                 models_data = response.json()
                 loaded_models = [model["id"] for model in models_data.get("data", [])]

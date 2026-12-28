@@ -1036,6 +1036,7 @@ class LLMHallucinationVerifier:
             return {
                 'verdict': 'UNCERTAIN',
                 'explanation': f'LLM call failed: {classify(exc).message}',
+                'failed': True,
                 'web_search': None,
             }
 

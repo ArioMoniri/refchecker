@@ -129,11 +129,8 @@ class LLMJudgeBackend(DetectionBackend):
                 from google import genai
                 self.client = genai.Client(api_key=self.api_key)
             else:
-                import openai
-                kwargs: dict = {"api_key": self.api_key}
-                if self.endpoint:
-                    kwargs["base_url"] = self.endpoint
-                self.client = openai.OpenAI(**kwargs)
+                from refchecker.llm.clients import openai_client
+                self.client = openai_client(self.provider, self.api_key, self.endpoint)
         except ImportError as exc:
             logger.warning("LLM-judge backend: provider package missing: %s", exc)
         except Exception as exc:  # noqa: BLE001

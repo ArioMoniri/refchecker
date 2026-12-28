@@ -245,3 +245,10 @@ def test_anything_that_looks_like_a_key_is_removed(text):
 def test_a_given_key_is_removed_whatever_it_looks_like():
     assert redact_secrets('failed for plainword', 'plainword') == 'failed for [key removed]'
     assert redact_secrets('The model example-model does not exist') == 'The model example-model does not exist'
+
+
+def test_vllm_server_with_a_key_and_without_the_model(server):
+    config = {'model': 'example-model', 'endpoint': server.url, 'api_key': KEY}
+    assert create_llm_provider('vllm', config).is_available()
+    assert [call['key'] for call in server.requests if '/models' in call['path']] == [KEY]
+    assert not create_llm_provider('vllm', {**config, 'model': 'not-served'}).is_available()
