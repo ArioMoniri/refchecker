@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { openExternal } from '../../utils/tauriBridge'
 import { useStyleStore } from '../../stores/useStyleStore'
 import {
@@ -9,6 +9,7 @@ import {
 import { resolveDoi } from '../../utils/api'
 import Icon, { Spinner } from '../common/Icon'
 import SegmentedControl from '../common/SegmentedControl'
+import { scrollBehavior } from '../../utils/motion'
 
 export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel }) {
   const disabled = busyKey === '__add__'
@@ -193,12 +194,19 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
   )
 }
 
-export function SuggestAltPanel({ suggestFor, onClose }) {
+export function SuggestAltPanel({ suggestFor, number, onClose }) {
   // Render suggestions in the user's currently-selected citation style so
   // the candidates can be copied straight into the bibliography without
   // any further formatting work.
   const format = useStyleStore(s => s.format)
   const styleOptions = useStyleStore(s => s.styleOptions)
+  // The answer opens under the row that asked. Move focus there, so it is read
+  // out and scrolled into view by the smallest amount.
+  const panelRef = useRef(null)
+  useEffect(() => {
+    panelRef.current?.focus({ preventScroll: true })
+    panelRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() })
+  }, [suggestFor])
   if (!suggestFor) return null
   const styleLabel = CITATION_STYLES.find(s => s.id === format)?.label || (format.startsWith('custom:') ? 'Custom' : format)
   const effectiveOpts = {
@@ -216,12 +224,15 @@ export function SuggestAltPanel({ suggestFor, onClose }) {
     try { await navigator.clipboard.writeText(text) } catch { /* ignore */ }
   }
   return (
-    <div
+    <section
+      ref={panelRef}
+      tabIndex={-1}
+      aria-label={`Suggested alternatives for reference ${number}`}
       className="px-4 py-3 border-t text-sm"
-      style={{ borderColor: 'var(--color-border)', background: 'var(--color-bg-tertiary)' }}
+      style={{ borderColor: 'var(--color-border)', background: 'var(--color-bg-tertiary)', outline: 'none' }}
     >
       <div className="flex items-center justify-between mb-2">
-        <h4 className="rc-section-title">Suggested alternatives for ref {suggestFor.ref_id}</h4>
+        <h4 className="rc-section-title">Suggested alternatives for reference {number}</h4>
         <div className="flex items-center gap-2">
           <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
             rendered as {styleLabel}
@@ -313,7 +324,7 @@ export function SuggestAltPanel({ suggestFor, onClose }) {
           })}
         </ul>
       )}
-    </div>
+    </section>
   )
 }
 

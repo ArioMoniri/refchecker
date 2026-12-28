@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { logger } from '../utils/logger'
 import { countLabel } from '../utils/formatters'
+import { refRequestId } from '../utils/referenceIdentity'
 import { useHistoryStore } from './useHistoryStore'
 
 /**
@@ -282,102 +283,38 @@ export const useCheckStore = create((set, get) => ({
     }))
   },
 
-  // Optimistically flip a reference to verified + clear errors/warnings
-  // in the live checkStore. Mirrors useHistoryStore.optimisticApplyCorrection
-  // but on the per-check feed, which is what displayRefs renders from
-  // while a check is current — without this, Apply Fix only moves the
-  // HealthBadge after the network roundtrip lands (and only for
-  // historical-view checks).
-  applyCorrectionInStore: (refId) => {
-    const idStr = String(refId)
-    set(state => {
-      const list = state.references || []
-      let touched = false
-      const next = list.map((r, i) => {
-        const matches =
-          String(r?.id ?? '') === idStr ||
-          String(r?.index ?? '') === idStr ||
-          String(i) === idStr
-        if (!matches) return r
-        touched = true
-        const corrected = r.corrected_reference || {}
-        const merged = { ...r }
-        // Snapshot the pre-correction state ONCE so revertCorrectionInStore can
-        // roll the badge back (the badge reads this store; without a snapshot
-        // "Restore"/"Reset" could not move it back).
-        if (!merged._pre_correction) {
-          merged._pre_correction = {
-            status: r.status, errors: r.errors || [], warnings: r.warnings || [],
-            title: r.title, authors: r.authors, year: r.year,
-            venue: r.venue, doi: r.doi, arxiv_id: r.arxiv_id,
-          }
-        }
-        for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-          if (corrected[k] !== undefined && corrected[k] !== null && corrected[k] !== '') {
-            merged[k] = corrected[k]
-          }
-        }
-        merged.status = 'verified'
-        merged.errors = []
-        merged.warnings = []
-        return merged
-      })
-      return touched ? { references: next } : {}
-    })
+  // Replace one row, found by the id the server knows it by.
+  patchReference: (refId, update) => {
+    set(state => ({
+      references: (state.references || []).map((r, i) => (
+        refRequestId(r, i) === String(refId) ? { ...update(r), index: r.index, server_ref_id: r.server_ref_id } : r
+      )),
+    }))
   },
 
-  // Roll an applied correction back to its pre-correction snapshot so the
-  // HealthBadge / list react instantly when the user clicks Restore / Reset
-  // (mirrors applyCorrectionInStore in reverse).
-  revertCorrectionInStore: (refId) => {
-    const idStr = String(refId)
-    set(state => {
-      const list = state.references || []
-      let touched = false
-      const next = list.map((r, i) => {
-        const matches =
-          String(r?.id ?? '') === idStr ||
-          String(r?.index ?? '') === idStr ||
-          String(i) === idStr
-        if (!matches || !r?._pre_correction) return r
-        touched = true
-        const snap = r._pre_correction
-        const restored = { ...r }
-        for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-          if (snap[k] !== undefined) restored[k] = snap[k]
-        }
-        restored.status = snap.status
-        restored.errors = snap.errors || []
-        restored.warnings = snap.warnings || []
-        delete restored._pre_correction
-        return restored
-      })
-      return touched ? { references: next } : {}
-    })
-  },
-
-  // Revert EVERY applied correction (for the bulk "Reset" button) so the badge
-  // returns to the pre-apply state.
-  revertAllCorrections: () => {
-    set(state => {
-      const list = state.references || []
-      let touched = false
-      const next = list.map(r => {
-        if (!r?._pre_correction) return r
-        touched = true
-        const snap = r._pre_correction
-        const restored = { ...r }
-        for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-          if (snap[k] !== undefined) restored[k] = snap[k]
-        }
-        restored.status = snap.status
-        restored.errors = snap.errors || []
-        restored.warnings = snap.warnings || []
-        delete restored._pre_correction
-        return restored
-      })
-      return touched ? { references: next } : {}
-    })
+  // Take over the stored result after the server changed it (add, remove,
+  // re-verify), so the rows, their ids and the totals are the server's again.
+  syncFromDetail: (check) => {
+    if (!check || check.id !== get().currentCheckId || get().status === 'checking') return
+    if (!Array.isArray(check.results)) return
+    const count = (key) => (typeof check[key] === 'number' ? { [key]: check[key] } : {})
+    set(state => ({
+      references: check.results.map((ref, index) => ({
+        ...ref,
+        index,
+        errors: ref.errors || [],
+        warnings: ref.warnings || [],
+        authoritative_urls: ref.authoritative_urls || [],
+      })),
+      stats: {
+        ...state.stats,
+        ...Object.assign({}, ...[
+          'total_refs', 'processed_refs', 'errors_count', 'warnings_count', 'suggestions_count', 'unverified_count',
+          'hallucination_count', 'refs_with_errors', 'refs_with_warnings_only', 'refs_with_suggestions_only',
+          'verified_count', 'refs_verified',
+        ].map(count)),
+      },
+    }))
   },
 
   // Optimistically drop a reference from the live check feed so the
@@ -386,18 +323,9 @@ export const useCheckStore = create((set, get) => ({
   // currently-running check, displayRefs comes from this array, not
   // from selectedCheck.results.
   removeReference: (refId) => {
-    const id = String(refId)
-    set(state => {
-      const before = state.references || []
-      const after = before.filter((r, i) => {
-        const matches =
-          String(r?.id ?? '') === id ||
-          String(r?.index ?? '') === id ||
-          String(i) === id
-        return !matches
-      })
-      return { references: after }
-    })
+    set(state => ({
+      references: (state.references || []).filter((r, i) => refRequestId(r, i) !== String(refId)),
+    }))
   },
 
   // Re-insert a previously-removed reference so the Undo path can
@@ -831,6 +759,7 @@ export const useCheckStore = create((set, get) => ({
         
       case 'cancelled':
         store.cancelCheck()
+        useHistoryStore.getState().updateHistoryProgress(store.currentCheckId, { status: 'cancelled' })
         if (messageSessionId) store.unregisterSession(messageSessionId)
         break
         

@@ -7,6 +7,17 @@ import {
 } from '../utils/api'
 import { useHistoryStore } from '../stores/useHistoryStore'
 import { useCheckStore } from '../stores/useCheckStore'
+import { refNumber, refRequestId } from '../utils/referenceIdentity'
+
+/**
+ * Replace one row in whatever holds it. The live store is touched only when it
+ * is showing the same check: its row numbers mean nothing for another one.
+ */
+export function patchReferenceRow(checkId, refId, update) {
+  useHistoryStore.getState().patchReference?.(refId, update)
+  const live = useCheckStore.getState()
+  if (live.currentCheckId === checkId) live.patchReference?.(refId, update)
+}
 
 const EMPTY_NEW = { title: '', authors: '', year: '', doi: '', arxiv_id: '' }
 
@@ -48,25 +59,31 @@ export default function useReferenceActions() {
   // currently-selected check — switching checks discards the trash.
   const [removedRefs, setRemovedRefs] = useState([])
 
-  // What went wrong (or why nothing happened) with the last action. The view
-  // shows it next to the list: {tone: 'error'|'info', text}.
+  // What went wrong (or why nothing happened) with the last action:
+  // {tone: 'error'|'info', text, refId}. With a refId the view shows it in that
+  // row, where the reader clicked; without one, above the list.
   const [notice, setNotice] = useState(null)
-  const fail = (what, e) => {
+  const fail = (what, e, refId = null) => {
     const reason = e?.response?.data?.detail || e?.message
-    setNotice({ tone: 'error', text: reason ? `${what}. ${reason}` : `${what}.` })
+    setNotice({ tone: 'error', text: reason ? `${what}. ${reason}` : `${what}.`, refId })
   }
 
   useEffect(() => {
     setRemovedRefs([])
     setNotice(null)
+    setSuggestFor(null)
   }, [selectedCheckId])
 
   const reloadCheck = async () => {
-    if (!selectedCheckId) return
-    // Force refetch — the store short-circuits same-id selects, but after an
-    // Apply Fix / Re-verify we need the freshly-updated reference list so the
+    // The reader may have moved on to another check during a slow request.
+    if (!selectedCheckId || useHistoryStore.getState().selectedCheckId !== selectedCheckId) return
+    // Force refetch — the store short-circuits same-id selects, but after a
+    // Re-verify we need the freshly-updated reference list so the
     // HealthBadge + Summary tiles recompute against the new statuses.
     await useHistoryStore.getState().selectCheck?.(selectedCheckId, { force: true })
+    // A check run in this session is drawn from the live store.
+    const refreshed = useHistoryStore.getState().selectedCheck
+    if (refreshed?.id === selectedCheckId) useCheckStore.getState().syncFromDetail?.(refreshed)
   }
 
   const handleAddRef = async (override) => {
@@ -123,22 +140,16 @@ export default function useReferenceActions() {
   const handleRemoveRef = async (ref, i) => {
     if (!selectedCheckId) return
     setNotice(null)
-    const ident = String(ref.id ?? ref.index ?? i)
+    const ident = refRequestId(ref, i)
     enterBusy(setRemoveBusy, ident)
     // Snapshot the ref so Undo can re-create it. We stash the metadata
     // the add endpoint needs, plus a synthetic key so the UI can render
     // a stable list of removed items.
-    // Capture the original 0-based position so Undo can put the ref
-    // back exactly where it was, not at the bottom of the list.
-    const storeRefs = useCheckStore.getState().references || []
-    let originalPosition = storeRefs.findIndex(r => (
-      String(r?.id ?? '') === ident ||
-      String(r?.index ?? '') === ident
-    ))
-    if (originalPosition === -1) originalPosition = typeof i === 'number' ? i : 0
     const snapshot = {
       _stashKey: `${ident}-${Date.now()}`,
-      _originalPosition: originalPosition,
+      // The 0-based place in the whole list, not in a filtered one, so Undo
+      // puts the reference back where it was.
+      _originalPosition: refNumber(ref, i) - 1,
       title: ref.title || '',
       authors: Array.isArray(ref.authors) ? ref.authors.join(', ') : (ref.authors || ''),
       year: ref.year ?? '',
@@ -146,31 +157,24 @@ export default function useReferenceActions() {
       arxiv_id: ref.arxiv_id || '',
       venue: ref.venue || '',
     }
-    // Optimistically drop from the live checkStore feed. When the user
-    // is viewing the active check, displayRefs comes from checkStore,
-    // not from selectedCheck.results — without this, the row stays
-    // visible and the health badge doesn't move until they navigate
-    // away and back.
-    const removedFromStore = (useCheckStore.getState().references || []).find(
-      (r, idx) => (
-        String(r?.id ?? '') === ident ||
-        String(r?.index ?? '') === ident ||
-        String(idx) === ident
-      )
-    )
-    useCheckStore.getState().removeReference(ident)
-    // Also drop it from the historical-view source so the badge/list move
-    // immediately when displayRefs reads selectedCheck.results (not checkStore).
+    // Drop the row at once, from the store that draws it, and keep both lists
+    // so a refused delete can put it back.
+    const live = useCheckStore.getState()
+    const isLive = live.currentCheckId === selectedCheckId
+    const checkBefore = useHistoryStore.getState().selectedCheck
+    const refsBefore = live.references
+    if (isLive) live.removeReference(ident)
     useHistoryStore.getState().optimisticRemoveReference?.(ident)
     try {
       await removeReferenceFromCheck(selectedCheckId, ident)
       setRemovedRefs(prev => [snapshot, ...prev].slice(0, 20))
       await reloadCheck()
     } catch (e) {
-      // Server rejected the delete — put the ref back so the optimistic
-      // remove doesn't strand the UI in a worse state than it started.
-      if (removedFromStore) useCheckStore.getState().restoreReference(removedFromStore)
-      fail("Couldn't remove this reference", e)
+      if (isLive) useCheckStore.setState({ references: refsBefore })
+      if (checkBefore && useHistoryStore.getState().selectedCheckId === selectedCheckId) {
+        useHistoryStore.setState({ selectedCheck: checkBefore })
+      }
+      fail("Couldn't remove this reference", e, ident)
     } finally {
       leaveBusy(setRemoveBusy, ident)
     }
@@ -199,11 +203,10 @@ export default function useReferenceActions() {
       status: 'pending',
       errors: [],
       warnings: [],
-      suggestions: [{ message: 'Restoring…', error_type: 'manual' }],
+      suggestions: [],
     }
-    try {
-      useCheckStore.getState().restoreReference(placeholder, snapshot._originalPosition)
-    } catch { /* store may not have action yet */ }
+    const isLive = useCheckStore.getState().currentCheckId === selectedCheckId
+    if (isLive) useCheckStore.getState().restoreReference(placeholder, snapshot._originalPosition)
     // Pop from the trash strip right away — user sees the placeholder
     // in the list and the trash entry gone in the same render.
     setRemovedRefs(prev => prev.filter(r => r._stashKey !== snapshot._stashKey))
@@ -220,17 +223,17 @@ export default function useReferenceActions() {
         insert_at_index: typeof snapshot._originalPosition === 'number' ? snapshot._originalPosition : null,
       })
       const addedId = res?.data?.id ?? res?.data?.reference?.id ?? null
-      // Re-verify runs in the background — don't await. The reload
-      // below will pick up its result on the next progress tick.
+      // Re-verify runs in the background; the row reads "Not checked" until its
+      // result is here.
       if (addedId != null) {
-        verifyReferenceInCheck(selectedCheckId, String(addedId)).catch(() => {})
+        verifyReferenceInCheck(selectedCheckId, String(addedId)).then(reloadCheck, () => {})
       }
       // reload picks up the real persisted row (with the server-assigned
       // manual-XXX id) and replaces our placeholder.
       await reloadCheck()
     } catch (e) {
       // Roll back the optimistic restore and put the ref back in the trash.
-      try { useCheckStore.getState().removeReference(optimisticId) } catch { /* */ }
+      if (isLive) useCheckStore.getState().removeReference(optimisticId)
       setRemovedRefs(prev => [snapshot, ...prev])
       fail("Couldn't restore the reference", e)
     } finally {
@@ -243,7 +246,7 @@ export default function useReferenceActions() {
   const handleSuggestAlt = async (ref, i) => {
     if (!selectedCheckId) return
     setNotice(null)
-    const ident = String(ref.id ?? ref.index ?? i)
+    const ident = refRequestId(ref, i)
     enterBusy(setSuggestBusy, ident)
     latestSuggestRef.current = ident
     try {
@@ -256,7 +259,7 @@ export default function useReferenceActions() {
         setSuggestFor({ ref_id: ident, candidates: res.data?.candidates || [] })
       }
     } catch (e) {
-      fail("Couldn't look for alternatives", e)
+      fail("Couldn't look for alternatives", e, ident)
     } finally {
       leaveBusy(setSuggestBusy, ident)
     }
@@ -265,13 +268,13 @@ export default function useReferenceActions() {
   const handleReverify = async (ref, i) => {
     if (!selectedCheckId) return
     setNotice(null)
-    const ident = String(ref.id ?? ref.index ?? i)
+    const ident = refRequestId(ref, i)
     enterBusy(setReverifyBusy, ident)
     try {
       await verifyReferenceInCheck(selectedCheckId, ident)
       await reloadCheck()
     } catch (e) {
-      fail("Couldn't re-verify this reference", e)
+      fail("Couldn't re-verify this reference", e, ident)
     } finally {
       leaveBusy(setReverifyBusy, ident)
     }

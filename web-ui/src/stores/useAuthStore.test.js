@@ -99,6 +99,19 @@ describe('useAuthStore', () => {
     expect(window.history.replaceState).toHaveBeenCalled()
   })
 
+  it('still asks for a sign-in after a failed one, so the error has a page to be on', async () => {
+    window.location.search = '?auth_error=access_denied'
+    const api = await import('../utils/api')
+    api.getAuthProviders.mockResolvedValueOnce({ data: { providers: ['github'], multiuser: true } })
+    api.getAuthMe.mockRejectedValueOnce(new Error('401'))
+    const { useAuthStore } = await import('./useAuthStore')
+    const { result } = renderHook(() => useAuthStore())
+    await act(async () => { await result.current.init() })
+
+    expect(result.current).toMatchObject({ authRequired: true, user: null, providers: ['github'] })
+    expect(result.current.error).toContain('access_denied')
+  })
+
   it('should clear user state on logout', async () => {
     const { useAuthStore } = await import('./useAuthStore')
     const { result } = renderHook(() => useAuthStore())

@@ -195,7 +195,9 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
     : item.status === 'error' ? 'Check failed'
       : item.status === 'cancelled' ? 'Cancelled'
         : isInProgress ? (totalRefs > 0 ? `${processedRefs}/${totalRefs}` : 'Extracting...')
-          : countLabel(totalRefs, 'ref')
+          // Finished without a result for some: stopped by a restart, or added since.
+          : processedRefs < totalRefs ? `${processedRefs} of ${countLabel(totalRefs, 'ref')} checked`
+            : countLabel(totalRefs, 'ref')
 
   return (
     <div
@@ -292,11 +294,21 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
 
       {/* Laid over the end of the title; also shown on keyboard focus. */}
       {isConfirmingDelete ? (
-        <div className="rc-history-actions" style={{ opacity: 1 }}>
+        <div
+          key="confirm"
+          className="rc-history-actions"
+          style={{ opacity: 1 }}
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape') return
+            e.stopPropagation()
+            setIsConfirmingDelete(false)
+          }}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setIsConfirmingDelete(false) }}
+        >
           <button type="button" onClick={handleConfirmDelete} className="rc-btn rc-btn-sm rc-btn-danger rc-control" title="Confirm delete">
             Delete
           </button>
-          <button type="button" onClick={handleCancelDelete} className="rc-btn rc-btn-sm rc-btn-ghost rc-control" title="Keep this check">
+          <button type="button" autoFocus onClick={handleCancelDelete} className="rc-btn rc-btn-sm rc-btn-ghost rc-control" title="Keep this check">
             Keep
           </button>
         </div>

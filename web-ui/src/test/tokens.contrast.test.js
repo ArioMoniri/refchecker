@@ -34,7 +34,7 @@ export const contrast = (a, b) => {
 
 const TEXT = ['--color-text-primary', '--color-text-secondary', '--color-text-muted', '--color-accent-text', '--color-link',
   '--color-error', '--color-warning', '--color-success', '--color-suggestion', '--color-hallucination']
-const SURFACES = ['--color-bg-primary', '--color-surface', '--color-bg-tertiary', '--sidebar-bg']
+const SURFACES = ['--color-bg-primary', '--color-surface', '--color-bg-tertiary', '--color-bg-hover', '--sidebar-bg']
 
 describe.each(Object.entries(THEMES))('%s theme contrast', (_name, t) => {
   const colour = (name) => parse(t[name])
@@ -58,6 +58,21 @@ describe.each(Object.entries(THEMES))('%s theme contrast', (_name, t) => {
       const tint = name(verdict.bg) ? over(colour(name(verdict.bg)), base) : base
       const ratio = contrast(colour(name(verdict.color)), tint)
       if (ratio < 4.5) low.push(`${key}: ${ratio.toFixed(2)}`)
+    }
+    expect(low).toEqual([])
+  })
+
+  // Muted text is not allowed on these fills; docs/DESIGN_SYSTEM.md says so.
+  it('keeps the label of a status button at 4.5:1, at rest and under the pointer', () => {
+    const low = []
+    for (const kind of ['success', 'warning', 'error']) {
+      for (const state of ['', '-hover']) {
+        const fill = over(colour(`--status-${kind}-fill${state}`), colour('--color-surface'))
+        for (const text of [`--color-${kind}`, '--color-text-primary', '--color-text-secondary']) {
+          const ratio = contrast(colour(text), fill)
+          if (ratio < 4.5) low.push(`${text} on ${kind}${state}: ${ratio.toFixed(2)}`)
+        }
+      }
     }
     expect(low).toEqual([])
   })

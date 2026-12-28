@@ -72,8 +72,10 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
   // off-by-one (30/8/82% badge vs 29/9/80% export).
   const styleFormat = useStyleStore((s) => s.format)
   const summary = useMemo(() => {
-    const rawRefs = selectedCheck?.references || checkStore.references || []
-    const ai = selectedCheck?.ai_detection || checkStore.aiDetection || null
+    const rawRefs = selectedCheck?.references || selectedCheck?.results || checkStore.references || []
+    // The live store may hold another check than the one being shared.
+    const isLive = !selectedCheck || selectedCheck.id === undefined || selectedCheck.id === checkStore.currentCheckId
+    const ai = selectedCheck?.ai_detection || (isLive ? checkStore.aiDetection : null) || null
     // The share dialog only opens on a finished check, so treat it as complete
     // (respect an explicit status if one is present on the selected check).
     const rawStatus = (selectedCheck?.status || '').toLowerCase()
@@ -91,7 +93,8 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
     const aggregate = selectedCheck || checkStore.stats || {}
     const s = buildReferenceSummary({ stats: aggregate, references: refs, isComplete })
     const stats = {
-      total: s.processedRefs || refs.length,
+      // All of them, with those that have no result named as such.
+      total: s.totalRefs,
       verified: s.references.verified,
       warnings: s.references.warnings,
       // Mirror the StatsSection results bar EXACTLY: its "errors" chip is
@@ -100,13 +103,16 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
       // errors while the bar showed 7 (the user-reported "video doesn't match
       // the results"). The share video must equal what the bar displays.
       errors: s.references.errors,
+      unverified: s.references.unverified,
+      hallucinated: s.references.hallucinated,
+      withoutResult: Math.max(s.references.withoutResult, s.totalRefs - s.processedRefs),
     }
     const aiOn = isBatch || (!!ai && ai.band !== 'unavailable' && ai.band !== 'inconclusive')
     // `canonical` is the full style-aware buildReferenceSummary result handed to
     // the export so the file shows the SAME counts + citation-health % the user
     // sees in the badge / report card.
     return { refs, ai, stats, aiOn, canonical: s }
-  }, [selectedCheck, checkStore.references, checkStore.aiDetection, checkStore.stats, isBatch, styleFormat])
+  }, [selectedCheck, checkStore.references, checkStore.aiDetection, checkStore.stats, checkStore.currentCheckId, isBatch, styleFormat])
 
   // Section include/exclude checkboxes (the export "what to include" controls).
   const [sections, setSections] = useState({ summary: true, ai: true, issues: true, references: true })

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import StatsSection from './StatsSection'
 import HealthBadge from './HealthBadge'
 import { useCheckStore } from '../../stores/useCheckStore'
+import { useStyleStore } from '../../stores/useStyleStore'
 import { downloadAsFile } from '../../utils/formatters'
 
 vi.mock('../../utils/formatters', async () => ({
@@ -658,5 +659,48 @@ describe('StatsSection keeps verdicts honest', () => {
     expect(screen.getByText(/Always sends the corrected metadata/)).toBeTruthy()
     expect(screen.getByText('Original bibliography (as cited)')).toBeTruthy()
     expect(screen.getByText('Corrected bibliography (verifier-fixed)')).toBeTruthy()
+  })
+})
+
+describe('StatsSection leaves nothing out', () => {
+  const hallucinated = {
+    title: 'Example study', status: 'hallucination', errors: [{ error_type: 'unverified' }], hallucination_assessment: { verdict: 'LIKELY' },
+  }
+
+  it('says when a reference is in two counts', () => {
+    render(<StatsSection isComplete stats={{ total_refs: 3, processed_refs: 3 }}
+      references={[{ status: 'verified' }, { status: 'unverified' }, hallucinated]} />)
+    expect(screen.getByRole('button', { name: '2 Unverified' })).toBeInTheDocument()
+    expect(screen.getByText(/Unverified includes 1 reference also counted under another verdict/)).toBeInTheDocument()
+  })
+
+  it('names the references without a verdict in the bar', () => {
+    render(<StatsSection isComplete runStatus="cancelled" stats={{ total_refs: 4, processed_refs: 1 }}
+      references={[{ status: 'verified' }, { status: 'pending' }, { status: 'cancelled' }, { status: 'odd' }]} />)
+    expect(screen.getByRole('img', { name: 'Share of 4 references by verdict: Verified 1, Not checked 2, Unknown 1' })).toBeInTheDocument()
+  })
+
+  it('counts the differences the citation style allows, in words', () => {
+    useStyleStore.setState({ format: 'vancouver' })
+    render(<StatsSection isComplete stats={{ total_refs: 1, processed_refs: 1 }} references={[{
+      status: 'warning', venue: 'J Example Stud',
+      warnings: [{ error_type: 'venue', error_details: 'Venue mismatch', cited_value: 'J Example Stud', actual_value: 'Journal of Example Studies' }],
+    }]} />)
+    expect(screen.getByText(/1 difference allowed by the citation style \(Vancouver\) is not counted/)).toBeInTheDocument()
+    useStyleStore.setState({ format: 'plaintext' })
+  })
+
+  it('does not call a finished run stopped because a reference was added to it', () => {
+    render(<StatsSection isComplete runStatus="completed" stats={{ total_refs: 2, processed_refs: 1 }}
+      references={[{ status: 'verified' }, { id: 'manual-1', status: 'pending' }]} />)
+    expect(screen.getByText('1 added reference has not been checked yet.')).toBeInTheDocument()
+    expect(screen.queryByText(/stopped early/)).toBeNull()
+  })
+
+  it('scores only the references that have a result', () => {
+    render(<HealthBadge references={[{ status: 'verified' }, { status: 'timeout' }, { status: 'odd' }]} />)
+    expect(screen.getByRole('img', { name: /Citation health 100%.*1 total · 2 without a result, not scored/ })).toBeInTheDocument()
+    render(<HealthBadge references={[{ status: 'odd' }]} />)
+    expect(screen.getByRole('img', { name: 'Citation health: not available' })).toBeInTheDocument()
   })
 })

@@ -21,7 +21,7 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { useShallow } from 'zustand/react/shallow'
-import { applyStatusFilter } from '../../utils/referenceStatus'
+import { applyStatusFilter, computeReferenceStats } from '../../utils/referenceStatus'
 import { filterIssuesForStyle, CITATION_STYLES, listCustomCitationStyles } from '../../utils/formatters'
 import { useViewStore } from '../../stores/useViewStore'
 import GlassBar from '../common/GlassBar'
@@ -144,8 +144,8 @@ export default function MainPanel({ banner = null }) {
     clearStatusFilter()
   }, [selectedCheckId, clearStatusFilter])
 
-  // Show input when "New refcheck" is selected OR no check and idle
-  const showInput = isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
+  // Show input when "New refcheck" is selected or there is no check to show
+  const showInput = isNewRefcheckSelected || !isViewingCheck
   
   // Show content when viewing any check
   const showContent = isViewingCheck
@@ -163,6 +163,9 @@ export default function MainPanel({ banner = null }) {
   
   const isInProgress = displayStatus === 'in_progress' || displayStatus === 'checking'
   const isComplete = displayStatus === 'completed' || displayStatus === 'cancelled'
+  // Nothing is running any more. A failed run counts: its unfinished references
+  // have no result and must not look as if one were still on its way.
+  const hasEnded = isComplete || displayStatus === 'error'
   // Get paper title and source for export
   const displayPaperTitle = hasSelectedCheckData 
     ? (selectedCheck.custom_label || selectedCheck.paper_title)
@@ -179,11 +182,12 @@ export default function MainPanel({ banner = null }) {
     }
     
     // Other checks or current check without live data: use selectedCheck
-    // Remap to 0-based indices since backend may send 1-based indices
+    // `index` is the row's place on screen. The number the server knows the
+    // reference by stays in `server_ref_id` (utils/referenceIdentity.js).
     if (hasSelectedCheckData && selectedCheck.results) {
       return selectedCheck.results.map((ref, idx) => ({
         ...ref,
-        index: idx  // Override with 0-based index
+        index: idx
       }))
     }
     
@@ -200,11 +204,10 @@ export default function MainPanel({ banner = null }) {
     
     if (hasSelectedCheckData) {
       const totalRefs = selectedCheck.total_refs || 0
-      // For cancelled checks, processed_refs may be 0 but we have results - use results length
-      const resultsCount = displayRefs?.filter(r => 
-        r.status && !['pending', 'checking'].includes(r.status.toLowerCase())
-      ).length || 0
-      const processedRefs = selectedCheck.processed_refs ?? (isInProgress ? resultsCount : totalRefs)
+      // Older servers do not send processed_refs. Only a completed run may then
+      // be taken as fully processed; otherwise count what has a result.
+      const processedRefs = selectedCheck.processed_refs
+        ?? (displayStatus === 'completed' ? totalRefs : (computeReferenceStats(displayRefs, true)?.totalProcessed || 0))
       const errorsCount = selectedCheck.errors_count || 0
       const warningsCount = selectedCheck.warnings_count || 0
       const suggestionsCount = selectedCheck.suggestions_count || 0
@@ -269,7 +272,7 @@ export default function MainPanel({ banner = null }) {
       refs_with_warnings_only: 0,
       progress_percent: 0,
     }
-  }, [isCurrentCheck, checkStoreStats, hasSelectedCheckData, selectedCheck, displayRefs, isInProgress])
+  }, [isCurrentCheck, checkStoreStats, hasSelectedCheckData, selectedCheck, displayRefs, isInProgress, displayStatus])
 
   // Document-level AI-generated-text detection: live result for the current
   // check, else the persisted result on a selected historical check.
@@ -292,7 +295,7 @@ export default function MainPanel({ banner = null }) {
   // reads "No corrections needed".
   const tabItems = useMemo(() => {
     const refsForCount = (statusFilter || []).length
-      ? applyStatusFilter(displayRefs, statusFilter, isComplete)
+      ? applyStatusFilter(displayRefs, statusFilter, hasEnded)
       : (displayRefs || [])
     const correctionsCount = refsForCount.filter(r => (
       (filterIssuesForStyle(r.errors, r, activeStyle) || []).length ||
@@ -306,7 +309,7 @@ export default function MainPanel({ banner = null }) {
       { value: 'graph', label: 'Graph', count: refsForCount.length },
       { value: 'similar', label: 'Similar Papers', count: null },
     ]
-  }, [displayRefs, statusFilter, isComplete, activeStyle])
+  }, [displayRefs, statusFilter, hasEnded, activeStyle])
 
   return (
     <main
@@ -359,19 +362,17 @@ export default function MainPanel({ banner = null }) {
         {showContent && (
           <StatsSection
             stats={displayStats}
-            isComplete={isComplete}
+            isComplete={hasEnded}
+            runStatus={isInProgress ? 'in_progress' : displayStatus}
             references={displayRefs}
             paperTitle={displayPaperTitle}
             paperSource={displayPaperSource}
             aiBand={displayAiDetection?.band}
             aiScore={displayAiDetection?.overall_score}
             videoKey={`statvid-${selectedCheckId}`}
-            healthBadge={
-              <>
-                <HealthBadge references={displayRefs} />
-                <LLMUsageBadge checkId={selectedCheckId} isComplete={isComplete} />
-              </>
-            }
+            healthBadge={<HealthBadge references={displayRefs} />}
+            // Shown while the run spends tokens and after it stopped early too.
+            usageChip={<LLMUsageBadge checkId={selectedCheckId} isComplete={hasEnded} />}
           />
         )}
 
@@ -462,13 +463,16 @@ export default function MainPanel({ banner = null }) {
               <ReferenceList
                 references={displayRefs}
                 isLoading={isLoadingDetail}
-                isCheckComplete={isComplete}
+                isCheckComplete={hasEnded}
+                runStatus={isInProgress ? 'in_progress' : displayStatus}
               />
             </div>
             <div style={{ display: resultsTab === 'corrections' ? 'block' : 'none' }}>
+              {/* Keyed: its decisions belong to one check. */}
               <CorrectionsView
+                key={`corrections-${selectedCheckId}`}
                 references={displayRefs}
-                isCheckComplete={isComplete}
+                isCheckComplete={hasEnded}
               />
             </div>
             <div style={{ display: resultsTab === 'graph' ? 'block' : 'none' }}>

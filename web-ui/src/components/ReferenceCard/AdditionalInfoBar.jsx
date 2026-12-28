@@ -40,7 +40,7 @@ function Pill({ onClick, href, title, color, children }) {
   return <button type="button" onClick={onClick} title={title} style={style}>{children}</button>
 }
 
-export default function AdditionalInfoBar({ reference, checkId }) {
+export default function AdditionalInfoBar({ reference, status, checkId }) {
   const e = (reference && reference.enrichment) || {}
   const [panel, setPanel] = useState(null)  // 'abstract' | 'tldr' | null
   const [lib, setLib] = useState(null)      // null | 'adding' | 'done' | 'error'
@@ -70,7 +70,7 @@ export default function AdditionalInfoBar({ reference, checkId }) {
 
   // Real verification state (not enrichment): show a live status pill only
   // while this reference is actually queued or being checked.
-  const refStatus = reference && reference.status
+  const refStatus = status ?? reference?.status
   const statusPill = refStatus === 'checking'
     ? { label: 'Checking…', title: 'This reference is being verified', color: 'var(--color-text-secondary)' }
     : refStatus === 'pending'

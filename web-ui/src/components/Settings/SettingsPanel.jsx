@@ -1379,7 +1379,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="flex items-center justify-between py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
           <div className="flex-1 mr-3">
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-              {settings.update_check.label || 'Update Notifications'}
+              {settings.update_check.label || 'Update notifications'}
             </div>
             <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               {settings.update_check.description}
@@ -1865,7 +1865,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
 
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-          Chat-with-PDF LLM
+          Chat & Summarize: chat model
         </div>
         <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           Used to answer questions about an article, grounded only in its own text. Works with any configured provider.
@@ -1877,10 +1877,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
 
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-          Summarize LLM
+          Chat & Summarize: summary model
         </div>
         <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-          Used to summarize an article, grounded only in its own text. Choose a different model from Chat if you prefer. Defaults to the Chat-with-PDF model until you pick one.
+          Used to summarize an article, grounded only in its own text. Choose a different model from Chat if you prefer. Uses the chat model until you pick one.
         </div>
         <div className="mt-3 max-w-sm">
           <LLMSelector mode="summarize" />

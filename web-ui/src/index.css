@@ -32,22 +32,22 @@
   --color-text-tertiary: #5c6762;
 
   /* Accent */
-  --color-accent: #0b7a5e;
+  --color-accent: #0a755a;
   --color-accent-hover: #096850;
   --color-on-accent: #ffffff;
-  --color-accent-text: #0b7a5e;
-  --color-accent-muted: rgba(11, 122, 94, 0.1);
-  --color-link: #0b7a5e;
-  --color-info: #0b7a5e;
-  --color-info-bg: rgba(11, 122, 94, 0.08);
+  --color-accent-text: #0a755a;
+  --color-accent-muted: rgba(10, 117, 90, 0.1);
+  --color-link: #0a755a;
+  --color-info: #0a755a;
+  --color-info-bg: rgba(10, 117, 90, 0.08);
 
   /* Verdicts. Always shown with a mark and a word, never by colour alone. */
   --color-error: #c02b30;
   --color-error-bg: rgba(192, 43, 48, 0.1);
   --color-warning: #8f5600;
   --color-warning-bg: rgba(143, 86, 0, 0.1);
-  --color-success: #0b7a5e;
-  --color-success-bg: rgba(11, 122, 94, 0.1);
+  --color-success: #0a755a;
+  --color-success-bg: rgba(10, 117, 90, 0.1);
   --color-suggestion: #6d45c9;
   --color-suggestion-bg: rgba(109, 69, 201, 0.1);
   --color-hallucination: #a8480b;
@@ -120,8 +120,8 @@
   --control-caption-gap:  4px;
   --control-transition:   background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 
-  --status-success-fill:        rgba(11, 122, 94, 0.1);
-  --status-success-fill-hover:  rgba(11, 122, 94, 0.14);
+  --status-success-fill:        rgba(10, 117, 90, 0.1);
+  --status-success-fill-hover:  rgba(10, 117, 90, 0.14);
   --status-warning-fill:        rgba(143, 86, 0, 0.1);
   --status-warning-fill-hover:  rgba(143, 86, 0, 0.14);
   --status-error-fill:          rgba(192, 43, 48, 0.1);
@@ -606,6 +606,12 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   padding: 6px 8px;
   box-shadow: 0 0 0 1px var(--color-border);
 }
+/* Closes the gap above a stuck toolbar, where cut-off lines of the page would
+   show. At rest it lies over the page colour and is not seen. */
+.rc-glass-bar-sticky::before {
+  content: ""; position: absolute; z-index: -1; inset: -9px 0 auto; height: calc(9px + var(--radius-lg));
+  background: var(--color-bg-primary);
+}
 .rc-glass-bar-floating { position: absolute; border-radius: var(--radius-lg); padding: 6px 8px; box-shadow: var(--shadow-float), 0 0 0 1px var(--color-border); }
 
 /* ── Segmented control ── */
@@ -1043,10 +1049,17 @@ summary.rc-text-btn { display: list-item; width: fit-content; cursor: pointer; }
   .rc-glass-bar-sticky .rc-seg-count, .rc-glass-bar-top .header-github-link { display: none; }
   .rc-glass-bar-top .rc-seg-item { padding: 0 5px; }
   .rc-glass-bar-sticky { position: relative; top: auto; }
+  .rc-glass-bar-sticky::before { content: none; }
   .rc-glass-bar-top { padding: 0 8px !important; }
   .rc-glass-bar-top .rc-glass-bar-content, .rc-topbar-side { gap: 2px; }
   .rc-glass-bar-top .header-iconbtn { width: 30px; min-width: 30px; padding: 0; }
   .rc-main { scroll-padding-top: calc(var(--topbar-h) + 16px); }
+}
+
+/* Below phone width the choices scroll inside their own strip, not the page. */
+@media (max-width: 379px) {
+  .rc-glass-bar .rc-seg { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .rc-glass-bar .rc-seg-item { flex: none; }
 }
 
 /* ── Reduced motion ── Last in the file, so it wins without !important. */

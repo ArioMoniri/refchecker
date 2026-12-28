@@ -45,7 +45,7 @@ accessible name. A status the app does not know shows as "Unknown", never as a p
 
 | Verdict | Mark | Light | On surface | Dark | On surface |
 |---|---|---|---|---|---|
-| Verified | disc, check | `#0b7a5e` | 5.3 | `#3cc9a0` | 8.0 |
+| Verified | disc, check | `#0a755a` | 5.3 | `#3cc9a0` | 8.0 |
 | Likely hallucinated | octagon, bang | `#a8480b` | 5.8 | `#ff9e5e` | 8.2 |
 | Error | rounded square, cross | `#c02b30` | 5.8 | `#ff8a8a` | 7.3 |
 | Warning | triangle, bang | `#8f5600` | 6.0 | `#f2b84b` | 9.3 |

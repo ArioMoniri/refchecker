@@ -136,12 +136,13 @@ describe('ShareAnimationCanvas plays once then freezes (R23)', () => {
     const ctx = makeCtxStub()
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ctx)
     const { getByRole } = render(
-      <ShareAnimationCanvas title="My Paper" stats={{ total: 10, verified: 7, warnings: 2, errors: 1 }} />,
+      <ShareAnimationCanvas title="My Paper" stats={{ total: 12, verified: 6, warnings: 2, errors: 1, unverified: 1, hallucinated: 1, withoutResult: 1 }} />,
     )
     const [, frame] = [...rafQueue.entries()][0]
     frame(0)
-    expect(ctx.fills).toContain('70%')
+    expect(ctx.fills).toContain('50%')
     expect(ctx.fills).not.toContain('0%')
-    expect(getByRole('img')).toHaveAccessibleName('7 of 10 references verified, 2 with warnings, 1 with errors')
+    expect(ctx.fills).toEqual(expect.arrayContaining(['unverified', 'likely hallucinated', 'without a result']))
+    expect(getByRole('img')).toHaveAccessibleName('6 of 12 references verified, 2 with warnings, 1 with errors, 1 unverified, 1 likely hallucinated, 1 without a result')
   })
 })

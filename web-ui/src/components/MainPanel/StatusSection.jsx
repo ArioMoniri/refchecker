@@ -847,7 +847,8 @@ export default function StatusSection() {
     // 100% ("28/23 · 122%"). REAL DATA ONLY — no fabricated references.
     {
       const rawTotal = selectedCheck.total_refs || 0
-      const rawProcessed = selectedCheck.processed_refs || 0
+      const rawProcessed = selectedCheck.processed_refs
+        ?? (selectedCheck.status === 'completed' ? rawTotal : 0)
       displayTotalRefs = Math.max(rawTotal, rawProcessed)
       displayProcessedRefs = Math.min(rawProcessed, displayTotalRefs)
     }
@@ -874,7 +875,9 @@ export default function StatusSection() {
         displayMessage = 'Extracting references...'
       }
     } else if (displayStatus === 'completed') {
-      displayMessage = `Completed • ${countLabel(displayTotalRefs, 'reference')} checked`
+      displayMessage = displayProcessedRefs < displayTotalRefs
+        ? `${displayProcessedRefs} of ${countLabel(displayTotalRefs, 'reference')} checked`
+        : `Completed • ${countLabel(displayTotalRefs, 'reference')} checked`
     } else if (displayStatus === 'cancelled') {
       displayMessage = displayProcessedRefs > 0 && displayProcessedRefs < displayTotalRefs
         ? `Check cancelled. ${displayProcessedRefs} of ${countLabel(displayTotalRefs, 'reference')} were checked; the rest have no result.`

@@ -262,10 +262,11 @@ function OverviewTab({ overview }) {
         />
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <Stat label="Verified" value={num(t.references_verified)} sub={typeof t.verified_rate === 'number' ? pct(t.verified_rate) : null} tone="var(--color-success)" />
         <Stat label="Errors" value={num(t.errors)} tone="var(--color-error)" />
         <Stat label="Warnings" value={num(t.warnings)} tone="var(--color-warning)" />
+        <Stat label="Unverified" value={num(t.unverified)} />
         <Stat label="Avg duration" value={t.avg_duration_ms ? formatMs(t.avg_duration_ms) : 'No data'} />
       </div>
 
@@ -635,10 +636,11 @@ function CheckTab({ check, loading, onBack, origin = 'sessions' }) {
             </p>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             <Stat label="References" value={num(check.total_refs)} />
             <Stat label="Verified" value={num(check.refs_verified)} tone="var(--color-success)" />
             <Stat label="Errors" value={num(check.errors_count)} tone="var(--color-error)" />
+            <Stat label="Unverified" value={num(check.unverified_count)} />
             <Stat
               label="Likely hallucinated"
               value={num(check.hallucination_count)}

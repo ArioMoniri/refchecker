@@ -23,6 +23,7 @@ const C = {
   // saved frame looks the same in either theme.
   bg: '#141716', fg: '#e9eeec', muted: '#97a29d',
   verified: '#3cc9a0', warning: '#f2b84b', error: '#ff8a8a', accent: '#3cc9a0',
+  hallucination: '#ff9e5e',
   ai: '#ff8a8a', mixed: '#f2b84b', human: '#e9eeec',
 }
 const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2)
@@ -76,6 +77,7 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
     const chipLblX = chipsX + 42
     const chipGap = Math.min(34, (bandBottom - bandTop) / 3)
     const chipsTop = bandMidY - chipGap   // three rows centred on the gauge
+    const chipCol = 168                   // the second column of counts
 
     const total = Math.max(0, stats.total || 0)
     const verified = stats.verified || 0
@@ -133,20 +135,25 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
       gauge(gaugeCx, gaugeCy, gaugeR, verFrac * s2, C.verified, `${Math.round(verFrac * 100)}%`, 'verified')
       ctx.globalAlpha = 1
 
-      // Count chips: references / warnings / errors — straight from `stats`.
+      // Count chips — straight from `stats`.
       const s3 = Math.max(0, Math.min(1, (t - 0.4) / 0.3))
       const chips = [
         [total, 'references', C.fg],
         [stats.warnings || 0, 'warnings', C.warning],
         [stats.errors || 0, 'errors', C.error],
+        [stats.unverified || 0, 'unverified', C.fg],
+        [stats.hallucinated || 0, 'likely hallucinated', C.hallucination],
+        // Only when there are some: a finished run has a result for each.
+        ...(stats.withoutResult ? [[stats.withoutResult, 'without a result', C.muted]] : []),
       ]
       chips.forEach((c, i) => {
-        const a = Math.max(0, Math.min(1, (s3 * 3) - i)); ctx.globalAlpha = a
-        const y = chipsTop + i * chipGap
+        const a = Math.max(0, Math.min(1, (s3 * chips.length) - i)); ctx.globalAlpha = a
+        const y = chipsTop + (i % 3) * chipGap
+        const dx = Math.floor(i / 3) * chipCol
         ctx.fillStyle = c[2]; ctx.font = '600 22px -apple-system,Segoe UI,Roboto,sans-serif'; ctx.textAlign = 'left'
-        ctx.fillText(String(c[0]), chipNumX, y)
+        ctx.fillText(String(c[0]), chipNumX + dx, y)
         ctx.fillStyle = C.muted; ctx.font = '14px -apple-system,Segoe UI,Roboto,sans-serif'
-        ctx.fillText(c[1], chipLblX, y - 1)
+        ctx.fillText(c[1], chipLblX + dx, y - 1)
         ctx.globalAlpha = 1
       })
 
@@ -177,7 +184,7 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
     <canvas
       ref={setCanvas}
       role="img"
-      aria-label={`${stats.verified || 0} of ${stats.total || 0} references verified, ${stats.warnings || 0} with warnings, ${stats.errors || 0} with errors`}
+      aria-label={`${stats.verified || 0} of ${stats.total || 0} references verified, ${stats.warnings || 0} with warnings, ${stats.errors || 0} with errors, ${stats.unverified || 0} unverified, ${stats.hallucinated || 0} likely hallucinated${stats.withoutResult ? `, ${stats.withoutResult} without a result` : ''}`}
       width={560}
       height={height}
       style={{ width: '100%', borderRadius: 10, border: '1px solid var(--color-border)', display: 'block' }}

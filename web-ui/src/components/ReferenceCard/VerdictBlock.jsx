@@ -5,11 +5,12 @@ import { VERDICTS } from '../../utils/verdicts'
 const urlPattern = /https?:\/\/[^\s]+/g
 
 /** Text with its URLs clickable and everything else untouched. */
-function LinkedText({ text }) {
+function LinkedText({ text: value }) {
+  const text = asText(value)
   if (!text) return null
   const parts = []
   let last = 0
-  for (const match of String(text).matchAll(urlPattern)) {
+  for (const match of text.matchAll(urlPattern)) {
     if (match.index > last) parts.push(text.slice(last, match.index))
     parts.push({ url: match[0] })
     last = match.index + match[0].length
@@ -32,6 +33,7 @@ function parseErrorDetails(details) {
       prefix: lines[0].replace(/:$/, '').trim(),
       cited: lines[1].match(/cited:\s*(.*)/)?.[1].trim() ?? null,
       actual: lines[2].match(/actual:\s*(.*)/)?.[1].trim() ?? null,
+      rest: lines.slice(3).map(line => line.trim()).filter(Boolean).join(' '),
     }
   }
   // Legacy one-line format: "prefix cited: 'value' actual: 'value'"
@@ -43,6 +45,14 @@ function parseErrorDetails(details) {
   }
 }
 
+/** Any stored value as text: older results hold numbers or objects here. */
+function asText(value) {
+  if (value == null || typeof value === 'string') return value
+  if (typeof value !== 'object') return String(value)
+  if (Array.isArray(value)) return value.map(asText).join(', ')
+  try { return JSON.stringify(value) } catch { return String(value) }
+}
+
 const FIELD_NAMES = { author: 'Author', year: 'Year', venue: 'Venue', title: 'Title' }
 const fieldName = (type) => FIELD_NAMES[type] || type?.charAt(0).toUpperCase() + type?.slice(1) || 'Unknown'
 
@@ -51,18 +61,20 @@ function readIssue(issue) {
   // Warnings reach us as the verifier's native {error_type, error_details} or
   // the recheck/core variant {warning_type, warning_details}. Reading only one
   // rendered the other as a meaningless "Unknown mismatch".
-  const type = issue.error_type || issue.warning_type
-  const details = issue.error_details || issue.warning_details
+  const type = asText(issue?.error_type || issue?.warning_type)
+  const details = asText(issue?.error_details || issue?.warning_details)
   const parsed = parseErrorDetails(details)
-  const base = ((parsed?.cited || parsed?.actual) && typeof parsed.prefix === 'string')
+  let base = ((parsed?.cited || parsed?.actual) && typeof parsed.prefix === 'string')
     ? parsed.prefix.replace(/:$/, '')
     : (details || (type ? `${fieldName(type)} mismatch` : 'Mismatch'))
+  // A note after the two values belongs to the message.
+  if (parsed?.rest && base !== details) base = `${base}. ${parsed.rest}`
   // e.g. "title (v3 vs v1 update)" keeps "(v3 vs v1 update)"
   const version = type?.match(/\(v\d+\s+vs\s+v\d+\s+update\)/i)?.[0]
   return {
     text: version && base && !base.includes(version) ? `${base} ${version}` : (base || ''),
-    cited: parsed?.cited || issue.cited_value,
-    actual: parsed?.actual || issue.actual_value,
+    cited: parsed?.cited || asText(issue?.cited_value),
+    actual: parsed?.actual || asText(issue?.actual_value),
   }
 }
 
@@ -125,9 +137,11 @@ export default function VerdictBlock({
   errors = [],
   warnings = [],
   suggestions = [],
+  hiddenByStyle = [],  // differences the citation style allows: shown, not counted
+  styleName,
   pendingNote,         // progress of the hallucination check
 }) {
-  if (!assessment && unverifiedReason == null && !errors.length && !warnings.length && !suggestions.length && !pendingNote) return null
+  if (!assessment && unverifiedReason == null && !errors.length && !warnings.length && !suggestions.length && !hiddenByStyle.length && !pendingNote) return null
   return (
     <div className="rc-verdict-block">
       {assessment && (
@@ -135,7 +149,7 @@ export default function VerdictBlock({
           <StatusMark status="hallucination" size={14} decorative style={{ marginTop: 3 }} />
           <div className="min-w-0 flex-1">
             <div style={{ color: 'var(--color-hallucination)', fontWeight: 500 }}>Likely hallucinated</div>
-            {assessment.explanation && <div>{assessment.explanation}</div>}
+            {assessment.explanation && <div>{asText(assessment.explanation)}</div>}
             {assessment.link && (
               <a href={assessment.link} target="_blank" rel="noopener noreferrer" style={{ overflowWrap: 'anywhere' }}>{assessment.link}</a>
             )}
@@ -165,6 +179,15 @@ export default function VerdictBlock({
           </div>
         </div>
       )}
+      {hiddenByStyle.map((issue, i) => {
+        const { text, cited, actual } = readIssue(issue)
+        return (
+          <div key={`h${i}`} className="rc-hint" data-hidden-issue>
+            Not counted in {styleName || 'this citation style'}: <LinkedText text={text} />
+            {(cited || actual) && <>. {cited && <>Cited “{cited}”</>}{cited && actual && ', '}{actual && <>found “{actual}”</>}</>}
+          </div>
+        )
+      })}
       {pendingNote && <div className="rc-hint">{pendingNote}</div>}
     </div>
   )

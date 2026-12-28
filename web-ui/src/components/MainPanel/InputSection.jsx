@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Button from '../common/Button'
+import Notice from '../common/Notice'
 import SegmentedControl from '../common/SegmentedControl'
 import FileDropZone from './FileDropZone'
 import BulkInputZone from './BulkInputZone'
@@ -18,6 +19,9 @@ import lazyPanel from '../common/lazyPanel'
 import { useResearchStore } from '../../stores/useResearchStore'
 
 const ResearchRunForm = lazyPanel(() => import('../Research/ResearchRunForm'))
+
+// After this long a start that is still waiting says so.
+const SLOW_START_MS = 2000
 
 /**
  * Collect the opt-in AI-detection request fields, or null when disabled.
@@ -105,17 +109,34 @@ export default function InputSection() {
   const [researchExport, setResearchExport] = useState(false)
   const openResearch = useResearchStore(s => s.open)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // Why the last attempt did not start. The form and what was typed stay.
+  const [submitError, setSubmitError] = useState(null)
+  const [isSlow, setIsSlow] = useState(false)
+  const formRef = useRef(null)
+  useEffect(() => {
+    if (!isSubmitting) { setIsSlow(false); return undefined }
+    const timer = setTimeout(() => setIsSlow(true), SLOW_START_MS)
+    return () => clearTimeout(timer)
+  }, [isSubmitting])
+  // The button was disabled while the request ran, which drops keyboard focus.
+  useEffect(() => {
+    if (submitError) formRef.current?.querySelector('[data-check-input], #check-error')?.focus()
+  }, [submitError])
+  const failToStart = (error, fallback) => {
+    const detail = error?.response?.data?.detail
+    setSubmitError({ text: (typeof detail === 'string' && detail) || error?.message || fallback })
+  }
   
   const { 
     status, 
     startCheck, 
     reset,
-    setError,
+    activeSessions,
   } = useCheckStore(useShallow(s => ({
     status: s.status,
     startCheck: s.startCheck,
     reset: s.reset,
-    setError: s.setError,
+    activeSessions: s.activeSessions,
   })))
   
   const { getSelectedExtractionConfig, getSelectedHallucinationConfig, getSelectedConfig } = useConfigStore()
@@ -171,7 +192,8 @@ export default function InputSection() {
     }
 
     setIsSubmitting(true)
-    
+    setSubmitError(null)
+
     try {
       // Get selected LLM configs
       const config = getSelectedExtractionConfig?.() || getSelectedConfig()
@@ -247,9 +269,6 @@ export default function InputSection() {
       // For file uploads, the filename becomes the paper title
       const displayTitle = inputMode === 'file' ? fileUpload.file?.name : null
 
-      // Clear any previous history selection now that validation passed
-      clearSelection()
-
       // Start the check
       logger.info('API', 'Sending POST /api/check')
       const response = await api.startCheck(formData)
@@ -257,6 +276,8 @@ export default function InputSection() {
       
       logger.info('API', 'Check started successfully', { session_id, check_id, message })
 
+      // Leave whatever was open only now that there is a check to show.
+      clearSelection()
       // Initialize check state with the check_id, source, sourceType, and title
       startCheck(session_id, check_id, displaySource, sourceType, displayTitle)
 
@@ -287,7 +308,7 @@ export default function InputSection() {
 
     } catch (error) {
       logger.error('InputSection', 'Failed to start check', error)
-      setError(error.response?.data?.detail || error.message || 'Failed to start check')
+      failToStart(error, 'The check could not be started. Try again.')
     } finally {
       setIsSubmitting(false)
     }
@@ -325,9 +346,8 @@ export default function InputSection() {
       return
     }
 
-    clearSelection()
-
     setIsSubmitting(true)
+    setSubmitError(null)
 
     try {
       const config = getSelectedExtractionConfig?.() || getSelectedConfig()
@@ -392,6 +412,7 @@ export default function InputSection() {
       
       logger.info('Batch', `Started batch ${batch_id} with ${checks.length} papers`)
 
+      clearSelection()
       // Register all sessions for WebSocket connections
       const { registerSession } = useCheckStore.getState()
       for (const check of checks) {
@@ -434,7 +455,7 @@ export default function InputSection() {
 
     } catch (error) {
       logger.error('InputSection', 'Failed to start bulk check', error)
-      setError(error.response?.data?.detail || error.message || 'Failed to start bulk check')
+      failToStart(error, 'The checks could not be started. Try again.')
     } finally {
       setIsSubmitting(false)
     }
@@ -501,29 +522,30 @@ export default function InputSection() {
       }
       className={inputMode === 'url' ? 'rc-url-submit' : ''}
     >
-      Check References
+      Check references
     </Button>
   )
 
   return (
     <section
+      ref={formRef}
       className="rc-card p-5"
       aria-labelledby="check-heading"
       onDragOver={handleBannerDragOver}
       onDrop={handleBannerDrop}
     >
-      <h2 id="check-heading" className="rc-paper-title mb-4">Check Paper References</h2>
+      <h2 id="check-heading" className="rc-paper-title mb-4">Check paper references</h2>
 
       <div className="mb-4 max-w-full overflow-x-auto">
         <SegmentedControl
           aria-label="Input type"
           value={inputMode}
-          onValueChange={setInputMode}
+          onValueChange={(mode) => { setInputMode(mode); setSubmitError(null) }}
           disabled={isChecking}
           items={[
             { value: 'url', label: 'URL / ArXiv ID' },
-            { value: 'file', label: 'Upload File' },
-            { value: 'text', label: 'Paste Text' },
+            { value: 'file', label: 'Upload file' },
+            { value: 'text', label: 'Paste text' },
             { value: 'bulk', label: 'Bulk' },
           ]}
         />
@@ -543,6 +565,9 @@ export default function InputSection() {
                 }
               }}
               aria-label="URL or ArXiv ID"
+              data-check-input
+              aria-invalid={submitError ? 'true' : undefined}
+              aria-describedby={submitError ? 'check-error' : undefined}
               placeholder="Enter ArXiv ID (e.g., 2401.12345) or URL"
               disabled={isChecking}
               className="rc-input flex-none lg:flex-1"
@@ -575,6 +600,9 @@ export default function InputSection() {
             disabled={isChecking}
             rows={6}
             aria-label="Bibliography text"
+            data-check-input
+            aria-invalid={submitError ? 'true' : undefined}
+            aria-describedby={submitError ? 'check-error' : undefined}
             className="rc-textarea resize-y"
             style={{ fontSize: 14 }}
           />
@@ -621,6 +649,21 @@ export default function InputSection() {
         )}
       </div>
 
+      {submitError && (
+        <div id="check-error" tabIndex={-1} className="mt-3" style={{ outline: 'none' }}>
+          <Notice tone="error" title="The check did not start" onDismiss={() => setSubmitError(null)}>{submitError.text}</Notice>
+        </div>
+      )}
+      <p role="status" className="rc-hint">
+        {isSlow && (
+          <span className="block mt-3">
+            {activeSessions?.length > 0
+              ? 'Starting the check. Other checks are still running, so this can take a little longer.'
+              : 'Starting the check. The server has not answered yet.'}
+          </span>
+        )}
+      </p>
+
       <div className="flex items-center gap-3 mt-4 empty:hidden">
         {inputMode !== 'url' && submitButton}
 
@@ -634,8 +677,8 @@ export default function InputSection() {
             }
           >
             {bulkMode === 'urls' 
-              ? `Check ${bulkUrls.split('\n').filter(u => u.trim()).length || 0} ${bulkUrls.split('\n').filter(u => u.trim()).length === 1 ? 'Paper' : 'Papers'}`
-              : `Check ${bulkFiles.length} ${bulkFiles.length === 1 ? 'File' : 'Files'}`
+              ? `Check ${bulkUrls.split('\n').filter(u => u.trim()).length || 0} ${bulkUrls.split('\n').filter(u => u.trim()).length === 1 ? 'paper' : 'papers'}`
+              : `Check ${bulkFiles.length} ${bulkFiles.length === 1 ? 'file' : 'files'}`
             }
           </Button>
         )}
@@ -644,7 +687,7 @@ export default function InputSection() {
           <Button 
             onClick={handleRestart}
           >
-            New Check
+            New check
           </Button>
         )}
       </div>

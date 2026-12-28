@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { logger } from './logger'
+import { withServerRefIds } from './referenceIdentity'
 
 const api = axios.create({
   baseURL: '/api',
@@ -153,7 +154,11 @@ export const startBenchmark = (runId, payload) =>
 
 // History operations
 export const getHistory = (limit = 50) => api.get('/history', { params: { limit } })
-export const getCheckDetail = (id) => api.get(`/history/${id}`)
+export const getCheckDetail = (id) => api.get(`/history/${id}`).then((response) => (
+  Array.isArray(response?.data?.results)
+    ? { ...response, data: { ...response.data, results: withServerRefIds(response.data.results) } }
+    : response
+))
 export const deleteCheck = (id) => api.delete(`/history/${id}`)
 export const updateCheckLabel = (id, label) => api.patch(`/history/${id}`, { custom_label: label })
 export const updateBatchLabel = (batchId, label) => api.patch(`/batch/${batchId}`, { batch_label: label })

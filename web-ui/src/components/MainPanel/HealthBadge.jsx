@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { filterIssuesForStyle } from '../../utils/formatters'
+import { applyStyleToReference } from '../../utils/styleIssues'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { buildReferenceSummary } from '../../utils/referenceStatus'
 
@@ -18,8 +18,7 @@ import { buildReferenceSummary } from '../../utils/referenceStatus'
 
 function computeScore(references, style) {
   const list = Array.isArray(references) ? references : []
-  const total = list.length
-  if (total === 0) return { score: null, total: 0 }
+  if (list.length === 0) return { score: null, total: 0 }
 
   // R48 / R16: the badge MUST count from the one canonical, style-aware summary
   // (buildReferenceSummary) — the SAME source StatsSection's report card and the
@@ -29,19 +28,17 @@ function computeScore(references, style) {
   // buildReferenceSummary bucket them with the shared getEffectiveReferenceStatus
   // precedence (a ref with both an error and a warning is an error ref only;
   // unverified-only and hallucinated refs are excluded from errors/warnings).
-  const styleFiltered = list.map((r) => {
-    if (!r) return r
-    const fe = filterIssuesForStyle(r?.errors, r, style)
-    const fw = filterIssuesForStyle(r?.warnings, r, style)
-    if (fe === r?.errors && fw === r?.warnings) return r
-    return { ...r, errors: fe, warnings: fw }
-  })
+  const styleFiltered = list.map(r => applyStyleToReference(r, style))
   const refSummary = buildReferenceSummary({ references: styleFiltered, isComplete: true }).references
   // verified already folds suggestion-only refs in (matches the "Verified" chip).
   const verified = refSummary.verified
   const halluc = refSummary.hallucinated
   const errors = refSummary.errors
   const warnings = refSummary.warnings
+  // References without a result are neither good nor bad: they are not scored.
+  const skipped = refSummary.withoutResult
+  const total = list.length - skipped
+  if (total === 0) return { score: null, total: 0, skipped }
 
   // Score weights: verified contributes 70, clean contributes 30 — sums
   // to 100 when every ref is verified + clean (was 70+25=95, capping
@@ -54,7 +51,7 @@ function computeScore(references, style) {
   const raw = verifyRatio * 70 + cleanRatio * 30 - (warnings / total) * 5
   const penalty = halluc > 0 ? Math.min(20, 8 + halluc * 4) : 0
   const score = Math.max(0, Math.min(100, Math.round(raw - penalty)))
-  return { score, total, verified, halluc, errors, warnings }
+  return { score, total, skipped, verified, halluc, errors, warnings }
 }
 
 // Neutral until the score is poor: a high score must not read as a pass while
@@ -73,7 +70,7 @@ export default function HealthBadge({ references }) {
 
   const tooltip = stats.total === 0
     ? 'No references checked yet'
-    : `${stats.verified || 0} verified · ${stats.warnings || 0} warning${stats.warnings === 1 ? '' : 's'} · ${stats.errors || 0} error${stats.errors === 1 ? '' : 's'}${stats.halluc ? ` · ${stats.halluc} likely hallucinated` : ''} · ${stats.total} total`
+    : `${stats.verified || 0} verified · ${stats.warnings || 0} warning${stats.warnings === 1 ? '' : 's'} · ${stats.errors || 0} error${stats.errors === 1 ? '' : 's'}${stats.halluc ? ` · ${stats.halluc} likely hallucinated` : ''} · ${stats.total} total${stats.skipped ? ` · ${stats.skipped} without a result, not scored` : ''}`
 
   return (
     <span

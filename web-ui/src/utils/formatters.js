@@ -257,7 +257,7 @@ export function getStatusColors(status) {
  * @returns {object|null} Parsed object with prefix, cited, actual or null if not parseable
  */
 function parseErrorDetailsForMarkdown(details) {
-  if (!details) return null
+  if (!details || typeof details !== 'string') return null
   
   // Try multiline format first: "Prefix:\n       cited:  value\n       actual: value"
   const lines = details.split('\n')

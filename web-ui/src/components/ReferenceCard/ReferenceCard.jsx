@@ -7,6 +7,7 @@ import {
   exportReferenceAsPlainText,
   exportReferenceAsBibtex,
   exportReferenceAsStyle,
+  CITATION_STYLES,
   CITATION_STYLE_DEFAULTS,
   copyToClipboard,
   displayReferenceValue,
@@ -130,7 +131,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const isHallucinationPending = !reference.hallucination_assessment && (
     reference.hallucination_check_pending ||
     (getEffectiveReferenceStatus(reference, isCheckComplete) === 'checking'
-      && reference.errors?.some(e => e.error_type === 'unverified'))
+      && reference.errors?.some(e => e?.error_type === 'unverified'))
   )
   useEffect(() => {
     if (!isHallucinationPending) {
@@ -261,7 +262,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     : reference.from_fuzzy_cache
       ? `Cache (fuzzy${reference.fuzzy_match_score ? ` · score ${reference.fuzzy_match_score}` : ''})`
       : reference.matched_database || (
-        reference.status === 'verified' && reference.cited_url && !reference.authoritative_urls?.length
+        status === 'verified' && reference.cited_url && !reference.authoritative_urls?.length
           ? 'Web page'
           : null
       )
@@ -274,7 +275,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     )
     : reference.authoritative_urls?.length
       ? reference.authoritative_urls
-    : reference.status === 'verified' && reference.cited_url
+    : status === 'verified' && reference.cited_url
       ? [{ type: 'verified_url', url: reference.cited_url }]
       : []
 
@@ -457,12 +458,14 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           title={reference.title}
           assessment={reference.hallucination_assessment?.verdict === 'LIKELY' && !foundMetadataMatchesCitation
             ? reference.hallucination_assessment : null}
-          unverifiedReason={reference.status === 'unverified'
-            ? (reference.errors?.find(e => e.error_type === 'unverified')?.error_details || 'Paper not found by any checker')
+          unverifiedReason={status === 'unverified'
+            ? (reference.errors?.find(e => e?.error_type === 'unverified')?.error_details || 'Paper not found by any checker')
             : null}
           errors={displayErrors}
           warnings={displayWarnings}
           suggestions={reference.suggestions || []}
+          hiddenByStyle={foundMetadataMatchesCitation ? [] : reference.style_hidden}
+          styleName={CITATION_STYLES.find(s => s.id === (activeFormat || 'plaintext'))?.label}
           // The pending note shows when the backend set hallucination_check_pending
           // or the ref is unverified during an active check. R04: once the
           // wall-clock cap elapses it becomes a "timed out" note instead of an
@@ -693,7 +696,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
         <ReferenceEnrichmentStrip enrichment={reference.enrichment} />
         <div className="rc-ref-extras">
         {/* Additional Info: abstract / claim / preprint / full text + library */}
-        <AdditionalInfoBar reference={reference} checkId={activeCheckId} />
+        <AdditionalInfoBar reference={reference} status={status} checkId={activeCheckId} />
 
         {/* Per-reference Chat & Summarize, grounded on THIS reference (its
             title / identifiers / abstract / claim) rather than the host paper.

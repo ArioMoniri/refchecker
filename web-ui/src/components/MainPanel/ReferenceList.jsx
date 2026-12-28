@@ -1,11 +1,13 @@
 import { useMemo } from 'react'
 import ReferenceCard from '../ReferenceCard/ReferenceCard'
 import { useCheckStore } from '../../stores/useCheckStore'
-import { getEffectiveReferenceStatus, llmFoundMetadataMatchesCitation } from '../../utils/referenceStatus'
+import { applyStatusFilter } from '../../utils/referenceStatus'
+import { applyStyleToReference } from '../../utils/styleIssues'
+import { refNumber, refRequestId } from '../../utils/referenceIdentity'
 import useReferenceActions from '../../hooks/useReferenceActions'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
-import { filterIssuesForStyle } from '../../utils/formatters'
+import CardBoundary from '../common/CardBoundary'
 import EmptyState from '../common/EmptyState'
 import Icon, { Spinner } from '../common/Icon'
 import Notice from '../common/Notice'
@@ -15,19 +17,52 @@ import {
   ReferenceRowActions,
 } from './ReferenceActionsBar'
 
-/**
- * Derive status from reference data, trusting backend final statuses
- * @param {Object} ref - Reference object
- * @param {boolean} isCheckComplete - Whether the overall check has completed/cancelled
- */
-const computeDerivedStatus = (ref, isCheckComplete = false) => {
-  return getEffectiveReferenceStatus(ref, isCheckComplete)
+// Why there is nothing to list. Only a completed run has shown that the
+// document holds no references.
+function NoReferences({ runStatus, onOpenSettings }) {
+  if (runStatus === 'cancelled') {
+    return (
+      <EmptyState icon="alert" title="This check was stopped">
+        No result was saved before it stopped, so this says nothing about the references in the document. Run the check again to see them.
+      </EmptyState>
+    )
+  }
+  if (runStatus === 'error') {
+    return (
+      <EmptyState icon="alert" title="This check failed">
+        It ended before any reference was saved, so this says nothing about the references in the document. The reason is shown above when the server gave one.
+      </EmptyState>
+    )
+  }
+  if (runStatus === 'completed') {
+    return (
+      <EmptyState
+        icon="alert"
+        title="No references found in this document"
+        action={(
+          <button type="button" className="rc-btn rc-btn-form rc-btn-outline rc-control" onClick={onOpenSettings}>
+            Open extraction settings
+          </button>
+        )}
+      >
+        The extractor finished but produced zero references. The file may have no bibliography, the wrong format, or the extraction mode may need to be changed (Settings, Reference Extraction).
+      </EmptyState>
+    )
+  }
+  return (
+    <EmptyState icon="file" title="No references extracted yet">
+      References will appear here as they are found.
+    </EmptyState>
+  )
 }
 
 /**
- * List of references being checked
+ * List of references being checked.
+ *
+ * @param {boolean} isCheckComplete the run has ended, whether it finished, failed or was cancelled
+ * @param {string} runStatus 'completed' | 'cancelled' | 'error' | 'in_progress'
  */
-export default function ReferenceList({ references, isLoading, isCheckComplete = false }) {
+export default function ReferenceList({ references, isLoading, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress' }) {
   const statusFilter = useCheckStore(s => s.statusFilter)
   const clearStatusFilter = useCheckStore(s => s.clearStatusFilter)
   const openSettings = useSettingsStore(s => s.openSettings)
@@ -59,89 +94,19 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
 
   // Memoize all derived data to ensure consistency within a render
   const { sortedReferences, filteredReferences } = useMemo(() => {
-    const filters = statusFilter.map(f => f.toLowerCase())
-
     const sorted = (references || []).slice().sort((a, b) => {
       const aIndex = typeof a?.index === 'number' ? a.index : Number.MAX_SAFE_INTEGER
       const bIndex = typeof b?.index === 'number' ? b.index : Number.MAX_SAFE_INTEGER
       return aIndex - bIndex
     })
-
-    // Apply style-aware issue filtering BEFORE deriving status. Without
-    // this, a ref whose only issue is a style-suppressed venue mismatch
-    // (e.g. "AJNR Am J Neuroradiol" under Vancouver) renders with a red
-    // error indicator on the row even though the Summary chips, health
-    // badge, and Corrections tab — all of which DO style-filter —
-    // report 0 errors / 0 corrections / 100% health. Aligning the row's
-    // status with the rest of the UI removes that contradiction.
-    const styleFiltered = sorted.map(ref => {
-      const filteredErrors = filterIssuesForStyle(ref.errors, ref, activeStyle)
-      const filteredWarnings = filterIssuesForStyle(ref.warnings, ref, activeStyle)
-      if (filteredErrors === ref.errors && filteredWarnings === ref.warnings) {
-        return ref
-      }
-      return { ...ref, errors: filteredErrors, warnings: filteredWarnings }
-    })
-
-    const normalized = styleFiltered.map(ref => ({
-      ...ref,
-      status: computeDerivedStatus(ref, isCheckComplete),
-      errors: Array.isArray(ref.errors) ? ref.errors : [],
-      warnings: Array.isArray(ref.warnings) ? ref.warnings : [],
-    }))
-
-    const filtered = normalized.filter(ref => {
-      const status = (ref.status || '').toLowerCase()
-      // If no filter, show all references including pending/checking/unchecked
-      if (filters.length === 0) {
-        return true
-      }
-      
-      // Inclusive filtering: show refs that HAVE the selected issue type
-      // (even if they also have other issues)
-      return filters.some(filter => {
-        switch (filter) {
-          case 'verified':
-            // Verified includes both pure verified AND those with only suggestions
-            // (suggestions are for verified papers that could be improved)
-            return status === 'verified' || status === 'suggestion'
-          case 'error':
-            // Has any error (non-unverified), but exclude refs already
-            // classified as hallucinated — those errors are evidence of
-            // the hallucination, displayed under the hallucinated card.
-            if (status === 'hallucination') return false
-            if (llmFoundMetadataMatchesCitation(ref)) return false
-            return ref.errors?.some(e => e.error_type !== 'unverified')
-          case 'warning':
-            // Has any warning, excluding hallucinated refs.
-            if (status === 'hallucination') return false
-            if (llmFoundMetadataMatchesCitation(ref)) return false
-            return ref.warnings?.length > 0
-          case 'suggestion':
-            // Has any suggestion
-            return ref.suggestions?.length > 0
-          case 'unverified':
-            // Don't match refs currently showing as 'checking' (awaiting LLM check)
-            if (status === 'checking') return false
-            if (status === 'unverified' || status === 'hallucination') return true
-            if (ref.errors?.some(e => e.error_type === 'unverified')) return true
-            // Also include refs flagged LIKELY by the hallucination LLM, even when
-            // error precedence would otherwise hide them, but skip cases where the
-            // LLM-found metadata actually matches the citation.
-            return ref.hallucination_assessment?.verdict === 'LIKELY' &&
-              !llmFoundMetadataMatchesCitation(ref)
-          case 'hallucination':
-            if (status === 'hallucination') return true
-            return ref.hallucination_assessment?.verdict === 'LIKELY' &&
-              !llmFoundMetadataMatchesCitation(ref)
-          default:
-            // For other statuses (pending, checking, unchecked), match exactly
-            return status === filter
-        }
-      })
-    })
-
-    return { sortedReferences: sorted, filteredReferences: filtered }
+    // The citation style is applied before the status is read, as in the
+    // Summary and on the Corrections tab, so a row never contradicts them.
+    // The status itself stays as the server sent it: the card derives what to show.
+    const styled = sorted.map(ref => applyStyleToReference(ref, activeStyle))
+    return {
+      sortedReferences: sorted,
+      filteredReferences: applyStatusFilter(styled, statusFilter, isCheckComplete),
+    }
   }, [references, statusFilter, isCheckComplete, activeStyle])
 
   if (isLoading) {
@@ -153,36 +118,16 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
   }
 
   if (!references || references.length === 0) {
-    // Differentiate "still extracting" from "extractor finished and found
-    // nothing" — the latter case used to look identical to a working check
-    // mid-extraction, which confused users into thinking the tool had hung.
-    const finished = !!isCheckComplete
     return (
       <div className="rc-card">
-        {finished ? (
-          <EmptyState
-            icon="alert"
-            title="No references found in this document"
-            action={(
-              <button type="button" className="rc-btn rc-btn-form rc-btn-outline rc-control" onClick={() => openSettings('General')}>
-                Open extraction settings
-              </button>
-            )}
-          >
-            The extractor finished but produced zero references. The file may have no bibliography, the wrong format, or the extraction mode may need to be changed (Settings, Reference Extraction).
-          </EmptyState>
-        ) : (
-          <EmptyState icon="file" title="No references extracted yet">
-            References will appear here as they are found.
-          </EmptyState>
-        )}
+        <NoReferences runStatus={runStatus} onOpenSettings={() => openSettings('General')} />
       </div>
     )
   }
 
   return (
     <div className="rc-card relative">
-      {notice && <Notice tone={notice.tone} className="m-3" onDismiss={clearNotice}>{notice.text}</Notice>}
+      {notice && !notice.refId && <Notice tone={notice.tone} className="m-3" onDismiss={clearNotice}>{notice.text}</Notice>}
       <div className="flex items-center gap-3 px-4 border-b" style={{ minHeight: 48 }}>
         <h3 className="rc-section-title">
           References ({sortedReferences.length})
@@ -215,8 +160,6 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
         />
       )}
 
-      <SuggestAltPanel suggestFor={suggestFor} onClose={() => setSuggestFor(null)} />
-
       <RemovedRefsStrip
         removedRefs={removedRefs}
         busyKey={busyKey}
@@ -232,16 +175,18 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
       ) : (
       <div className="divide-y rc-reference-list">
         {filteredReferences.map((ref, displayIndex) => {
-          const ident = String(ref.id ?? ref.index ?? displayIndex)
+          const ident = refRequestId(ref, displayIndex)
           return (
             <div key={`ref-${ref.index ?? displayIndex}-${displayIndex}`} data-reference-row>
-              <ReferenceCard
-                reference={ref}
-                index={ref.index ?? displayIndex}
-                displayIndex={displayIndex}
-                totalRefs={sortedReferences.length}
-                isCheckComplete={isCheckComplete}
-              />
+              <CardBoundary number={refNumber(ref, displayIndex)} title={ref.title} resetOn={ref}>
+                <ReferenceCard
+                  reference={ref}
+                  index={ref.index ?? displayIndex}
+                  displayIndex={displayIndex}
+                  totalRefs={sortedReferences.length}
+                  isCheckComplete={isCheckComplete}
+                />
+              </CardBoundary>
               {selectedCheckId && (
                 <ReferenceRowActions
                   reference={ref}
@@ -255,6 +200,12 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
                   removeBusy={isRemoving(ident)}
                   globalBusy={!!globalBusy}
                 />
+              )}
+              {notice?.refId === ident && (
+                <Notice tone={notice.tone} className="mx-4 mb-3" onDismiss={clearNotice}>{notice.text}</Notice>
+              )}
+              {suggestFor?.ref_id === ident && (
+                <SuggestAltPanel suggestFor={suggestFor} number={refNumber(ref, displayIndex)} onClose={() => setSuggestFor(null)} />
               )}
             </div>
           )

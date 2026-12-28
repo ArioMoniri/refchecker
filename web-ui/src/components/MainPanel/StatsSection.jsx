@@ -17,12 +17,13 @@ import {
   hasReferenceCorrection,
   sortReferencesForExport,
   REFERENCE_SORT_MODES,
-  filterIssuesForStyle,
+  CITATION_STYLES,
   downloadAsFile,
   plural,
   countLabel
 } from '../../utils/formatters'
 import { buildReferenceSummary, getEffectiveReferenceStatus } from '../../utils/referenceStatus'
+import { applyStyleToReference, countHiddenByStyle } from '../../utils/styleIssues'
 import { VERDICTS, verdictKey } from '../../utils/verdicts'
 import { sendReferencesToZotero } from '../../utils/api'
 import GlassMenu, { MenuItem, MenuSeparator } from '../common/GlassMenu'
@@ -95,7 +96,10 @@ const FILTERS = [
   { id: 'hallucination', label: 'Likely hallucinated', title: (n) => `${countLabel(n, 'reference')} likely hallucinated` },
 ]
 
-const BAR_ORDER = ['verified', 'suggestion', 'warning', 'error', 'hallucination', 'unverified']
+const BAR_ORDER = ['verified', 'suggestion', 'warning', 'error', 'hallucination', 'unverified',
+  // No verdict yet, or none at all: named, and left as bare track.
+  'unchecked', 'unknown', 'checking', 'pending']
+const NO_VERDICT = ['unchecked', 'unknown', 'checking', 'pending']
 
 /**
  * Share of references per verdict. Each reference is counted once, under the
@@ -113,11 +117,11 @@ function VerdictBar({ references, isComplete }) {
   const total = (references || []).length
   if (total === 0) return null
   // An empty track from the start, so the first result does not push the page down.
-  if (parts.length === 0) return <div className="rc-verdict-bar" aria-hidden="true" />
+  if (parts.every(([key]) => key === 'pending' || key === 'checking')) return <div className="rc-verdict-bar" aria-hidden="true" />
   return (
     <div className="rc-verdict-bar" role="img" aria-label={`Share of ${countLabel(total, 'reference')} by verdict: ${parts.map(([key, n]) => `${VERDICTS[key].label} ${n}`).join(', ')}`}>
       {parts.map(([key, n]) => (
-        <span key={key} style={{ width: `${(n / total) * 100}%`, background: VERDICTS[key].color }} />
+        <span key={key} style={{ width: `${(n / total) * 100}%`, background: NO_VERDICT.includes(key) ? 'transparent' : VERDICTS[key].color }} />
       ))}
     </div>
   )
@@ -127,7 +131,9 @@ function VerdictBar({ references, isComplete }) {
  * Stats section showing reference check summary with clickable filters
  * Compact design with refs summary and individual issue counts
  */
-export default function StatsSection({ stats, isComplete, references, paperTitle, paperSource, healthBadge, usageChip }) {
+export default function StatsSection({ stats, isComplete, runStatus = isComplete ? 'completed' : 'in_progress', references, paperTitle, paperSource, healthBadge, usageChip }) {
+  // A failed run has ended, but its list may be cut off anywhere: no export.
+  const canExport = isComplete && runStatus !== 'error'
   const statusFilter = useCheckStore(s => s.statusFilter)
   const setStatusFilter = useCheckStore(s => s.setStatusFilter)
   const [showExportMenu, setShowExportMenu] = useState(false)
@@ -155,13 +161,7 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
   const styleFormat = useStyleStore(s => s.format)
   const styleFilteredReferences = useMemo(() => {
     if (!Array.isArray(references) || references.length === 0) return references || []
-    return references.map(r => {
-      if (!r) return r
-      const filteredErrors = filterIssuesForStyle(r.errors, r, styleFormat)
-      const filteredWarnings = filterIssuesForStyle(r.warnings, r, styleFormat)
-      if (filteredErrors === r.errors && filteredWarnings === r.warnings) return r
-      return { ...r, errors: filteredErrors, warnings: filteredWarnings }
-    })
+    return references.map(r => applyStyleToReference(r, styleFormat))
   }, [references, styleFormat])
 
   // Suppress style-filtered issue totals from the persisted stats too —
@@ -217,6 +217,26 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
   const processedRefs = summaryCounts.processedRefs
   const totalRefs = summaryCounts.totalRefs
   const isPartial = totalRefs > 0 && processedRefs < totalRefs
+  const missing = totalRefs - processedRefs
+  // Added by hand to a finished run and not verified yet: the run itself was whole.
+  const addedUnchecked = (references || []).filter(r => (
+    String(r?.id ?? '').startsWith('manual-') && getEffectiveReferenceStatus(r, true) === 'unchecked'
+  )).length
+  const endedEarly = !isComplete ? null
+    : runStatus === 'error'
+      ? `This check failed before it finished.${isPartial ? ` ${countLabel(missing, 'reference')} ${plural(missing, 'has', 'have')} no result.` : ''}`
+      : totalRefs === 0
+        ? (runStatus === 'cancelled' ? 'This run stopped early, before any result was saved.' : null)
+        : !isPartial ? null
+          : missing <= addedUnchecked
+            ? `${countLabel(missing, 'added reference')} ${plural(missing, 'has', 'have')} not been checked yet.`
+            : `This run stopped early. ${countLabel(missing, 'reference')} ${plural(missing, 'has', 'have')} no result.`
+  // A likely hallucinated reference is also one nobody could verify, so it is in
+  // both filters. Say so, because the counts then add up to more than the total.
+  const alsoElsewhere = useMemo(() => Math.max(0, counts.unverified - (styleFilteredReferences || []).filter(
+    r => getEffectiveReferenceStatus(r || {}, isComplete) === 'unverified').length), [counts.unverified, styleFilteredReferences, isComplete])
+  const hiddenByStyle = useMemo(() => countHiddenByStyle(styleFilteredReferences), [styleFilteredReferences])
+  const styleName = CITATION_STYLES.find(s => s.id === (styleFormat || 'plaintext'))?.label || 'the chosen citation style'
 
   // Base filename for exports
   const baseFilename = `refchecker-${(paperTitle || 'report').replace(/[^a-z0-9]/gi, '_').substring(0, 50)}`
@@ -360,13 +380,11 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
           {isPartial && processedRefs > 0 && (
             <span className="rc-hint tabular-nums">{processedRefs}/{totalRefs} checked</span>
           )}
-          {isPartial && isComplete && (
-            <span className="text-xs" style={{ color: 'var(--color-warning)' }}>
-              This run stopped early. The remaining references have no result.
-            </span>
+          {endedEarly && (
+            <span className="text-xs" style={{ color: 'var(--color-warning)' }}>{endedEarly}</span>
           )}
           {/* A score over references nobody has checked would mean nothing. */}
-          {isComplete && !isPartial && healthBadge}
+          {isComplete && !isPartial && totalRefs > 0 && runStatus !== 'error' && healthBadge}
           {usageChip}
           {/* Which stage of the cascade produced the references. Hidden when
               there is no data (cache hits / pre-#11 checks). */}
@@ -413,9 +431,9 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
               trigger={(props) => (
                 <button
                   type="button"
-                  disabled={!isComplete}
+                  disabled={!canExport}
                   className="rc-btn rc-btn-primary rc-control"
-                  title={isComplete ? 'Export results' : 'Export available when check completes'}
+                  title={canExport ? 'Export results' : runStatus === 'error' ? 'A failed check cannot be exported. Run it again' : 'Export available when check completes'}
                   {...props}
                 >
                   <Icon name="download" size={14} />
@@ -495,6 +513,12 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
         })}
         <span className="rc-verdict-total">of {processedRefs}</span>
       </div>
+      {(hiddenByStyle > 0 || alsoElsewhere > 0) && (
+        <p className="rc-hint mt-2">
+          {alsoElsewhere > 0 && `Unverified includes ${countLabel(alsoElsewhere, 'reference')} also counted under another verdict. `}
+          {hiddenByStyle > 0 && `${countLabel(hiddenByStyle, 'difference')} allowed by the citation style (${styleName}) ${plural(hiddenByStyle, 'is', 'are')} not counted; the cited and found values are on the reference.`}
+        </p>
+      )}
     </section>
   )
 }
