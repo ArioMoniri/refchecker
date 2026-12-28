@@ -12,8 +12,6 @@ import { useAuthStore } from '../../stores/useAuthStore'
  *
  * @param {string|number} roomId  the batch id (or check id) to subscribe to
  */
-const PALETTE = ['#3b82f6', '#8b5cf6', '#ec4899', '#10b981', '#f59e0b', '#ef4444', '#06b6d4']
-
 function initialsOf(u) {
   return (u.name || u.email || '?')
     .split(/\s+/)
@@ -21,10 +19,6 @@ function initialsOf(u) {
     .join('')
     .slice(0, 2)
     .toUpperCase()
-}
-
-function colorFor(userId) {
-  return PALETTE[Math.abs(Number(userId) || 0) % PALETTE.length]
 }
 
 export default function PresenceAvatars({ roomId }) {
@@ -45,8 +39,8 @@ export default function PresenceAvatars({ roomId }) {
         {shown.map((u) => (
           <div
             key={u.user_id}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-semibold text-white ring-2"
-            style={{ backgroundColor: colorFor(u.user_id), '--tw-ring-color': 'var(--color-bg-secondary)' }}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-medium ring-2"
+            style={{ backgroundColor: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', '--tw-ring-color': 'var(--color-bg-secondary)' }}
             title={u.name || u.email || `User ${u.user_id}`}
           >
             {initialsOf(u)}
@@ -54,7 +48,7 @@ export default function PresenceAvatars({ roomId }) {
         ))}
         {overflow > 0 && (
           <div
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-semibold ring-2"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-medium ring-2"
             style={{
               backgroundColor: 'var(--color-bg-primary)',
               color: 'var(--color-text-secondary)',

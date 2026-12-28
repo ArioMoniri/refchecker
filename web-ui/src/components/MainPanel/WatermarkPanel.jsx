@@ -2,13 +2,13 @@ const muted = { color: 'var(--color-text-secondary)' }
 const primary = { color: 'var(--color-text-primary)' }
 
 const STATUS = {
-  detected: { label: 'Watermark detected', color: 'var(--color-warning, #f59e0b)' },
+  detected: { label: 'Watermark detected', color: 'var(--color-warning)' },
   not_detected: { label: 'Not detected', color: 'var(--color-text-secondary)' },
   not_checkable: { label: 'Not checkable', color: 'var(--color-text-secondary)' },
 }
 
 const formatP = (p) => {
-  if (typeof p !== 'number') return '—'
+  if (typeof p !== 'number') return 'not reported'
   if (p === 0) return '< 1e-300'
   return p < 0.001 ? p.toExponential(1) : p.toFixed(3)
 }
@@ -34,7 +34,7 @@ function CheckRow({ check }) {
         </p>
       )}
       {check.status === 'detected' && check.best_window?.excerpt && (
-        <p className="text-xs mt-1 italic" style={muted}>Strongest passage: “{check.best_window.excerpt}”</p>
+        <p className="text-xs mt-1" style={muted}>Strongest passage: “{check.best_window.excerpt}”</p>
       )}
       {check.status === 'not_detected' && (
         <p className="text-xs mt-1" style={muted}>
@@ -47,7 +47,7 @@ function CheckRow({ check }) {
 
 function Metadata({ meta }) {
   if (!meta.available) {
-    return <p className="text-sm" style={muted}>PDF metadata: not available — {meta.detail || meta.reason}</p>
+    return <p className="text-sm" style={muted}>PDF metadata: not available. {meta.detail || meta.reason}</p>
   }
   const rows = [
     ['Creator tool', meta.creator || meta.xmp_creator_tool],
@@ -78,12 +78,11 @@ export default function WatermarkPanel({ result }) {
   const checks = Array.isArray(result.checks) ? result.checks : []
   return (
     <section
-      className="rounded-lg border p-4 mb-4"
-      style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
+      className="rc-card p-4"
       aria-label="Watermark and provenance"
       data-testid="watermark-panel"
     >
-      <h3 className="font-semibold mb-1" style={primary}>Watermark &amp; provenance <span className="text-xs font-normal" style={muted}>advisory</span></h3>
+      <h3 className="rc-section-title mb-1">Watermark &amp; provenance <span className="text-xs font-normal" style={muted}>advisory</span></h3>
       {checks.map((c) => <CheckRow key={c.provider} check={c} />)}
       {result.pdf_metadata && <div className="py-2"><Metadata meta={result.pdf_metadata} /></div>}
       {result.disclaimer && <p className="text-xs mt-2" style={muted}>{result.disclaimer}</p>}

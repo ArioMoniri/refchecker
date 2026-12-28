@@ -118,7 +118,7 @@ describe('ShareAnimationCanvas plays once then freezes (R23)', () => {
     step(1100)
     expect(rafQueue.size).toBe(1)
 
-    // Advance past the duration (5200ms): the loop must STOP — no new frame is
+    // Advance past the duration (1600ms): the loop must STOP — no new frame is
     // scheduled and the running frame is cancelled.
     const cancelledBefore = rafCancelled.length
     step(6100)
@@ -130,13 +130,19 @@ describe('ShareAnimationCanvas plays once then freezes (R23)', () => {
     expect(container.querySelector('canvas')).toBeTruthy()
   })
 
-  it('loops continuously when loop=true (never auto-freezes)', () => {
-    render(
-      <ShareAnimationCanvas loop stats={{ total: 10, verified: 5, warnings: 2, errors: 1 }} />
+  it('draws the final numbers at once under reduced motion, and names them for screen readers', () => {
+    vi.stubGlobal('matchMedia', (query) => ({ matches: /reduce/.test(query) }))
+    window.matchMedia = globalThis.matchMedia
+    const ctx = makeCtxStub()
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ctx)
+    const { getByRole } = render(
+      <ShareAnimationCanvas title="My Paper" stats={{ total: 12, verified: 6, warnings: 2, errors: 1, unverified: 1, hallucinated: 1, withoutResult: 1 }} />,
     )
-    step(100)
-    step(6100) // past DUR
-    // With loop=true the frame keeps rescheduling instead of freezing.
-    expect(rafQueue.size).toBe(1)
+    const [, frame] = [...rafQueue.entries()][0]
+    frame(0)
+    expect(ctx.fills).toContain('50%')
+    expect(ctx.fills).not.toContain('0%')
+    expect(ctx.fills).toEqual(expect.arrayContaining(['unverified', 'likely hallucinated', 'without a result']))
+    expect(getByRole('img')).toHaveAccessibleName('6 of 12 references verified, 2 with warnings, 1 with errors, 1 unverified, 1 likely hallucinated, 1 without a result')
   })
 })

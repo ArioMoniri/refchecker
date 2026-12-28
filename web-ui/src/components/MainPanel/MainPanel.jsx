@@ -7,11 +7,6 @@ import CorrectionsView from './CorrectionsView'
 import OnboardingBanner from './OnboardingBanner'
 import FieldGuide from './FieldGuide'
 import GlobalDropZone from './GlobalDropZone'
-import SeenReferencesView from './SeenReferencesView'
-import BatchSummaryView from './BatchSummaryView'
-import GraphView from './GraphView'
-import SimilarPapersPanel from './SimilarPapersPanel'
-import ExploreGraphView from './ExploreGraphView'
 import AIDetectionPanel from './AIDetectionPanel'
 import WatermarkPanel from './WatermarkPanel'
 import HealthBadge from './HealthBadge'
@@ -26,80 +21,44 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { useShallow } from 'zustand/react/shallow'
-import { applyStatusFilter, getEffectiveReferenceStatus, isFinalUnverified } from '../../utils/referenceStatus'
-import { filterIssuesForStyle } from '../../utils/formatters'
+import { applyStatusFilter, computeReferenceStats, getEffectiveReferenceStatus, isFinalUnverified } from '../../utils/referenceStatus'
+import { filterIssuesForStyle, CITATION_STYLES, listCustomCitationStyles } from '../../utils/formatters'
+import { useViewStore } from '../../stores/useViewStore'
+import CitationCheckLauncher from '../CitationCheck/CitationCheckLauncher'
+import GlassBar from '../common/GlassBar'
+import GlassSurface from '../common/GlassSurface'
+import SegmentedControl from '../common/SegmentedControl'
+import Icon from '../common/Icon'
+import lazyPanel from '../common/lazyPanel'
+import { scrollBehavior } from '../../utils/motion'
 
-/**
- * Segmented toggle for the panel-level view switch (Current check / Seen
- * References). Hover is applied via JS handlers rather than CSS `:hover`
- * because the themed colors are inline styles, which always beat a
- * stylesheet rule.
- */
-function ViewToggleButton({ active, onClick, title, children }) {
-  const [hover, setHover] = useState(false)
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      className="px-2 py-1 rounded border transition-colors"
-      style={{
-        borderColor: active || hover ? 'var(--color-accent, #3b82f6)' : 'var(--color-border)',
-        color: active || hover ? 'var(--color-accent, #3b82f6)' : 'var(--color-text-secondary)',
-        backgroundColor: active || hover ? 'var(--color-bg-secondary)' : 'transparent',
-        fontWeight: active ? 600 : 400,
-        cursor: 'pointer',
-      }}
-    >{children}</button>
-  )
-}
+const SeenReferencesView = lazyPanel(() => import('./SeenReferencesView'))
+const BatchSummaryView = lazyPanel(() => import('./BatchSummaryView'))
+const GraphView = lazyPanel(() => import('./GraphView'))
+const SimilarPapersPanel = lazyPanel(() => import('./SimilarPapersPanel'))
+const ExploreGraphView = lazyPanel(() => import('./ExploreGraphView'), { overlay: true })
 
-/**
- * A results-strip tab. Hovering an inactive tab previews the active
- * treatment (accent text + a faint accent underline) so it reads as
- * clickable. The generic background tint from the global hover baseline is
- * suppressed (`no-hover-fx`) to keep the tab strip clean.
- */
-function ResultsTabButton({ active, onClick, label, count }) {
-  const [hover, setHover] = useState(false)
-  const accent = 'var(--color-accent, #3b82f6)'
+/** Citation style for every tab: it decides which style-only differences count as issues. */
+function CitationStylePicker() {
+  const format = useStyleStore(s => s.format)
+  const setFormat = useStyleStore(s => s.setFormat)
+  const customs = listCustomCitationStyles()
   return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={active}
-      onClick={onClick}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      className="no-hover-fx px-3 py-1.5 text-sm font-medium transition-colors"
-      style={{
-        color: active || hover ? accent : 'var(--color-text-secondary)',
-        borderBottom: active
-          ? `2px solid ${accent}`
-          : hover
-            ? '2px solid var(--color-accent-muted, rgba(16,163,127,0.35))'
-            : '2px solid transparent',
-        marginBottom: '-1px',
-        cursor: 'pointer',
-      }}
+    <select
+      value={format}
+      onChange={(e) => setFormat(e.target.value, { userSelected: true })}
+      className="rc-select rc-select-sm min-w-0"
+      style={{ maxWidth: 172 }}
+      aria-label="Citation style"
+      title="Citation style used to show references and suggestions. Differences the style allows are not counted as issues."
     >
-      {label}
-      {count != null && (
-        <span
-          className="ml-1.5 text-xs px-1.5 py-0.5 rounded-full transition-colors"
-          style={{
-            backgroundColor: active
-              ? 'var(--color-accent-muted, rgba(59,130,246,0.15))'
-              : 'var(--color-bg-tertiary)',
-            color: active || hover ? accent : 'var(--color-text-secondary)',
-          }}
-        >
-          {count}
-        </span>
+      {CITATION_STYLES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+      {customs.length > 0 && (
+        <optgroup label="Custom">
+          {customs.map(s => <option key={s.id} value={`custom:${s.id}`}>{s.label || s.id}</option>)}
+        </optgroup>
       )}
-    </button>
+    </select>
   )
 }
 
@@ -107,22 +66,26 @@ function ResultsTabButton({ active, onClick, label, count }) {
  * Main panel containing input, status, stats, and references
  * All checks are treated as peers - no special handling for "current" vs "history"
  */
-export default function MainPanel() {
+export default function MainPanel({ banner = null }) {
   const mainRef = useRef(null)
   const contentRef = useRef(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
   const [resultsTab, setResultsTab] = useState('references') // references | corrections | graph
-  const [globalView, setGlobalView] = useState(null) // 'seen' | null — overrides the per-check views when set
+  // Graph and Similar Papers mount on their first visit and stay mounted after it.
+  const [visitedTabs, setVisitedTabs] = useState({ references: true, corrections: true })
+  if (!visitedTabs[resultsTab]) setVisitedTabs(prev => ({ ...prev, [resultsTab]: true }))
+  const globalView = useViewStore(s => s.view)
+  const setGlobalView = useViewStore(s => s.setView)
   const [showExplore, setShowExplore] = useState(false) // ResearchRabbit-style fullscreen Explore graph overlay (#68)
 
   // When a citation highlight in the document links back to its reference,
   // make sure the References tab is showing so the target card can flash.
   useEffect(() => {
-    const onFocus = () => { setGlobalView(null); setResultsTab('references') }
+    const onFocus = () => { setGlobalView('check'); setResultsTab('references') }
     window.addEventListener('refchecker:focus-reference', onFocus)
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
-  }, [])
-  
+  }, [setGlobalView])
+
   const {
     status: checkStoreStatus,
     references: checkStoreRefs,
@@ -163,7 +126,7 @@ export default function MainPanel() {
 
   // Scroll to top handler
   const scrollToTop = useCallback(() => {
-    mainRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+    mainRef.current?.scrollTo({ top: 0, behavior: scrollBehavior() })
   }, [])
 
   // Determine what to display:
@@ -182,8 +145,8 @@ export default function MainPanel() {
     clearStatusFilter()
   }, [selectedCheckId, clearStatusFilter])
 
-  // Show input when "New refcheck" is selected OR no check and idle
-  const showInput = isNewRefcheckSelected || (!isViewingCheck && checkStoreStatus === 'idle')
+  // Show input when "New refcheck" is selected or there is no check to show
+  const showInput = isNewRefcheckSelected || !isViewingCheck
   
   // Show content when viewing any check
   const showContent = isViewingCheck
@@ -201,6 +164,9 @@ export default function MainPanel() {
   
   const isInProgress = displayStatus === 'in_progress' || displayStatus === 'checking'
   const isComplete = displayStatus === 'completed' || displayStatus === 'cancelled'
+  // Nothing is running any more. A failed run counts: its unfinished references
+  // have no result and must not look as if one were still on its way.
+  const hasEnded = isComplete || displayStatus === 'error'
   // Get paper title and source for export
   const displayPaperTitle = hasSelectedCheckData 
     ? (selectedCheck.custom_label || selectedCheck.paper_title)
@@ -217,11 +183,12 @@ export default function MainPanel() {
     }
     
     // Other checks or current check without live data: use selectedCheck
-    // Remap to 0-based indices since backend may send 1-based indices
+    // `index` is the row's place on screen. The number the server knows the
+    // reference by stays in `server_ref_id` (utils/referenceIdentity.js).
     if (hasSelectedCheckData && selectedCheck.results) {
       return selectedCheck.results.map((ref, idx) => ({
         ...ref,
-        index: idx  // Override with 0-based index
+        index: idx
       }))
     }
     
@@ -238,11 +205,10 @@ export default function MainPanel() {
     
     if (hasSelectedCheckData) {
       const totalRefs = selectedCheck.total_refs || 0
-      // For cancelled checks, processed_refs may be 0 but we have results - use results length
-      const resultsCount = displayRefs?.filter(r => 
-        r.status && !['pending', 'checking'].includes(r.status.toLowerCase())
-      ).length || 0
-      const processedRefs = selectedCheck.processed_refs ?? (isInProgress ? resultsCount : totalRefs)
+      // Older servers do not send processed_refs. Only a completed run may then
+      // be taken as fully processed; otherwise count what has a result.
+      const processedRefs = selectedCheck.processed_refs
+        ?? (displayStatus === 'completed' ? totalRefs : (computeReferenceStats(displayRefs, true)?.totalProcessed || 0))
       const errorsCount = selectedCheck.errors_count || 0
       const warningsCount = selectedCheck.warnings_count || 0
       const suggestionsCount = selectedCheck.suggestions_count || 0
@@ -307,7 +273,7 @@ export default function MainPanel() {
       refs_with_warnings_only: 0,
       progress_percent: 0,
     }
-  }, [isCurrentCheck, checkStoreStats, hasSelectedCheckData, selectedCheck, displayRefs, isInProgress])
+  }, [isCurrentCheck, checkStoreStats, hasSelectedCheckData, selectedCheck, displayRefs, isInProgress, displayStatus])
 
   // Document-level AI-generated-text detection: live result for the current
   // check, else the persisted result on a selected historical check.
@@ -323,31 +289,43 @@ export default function MainPanel() {
     return null
   }, [isCurrentCheck, checkStoreAiDetection, hasSelectedCheckData, selectedCheck])
 
+  // Reflect the active Summary filter in the tab counts, not just in the list.
+  // The corrections count applies the SAME style filter as the Summary and the
+  // Corrections view; otherwise a reference whose only issue is a
+  // style-suppressed venue mismatch shows as "Corrections 1" while the view
+  // reads "No corrections needed".
+  const tabItems = useMemo(() => {
+    const refsForCount = (statusFilter || []).length
+      ? applyStatusFilter(displayRefs, statusFilter, hasEnded)
+      : (displayRefs || [])
+    const correctionsCount = refsForCount.filter(r => !(isFinalUnverified(r) && getEffectiveReferenceStatus(r, hasEnded) === 'unverified') && (
+      (filterIssuesForStyle(r.errors, r, activeStyle) || []).length ||
+      (filterIssuesForStyle(r.warnings, r, activeStyle) || []).length ||
+      r.status === 'unverified' ||
+      r.status === 'hallucinated'
+    )).length
+    return [
+      { value: 'references', label: 'References', count: refsForCount.length },
+      { value: 'corrections', label: 'Corrections', count: correctionsCount },
+      { value: 'graph', label: 'Graph', count: refsForCount.length },
+      { value: 'similar', label: 'Similar Papers', count: null },
+    ]
+  }, [displayRefs, statusFilter, hasEnded, activeStyle])
+
   return (
-    <main 
+    <main
+      id="main"
+      tabIndex={-1}
       ref={mainRef}
-      className="flex-1 relative"
-      style={{ backgroundColor: 'var(--color-bg-primary)', overflowY: 'scroll' }}
+      className="flex-1 relative rc-main"
+      style={{ backgroundColor: 'var(--color-bg-primary)', overflowY: 'scroll', outline: 'none' }}
     >
       {/* Window-wide drag/drop overlay — handles both HTML5 drops AND
           Tauri's 'Open With → RefChecker' file-open events. */}
       <GlobalDropZone />
+      {banner}
 
-      <div ref={contentRef} className="max-w-4xl mx-auto p-4 space-y-4 lg:p-6 lg:space-y-6">
-        {/* Global view toggle — switches the whole panel between the
-            check view and the Seen References library. */}
-        <div className="flex items-center gap-2 text-xs">
-          <ViewToggleButton
-            active={globalView == null}
-            onClick={() => setGlobalView(null)}
-          >Current check</ViewToggleButton>
-          <ViewToggleButton
-            active={globalView === 'seen'}
-            onClick={() => setGlobalView('seen')}
-            title="Every reference RefChecker has ever verified, across all checks"
-          >Seen References (library)</ViewToggleButton>
-        </div>
-
+      <div ref={contentRef} className="rc-content">
         {globalView === 'seen' ? (
           <SeenReferencesView />
         ) : isViewingBatch ? (
@@ -359,28 +337,22 @@ export default function MainPanel() {
         {selectedBatchId && isViewingCheck && (
           <button
             onClick={backToBatch}
-            className="mb-2 text-xs px-2 py-1 rounded inline-flex items-center gap-1"
-            style={{
-              color: 'var(--color-accent, #3b82f6)',
-              background: 'var(--color-bg-secondary)',
-              border: '1px solid var(--color-border)',
-            }}
+            className="rc-btn rc-btn-outline rc-control self-start"
             type="button"
             title="Return to the batch summary"
           >
-            ← Back to batch
+            <Icon name="arrow-left" size={14} /> Back to batch
           </button>
         )}
-        {/* First-launch guidance — only renders when something's missing */}
+        {/* The input comes first so it is on screen without scrolling; the
+            first-launch steps and the field guide follow it. */}
+        {showInput && <InputSection />}
         {showInput && (
           <OnboardingBanner
             onOpenSettings={(section) => useSettingsStore.getState().openSettings(section)}
           />
         )}
         {showInput && <FieldGuide />}
-
-        {/* Input Section */}
-        {showInput && <InputSection />}
 
         {/* Status Section */}
         {showContent && (
@@ -391,19 +363,17 @@ export default function MainPanel() {
         {showContent && (
           <StatsSection
             stats={displayStats}
-            isComplete={isComplete}
+            isComplete={hasEnded}
+            runStatus={isInProgress ? 'in_progress' : displayStatus}
             references={displayRefs}
             paperTitle={displayPaperTitle}
             paperSource={displayPaperSource}
             aiBand={displayAiDetection?.band}
             aiScore={displayAiDetection?.overall_score}
             videoKey={`statvid-${selectedCheckId}`}
-            healthBadge={
-              <>
-                <HealthBadge references={displayRefs} />
-                <LLMUsageBadge checkId={selectedCheckId} isComplete={isComplete} />
-              </>
-            }
+            healthBadge={<HealthBadge references={displayRefs} />}
+            // Shown while the run spends tokens and after it stopped early too.
+            usageChip={<LLMUsageBadge checkId={selectedCheckId} isComplete={hasEnded} />}
           />
         )}
 
@@ -458,84 +428,66 @@ export default function MainPanel() {
           <WatermarkPanel key={`wm-${selectedCheckId}`} result={displayWatermark} />
         )}
 
+        {showContent && hasEnded && (
+          <CitationCheckLauncher
+            key={`cc-${selectedCheckId}`}
+            checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
+            paperTitle={displayPaperTitle}
+            onOpenCorrections={() => setResultsTab('corrections')}
+          />
+        )}
+
         {/* References / Corrections tabs */}
         {showContent && (
           <div>
-            <div
-              className="flex items-center gap-1 mb-3 border-b"
-              style={{ borderColor: 'var(--color-border)' }}
-              role="tablist"
-              aria-label="Results view"
-            >
-              {(() => {
-                // Reflect the active Summary-chip filter in the tab pill
-                // counts, not just in the in-page header. The corrections
-                // count must apply the SAME style filter the Summary chips
-                // and Corrections view apply — otherwise a ref whose only
-                // issue is a style-suppressed venue mismatch (e.g.
-                // "AJNR Am J Neuroradiol") shows as "Corrections 1" while
-                // the page itself reads "No corrections needed", which
-                // confuses the user.
-                const refsForCount = (statusFilter || []).length
-                  ? applyStatusFilter(displayRefs, statusFilter, isComplete)
-                  : (displayRefs || [])
-                const correctionsCount = (refsForCount || []).filter(r => {
-                  // Nothing was searched for: the Corrections view leaves it out too.
-                  if (isFinalUnverified(r) && getEffectiveReferenceStatus(r, isComplete) === 'unverified') return false
-                  const filteredErrors = filterIssuesForStyle(r.errors, r, activeStyle)
-                  const filteredWarnings = filterIssuesForStyle(r.warnings, r, activeStyle)
-                  return (
-                    (filteredErrors || []).length ||
-                    (filteredWarnings || []).length ||
-                    r.status === 'unverified' ||
-                    r.status === 'hallucinated'
-                  )
-                }).length
-                return [
-                  ['references', 'References', refsForCount.length],
-                  ['corrections', 'Corrections', correctionsCount],
-                  ['graph', 'Graph', refsForCount.length],
-                  ['similar', 'Similar Papers', null],
-                ]
-              })().map(([key, label, count]) => (
-                <ResultsTabButton
-                  key={key}
-                  active={resultsTab === key}
-                  onClick={() => setResultsTab(key)}
-                  label={label}
-                  count={count}
-                />
-              ))}
-            </div>
+            <GlassBar className="mb-3" role="region" aria-label="Results toolbar">
+              <SegmentedControl
+                semantics="tabs"
+                aria-label="Results view"
+                className="min-w-0"
+                value={resultsTab}
+                onValueChange={setResultsTab}
+                items={tabItems}
+              />
+              <div className="flex items-center gap-2 ml-auto min-w-0">
+                {statusFilter?.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearStatusFilter}
+                    className="rc-btn rc-btn-ghost rc-control"
+                    title="Show all references again"
+                  >
+                    <Icon name="close" size={14} /> Clear filter
+                  </button>
+                )}
+                {isViewingCheck && <CitationStylePicker />}
+              </div>
+            </GlassBar>
             {/*
-             * Tabs render with display:none rather than unmount/remount,
-             * so internal component state survives a tab switch. Graph
-             * was the primary motivator — `expandedNodes` and the loaded
-             * S2 co-citation `serverGraph` used to reset whenever the
-             * user clicked away to References and back, throwing away
-             * the 2nd-degree expansion they'd just run. Now every tab's
-             * state is preserved as long as the parent stays mounted.
-             *
-             * Cost: each tab continues running its effects in the
-             * background (e.g. the force-graph simulation, if any). The
-             * libs in use (react-force-graph-2d, the similar-papers
-             * fetch) are cheap enough that this is a net win for UX.
+             * Tabs are hidden rather than unmounted, so their state survives a
+             * tab switch: the Graph's expanded nodes and loaded co-citation
+             * graph used to reset on every visit to References and back.
+             * Graph and Similar Papers are fetched and mounted on first visit.
              */}
             <div style={{ display: resultsTab === 'references' ? 'block' : 'none' }}>
               <ReferenceList
                 references={displayRefs}
                 isLoading={isLoadingDetail}
-                isCheckComplete={isComplete}
+                isCheckComplete={hasEnded}
+                runStatus={isInProgress ? 'in_progress' : displayStatus}
               />
             </div>
             <div style={{ display: resultsTab === 'corrections' ? 'block' : 'none' }}>
+              {/* Keyed: its decisions belong to one check. */}
               <CorrectionsView
+                key={`corrections-${selectedCheckId}`}
                 references={displayRefs}
-                isCheckComplete={isComplete}
+                isCheckComplete={hasEnded}
+                runStatus={isInProgress ? 'in_progress' : displayStatus}
               />
             </div>
             <div style={{ display: resultsTab === 'graph' ? 'block' : 'none' }}>
-              <GraphView references={displayRefs} paperTitle={displayPaperTitle} />
+              {visitedTabs.graph && <GraphView references={displayRefs} paperTitle={displayPaperTitle} />}
             </div>
             <div style={{ display: resultsTab === 'similar' ? 'block' : 'none' }}>
               {/* ResearchRabbit-style Explore graph entry (#68): opens a
@@ -545,18 +497,13 @@ export default function MainPanel() {
                 <button
                   type="button"
                   onClick={() => setShowExplore(true)}
-                  className="text-xs px-2.5 py-1 rounded inline-flex items-center gap-1"
-                  style={{
-                    color: 'var(--color-accent, #3b82f6)',
-                    background: 'var(--color-bg-secondary)',
-                    border: '1px solid var(--color-border)',
-                  }}
+                  className="rc-btn rc-btn-outline rc-control"
                   title="Open a fullscreen graph of similar / cited papers, positioned by year"
                 >
-                  Explore graph →
+                  Explore graph <Icon name="arrow-right" size={14} />
                 </button>
               </div>
-              <SimilarPapersPanel
+              {visitedTabs.similar && <SimilarPapersPanel
                 key={`similar-${selectedCheckId}`}
                 references={displayRefs}
                 paperTitle={displayPaperTitle}
@@ -571,7 +518,7 @@ export default function MainPanel() {
                     : `https://arxiv.org/abs/${source}`
                   window.dispatchEvent(new CustomEvent('refchecker:check-url', { detail: { url } }))
                 }}
-              />
+              />}
             </div>
           </div>
         )}
@@ -591,31 +538,16 @@ export default function MainPanel() {
         />
       )}
 
-      {/* Scroll to top button — pinned to the viewport's bottom-right corner,
-          but STACKED ABOVE the round debug "</>" toggle (DebugPanel.jsx, which
-          sits at bottom-4 right-4 ≈ 40px tall). We share that button's right
-          edge and push our bottom up past its height + a gap so the two never
-          overlap. Higher z so it floats above panels. */}
       {showScrollTop && (
         <button
+          type="button"
           onClick={scrollToTop}
-          className="fixed z-50 p-2 rounded-full shadow-lg transition-all duration-200 hover:scale-110 opacity-60 hover:opacity-100"
-          style={{
-            backgroundColor: 'var(--color-bg-tertiary)',
-            color: 'var(--color-text-secondary)',
-            border: '1px solid var(--color-border)',
-            // Align with the debug button's right edge (right-4 = 1rem) and
-            // stack above it: debug bottom (1rem) + its height (~2.5rem) +
-            // a 0.75rem gap ≈ 4.25rem, rounded to 4.5rem for clearance.
-            right: '1rem',
-            bottom: '4.5rem',
-          }}
+          className="rc-fab no-hover-fx"
           title="Scroll to top"
           aria-label="Scroll to top"
         >
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 10l7-7m0 0l7 7m-7-7v18" />
-          </svg>
+          <GlassSurface kind="control" />
+          <Icon name="arrow-up" size={18} />
         </button>
       )}
     </main>

@@ -6,6 +6,35 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.20 · desktop v0.12.0 — new interface, citation check, full-text finder and dataset curator
+
+**New**
+- **Citation check**: open a finished check and choose **Open citation check** to see the paper beside its references and claims.
+  - References are grouped as consistent, minor inconsistency, major inconsistency or could not check.
+  - Claims: your configured language model compares each sentence with the work it cites, read from its open-access text, its abstract or a PDF you supply. Results are supported, partly supported, contradicted, inconclusive or not checked, always with a reason. Every quote shown was found word for word in the source by code; without one the result is inconclusive.
+  - You set the limit before anything is sent to a model. On the command line: `--check-claims`, and `--evaluate-claims` to score it on claims you labelled. See `docs/CITATION_CHECK.md`.
+- **Full text and datasets**, in the sidebar:
+  - Find an open-access copy and its supplementary files by DOI, PMID, PMCID, arXiv ID or title (`--find-full-text`). Paywalls, logins and bot checks are not bypassed.
+  - Extract the fields you define from papers into a table (`--curate`, `--propose-schema`). Every value keeps the quoted text, page or cell it came from. Export to XLSX or CSV.
+- **New interface** for the web and desktop app: the top bar, menus and dialogs are clear glass; references, tables and PDFs stay on solid surfaces. Every verdict has its own shape, word and colour. Reference cards show the reason first, with the cited and found values side by side. Text contrast meets WCAG AA in both themes, and **Settings, General** has a **Reduce transparency** switch.
+
+**Changed**
+- A reference whose lookup failed is now "unverified" everywhere, with "a source did not answer". Before, some places showed an error or "not found".
+- Flagged references are called "Likely hallucinated".
+- The CSV and JSONL exports of a check have three more columns: `unverified_kind`, `unverified_reason` and `notes`.
+- A check that stopped early says so and shows no citation health score.
+
+**Fixes**
+- **A source that did not answer is asked again.** The shared library used to store a timed-out lookup as the result, so later checks and **Re-verify** repeated it, and it could replace an earlier good result.
+- **Re-verify** keeps suggestions, the matched database and the source links.
+- A venue such as `CoRR, abs/1409.0473` is shown in full, and DOI links from OpenAlex records are no longer doubled.
+
+**Not measured**
+- The accuracy of the claim check and of the dataset curator has not been measured. Both were tested with a stand-in for the language model, not with a real one. Read the quoted passage before you act on a result.
+- The new interface was tested in Chromium only. Please report display problems in the desktop app, Safari or Firefox.
+
+Glass effects use glisse by Kelvin Zhang (MIT). The design review method is adapted from unslop by Damir Sokolovsky (CC BY 4.0).
+
 ### v3.4.19 · desktop v0.11.18 — clearer kinds of "not found", better citation titles, two optional sources
 
 **New**
@@ -19,7 +48,7 @@ The newest build is first. For every build (including patch releases), see the
 - **Title repair from the DOI record**: a badly parsed title is read from the record of the cited DOI when the citation text contains that title together with a listed author and the year. The reference shows a note, and authors, year and venue are still checked.
 - **Translated titles** can match in PubMed by first author, journal, year, volume and first page.
 - **Fewer failed lookups**: cited DOIs are fetched from Crossref in batches, one malformed DOI no longer fails a whole OpenAlex batch, and requests keep to Crossref's published limits.
-- **Release tags**: from v3.4.18 on, each `v*` tag points at the commit of its release.
+- **Release tags**: each `v*` tag from v3.4.5 on points at the commit of its release. The tags v3.3.0 to v3.4.4 cannot be moved; see [Install](../README.md#install).
 
 **Changed**
 - **Research export schema 6**: new outcomes and columns. `n_not_found` no longer includes the two new outcomes, so rates are not directly comparable with older exports; use `not_found_or_not_indexed` in the summary.

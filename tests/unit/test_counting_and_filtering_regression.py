@@ -962,3 +962,14 @@ def test_all_badge_counts_match_all_filter_results():
             f"Badge '{filter_type}' shows {badge_counts[filter_type]} but "
             f"filter returns {len(filtered)} refs"
         )
+
+
+def test_webui_doi_link_when_the_record_gives_the_doi_as_a_link():
+    from backend.refchecker_wrapper import ProgressRefChecker
+
+    checker = ProgressRefChecker(llm_provider=None, use_llm=False)
+    result = checker._format_verification_result(
+        {'title': 'Synthetic work', 'authors': ['Jane Roe'], 'year': 2020}, 1,
+        {'title': 'Synthetic work', 'doi': 'https://doi.org/10.5555/abc'}, [], None)
+
+    assert {'type': 'doi', 'url': 'https://doi.org/10.5555/abc'} in result['authoritative_urls']

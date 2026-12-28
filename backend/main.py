@@ -5,10 +5,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import asyncio
 import csv
+import functools
 import html
 import threading
 import time
 import uuid
+import weakref
 import os
 import re
 import shutil
@@ -23,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic.fields import FieldInfo
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import logging
 from refchecker.__version__ import __version__
 from refchecker.utils.database_config import DATABASE_BUILD_DEPENDENCIES, DATABASE_FILE_ALIASES, DATABASE_LABELS, DATABASE_UPDATE_ORDER, resolve_database_paths, resolve_database_update_paths
@@ -2992,11 +2994,16 @@ async def run_check(
 
         # Track accumulated results for incremental saving
         accumulated_results = []
+        result_count = 0
         last_save_count = 0  # Track when we last saved to reduce lock contention
 
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
-            nonlocal accumulated_results, last_save_count
+            nonlocal accumulated_results, result_count, last_save_count
+            if event_type == "reference_result" and data.get("index"):
+                # The uid the finished list gives this reference (see
+                # with_reference_uids), so a row keeps it from its first result.
+                data["uid"] = f"r{data['index']}"
             # Always include check_id so the frontend can reliably route messages
             data_with_id = {**data, "check_id": check_id}
             await manager.send_message(session_id, event_type, data_with_id)
@@ -3008,11 +3015,16 @@ async def run_check(
 
             # Save reference results to DB as they come in
             if event_type == "reference_result":
-                accumulated_results.append(data)
-            
+                # A later result for the same reference replaces the earlier one.
+                accumulated_results = [
+                    r for r in accumulated_results
+                    if data.get("index") is None or r.get("index") != data["index"]
+                ] + [data]
+                result_count += 1
+
             # Save progress to DB every 3 references to reduce lock contention
             if event_type == "summary_update":
-                current_count = len(accumulated_results)
+                current_count = result_count
                 # Save every 3 references, or on first result
                 if current_count - last_save_count >= 3 or (current_count == 1 and last_save_count == 0):
                     try:
@@ -5982,7 +5994,7 @@ async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_u
     """Delete all checks in a batch"""
     try:
         user_id = get_user_id_filter(current_user)
-        await _get_owned_batch_or_404(batch_id, current_user)
+        _batch, batch_checks = await _get_owned_batch_or_404(batch_id, current_user)
         # First cancel any active checks
         for session_id, meta in list(active_checks.items()):
             if meta.get("batch_id") == batch_id and (user_id is None or meta.get("user_id") == user_id):
@@ -5995,7 +6007,8 @@ async def delete_batch(batch_id: str, current_user: UserInfo = Depends(require_u
         
         if deleted_count == 0:
             raise HTTPException(status_code=404, detail="Batch not found")
-        
+        claims_api.delete_check_data(item["id"] for item in batch_checks if item.get("id"))
+
         logger.info(f"Deleted batch {batch_id}: {deleted_count} checks")
         
         return {
@@ -6138,6 +6151,7 @@ async def delete_check(
         user_id = get_user_id_filter(current_user)
         success = await db.delete_check(check_id, user_id=user_id)
         if success:
+            claims_api.delete_check_data([check_id])
             return {"message": "Check deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Check not found")
@@ -6880,7 +6894,7 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
             "update_check": {
                 "default": "enabled",
                 "type": "select",
-                "label": "Update Notifications",
+                "label": "Update notifications",
                 "description": "Show a banner when a newer RefChecker release is available (checks GitHub Releases at most every 12 hours). Only admins can change this.",
                 "options": ["enabled", "disabled"],
                 "section": "General"
@@ -7322,7 +7336,8 @@ async def clear_database(current_user: UserInfo = Depends(require_user)):
             history_cursor = await conn.execute("DELETE FROM check_history")
             await conn.commit()
             history_count = history_cursor.rowcount if history_cursor.rowcount != -1 else 0
-        
+        claims_api.delete_all_check_data()
+
         logger.info(f"Cleared database: {cache_count} cache entries, {history_count} history entries, {usage_event_count} usage events")
         return {
             "message": f"Cleared {cache_count} cache entries, {history_count} history entries, and {usage_event_count} usage events",
@@ -7425,32 +7440,89 @@ def _read_log_tail(path: Path, lines: int = 25) -> str:
 def _find_ref_index(refs: list, ref_id: str) -> Optional[int]:
     """Resolve a ref_id from the URL to a position in ``refs``.
 
-    Accepts (in order): explicit ``id`` match, 1-based ``index`` match,
-    or 0-based positional index. This is forgiving because different UI
-    paths send different identifiers (manual-added refs have an id like
-    'manual-...', extracted refs use index, and 'just clicked the 3rd row'
-    sends the array position).
+    Accepts (in order) the reference's ``uid``, which the web UI sends, its
+    ``id``, its 1-based ``index``, or an explicit 0-based position (``pos:3``).
+    A bare number that no reference has is not found: read as a position, the
+    number of a removed reference would name a different one.
     """
     if not refs:
         return None
-    # 1) explicit id match
-    for i, r in enumerate(refs):
-        rid = r.get("id")
-        if rid is not None and str(rid) == ref_id:
-            return i
-    # 2) 1-based index match
-    for i, r in enumerate(refs):
-        idx = r.get("index")
-        if idx is not None and str(idx) == ref_id:
-            return i
-    # 3) array position fallback
-    try:
-        pos = int(ref_id)
-        if 0 <= pos < len(refs):
-            return pos
-    except (TypeError, ValueError):
-        pass
+    if ref_id.startswith("pos:"):
+        position = ref_id[4:]
+        if position.isdecimal() and int(position) < len(refs):
+            return int(position)
+        return None
+    for field in ("uid", "id", "index"):
+        for i, r in enumerate(refs):
+            value = r.get(field)
+            if value is not None and str(value) == ref_id:
+                return i
     return None
+
+
+# Adding, removing and re-verifying all rewrite a check's whole reference list.
+# One lock per check, held only while that check is being edited.
+_reference_list_locks: "weakref.WeakValueDictionary[int, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _edits_reference_list(handler):
+    """Run a handler (``check_id`` first) while no other edit of that list runs."""
+    @functools.wraps(handler)
+    async def locked(check_id: int, *args, **kwargs):
+        lock = _reference_list_locks.setdefault(check_id, asyncio.Lock())
+        async with lock:
+            return await handler(check_id, *args, **kwargs)
+    return locked
+
+
+_CITED_FIELDS = ("title", "authors", "year", "venue", "doi", "arxiv_id")
+
+
+def _cited_values(ref: Dict[str, Any]) -> Dict[str, Any]:
+    """The values a verdict is about, comparable however they were stored:
+    an empty one as None, a year as text."""
+    return {k: (str(ref[k]) if k == "year" else ref[k]) if ref.get(k) else None for k in _CITED_FIELDS}
+
+
+async def _replace_references_or_409(check_id: int, refs: list, user_id: Optional[int]) -> None:
+    if not await db.replace_check_references(check_id, refs, user_id=user_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Nothing was stored: this check is still running, or it was deleted.",
+        )
+
+
+@_edits_reference_list
+async def _store_reference_result(
+    check_id: int, checked: Dict[str, Any], updated: Dict[str, Any], user_id: Optional[int]
+) -> None:
+    """Write one re-verified reference into the list as it is now.
+
+    Verifying takes seconds. Writing back the list read before it would undo
+    every edit made in the meantime, including other references verified in
+    parallel ("Apply all visible"). ``checked`` is the reference as it was
+    read before verifying. Its row is found by uid only: by now its number
+    and its position can belong to another reference.
+    """
+    refs = await db.get_check_references(check_id, user_id=user_id)
+    if refs is None:
+        raise HTTPException(status_code=404, detail="The result was not stored: the check was deleted.")
+    idx = next((i for i, r in enumerate(refs) if r.get("uid") == checked["uid"]), None)
+    if idx is None:
+        raise HTTPException(
+            status_code=409,
+            detail="The result was not stored: the reference was removed while it was being checked.",
+        )
+    if _cited_values(refs[idx]) != _cited_values(checked):
+        raise HTTPException(
+            status_code=409,
+            detail="The result was not stored: the reference was changed while it was being checked.",
+        )
+    updated["uid"] = checked["uid"]
+    # A re-inserted reference may have renumbered this one.
+    updated["index"] = refs[idx].get("index")
+    refs[idx] = updated
+    await _replace_references_or_409(check_id, refs, user_id)
 
 
 class _AddReferenceRequest(BaseModel):
@@ -7465,6 +7537,8 @@ class _AddReferenceRequest(BaseModel):
     # button). The "Undo Remove" flow passes the original position so
     # the restored ref lands back where it was, not at the bottom.
     insert_at_index: Optional[int] = None
+    # "Undo Remove" sends the uid the reference had, so it stays the same one.
+    uid: Optional[str] = Field(default=None, pattern=r"^[a-z0-9]{1,40}$")
 
 
 async def _resolve_doi_via_crossref(doi: str) -> Optional[Dict[str, Any]]:
@@ -7660,6 +7734,7 @@ async def lookup_oclc(
 
 
 @app.post("/api/history/{check_id}/references")
+@_edits_reference_list
 async def add_reference_to_check(
     check_id: int,
     payload: _AddReferenceRequest,
@@ -7749,7 +7824,9 @@ async def add_reference_to_check(
             cited_url = cited_url or meta.get("cited_url")
             doi_value = meta.get("doi") or doi_value
 
+    uid_is_free = payload.uid and all(r.get("uid") != payload.uid for r in refs)
     new_ref = {
+        "uid": payload.uid if uid_is_free else f"n{uuid.uuid4().hex}",
         "id": f"manual-{int(time.time() * 1000)}",
         "index": (max((r.get("index") or 0) for r in refs) + 1) if refs else 1,
         "title": title,
@@ -7782,9 +7859,7 @@ async def add_reference_to_check(
         new_ref["index"] = payload.insert_at_index + 1
     else:
         refs.append(new_ref)
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist reference")
+    await _replace_references_or_409(check_id, refs, user_id)
     # Additive renumber map: which existing references changed printed index.
     renumbering = []
     for r in refs:
@@ -7808,6 +7883,7 @@ async def add_reference_to_check(
 
 
 @app.delete("/api/history/{check_id}/references/{ref_id}")
+@_edits_reference_list
 async def remove_reference_from_check(
     check_id: int,
     ref_id: str,
@@ -7823,9 +7899,7 @@ async def remove_reference_from_check(
     if idx is None:
         raise HTTPException(status_code=404, detail="Reference not found in check")
     refs.pop(idx)
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist removal")
+    await _replace_references_or_409(check_id, refs, user_id)
     return {"removed": True, "total_refs": len(refs)}
 
 
@@ -7919,6 +7993,7 @@ async def verify_single_reference(
     if idx is None:
         raise HTTPException(status_code=404, detail="Reference not found in check")
     target = refs[idx]
+    checked = dict(target)
 
     if body and body.apply_correction:
         corrected = target.get("corrected_reference") or {}
@@ -7949,13 +8024,24 @@ async def verify_single_reference(
         target["errors"] = []
         target["warnings"] = []
 
+    # Keep the values as first cited beside an accepted correction, so that
+    # Restore still works after the reader left the check.
+    if _cited_values(target) != _cited_values(checked):
+        target.setdefault("cited_before_fix", {k: checked.get(k) for k in _CITED_FIELDS})
+        if _cited_values(target["cited_before_fix"]) == _cited_values(target):
+            del target["cited_before_fix"]
+
     # Try the global identity cache first — same shortcut the live pipeline
-    # uses. If we hit, we skip the network call entirely.
+    # uses. If we hit, we skip the network call entirely. Not after an edit: the
+    # key is the work's identity, so a corrected venue or author list would get
+    # the verdict of the uncorrected citation, and its old values, back.
+    metadata_changed = bool(body and (body.apply_correction or body.overrides))
     cached = None
-    try:
-        cached = await db.lookup_verified_reference(target)
-    except Exception:
-        cached = None
+    if not metadata_changed:
+        try:
+            cached = await db.lookup_verified_reference(target)
+        except Exception:
+            cached = None
 
     def _cache_is_pre_split(cached_result: Dict[str, Any]) -> bool:
         """Entries written before the cited-vs-verified split overwrote
@@ -7989,15 +8075,18 @@ async def verify_single_reference(
         and isinstance(cached.get("result"), dict)
         and cached["result"]
         and not _cache_is_pre_split(cached["result"])
+        # The library may hold the same work as another paper cited it. That
+        # verdict is not about this citation, and would replace its values.
+        and _cited_values(cached["result"]) == _cited_values(target)
     ):
         updated = dict(cached["result"])
         updated["id"] = target.get("id")
-        updated["index"] = target.get("index")
+        # What belongs to this check's own row, not to the shared library.
+        for k in ("cited_before_fix", "original_reference", "citation_contexts", "citation_context", "citation_count"):
+            if k in target:
+                updated[k] = target[k]
         updated["from_cache"] = True
-        refs[idx] = updated
-        ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-        if not ok:
-            raise HTTPException(status_code=500, detail="Failed to persist verified reference")
+        await _store_reference_result(check_id, checked, updated, user_id)
         return {"reference": updated, "from_cache": True}
 
     # Run a fresh verification against the hybrid checker.
@@ -8039,6 +8128,9 @@ async def verify_single_reference(
     # status icon contradicted the row's own status.
     status, sanitized = classify_verification_result(dict(target), verified_data, errors, url)
     ref_errors, ref_warnings = split_errors_and_warnings(sanitized)
+    # Why nothing was matched, as the batch path stores it.
+    ref_errors += [e for e in sanitized if e.get("error_type") == "unverified"
+                   and not e.get("is_warning") and not e.get("is_suggestion")]
 
     updated = dict(target)
     # A title read from the DOI record, the kind of a "not found", and notes:
@@ -8050,6 +8142,14 @@ async def verify_single_reference(
     updated["errors"] = ref_errors
     updated["warnings"] = ref_warnings
     updated["verified_url"] = url
+    # Suggestions, matched database and source links exactly as a full check
+    # stores them, so that a row checked again shows the same details.
+    formatter = ProgressRefChecker(llm_provider=None, use_llm=False)
+    formatter.enrich_enabled = False
+    row = formatter._format_verification_result(
+        stored_result_as_reference(target), target.get("index") or idx + 1, verified_data, errors, url)
+    for k in ("suggestions", "matched_database", "authoritative_urls"):
+        updated[k] = row[k]
     if verified_data:
         # Surface the canonical metadata in dedicated `verified_*` fields
         # rather than overwriting the cited title/authors/year. Mixing the
@@ -8069,7 +8169,6 @@ async def verify_single_reference(
             if verified_data.get(src_key):
                 updated[dst_key] = verified_data[src_key]
         updated["matched_db"] = verified_data.get("source") or updated.get("matched_db")
-        updated["authoritative_urls"] = [{"url": url}] if url else []
         # Display-ready enrichment payload — cited-by counts, reference
         # count, Field of Study, per-author ORCID/OpenAlex IDs, etc.
         # Pulled by the References tab to render the metadata strip.
@@ -8087,10 +8186,7 @@ async def verify_single_reference(
         except Exception as e:
             logger.debug("enrichment extraction failed: %s", e)
 
-    refs[idx] = updated
-    ok = await db.replace_check_references(check_id, refs, user_id=user_id)
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to persist verified reference")
+    await _store_reference_result(check_id, checked, updated, user_id)
 
     # Push the freshly-verified ref into the global identity cache so the
     # next check that touches it gets an instant hit.
@@ -11323,12 +11419,20 @@ async def _launch_run(*, user_id: Optional[int], run_id: str, directory: Path, k
 
     if not await _acquire_user_check_slot(user_id):
         raise HTTPException(status_code=429, detail=f"Maximum concurrent checks ({MAX_CHECKS_PER_USER}) reached")
+    # Checked after the last await before the run is registered below, so that
+    # two requests for one run can never both start it.
+    if run_id in active_checks:
+        await _release_user_check_slot(user_id)
+        raise HTTPException(status_code=409, detail="This run is still in progress")
     stop_event = threading.Event()
     loop = asyncio.get_running_loop()
     last_write = [0.0]
 
     def progress(payload: Dict[str, Any]) -> None:
         now = time.monotonic()
+        # The newest progress is kept in memory; the file is written at most once a second.
+        if run_id in active_checks:
+            active_checks[run_id]["progress"] = payload
         done = payload.get("completed") == payload.get("total")
         if done or now - last_write[0] > 1.0:
             last_write[0] = now
@@ -11863,6 +11967,15 @@ async def start_benchmark(run_id: str, req: _BenchmarkStartRequest,
     return rr.public_run(directory, rr.read_meta(directory))
 
 
+# Full-text finder and dataset curator (backend/curation_api.py).
+from .curation_api import router as curation_router  # noqa: E402
+app.include_router(curation_router)
+
+
+
+# Citation check (backend/claims_api.py)
+from . import claims_api  # noqa: E402 - the router needs the helpers above
+app.include_router(claims_api.router)
 
 # Mount static files for bundled frontend (if available)
 # This must be after all API routes to avoid conflicts

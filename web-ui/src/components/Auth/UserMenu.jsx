@@ -1,6 +1,6 @@
-import { useState, useRef, useEffect } from 'react'
 import { useAuthStore } from '../../stores/useAuthStore'
-import { isEventInside } from '../../utils/clickOutside'
+import GlassMenu, { MenuItem, MenuSeparator } from '../common/GlassMenu'
+import Icon from '../common/Icon'
 
 /**
  * User avatar + dropdown menu shown in the header when authenticated.
@@ -8,19 +8,6 @@ import { isEventInside } from '../../utils/clickOutside'
  */
 export default function UserMenu({ onOpenAdmin }) {
   const { user, authRequired, logout } = useAuthStore()
-  const [open, setOpen] = useState(false)
-  const menuRef = useRef(null)
-
-  // Close on outside click
-  useEffect(() => {
-    const handleClick = (e) => {
-      if (menuRef.current && !isEventInside(e, menuRef.current)) {
-        setOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClick)
-    return () => document.removeEventListener('mousedown', handleClick)
-  }, [])
 
   if (!authRequired || !user) return null
 
@@ -32,87 +19,46 @@ export default function UserMenu({ onOpenAdmin }) {
     .toUpperCase()
 
   return (
-    <div className="relative" ref={menuRef}>
-      {/* Avatar button */}
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className="header-iconbtn header-iconbtn-round no-hover-fx"
-        title={user.name || user.email}
-        aria-label="User menu"
-      >
-        {user.avatar_url ? (
-          <img
-            src={user.avatar_url}
-            alt={user.name || 'User avatar'}
-            className="w-8 h-8 rounded-full object-cover"
-          />
-        ) : (
-          <div
-            className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold text-white"
-            style={{ backgroundColor: '#3b82f6' }}
-          >
-            {initials}
-          </div>
-        )}
-      </button>
-
-      {/* Dropdown */}
-      {open && (
-        <div
-          className="absolute right-0 mt-2 w-56 rounded-xl shadow-lg z-50 py-1"
-          style={{
-            backgroundColor: 'var(--color-bg-secondary)',
-            border: '1px solid var(--color-border)',
-          }}
+    // 'dialog', not 'menu': it opens with account details, which a menu may not hold.
+    <GlassMenu
+      role="dialog"
+      label="Account"
+      width={224}
+      trigger={(props) => (
+        <button
+          type="button"
+          className="header-iconbtn header-iconbtn-round no-hover-fx"
+          title={user.name || user.email}
+          aria-label="User menu"
+          {...props}
         >
-          {/* User info */}
-          <div
-            className="px-4 py-3 border-b"
-            style={{ borderColor: 'var(--color-border)' }}
-          >
-            {user.name && (
-              <p
-                className="text-sm font-semibold truncate"
-                style={{ color: 'var(--color-text-primary)' }}
-              >
-                {user.name}
-              </p>
-            )}
-            {user.email && (
-              <p
-                className="text-xs truncate"
-                style={{ color: 'var(--color-text-secondary)' }}
-              >
-                {user.email}
-              </p>
-            )}
-            <p
-              className="text-xs mt-1 capitalize"
-              style={{ color: 'var(--color-text-tertiary, #9ca3af)' }}
+          {user.avatar_url ? (
+            <img src={user.avatar_url} alt="" className="w-7 h-7 rounded-full object-cover" />
+          ) : (
+            <span
+              className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-medium"
+              style={{ backgroundColor: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)' }}
             >
-              via {user.provider}
-            </p>
-          </div>
-
-          {/* Actions */}
-          {user.is_admin && onOpenAdmin && (
-            <button
-              onClick={() => { setOpen(false); onOpenAdmin() }}
-              className="w-full text-left px-4 py-2 text-sm transition-colors"
-              style={{ color: 'var(--color-text-primary)' }}
-            >
-              Admin dashboard
-            </button>
+              {initials}
+            </span>
           )}
-          <button
-            onClick={() => { setOpen(false); logout() }}
-            className="w-full text-left px-4 py-2 text-sm transition-colors hover:bg-red-800 hover:text-white"
-            style={{ color: 'var(--color-text-primary)' }}
-          >
-            Sign out
-          </button>
-        </div>
+        </button>
       )}
-    </div>
+    >
+      {(close) => (
+        <>
+          <div className="px-2 py-1.5">
+            {user.name && <p className="text-sm font-medium truncate">{user.name}</p>}
+            {user.email && <p className="text-xs truncate" style={{ color: 'var(--color-text-secondary)' }}>{user.email}</p>}
+            <p className="text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>via {user.provider}</p>
+          </div>
+          <MenuSeparator />
+          {user.is_admin && onOpenAdmin && (
+            <MenuItem icon={<Icon name="chart" />} onClick={() => { close(); onOpenAdmin() }}>Admin dashboard</MenuItem>
+          )}
+          <MenuItem icon={<Icon name="logout" />} onClick={() => { close(false); logout() }}>Sign out</MenuItem>
+        </>
+      )}
+    </GlassMenu>
   )
 }

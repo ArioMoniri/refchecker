@@ -6,6 +6,7 @@ import { useKeyStore } from '../../stores/useKeyStore'
 import LLMConfigModal from './LLMConfigModal'
 import { logger } from '../../utils/logger'
 import { isEventInside } from '../../utils/clickOutside'
+import Icon from '../common/Icon'
 
 /**
  * LLM configuration selector with dropdown
@@ -185,12 +186,7 @@ export default function LLMSelector({ mode = 'extraction' }) {
           setIsOpen(!isOpen)
           setConfirmingDeleteId(null)
         }}
-        className="w-full flex items-center justify-between px-3 py-2 rounded-lg border transition-colors cursor-pointer"
-        style={{
-          backgroundColor: 'var(--color-bg-primary)',
-          borderColor: 'var(--color-border)',
-          color: 'var(--color-text-primary)',
-        }}
+        className="rc-btn rc-btn-form rc-btn-outline rc-control w-full justify-between"
         disabled={isLoading}
       >
         <span className="truncate">
@@ -202,24 +198,16 @@ export default function LLMSelector({ mode = 'extraction' }) {
             </span>
           )}
         </span>
-        <svg 
-          className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`}
-          fill="none" 
-          viewBox="0 0 24 24" 
-          stroke="currentColor"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-        </svg>
+        <Icon name={isOpen ? 'chevron-up' : 'chevron-down'} size={14} />
       </button>
 
       {/* Dropdown menu */}
       {isOpen && menuStyle && createPortal((
         <div 
-          className="rounded-lg border shadow-lg overflow-hidden"
+          className="rc-card overflow-hidden"
           onMouseDown={(event) => event.stopPropagation()}
           style={{
-            backgroundColor: 'var(--color-bg-primary)',
-            borderColor: 'var(--color-border)',
+            boxShadow: 'var(--shadow-float)',
             ...menuStyle,
           }}
         >
@@ -277,37 +265,17 @@ export default function LLMSelector({ mode = 'extraction' }) {
                       >
                         <button
                           onClick={(e) => handleConfirmDelete(e, config.id)}
-                          className="p-1 rounded transition-colors"
-                          style={{ color: 'var(--color-error)' }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = 'var(--color-error)'
-                            e.currentTarget.style.color = 'white'
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.backgroundColor = 'transparent'
-                            e.currentTarget.style.color = 'var(--color-error)'
-                          }}
+                          className="rc-iconbtn rc-control" style={{ color: 'var(--color-error)' }}
                           title="Confirm delete"
                         >
-                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                          </svg>
+                          <Icon name="check" size={14} />
                         </button>
                         <button
                           onClick={handleCancelDelete}
-                          className="p-1 rounded transition-colors"
-                          style={{ color: 'var(--color-text-secondary)' }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = 'var(--color-bg-tertiary)'
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.backgroundColor = 'transparent'
-                          }}
+                          className="rc-iconbtn rc-control"
                           title="Cancel"
                         >
-                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                          </svg>
+                          <Icon name="close" size={14} />
                         </button>
                       </div>
                     ) : config.is_environment ? null : (
@@ -319,37 +287,17 @@ export default function LLMSelector({ mode = 'extraction' }) {
                             setShowModal(true)
                             setIsOpen(false)
                           }}
-                          className="p-1 rounded transition-colors cursor-pointer"
-                          style={{ color: 'var(--color-text-secondary)' }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = 'var(--color-accent)'
-                            e.currentTarget.style.color = 'white'
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.backgroundColor = 'transparent'
-                            e.currentTarget.style.color = 'var(--color-text-secondary)'
-                          }}
+                          className="rc-iconbtn rc-control"
                           title="Edit configuration"
                         >
-                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                          </svg>
+                          <Icon name="edit" size={14} />
                         </button>
                         <button
                           onClick={(e) => handleDeleteClick(e, config.id)}
-                          className="p-1 rounded transition-colors cursor-pointer"
-                          style={{ color: 'var(--color-error)' }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = 'var(--color-error-bg)'
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.backgroundColor = 'transparent'
-                          }}
+                          className="rc-iconbtn rc-control" style={{ color: 'var(--color-error)' }}
                           title="Delete configuration"
                         >
-                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                          </svg>
+                          <Icon name="trash" size={14} />
                         </button>
                       </>
                     )}
@@ -371,18 +319,9 @@ export default function LLMSelector({ mode = 'extraction' }) {
                 setEditConfig(null)
                 setShowModal(true)
               }}
-              className="w-full flex items-center px-3 py-2 text-sm transition-colors cursor-pointer"
-              style={{ color: 'var(--color-accent)' }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'var(--color-bg-secondary)'
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'transparent'
-              }}
+              className="rc-btn rc-btn-form rc-btn-ghost rc-control w-full"
             >
-              <svg className="w-4 h-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-              </svg>
+              <Icon name="plus" size={14} />
               Add LLM Configuration
             </button>
           </div>

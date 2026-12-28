@@ -47,7 +47,7 @@ describe('ReferenceCard', () => {
     }
   })
 
-  it('groups context and bibliography in a separated section above verification', () => {
+  it('groups context and bibliography in one section, below the verdict and above verification', () => {
     const previousId = useHistoryStore.getState().selectedCheckId
     useHistoryStore.setState({ selectedCheckId: 42 })
     try {
@@ -63,10 +63,11 @@ describe('ReferenceCard', () => {
       expect(within(section).queryByText('Context warning:')).toBeNull()
       expect(section).toContainElement(context)
       expect(section).toContainElement(bibliography)
-      expect(section.querySelector('.border-t')).toBeTruthy()
+      expect(within(section).getByText('In this paper')).toBeInTheDocument()
       expect(context.compareDocumentPosition(bibliography) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(bibliography.compareDocumentPosition(screen.getByText('Verification')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      expect(bibliography.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // The reason for the verdict comes first, right under the citation.
+      expect(error.compareDocumentPosition(context) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       fireEvent.click(context)
       const excerpt = screen.getByText('This paper cites the reference.')
       expect(excerpt.compareDocumentPosition(bibliography) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -257,7 +258,7 @@ describe('ReferenceCard', () => {
 
     const marker = screen.getAllByText('(Black et al., 2022)')[1]
     expect(marker).toBeInTheDocument()
-    expect(marker.style.fontWeight).toBe('700')
+    expect(marker.style.fontWeight).toBe('600')
     expect(container.textContent).toContain('groups (Black et al., 2022).')
   })
 })

@@ -102,7 +102,7 @@ async function runCompletedCheck(page, emit, sessionId, checkId, totalRefs) {
   await expect(page.getByTitle('Export results')).toBeVisible();
   // The wide per-stage chip must actually be on screen, or this test would
   // silently stop reproducing the condition.
-  await expect(page.getByText(/Halluc checked/)).toBeVisible();
+  await expect(page.getByText(/Hallucination-checked/)).toBeVisible();
 }
 
 test('applying a filter never moves the Summary export button', async ({ page }) => {

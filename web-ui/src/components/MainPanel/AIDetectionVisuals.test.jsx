@@ -137,12 +137,12 @@ describe('DetectorComparison — per-detector chips + agreement (R61)', () => {
     expect(within(rows[1]).getByText('1/2')).toBeInTheDocument() // one flagged
   })
 
-  it('an abstaining detector shows a dash, never a fabricated score', () => {
+  it('an abstaining detector says it has no score, never a fabricated score', () => {
     const withAbstain = { ...results, mage: { label: 'MAGE', band: 'inconclusive' } }
     render(<DetectorComparison results={withAbstain} order={['desklib', 'superannotate', 'mage']} selection={[]} />)
     expect(screen.getByText('MAGE')).toBeInTheDocument()
     expect(screen.getByText('Inconclusive')).toBeInTheDocument()
-    expect(screen.getByText('—')).toBeInTheDocument()
+    expect(screen.getByText('no score')).toBeInTheDocument()
   })
 
   it('does not render with fewer than 2 detectors (single-detector path unchanged)', () => {

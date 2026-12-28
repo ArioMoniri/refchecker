@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { logger } from './logger'
+import { withServerRefIds } from './referenceIdentity'
 
 const api = axios.create({
   baseURL: '/api',
@@ -151,9 +152,42 @@ export const uploadBenchmark = (formData) => api.post('/benchmark/runs', formDat
 export const startBenchmark = (runId, payload) =>
   api.post(`/benchmark/runs/${encodeURIComponent(runId)}/start`, payload)
 
+// Full-text finder and dataset curator (same core as --find-full-text and
+// --curate). The run id is also the WebSocket session id.
+const curation = (kind, runId) => `/curation/${kind}/${encodeURIComponent(runId)}`
+const curationPaper = (runId, paperId) => `${curation('datasets', runId)}/papers/${encodeURIComponent(paperId)}`
+const blob = { responseType: 'blob', timeout: 300000 }
+export const listCurationRuns = (kind) => api.get('/curation/runs', { params: { kind } })
+export const cancelCurationRun = (runId) => api.post(`${curation('runs', runId)}/cancel`)
+export const deleteCurationRun = (runId) => api.delete(curation('runs', runId))
+export const startFullText = (formData) => api.post('/curation/fulltext', formData, multipart)
+export const getFullText = (runId) => api.get(curation('fulltext', runId))
+export const searchFullTextAgain = (runId, index, payload) =>
+  api.post(`${curation('fulltext', runId)}/papers/${index}/search`, payload)
+export const downloadFullText = (runId) => api.get(`${curation('fulltext', runId)}/download`, blob)
+export const downloadFullTextFile = (runId, index, name) =>
+  api.get(`${curation('fulltext', runId)}/papers/${index}/files/${encodeURIComponent(name)}`, blob)
+export const validateSchema = (table) => api.post('/curation/schema/validate', { table })
+export const proposeSchema = (payload) => api.post('/curation/schema/propose', payload, { timeout: 0 })
+export const startDataset = (formData) => api.post('/curation/datasets', formData, multipart)
+export const resumeDataset = (runId, payload) => api.post(`${curation('datasets', runId)}/resume`, payload)
+export const getDataset = (runId) => api.get(curation('datasets', runId))
+export const getDatasetRows = (runId, paperId) =>
+  api.get(`${curation('datasets', runId)}/rows`, { params: paperId ? { paper_id: paperId } : {} })
+export const getCellEvidence = (runId, paperId, rowId, field) =>
+  api.get(`${curationPaper(runId, paperId)}/evidence`, { params: { row_id: rowId, field } })
+export const getDatasetSource = (runId, paperId, fileId) =>
+  api.get(`${curationPaper(runId, paperId)}/files/${encodeURIComponent(fileId)}`, { responseType: 'arraybuffer', timeout: 120000 })
+export const exportDataset = (runId, format, includeUnverified) =>
+  api.get(`${curation('datasets', runId)}/export`, { ...blob, params: { format, include_unverified: includeUnverified } })
+
 // History operations
 export const getHistory = (limit = 50) => api.get('/history', { params: { limit } })
-export const getCheckDetail = (id) => api.get(`/history/${id}`)
+export const getCheckDetail = (id) => api.get(`/history/${id}`).then((response) => (
+  Array.isArray(response?.data?.results)
+    ? { ...response, data: { ...response.data, results: withServerRefIds(response.data.results) } }
+    : response
+))
 export const deleteCheck = (id) => api.delete(`/history/${id}`)
 export const updateCheckLabel = (id, label) => api.patch(`/history/${id}`, { custom_label: label })
 export const updateBatchLabel = (batchId, label) => api.patch(`/batch/${batchId}`, { batch_label: label })
@@ -393,6 +427,24 @@ export const getCheckGaps = (checkId) => api.get(`/check/${checkId}/gaps`, { tim
 // falls back to an RIS download when connector_available is false/null.
 export const sendReferencesToZotero = (items) =>
   api.post('/zotero/send', { items }, { timeout: 30000 })
+// Citation check (reference tiers + claim support). Same core as --check-claims.
+const citationCheckPath = (checkId) => `/check/${encodeURIComponent(checkId)}/citation-check`
+export const getCitationCheck = (checkId, since) => api.get(citationCheckPath(checkId), { params: since ? { since } : {} })
+export const scanCitations = (checkId, params = {}) => api.get(`${citationCheckPath(checkId)}/scan`, { params, timeout: 180000 })
+export const startCitationCheck = (checkId, payload) => api.post(`${citationCheckPath(checkId)}/start`, payload, { timeout: 180000 })
+export const stopCitationCheck = (checkId) => api.post(`${citationCheckPath(checkId)}/stop`)
+export const setClaimReview = (checkId, claimId, payload) =>
+  api.put(`${citationCheckPath(checkId)}/reviews/${encodeURIComponent(claimId)}`, payload)
+export const uploadReferenceFulltext = (checkId, refId, file, confirmed = false) => {
+  const data = new FormData()
+  data.append('file', file)
+  data.append('confirmed', confirmed ? 'true' : 'false')
+  return api.post(`${citationCheckPath(checkId)}/references/${encodeURIComponent(refId)}/fulltext`, data, multipart)
+}
+export const removeReferenceFulltext = (checkId, refId) =>
+  api.delete(`${citationCheckPath(checkId)}/references/${encodeURIComponent(refId)}/fulltext`)
+export const exportCitationCheck = (checkId, format) =>
+  api.get(`${citationCheckPath(checkId)}/export`, { params: { format }, responseType: 'blob' })
 export const getCitationIntegrity = (checkId) => api.get(`/check/${checkId}/citation-integrity`, { timeout: 60000 })
 // Grounded Chat-with-PDF + Summarize (EPIC-D). Answers ONLY from the article's
 // own text; abstains honestly when the article does not state something. The
@@ -436,7 +488,10 @@ export const removeReferenceFromCheck = (checkId, refId) =>
 export const suggestAlternativeReference = (checkId, refId) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/suggest-alternative`)
 export const verifyReferenceInCheck = (checkId, refId, opts = {}) =>
-  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify`, opts)
+  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify`, opts, {
+    // Every source may be tried in turn, each with its own waits.
+    timeout: 300000,
+  })
 
 // Per-check LLM token + cost accumulator for the $ badge
 export const getLLMUsage = (checkId) =>

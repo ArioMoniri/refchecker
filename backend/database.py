@@ -15,6 +15,16 @@ from typing import List, Optional, Dict, Any
 from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
+from backend.reference_status import (
+    NOT_CHECKED_REFERENCE_STATUSES,
+    UNFINISHED_REFERENCE_STATUSES,
+    base_reference_status,
+    effective_reference_status,
+    is_citation_error,
+    llm_found_the_cited_work,
+    lookup_incomplete,
+)
+
 # Module logger. Several call sites in this file (Seen-Refs backstop,
 # fernet decrypt warnings, etc.) reference `logger` directly; without
 # this definition any check that hits those paths crashes with
@@ -197,104 +207,39 @@ def get_logs_dir() -> Path:
     return log_dir
 
 
-_FINAL_REFERENCE_STATUSES = {"error", "warning", "suggestion", "unverified", "verified", "hallucination"}
+_base_reference_status = base_reference_status
+_llm_found_metadata_matches_citation = llm_found_the_cited_work
+_get_effective_reference_status = effective_reference_status
 
 
-def _normalize_for_metadata_comparison(value: Any) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+# Bookkeeping of one check: never part of the shared library of seen references.
+_PER_CHECK_REFERENCE_FIELDS = ("uid", "cited_before_fix")
 
 
-def _normalize_author_tokens(value: Any) -> List[str]:
-    return [token for token in _normalize_for_metadata_comparison(value).split(" ") if token]
+def with_reference_uids(results: Any) -> Any:
+    """Give every stored reference a ``uid``: its identity within one check.
 
-
-def _parse_found_authors(value: Any) -> List[str]:
-    text = str(value or "").strip()
-    if not text or text.upper() == "NONE":
-        return []
-    separator = ";" if ";" in text else ","
-    return [author.strip() for author in text.split(separator) if author.strip()]
-
-
-def _author_matches(cited_author: Any, found_author: Any) -> bool:
-    cited_tokens = _normalize_author_tokens(cited_author)
-    found_tokens = _normalize_author_tokens(found_author)
-    if not cited_tokens or not found_tokens:
-        return False
-
-    cited_last = cited_tokens[-1]
-    found_last = found_tokens[-1]
-    if cited_last != found_last:
-        return False
-
-    cited = " ".join(cited_tokens)
-    found = " ".join(found_tokens)
-    if cited == found or cited in found or found in cited:
-        return True
-
-    cited_given_tokens = [token for token in cited_tokens[:-1] if len(token) > 1]
-    found_given_tokens = {token for token in found_tokens[:-1] if len(token) > 1}
-    return any(token in found_given_tokens for token in cited_given_tokens)
-
-
-def _authors_substantially_match(cited_authors: Any, found_authors_text: Any) -> bool:
-    cited = [author for author in (cited_authors or []) if author]
-    found = _parse_found_authors(found_authors_text)
-    if not cited or not found:
-        return False
-
-    matched_count = sum(
-        1 for cited_author in cited
-        if any(_author_matches(cited_author, found_author) for found_author in found)
-    )
-    required_matches = len(cited) - 1 if len(cited) >= 3 else len(cited)
-    return matched_count >= required_matches
-
-
-def _llm_found_metadata_matches_citation(ref: Dict[str, Any]) -> bool:
-    assessment = ref.get("hallucination_assessment") or {}
-    return (
-        assessment.get("verdict") == "LIKELY"
-        and bool(assessment.get("link"))
-        and _normalize_for_metadata_comparison(assessment.get("found_title"))
-            == _normalize_for_metadata_comparison(ref.get("title"))
-        and _authors_substantially_match(ref.get("authors"), assessment.get("found_authors"))
-        and (not ref.get("year") or str(ref.get("year")) in str(assessment.get("found_year") or ""))
-    )
-
-
-def _get_effective_reference_status(ref: Dict[str, Any], is_complete: bool) -> str:
-    base_status = str(ref.get("status") or "").strip().lower()
-    llm_match = _llm_found_metadata_matches_citation(ref)
-
-    if ref.get("hallucination_check_pending") and not ref.get("hallucination_assessment"):
-        return "checking"
-    if base_status == "unverified" and not ref.get("hallucination_assessment") and not is_complete:
-        return "checking"
-    if base_status == "hallucination" and llm_match:
-        return "verified"
-    if base_status == "hallucination":
-        return "hallucination"
-    if llm_match:
-        return "suggestion" if ref.get("suggestions") else "verified"
-
-    errors = ref.get("errors") or []
-    warnings = ref.get("warnings") or []
-    suggestions = ref.get("suggestions") or []
-    has_errors = any(str((error or {}).get("error_type") or "").lower() != "unverified" for error in errors)
-    if has_errors:
-        return "error"
-    if warnings:
-        return "warning"
-    if suggestions:
-        return "suggestion"
-    if base_status in {"error", "warning", "suggestion"}:
-        return "verified"
-    if base_status in _FINAL_REFERENCE_STATUSES:
-        return base_status
-    if base_status in {"pending", "checking", "in_progress", "queued", "processing", "started"}:
-        return "unchecked" if is_complete else ("pending" if base_status == "pending" else "checking")
-    return "verified"
+    Numbers and positions change when a reference is removed or put back; the
+    uid does not. A list without uids (stored by an older version) gets them
+    from its positions, so every read agrees until the first write stores them.
+    """
+    if not isinstance(results, list):
+        return results
+    taken = {r.get("uid") for r in results if isinstance(r, dict)}
+    seen = set()
+    stamped = []
+    for position, ref in enumerate(results, 1):
+        if isinstance(ref, dict):
+            uid = ref.get("uid")
+            if not isinstance(uid, str) or not uid or uid in seen:
+                uid = f"r{position}"
+                while uid in taken:
+                    uid += "x"
+                taken.add(uid)
+                ref = {**ref, "uid": uid}
+            seen.add(uid)
+        stamped.append(ref)
+    return stamped
 
 
 def _compute_reference_buckets_from_results(
@@ -330,8 +275,12 @@ def _compute_reference_buckets_from_results(
     latest_results_by_index: Dict[Any, Dict[str, Any]] = {}
 
     for fallback_index, ref in enumerate(results):
-        status = str(ref.get("status") or "").strip().lower()
-        if not status or status in {"pending", "checking", "in_progress", "queued", "processing", "started"}:
+        status = _base_reference_status(ref)
+        if (
+            not status
+            or status in UNFINISHED_REFERENCE_STATUSES
+            or status in NOT_CHECKED_REFERENCE_STATUSES
+        ):
             continue
         ref_index = ref.get("index")
         if ref_index is None:
@@ -350,8 +299,7 @@ def _compute_reference_buckets_from_results(
 
         if effective_status != "hallucination" and not llm_match:
             errors_count += sum(
-                1 for error in errors
-                if str((error or {}).get("error_type") or "").lower() != "unverified"
+                1 for error in errors if is_citation_error(error)
             )
             warnings_count += len(warnings)
         if effective_status != "hallucination":
@@ -1069,7 +1017,7 @@ class Database:
                 refs_with_suggestions_only,
                 refs_verified,
                 hallucination_count,
-                json.dumps(results),
+                json.dumps(with_reference_uids(results)),
                 llm_provider,
                 llm_model,
                 extraction_method
@@ -1187,7 +1135,7 @@ class Database:
                         result['paper_metadata'] = json.loads(result['paper_metadata_json'])
                     # Parse JSON results
                     if result['results_json']:
-                        result['results'] = json.loads(result['results_json'])
+                        result['results'] = with_reference_uids(json.loads(result['results_json']))
                         if isinstance(result['results'], list) and result['results']:
                             # Pass the stored total so the recompute reconciles it
                             # up to the real processed count (never < processed_refs),
@@ -1377,7 +1325,7 @@ class Database:
                 refs_with_warnings_only,
                 refs_with_suggestions_only,
                 refs_verified,
-                json.dumps(results),
+                json.dumps(with_reference_uids(results)),
                 status,
                 extraction_method,
             ])
@@ -1521,7 +1469,7 @@ class Database:
                 refs_with_warnings_only,
                 refs_with_suggestions_only,
                 refs_verified,
-                json.dumps(results or []),
+                json.dumps(with_reference_uids(results or [])),
                 check_id
             ))
             await db.commit()
@@ -2521,32 +2469,31 @@ class Database:
             if not row:
                 return None
             try:
-                return json.loads(row["results_json"] or "[]")
+                return with_reference_uids(json.loads(row["results_json"] or "[]"))
             except Exception:
                 return []
 
     async def replace_check_references(self, check_id: int, results: List[Dict[str, Any]], user_id: Optional[int] = None) -> bool:
         """Persist a mutated reference list back into a check_history row,
         recomputing the rolled-up counters in lockstep so the history
-        sidebar / Seen Refs tab don't drift from the actual results."""
+        sidebar / Seen Refs tab don't drift from the actual results.
+
+        Returns False, storing nothing, for an unknown check and for one that
+        is still running: the run saves its own list and would undo the edit."""
         total = len(results)
-        refs_with_errors = sum(1 for r in results if (r.get("errors") or []))
-        refs_with_warnings_only = sum(1 for r in results if not (r.get("errors") or []) and (r.get("warnings") or []))
-        refs_with_suggestions_only = sum(1 for r in results if not (r.get("errors") or []) and not (r.get("warnings") or []) and (r.get("suggestions") or []))
-        refs_verified = sum(1 for r in results if (r.get("status") == "verified"))
-        errors_count = sum(len(r.get("errors") or []) for r in results)
-        warnings_count = sum(len(r.get("warnings") or []) for r in results)
-        suggestions_count = sum(len(r.get("suggestions") or []) for r in results)
-        unverified_count = sum(1 for r in results if r.get("status") == "unverified")
-        hallucination_count = sum(1 for r in results if r.get("status") == "hallucinated" or (r.get("hallucination_assessment") or {}).get("verdict", "").upper() == "LIKELY")
+        # The same counters as every other surface. Counting them here by hand
+        # filed each unverified reference under "errors".
+        buckets = _compute_reference_buckets_from_results(results, is_complete=True)
 
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             params = [
-                json.dumps(results, default=str),
-                total, errors_count, warnings_count, suggestions_count, unverified_count,
-                refs_with_errors, refs_with_warnings_only, refs_with_suggestions_only,
-                refs_verified, hallucination_count,
+                json.dumps(with_reference_uids(results), default=str),
+                total, buckets["errors_count"], buckets["warnings_count"],
+                buckets["suggestions_count"], buckets["unverified_count"],
+                buckets["refs_with_errors"], buckets["refs_with_warnings_only"],
+                buckets["refs_with_suggestions_only"],
+                buckets["refs_verified"], buckets["hallucination_count"],
                 check_id,
             ]
             if user_id is None:
@@ -2555,7 +2502,7 @@ class Database:
                        warnings_count = ?, suggestions_count = ?, unverified_count = ?,
                        refs_with_errors = ?, refs_with_warnings_only = ?, refs_with_suggestions_only = ?,
                        refs_verified = ?, hallucination_count = ?
-                       WHERE id = ?""",
+                       WHERE id = ? AND COALESCE(status, '') != 'in_progress'""",
                     params,
                 )
             else:
@@ -2565,7 +2512,7 @@ class Database:
                        warnings_count = ?, suggestions_count = ?, unverified_count = ?,
                        refs_with_errors = ?, refs_with_warnings_only = ?, refs_with_suggestions_only = ?,
                        refs_verified = ?, hallucination_count = ?
-                       WHERE id = ? AND user_id = ?""",
+                       WHERE id = ? AND user_id = ? AND COALESCE(status, '') != 'in_progress'""",
                     params,
                 )
             await db.commit()
@@ -2736,9 +2683,25 @@ class Database:
         # Seen Refs library doubles as a curation log. The status column
         # records the verdict; the UI can filter by status to hide
         # unverified ones when desired.
-        result_json = json.dumps(ref, default=str)
+        result_json = json.dumps(
+            {k: v for k, v in ref.items() if k not in _PER_CHECK_REFERENCE_FIELDS}, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
+            if lookup_incomplete(ref):
+                # A failed lookup is listed, but never replaces an earlier result.
+                cursor = await db.execute(
+                    """
+                    UPDATE verified_reference_identity
+                    SET times_seen = times_seen + 1, last_seen = CURRENT_TIMESTAMP,
+                        last_seen_check_id = COALESCE(?, last_seen_check_id),
+                        last_seen_paper_title = COALESCE(?, last_seen_paper_title)
+                    WHERE identity_key = ?
+                    """,
+                    (check_id, paper_title, ident),
+                )
+                if cursor.rowcount:
+                    await db.commit()
+                    return ident
             await db.execute(
                 """
                 INSERT INTO verified_reference_identity
@@ -2860,6 +2823,9 @@ class Database:
                 data["result"] = json.loads(data.get("result_json") or "{}")
             except Exception:
                 data["result"] = {}
+            # A source that did not answer is no verdict: ask again.
+            if lookup_incomplete(data["result"]):
+                return None
             # A work identity does not identify the citation's year. Reuse
             # only the verdict for the same year; otherwise run shared checks.
             if not self._cached_citation_year_matches(ref, data["result"]):

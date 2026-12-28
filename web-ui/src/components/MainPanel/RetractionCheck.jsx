@@ -20,10 +20,10 @@ const RETRACTION_LABELS = [
 // 14px action glyphs (BUTTON_DESIGN §1.4): refresh after a check, crossed-circle
 // before. Rendered into the Button's fixed 16×16 icon slot.
 const REFRESH_ICON = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M23 4v6h-6" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M23 4v6h-6" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
 )
 const CROSS_ICON = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="4.9" y1="4.9" x2="19.1" y2="19.1" /></svg>
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="4.9" y1="4.9" x2="19.1" y2="19.1" /></svg>
 )
 
 /**
@@ -91,8 +91,8 @@ export default function RetractionCheck({ checkId, references }) {
     <>
       {state.error && <div className="text-xs" style={{ color: 'var(--color-error)' }}>{state.error}</div>}
       {d && retracted.length > 0 && (
-        <div className="rounded-lg p-3 text-sm" style={{ background: 'var(--status-error-fill)', border: '1px solid var(--color-error, #ef4444)' }}>
-          <div style={{ fontWeight: 700, color: 'var(--color-error, #ef4444)' }}>
+        <div className="rounded-lg p-3 text-sm" style={{ background: 'var(--status-error-fill)', border: '1px solid var(--color-error)' }}>
+          <div style={{ fontWeight: 500, color: 'var(--color-error)' }}>
             {retracted.length} cited reference{retracted.length === 1 ? ' appears' : 's appear'} to be retracted
           </div>
           <ul className="mt-1.5 space-y-1">
@@ -101,7 +101,7 @@ export default function RetractionCheck({ checkId, references }) {
                 <span style={{ color: 'var(--color-text-muted)' }}>[{r.index}]</span> {r.title || r.openalex_title || r.doi}
                 {r.doi && (
                   <a href={doiLink(r.doi)} onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(doiLink(r.doi)) } }}
-                    target="_blank" rel="noopener noreferrer" className="ml-1.5 underline" style={{ color: 'var(--color-accent)' }}>DOI ↗</a>
+                    target="_blank" rel="noopener noreferrer" className="ml-1.5 underline" style={{ color: 'var(--color-accent)' }}>DOI</a>
                 )}
               </li>
             ))}

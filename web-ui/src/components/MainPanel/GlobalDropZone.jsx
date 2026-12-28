@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { isTauri } from '../../utils/tauriBridge'
+import { useCuratorStore } from '../../stores/useCuratorStore'
+import Icon from '../common/Icon'
 
 /**
  * Full-window drag-drop overlay.
@@ -79,6 +81,7 @@ async function tauriPathToFile(path) {
 
 export default function GlobalDropZone() {
   const [active, setActive] = useState(false)
+  const curatorOpen = useCuratorStore((s) => s.isOpen)
   // Nested dragenter/leave counter. The value itself is never read (only the
   // functional setter mutates it to track depth), so the slot is discarded.
   const [, setCounter] = useState(0)
@@ -165,6 +168,12 @@ export default function GlobalDropZone() {
       console.info(`[GlobalDropZone] consumePaths(${source}) called with`,
         Array.isArray(paths) ? paths.length : '(not-array)', 'paths:', paths)
       if (!Array.isArray(paths) || paths.length === 0) return
+      if (useCuratorStore.getState().isOpen && source !== 'open-with') {
+        // The full-text and datasets workspace takes dropped files itself.
+        const files = await Promise.all(paths.map((path) => tauriPathToFile(path).catch(() => null)))
+        window.dispatchEvent(new CustomEvent('refchecker:curator-files', { detail: { files: files.filter(Boolean) } }))
+        return
+      }
       const usable = paths.find((p) => looksLikeAcceptedFile(p)) || paths[0]
       try {
         const file = await tauriPathToFile(usable)
@@ -287,7 +296,7 @@ export default function GlobalDropZone() {
     return () => cleanupFns.forEach((fn) => fn())
   }, [])
 
-  if (!active) return null
+  if (!active || curatorOpen) return null
 
   const inTauri = isTauri()
 
@@ -321,10 +330,9 @@ export default function GlobalDropZone() {
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 9999,
-        backgroundColor: 'rgba(59, 130, 246, 0.12)',
-        backdropFilter: 'blur(2px)',
-        border: '3px dashed var(--color-accent, #3b82f6)',
+        zIndex: 'var(--z-drop)',
+        backgroundColor: 'var(--scrim)',
+        border: '3px dashed var(--color-accent)',
         // In Tauri, click-through so the native NSWindow drag-drop
         // handler receives the drop, not the WebKit overlay. In web
         // mode keep pointer-events:auto so the overlay catches drops
@@ -343,13 +351,13 @@ export default function GlobalDropZone() {
           backgroundColor: 'var(--color-bg-primary)',
           color: 'var(--color-text-primary)',
           border: '1px solid var(--color-border)',
-          boxShadow: '0 20px 40px rgba(0,0,0,0.2)',
+          boxShadow: 'var(--shadow-float)',
           textAlign: 'center',
           pointerEvents: 'none',  // keep the card click-through, the wrapper owns the drop
         }}
       >
-        <div style={{ fontSize: 36, marginBottom: 8 }}>📎</div>
-        <div style={{ fontSize: 18, fontWeight: 600 }}>Drop a paper to verify</div>
+        <Icon name="upload" size={24} className="mx-auto mb-2" />
+        <div style={{ fontSize: 18, fontWeight: 500 }}>Drop a paper to verify</div>
         <div style={{ fontSize: 12, marginTop: 4, color: 'var(--color-text-secondary)' }}>
           PDF · DOCX · ODT · RTF · BibTeX (.bib / .bbl) · LaTeX (.tex) · Markdown · HTML · plain text
         </div>

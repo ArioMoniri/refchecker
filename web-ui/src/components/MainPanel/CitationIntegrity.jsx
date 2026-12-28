@@ -19,10 +19,10 @@ const CITATION_LABELS = [
 ]
 
 const REFRESH_ICON = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M23 4v6h-6" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M23 4v6h-6" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
 )
 const LIST_ICON = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7V4h16v3" /><path d="M9 20h6" /><path d="M12 4v16" /></svg>
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7V4h16v3" /><path d="M9 20h6" /><path d="M12 4v16" /></svg>
 )
 
 /**
@@ -77,11 +77,11 @@ export default function CitationIntegrity({ checkId }) {
   const d = state.data
   const issues = Array.isArray(d?.issues) ? d.issues : []
   const badge = d?.badge || {}
-  const color = badge.color || 'var(--color-text-muted)'
 
   const checked = !!d
   const abstained = checked && !!d.abstained
   const clean = checked && !abstained && issues.length === 0
+  const color = !checked || abstained ? 'var(--color-text-muted)' : clean ? 'var(--color-success)' : 'var(--color-warning)'
 
   // The button stays clickable after a check so it can be re-run (each click
   // re-analyses live). Its colour itself reports the status, routed through the
@@ -134,10 +134,10 @@ export default function CitationIntegrity({ checkId }) {
         <div className="text-xs" style={{ color: 'var(--color-error)' }}>{state.error}</div>
       )}
       {d && isOpen && (
-        <div className="rounded-lg p-3 text-sm" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', maxHeight: 360, overflowY: 'auto' }}>
+        <div className="rc-card p-3 text-[13px]" style={{ maxHeight: 360, overflowY: 'auto' }}>
           <div className="flex items-center gap-2 flex-wrap">
-            <span style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>Citation numbering</span>
-            <span className="px-2 py-0.5 rounded-[8px] text-xs font-semibold"
+            <span style={{ fontWeight: 500, color: 'var(--color-text-primary)' }}>Citation numbering</span>
+            <span className="px-2 py-0.5 rounded-[8px] text-xs font-medium"
               style={{ color, background: 'var(--color-bg-tertiary)', border: `1px solid ${color}` }}>
               {badge.label || 'n/a'}
             </span>
@@ -148,12 +148,12 @@ export default function CitationIntegrity({ checkId }) {
               <span className="text-xs" title={d.ordering.reason}
                 style={{ color: d.ordering.consistent === false ? 'var(--color-warning)' : 'var(--color-text-muted)' }}>
                 {d.ordering.convention === 'alphabetical'
-                  ? 'order: alphabetical ✓'
+                  ? 'Order: alphabetical'
                   : d.ordering.convention === 'reverse-appearance'
-                    ? 'order: reverse-appearance ✓'
+                    ? 'Order: reverse appearance'
                     : d.ordering.consistent
-                      ? 'order: by appearance ✓'
-                      : 'order: numbering doesn’t match ✗'}
+                      ? 'Order: by appearance'
+                      : 'Order: numbering doesn’t match'}
               </span>
             )}
           </div>
@@ -171,7 +171,7 @@ export default function CitationIntegrity({ checkId }) {
             <ul className="mt-2 space-y-1.5">
               {issues.map((iss, i) => (
                 <li key={i} className="flex items-start gap-2 text-xs" style={{ color: 'var(--color-text-primary)' }}>
-                  <span style={{ color: SEV_COLOR[iss.severity] || 'var(--color-text-muted)', fontWeight: 700, flex: 'none' }}>
+                  <span style={{ color: SEV_COLOR[iss.severity] || 'var(--color-text-muted)', fontWeight: 500, flex: 'none' }}>
                     {iss.marker || iss.type}
                   </span>
                   <span style={{ color: 'var(--color-text-secondary)' }}>{iss.detail}</span>

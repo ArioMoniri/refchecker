@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import InputSection from './InputSection'
 import { useResearchStore } from '../../stores/useResearchStore'
@@ -6,6 +6,7 @@ import { useResearchStore } from '../../stores/useResearchStore'
 const mocks = vi.hoisted(() => ({
   startBatchCheck: vi.fn(),
   startResearchRun: vi.fn(),
+  postCheck: vi.fn(),
   startCheck: vi.fn(),
   cancelCheckStore: vi.fn(),
   reset: vi.fn(),
@@ -31,7 +32,7 @@ vi.mock('../../utils/api', () => ({
   startBatchCheck: mocks.startBatchCheck,
   startResearchRun: mocks.startResearchRun,
   startBatchFileCheck: vi.fn(),
-  startCheck: vi.fn(),
+  startCheck: mocks.postCheck,
   cancelCheck: vi.fn(),
 }))
 
@@ -46,6 +47,7 @@ vi.mock('../../stores/useCheckStore', () => {
     reset: mocks.reset,
     cancelCheck: mocks.cancelCheckStore,
     setError: mocks.setError,
+    activeSessions: ['another-run'],
   })
 
   useCheckStore.getState = () => ({
@@ -157,7 +159,7 @@ describe('InputSection bulk mode', () => {
     fireEvent.change(screen.getByPlaceholderText(/Enter one URL or ArXiv ID per line/i), {
       target: { value: '2401.12345' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Check 1 Paper' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 paper' }))
 
     await waitFor(() => {
       expect(mocks.startBatchCheck).toHaveBeenCalledWith({
@@ -210,7 +212,7 @@ describe('InputSection bulk mode', () => {
     fireEvent.change(screen.getByPlaceholderText(/Enter one URL or ArXiv ID per line/i), {
       target: { value: '2401.12345' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Check 1 Paper' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check 1 paper' }))
 
     await waitFor(() => {
       expect(mocks.startBatchCheck).toHaveBeenCalledWith(expect.objectContaining({
@@ -231,8 +233,8 @@ describe('InputSection bulk mode', () => {
     })
     fireEvent.click(screen.getByTestId('research-export-toggle'))
     // The pasted list carries over; the plain batch button is replaced.
-    expect(screen.getByLabelText('Paper list')).toHaveValue('2401.12345\ndoi:10.1/x')
-    expect(screen.queryByRole('button', { name: /Check 2 Papers/ })).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Paper list')).toHaveValue('2401.12345\ndoi:10.1/x')
+    expect(screen.queryByRole('button', { name: /Check 2 papers/ })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /Start research export \(2 papers\)/ }))
     await waitFor(() => expect(mocks.startResearchRun).toHaveBeenCalled())
@@ -258,43 +260,63 @@ describe('InputSection mode tabs — hover state', () => {
     mocks.getKey.mockReturnValue(null)
   })
 
-  // Regression: hover used to be applied by mutating the DOM style directly and
-  // reset only when the tab was NOT selected. Clicking a hovered tab therefore
-  // left the grey hover fill stranded on it forever.
-  it('does not leave a stale hover background on a tab after it is selected then deselected', () => {
+  // Regression: hover used to be painted from JavaScript, and a tab that was
+  // clicked while hovered kept the hover fill for good. Hover is now CSS only,
+  // so the selected state is the only thing a tab carries.
+  it('leaves nothing behind on a tab that was hovered, selected and deselected', () => {
     render(<InputSection />)
 
-    const fileTab = screen.getByRole('button', { name: 'Upload File' })
+    const fileTab = screen.getByRole('button', { name: 'Upload file' })
     const urlTab = screen.getByRole('button', { name: 'URL / ArXiv ID' })
+    const resting = fileTab.outerHTML
 
     fireEvent.mouseEnter(fileTab)
-    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-hover)')
-
-    // Select it while hovered, then move the pointer away.
+    expect(fileTab.outerHTML).toBe(resting)
     fireEvent.click(fileTab)
+    expect(fileTab).toHaveAttribute('aria-pressed', 'true')
+    expect(urlTab).toHaveAttribute('aria-pressed', 'false')
     fireEvent.mouseLeave(fileTab)
-    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-primary)')
 
-    // Switching back must not leave the previously-hovered tab greyed out.
     fireEvent.click(urlTab)
-    expect(fileTab.style.backgroundColor).toBe('var(--color-bg-primary)')
-    expect(fileTab.style.border).toBe('1px solid var(--color-border)')
+    expect(fileTab.outerHTML).toBe(resting)
+  })
+})
+
+describe('InputSection when a check cannot start', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const submit = (value) => {
+    render(<InputSection />)
+    const field = screen.getByRole('textbox', { name: 'URL or ArXiv ID' })
+    fireEvent.change(field, { target: { value } })
+    fireEvent.click(screen.getByRole('button', { name: /check references/i }))
+    return field
+  }
+
+  it("keeps the form and what was typed, says the server's reason, and returns focus", async () => {
+    const reason = 'Enter an HTTP(S) paper URL or valid arXiv ID; paper-title search is not supported.'
+    mocks.postCheck.mockRejectedValue({ message: 'Request failed', response: { status: 400, data: { detail: reason } } })
+    const field = submit('hello world')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(reason)
+    expect(field).toHaveValue('hello world')
+    expect(field).toHaveFocus()
+    expect(field).toHaveAccessibleDescription(expect.stringContaining(reason))
+    // The page still has its selection, so it does not go blank.
+    expect(mocks.clearSelection).not.toHaveBeenCalled()
+    expect(mocks.setError).not.toHaveBeenCalled()
   })
 
-  it('keeps the active tab unhighlighted by hover and restores hover on re-enter', () => {
-    render(<InputSection />)
-
-    const urlTab = screen.getByRole('button', { name: 'URL / ArXiv ID' })
-    const textTab = screen.getByRole('button', { name: 'Paste Text' })
-
-    // Active tab never takes the hover fill.
-    fireEvent.mouseEnter(urlTab)
-    expect(urlTab.style.backgroundColor).toBe('var(--color-bg-primary)')
-    fireEvent.mouseLeave(urlTab)
-
-    fireEvent.mouseEnter(textTab)
-    expect(textTab.style.backgroundColor).toBe('var(--color-bg-hover)')
-    fireEvent.mouseLeave(textTab)
-    expect(textTab.style.backgroundColor).toBe('var(--color-bg-primary)')
+  it('explains a slow start while other checks run', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.postCheck.mockReturnValue(new Promise(() => {}))
+      submit('https://example.org/paper.pdf')
+      expect(screen.queryByText(/Starting the check/)).toBeNull()
+      await act(async () => { vi.advanceTimersByTime(2100) })
+      expect(screen.getByText(/Starting the check\. Other checks are still running/)).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

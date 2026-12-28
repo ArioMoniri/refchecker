@@ -14,6 +14,7 @@ fuzzywuzzy>=0.18.0
 python-Levenshtein>=0.27.3
 pandas>=3.0.2
 pdfplumber>=0.11.9
+openpyxl>=3.1.5  # .xlsx supplements and dataset export
 
 # Web UI / auth dependencies (needed for backend/auth.py tests)
 python-jose[cryptography]>=3.5.0
@@ -23,13 +24,14 @@ fastapi>=0.136.1
 opentelemetry-api<1.46
 pydantic>=2.13.3
 anthropic>=0.97.0
+openai>=2.33.0  # one test calls the real client against a local server
 
 # Testing dependencies
 pytest>=9.0.3
 pytest-cov>=7.1.0
 
 # Note: The following are NOT included to save disk space in CI:
-# - openai, google-generativeai (LLM providers - imported lazily)
+# - google-generativeai (LLM provider - imported lazily)
 # - torch, vllm (local model inference - very large)
 # - scikit-learn, nltk, joblib (optional ML features)
 # - black, isort, flake8, mypy (linting - not needed for tests)

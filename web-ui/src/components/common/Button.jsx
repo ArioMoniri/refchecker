@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Spinner } from './Icon'
 
 /**
  * Reusable button component with variants — the SINGLE SOURCE OF TRUTH for the
@@ -36,7 +37,7 @@ export default function Button({
   const variants = {
     primary: {
       backgroundColor: 'var(--color-accent)',
-      color: '#ffffff',
+      color: 'var(--color-on-accent)',
       border: 'none',
       hoverBg: 'var(--color-accent-hover)',
     },
@@ -44,13 +45,13 @@ export default function Button({
       backgroundColor: 'var(--color-bg-tertiary)',
       color: 'var(--color-text-primary)',
       border: 'none',
-      hoverBg: 'var(--color-border)',
+      hoverBg: 'var(--color-bg-hover)',
     },
     danger: {
-      backgroundColor: 'var(--color-error)',
+      backgroundColor: 'var(--color-destructive)',
       color: '#ffffff',
       border: 'none',
-      hoverBg: '#dc2626',
+      hoverBg: 'var(--color-destructive-hover)',
     },
     ghost: {
       backgroundColor: 'transparent',
@@ -87,9 +88,10 @@ export default function Button({
   }
 
   const sizes = {
-    sm: 'px-2.5 py-1.5 text-sm',
-    md: 'px-4 py-2 text-sm',
-    lg: 'px-6 py-3 text-base',
+    sm: 'px-3 h-7 text-xs gap-1.5',
+    form: 'px-3 h-8 text-[13px] gap-1.5',
+    md: 'px-4 h-9 text-sm gap-2',
+    lg: 'px-5 h-11 text-sm gap-2',
     // pill height/padding/radius come from inline style below, not Tailwind.
     pill: '',
   }
@@ -145,27 +147,12 @@ export default function Button({
             width: 'var(--control-icon-slot)', height: 'var(--control-icon-slot)', flex: 'none',
           }}
         >
-          {loading ? <Spinner pill /> : icon}
+          {loading ? <Spinner size={14} /> : icon}
         </span>
       ) : null}
-      {!isPill && loading && <Spinner />}
+      {!isPill && (loading ? <Spinner /> : icon)}
       {children}
     </button>
   )
 }
 
-// Inline spinner. For the pill icon-slot it is a 14px glyph (matching
-// --control-icon); for legacy sizes it keeps the original 4×4 margin layout.
-function Spinner({ pill = false }) {
-  return (
-    <svg
-      className={pill ? 'animate-spin' : 'animate-spin -ml-1 mr-2 h-4 w-4'}
-      style={pill ? { width: 'var(--control-icon)', height: 'var(--control-icon)' } : undefined}
-      fill="none"
-      viewBox="0 0 24 24"
-    >
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-    </svg>
-  )
-}

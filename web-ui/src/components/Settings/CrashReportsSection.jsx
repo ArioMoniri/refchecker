@@ -2,18 +2,14 @@ import { useCallback, useEffect, useState } from 'react'
 import * as api from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
 import { buildCrashIssueUrl, crashReportToText } from '../../utils/crashReporter'
+import { useConfirm } from '../common/useConfirm'
 
 const primary = { color: 'var(--color-text-primary)' }
 const muted = { color: 'var(--color-text-secondary)' }
-const secondaryBtn = {
-  backgroundColor: 'var(--color-bg-primary)',
-  borderColor: 'var(--color-border)',
-  color: 'var(--color-text-primary)',
-}
-const btnClass = 'px-2.5 py-1 rounded-lg text-xs font-medium border'
+const btnClass = 'rc-btn rc-btn-outline rc-control'
 
 function formatWhen(iso) {
-  if (!iso) return '—'
+  if (!iso) return 'Time not recorded'
   try {
     const d = new Date(iso)
     if (Number.isNaN(d.getTime())) return iso
@@ -47,6 +43,7 @@ export default function CrashReportsSection() {
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(false)
   const [viewing, setViewing] = useState(null) // full report object
+  const [confirm, confirmDialog] = useConfirm()
   const [flash, setFlash] = useState(null)     // { id, text }
 
   const refresh = useCallback(async () => {
@@ -84,7 +81,7 @@ export default function CrashReportsSection() {
     try {
       const report = await fetchReport(id)
       await navigator.clipboard.writeText(crashReportToText(report))
-      show(id, '✓ Copied')
+      show(id, 'Copied')
     } catch { show(id, 'Copy failed') }
   }
 
@@ -101,7 +98,7 @@ export default function CrashReportsSection() {
   }
 
   const handleDeleteAll = async () => {
-    if (typeof window !== 'undefined' && window.confirm && !window.confirm('Delete all saved crash reports?')) return
+    if (!await confirm({ title: 'Delete all crash reports?', actionLabel: 'Delete reports', destructive: true })) return
     try {
       await api.deleteAllCrashReports()
       setViewing(null)
@@ -116,7 +113,7 @@ export default function CrashReportsSection() {
       const report = await fetchReport(id)
       try {
         await navigator.clipboard.writeText(crashReportToText(report))
-        show(id, '✓ Report copied — review it, then paste it into the issue')
+        show(id, 'Report copied. Review it, then paste it into the issue')
       } catch {
         show(id, 'Copy the report first, then paste it into the issue')
       }
@@ -128,6 +125,7 @@ export default function CrashReportsSection() {
 
   return (
     <div className="py-3 border-t" style={{ borderColor: 'var(--color-border)' }} data-testid="crash-reports-section">
+      {confirmDialog}
       <div className="mb-2 flex items-start justify-between gap-3">
         <div>
           <div className="font-medium" style={primary}>Crash reports</div>
@@ -138,23 +136,22 @@ export default function CrashReportsSection() {
             Nothing is sent anywhere — use “Report on GitHub” to file one yourself.
           </div>
           {data && data.enabled === false && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-warning, #f59e0b)' }}>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-warning)' }}>
               Recording is turned off (REFCHECKER_NO_CRASH_REPORTS is set).
             </div>
           )}
         </div>
         <div className="flex gap-2 shrink-0">
-          <button type="button" onClick={refresh} disabled={loading} className={btnClass} style={{ ...secondaryBtn, opacity: loading ? 0.6 : 1 }}>
+          <button type="button" onClick={refresh} disabled={loading} className={btnClass}>
             {loading ? 'Loading…' : 'Refresh'}
           </button>
-          <button type="button" onClick={handleDeleteAll} disabled={!reports.length} className={btnClass}
-            style={{ ...secondaryBtn, color: 'var(--color-error, #ef4444)', opacity: reports.length ? 1 : 0.5 }}>
+          <button type="button" onClick={handleDeleteAll} disabled={!reports.length} className="rc-btn rc-btn-danger rc-control">
             Delete all
           </button>
         </div>
       </div>
 
-      {error && <div className="text-xs mb-2" style={{ color: 'var(--color-error, #ef4444)' }}>{error}</div>}
+      {error && <div className="text-xs mb-2" style={{ color: 'var(--color-error)' }}>{error}</div>}
 
       {!error && data && reports.length === 0 && (
         <div className="text-sm" style={muted}>No crash reports saved.</div>
@@ -167,7 +164,7 @@ export default function CrashReportsSection() {
               data-testid="crash-report-row">
               <div className="flex flex-wrap items-baseline gap-x-2 text-xs" style={muted}>
                 <span>{formatWhen(r.last_seen || r.timestamp)}</span>
-                <span className="px-1.5 rounded border" style={{ borderColor: 'var(--color-border)' }}>{r.source || '?'}</span>
+                <span className="px-1.5 rounded border" style={{ borderColor: 'var(--color-border)' }}>{r.source || 'unknown source'}</span>
                 {r.count > 1 && <span title="Times this crash repeated within an hour">×{r.count}</span>}
                 {r.refchecker_version && <span>v{r.refchecker_version}</span>}
               </div>
@@ -176,22 +173,22 @@ export default function CrashReportsSection() {
                 {r.message ? `: ${String(r.message).split('\n')[0].slice(0, 200)}` : ''}
               </div>
               <div className="flex flex-wrap gap-1.5 mt-2 items-center">
-                <button type="button" className={btnClass} style={secondaryBtn} onClick={() => handleView(r.id)}>
+                <button type="button" className={btnClass} onClick={() => handleView(r.id)}>
                   {viewing && viewing.id === r.id ? 'Hide' : 'View'}
                 </button>
-                <button type="button" className={btnClass} style={secondaryBtn} onClick={() => handleCopy(r.id)}>Copy</button>
-                <button type="button" className={btnClass} style={secondaryBtn} onClick={() => handleDownload(r.id)}>Download JSON</button>
-                <button type="button" className={btnClass} style={secondaryBtn} onClick={() => handleReport(r.id)}
+                <button type="button" className={btnClass} onClick={() => handleCopy(r.id)}>Copy</button>
+                <button type="button" className={btnClass} onClick={() => handleDownload(r.id)}>Download JSON</button>
+                <button type="button" className={btnClass} onClick={() => handleReport(r.id)}
                   title="Copies the report and opens a prefilled GitHub issue. Review the report before pasting it.">
                   Report on GitHub
                 </button>
-                <button type="button" className={btnClass} style={{ ...secondaryBtn, color: 'var(--color-error, #ef4444)' }} onClick={() => handleDelete(r.id)}>
+                <button type="button" className="rc-btn rc-btn-danger rc-control" onClick={() => handleDelete(r.id)}>
                   Delete
                 </button>
                 {flash && flash.id === r.id && <span className="text-xs" style={muted}>{flash.text}</span>}
               </div>
               {viewing && viewing.id === r.id && (
-                <pre className="text-[11px] p-2 mt-2 rounded overflow-auto" data-testid="crash-report-json"
+                <pre className="text-xs p-2 mt-2 rounded overflow-auto" data-testid="crash-report-json"
                   style={{ backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', maxHeight: '300px', border: '1px solid var(--color-border)' }}>
                   {crashReportToText(viewing)}
                 </pre>

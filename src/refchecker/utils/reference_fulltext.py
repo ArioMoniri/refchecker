@@ -1,30 +1,16 @@
-"""R43 — per-reference full-text retrieval for grounded chat.
+"""Per-reference full text for grounded chat and claim checks.
 
-Resolve a cited reference's open-access PDF (arXiv → OpenAlex ``best_oa_location``
-/ Unpaywall → its own ``oa_pdf_url``), download it, and extract the real body
-text with PyMuPDF so the per-reference Chat & Summarize assistant can answer
-from the *document* instead of only the TL;DR / abstract metadata.
+``get_reference_fulltext(reference)`` returns the text of an open-access copy
+of a cited work. The search itself is the shared cascade in
+:mod:`refchecker.retrieval`; this module adds what its callers rely on:
 
-Honesty (by construction):
-  * Only REAL fetched text is returned. If no OA PDF resolves, or the download
-    / extraction fails, we return ``(None, 'tldr')`` and the caller keeps the
-    existing TL;DR-only disclaimer verbatim — nothing is fabricated.
-  * The grounding source is reported explicitly: ``'pdf'`` when real full text
-    was extracted, ``'tldr'`` otherwise.
-
-Operational safety:
-  * Cached per identity (arXiv id / DOI / title) with a TTL so re-opening the
-    same reference chat — or two refs that resolve to the same work — fetches
-    once.
-  * Soft-fail everywhere: any network / parse error returns the TL;DR fallback,
-    never raises into the request path.
-  * Bounded concurrency: a single shared semaphore caps simultaneous outbound
-    downloads so a burst of opened chats can't fan out into a stall.
-
-Top-level imports stay light (stdlib + the already-present ``url_utils`` /
-``doi_utils``); ``fitz`` (PyMuPDF) and ``requests`` are imported lazily inside
-the functions that need them so this module imports cleanly in the deps-free
-test harness.
+* Only real fetched text is returned: ``(text, 'pdf')`` for any full text
+  (PDF or article XML), else ``(None, 'tldr')`` so the caller keeps its
+  TL;DR disclaimer. It never raises.
+* The text is cut at the chat budget, and the cut is logged. Callers that need
+  the whole text use :func:`refchecker.retrieval.find_full_text`.
+* Answers are cached per identity for 12 hours. A miss is cached only when
+  every source gave a real answer, so a timeout or rate limit can be retried.
 """
 from __future__ import annotations
 
@@ -32,7 +18,6 @@ import logging
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
@@ -60,18 +45,12 @@ _FULLTEXT_CACHE: Dict[str, Tuple[float, Optional[str]]] = {}
 _FULLTEXT_TTL_SECONDS = 12 * 60 * 60  # 12 hours
 _FULLTEXT_CACHE_LOCK = threading.Lock()
 
-# Bound simultaneous OA-PDF downloads. Acquired around the network portion
-# only; cache hits never touch it.
+# Bound simultaneous retrievals. Cache hits never touch it.
 _FULLTEXT_MAX_CONCURRENCY = 4
 _FULLTEXT_SEMAPHORE = threading.BoundedSemaphore(_FULLTEXT_MAX_CONCURRENCY)
-_FULLTEXT_TIMEOUT_SECONDS = 30.0
 
-# Source-resolution metadata HTTP timeout (OpenAlex / Unpaywall JSON).
-_RESOLVE_TIMEOUT_SECONDS = 8.0
-
-# Unpaywall requires a contact email in the query string. Matches the
-# contact used by the Crossref backfill fetcher.
-_UNPAYWALL_EMAIL = "support@refchecker.app"
+# Working time for one reference, without the waits that rate limits require.
+_FULLTEXT_BUDGET_SECONDS = 45.0
 
 
 def _clean_doi(raw: Any) -> Optional[str]:
@@ -117,185 +96,59 @@ def _identity_key(reference: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _http_get_json(url: str, *, params: Optional[Dict[str, Any]] = None,
-                   timeout: float = _RESOLVE_TIMEOUT_SECONDS) -> Optional[Dict[str, Any]]:
-    """GET → parsed JSON dict; None on any failure (soft-fail, no retry)."""
-    try:
-        import requests
-    except Exception:  # pragma: no cover - requests is a hard app dep
-        return None
-    try:
-        resp = requests.get(url, params=params, timeout=timeout)
-    except Exception as exc:
-        logger.debug("reference-fulltext resolve GET failed for %s: %s", url, exc)
-        return None
-    if resp.status_code != 200:
-        return None
-    try:
-        data = resp.json()
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _arxiv_pdf_url(reference: Dict[str, Any]) -> Optional[str]:
-    """Build the arXiv PDF URL when the reference carries an arXiv id."""
-    arxiv_id = (reference.get("arxiv_id") or "").strip()
-    if not arxiv_id:
-        return None
-    try:
-        from refchecker.utils.url_utils import construct_arxiv_url
-        return construct_arxiv_url(arxiv_id, url_type="pdf")
-    except Exception:
-        return f"https://arxiv.org/pdf/{arxiv_id}.pdf"
-
-
-def _oa_pdf_url_from_openalex(doi: str) -> Optional[str]:
-    """OpenAlex /works/doi:{doi} → best_oa_location.pdf_url (or oa url).
-
-    OpenAlex exposes the curated open-access copy under ``best_oa_location``;
-    we prefer its ``pdf_url`` and fall back to its landing-page ``url`` only
-    when it points at a PDF.
-    """
-    data = _http_get_json(f"https://api.openalex.org/works/doi:{quote(doi, safe='')}")
-    if not isinstance(data, dict):
-        return None
-    for loc_key in ("best_oa_location", "primary_location"):
-        loc = data.get(loc_key)
-        if isinstance(loc, dict):
-            pdf = loc.get("pdf_url")
-            if isinstance(pdf, str) and pdf.strip():
-                return pdf.strip()
-    # open_access.oa_url is a landing page; only trust it when it's a PDF link.
-    oa = data.get("open_access")
-    if isinstance(oa, dict):
-        oa_url = oa.get("oa_url")
-        if isinstance(oa_url, str) and oa_url.lower().endswith(".pdf"):
-            return oa_url.strip()
-    return None
-
-
-def _oa_pdf_url_from_unpaywall(doi: str) -> Optional[str]:
-    """Unpaywall /v2/{doi} → best_oa_location.url_for_pdf."""
-    data = _http_get_json(
-        f"https://api.unpaywall.org/v2/{quote(doi, safe='')}",
-        params={"email": _UNPAYWALL_EMAIL},
-    )
-    if not isinstance(data, dict):
-        return None
-    best = data.get("best_oa_location")
-    if isinstance(best, dict):
-        for k in ("url_for_pdf", "url"):
-            v = best.get(k)
-            if isinstance(v, str) and v.strip():
-                return v.strip()
-    # Fall back to scanning all OA locations for a direct PDF.
-    for loc in (data.get("oa_locations") or []):
-        if isinstance(loc, dict):
-            v = loc.get("url_for_pdf")
-            if isinstance(v, str) and v.strip():
-                return v.strip()
-    return None
-
-
-def _resolve_oa_pdf_url(reference: Dict[str, Any]) -> Optional[str]:
-    """Resolve a downloadable OA PDF URL for the reference, or None.
-
-    Priority: a PDF URL we already hold (enrichment.oa_pdf_url) → arXiv (no
-    network needed) → OpenAlex best_oa_location → Unpaywall. Each step
-    soft-fails; the first real URL wins.
-    """
-    # 0) Already-resolved OA PDF carried on the enrichment payload.
-    enrichment = reference.get("enrichment") or {}
-    if isinstance(enrichment, dict):
-        held = enrichment.get("oa_pdf_url")
-        if isinstance(held, str) and held.strip():
-            return held.strip()
-        links = enrichment.get("links")
-        if isinstance(links, dict):
-            held = links.get("oa_pdf")
-            if isinstance(held, str) and held.strip():
-                return held.strip()
-
-    # 1) arXiv — deterministic URL, no metadata round-trip.
-    arxiv_url = _arxiv_pdf_url(reference)
-    if arxiv_url:
-        return arxiv_url
-
-    # 2/3) DOI → OpenAlex best_oa_location, else Unpaywall.
-    doi = _clean_doi(reference.get("doi") or reference.get("verified_doi"))
-    if doi:
-        for resolver in (_oa_pdf_url_from_openalex, _oa_pdf_url_from_unpaywall):
-            try:
-                url = resolver(doi)
-            except Exception as exc:
-                logger.debug("OA resolve %s failed for %s: %s",
-                             getattr(resolver, "__name__", "?"), doi, exc)
-                url = None
-            if url:
-                return url
-    return None
-
-
-def _extract_pdf_text(pdf_bytes: bytes) -> str:
-    """Extract body text from PDF bytes with PyMuPDF (fitz). '' on failure."""
-    try:
-        import fitz  # PyMuPDF
-    except Exception as exc:  # pragma: no cover - fitz is bundled in the app
-        logger.debug("PyMuPDF unavailable for reference full text: %s", exc)
+def _held_oa_url(reference: Dict[str, Any]) -> str:
+    """The open-access PDF link already on the reference's enrichment, or ''."""
+    enrichment = reference.get("enrichment")
+    if not isinstance(enrichment, dict):
         return ""
+    links = enrichment.get("links")
+    for value in (enrichment.get("oa_pdf_url"), links.get("oa_pdf") if isinstance(links, dict) else None):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _find(reference: Dict[str, Any]) -> Any:
+    """Run the shared cascade for one reference, without supplementary files."""
+    from refchecker.core.corpus import _contact_email, _ncbi_api_key
+    from refchecker.retrieval import FinderOptions, find_full_text
+    from refchecker.retrieval.identify import ids_from_reference
+
+    options = FinderOptions(contact_email=_contact_email(), ncbi_api_key=_ncbi_api_key(), supplements=False,
+                            budget_seconds=_FULLTEXT_BUDGET_SECONDS)
+    return find_full_text(ids_from_reference(reference), options=options, held_url=_held_oa_url(reference))
+
+
+def _retrieve(reference: Dict[str, Any]) -> Tuple[Optional[str], bool]:
+    """``(text, settled)``. *settled* is False when a source did not answer."""
+    if not _FULLTEXT_SEMAPHORE.acquire(timeout=_FULLTEXT_BUDGET_SECONDS):
+        return None, False
     try:
-        parts = []
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-            for page in doc:
-                parts.append(page.get_text("text") or "")
-        return "\n".join(parts).strip()
-    except Exception as exc:
-        logger.debug("PyMuPDF extraction failed for reference PDF: %s", exc)
-        return ""
-
-
-def _download_and_extract(url: str) -> Optional[str]:
-    """Download the OA PDF and extract its text. None on any failure.
-
-    Bounded by the module concurrency semaphore around the network +
-    extraction work so a burst of opened chats can't fan out into a stall.
-    """
-    acquired = _FULLTEXT_SEMAPHORE.acquire(timeout=_FULLTEXT_TIMEOUT_SECONDS)
-    if not acquired:
-        logger.debug("reference-fulltext concurrency cap hit; skipping %s", url)
-        return None
-    try:
-        from refchecker.utils.url_utils import download_pdf_bytes
-        # Keep the per-reference retrieval snappy: short-ish timeout and a
-        # bounded retry budget so a slow mirror can't wedge the chat open.
-        data = download_pdf_bytes(url, timeout=30, max_retry_seconds=45.0)
-    except Exception as exc:
-        logger.debug("reference-fulltext download failed for %s: %s", url, exc)
-        return None
+        result = _find(reference)
     finally:
         _FULLTEXT_SEMAPHORE.release()
-
-    if not data:
-        return None
-    text = _extract_pdf_text(data)
+    if result.document is None:
+        return None, result.status not in ("could_not_check", "cancelled")
+    text = result.document.plain_text(page_markers=False)
     if len(text) < _MIN_FULLTEXT_CHARS:
-        return None
+        return None, True
     if len(text) > _MAX_FULLTEXT_CHARS:
+        logger.info("reference full text cut from %d to %d characters for the caller's budget",
+                    len(text), _MAX_FULLTEXT_CHARS)
         text = text[:_MAX_FULLTEXT_CHARS]
-    return text
+    return text, True
 
 
 def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], str]:
     """Retrieve a reference's REAL OA full text for grounded chat.
 
-    Returns ``(full_text, 'pdf')`` when a genuine OA PDF was fetched and
-    extracted, else ``(None, 'tldr')`` — the caller then keeps the TL;DR /
+    Returns ``(full_text, 'pdf')`` when a genuine open-access copy was fetched
+    and read, else ``(None, 'tldr')`` — the caller then keeps the TL;DR /
     metadata grounding and its existing disclaimer verbatim. Never raises:
     every failure mode soft-fails to the TL;DR fallback.
 
-    Cached per identity (arXiv id / DOI / title) with a TTL, including a
-    negative cache for known misses.
+    Cached per identity (arXiv id / DOI / title) with a TTL, including misses
+    that every source confirmed.
     """
     if not isinstance(reference, dict):
         return None, "tldr"
@@ -310,17 +163,15 @@ def get_reference_fulltext(reference: Dict[str, Any]) -> Tuple[Optional[str], st
             text = cached[1]
             return (text, "pdf") if text else (None, "tldr")
 
-    text: Optional[str] = None
     try:
-        url = _resolve_oa_pdf_url(reference)
-        if url:
-            text = _download_and_extract(url)
-    except Exception as exc:  # belt-and-braces: retrieval must never raise
+        text, settled = _retrieve(reference)
+    except Exception as exc:  # retrieval must never raise into the request path
         logger.debug("reference-fulltext retrieval errored for %s: %s", key, exc)
-        text = None
+        text, settled = None, False
 
-    with _FULLTEXT_CACHE_LOCK:
-        _FULLTEXT_CACHE[key] = (now, text)
+    if settled:
+        with _FULLTEXT_CACHE_LOCK:
+            _FULLTEXT_CACHE[key] = (now, text)
 
     return (text, "pdf") if text else (None, "tldr")
 

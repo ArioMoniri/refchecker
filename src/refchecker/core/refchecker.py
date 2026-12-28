@@ -352,6 +352,9 @@ class ArxivReferenceChecker:
         self.fatal_error = False
         self.fatal_error_message = None
         self.last_download_error = None
+        # Set by the CLI with --check-claims (refchecker.claims.runner.ClaimCheckJob).
+        self.claim_check = None
+        self._claim_check_results = {}
         self.semantic_scholar_api_key = semantic_scholar_api_key
         explicit_db_paths = dict(db_paths or {})
         if db_path and 's2' not in explicit_db_paths:
@@ -1431,6 +1434,9 @@ class ArxivReferenceChecker:
         # Save to PDF cache
         if pdf_result:
             cache_pdf(self.cache_dir, input_spec, pdf_result)
+            if getattr(self, 'claim_check', None) is not None:
+                # The citation check reads the same file after verification.
+                paper._claims_pdf = pdf_result.getvalue()
 
         return pdf_result
 
@@ -4522,6 +4528,11 @@ class ArxivReferenceChecker:
                     llm_cache_identity = llm_cache_identity_from_extractor(self.llm_extractor)
                     cache_bibliography(self.cache_dir, getattr(paper, '_input_spec', None), bibliography, llm_cache_identity)
                     
+                    if getattr(self, 'claim_check', None) is not None:
+                        # Citation numbers refer to the list before duplicates are merged.
+                        for list_position, ref in enumerate(bibliography, 1):
+                            ref['_list_position'] = list_position
+
                     # Apply deduplication to all bibliography sources (not just LLM-extracted)
                     if len(bibliography) > 1:  # Only deduplicate if we have multiple references
                         original_count = len(bibliography)
@@ -4552,12 +4563,20 @@ class ArxivReferenceChecker:
                     if len(bibliography) > 1:
                         self.non_arxiv_checker.prefetch_dois(bibliography)
                     
+                    self._claim_check_results = {}
                     # Check references (parallel or sequential based on configuration)
                     if self.enable_parallel and len(bibliography) > 1:
                         self._verify_references_parallel(paper, bibliography, paper_errors, error_types, unverified_count, debug_mode)
                     else:
                         self._verify_references_sequential(paper, bibliography, paper_errors, error_types, unverified_count, debug_mode)
                     
+                    if getattr(self, 'claim_check', None) is not None and bibliography:
+                        self.claim_check.check_paper(
+                            self, paper,
+                            [(ref, self._claim_check_results.get(id(ref), (None, None, None))) for ref in bibliography],
+                            self.errors,
+                        )
+
                     if not debug_mode:
                         # Separate actual errors from warnings for paper classification
                         actual_errors = [e for e in paper_errors if 'error_type' in e and e['error_type'] != 'unverified']
@@ -7119,6 +7138,9 @@ class ArxivReferenceChecker:
             precomputed_hallucination: Pre-computed hallucination assessment from parallel printer (skip LLM re-call)
             precomputed_hallucination_applied: Whether that assessment has already been applied to errors/status
         """
+        if getattr(self, 'claim_check', None) is not None:
+            self._claim_check_results[id(reference)] = (list(errors or []), reference_url, verified_data)
+
         # If errors found, add to dataset and optionally print details
         if errors:
             from refchecker.core.hallucination_policy import apply_hallucination_verdict
@@ -7982,6 +8004,12 @@ def main():
     research.add_argument("--ncbi-api-key", type=str,
                           help="NCBI E-utilities API key for PMC/PubMed inputs (or set NCBI_API_KEY)")
 
+    from refchecker.curation.cli import add_arguments as add_dataset_arguments, run_command as run_dataset_command
+    add_dataset_arguments(parser)
+
+    from refchecker.claims.runner import add_arguments as add_claim_arguments
+    add_claim_arguments(parser, evaluation=True)
+
     args = parser.parse_args()
 
     # Update notice (shared logic in refchecker.utils.update_check): one dim
@@ -8013,6 +8041,11 @@ def main():
     if args.ncbi_api_key:
         os.environ['NCBI_API_KEY'] = args.ncbi_api_key
 
+    # Full-text finder and dataset curator (same engine as the web UI).
+    dataset_code = run_dataset_command(args, get_llm_api_key_interactive)
+    if dataset_code is not None:
+        return dataset_code
+
     from refchecker.core.research_cli import (
         build_research_run,
         prepare_research_inputs,
@@ -8040,6 +8073,14 @@ def main():
         },
         database_directory=args.database_dir,
     )
+
+    if args.evaluate_claims:
+        from refchecker.claims.runner import run_evaluation
+        evaluation_key = None
+        if args.llm_provider and not args.claims_predictions:
+            evaluation_key = get_llm_api_key_interactive(args.llm_provider)
+        return run_evaluation(args, provider=args.llm_provider, model=args.llm_model, api_key=evaluation_key,
+                              endpoint=args.llm_endpoint, cache_dir=args.cache)
 
     input_mode_count = sum(1 for value in (args.paper, args.paper_list, args.openreview, args.benchmark) if value)
     if args.update_databases and input_mode_count == 0:
@@ -8147,6 +8188,18 @@ def main():
         max_chunk_workers=args.llm_max_chunk_workers,
     )
     
+    from refchecker.claims.runner import job_from_args
+    try:
+        if args.check_claims and args.benchmark:
+            raise ValueError('--check-claims cannot be used with --benchmark.')
+        claim_check = job_from_args(
+            args, provider=args.llm_provider, model=args.llm_model, api_key=api_key, endpoint=args.llm_endpoint,
+            cache_dir=args.cache, several=bool(args.research_export or (input_specs and len(input_specs) > 1)),
+        )
+    except ValueError as e:
+        print(f"Error: {e}")
+        return 1
+
     # Get Semantic Scholar API key from command line or environment variable
     semantic_scholar_api_key = args.semantic_scholar_api_key or os.getenv('SEMANTIC_SCHOLAR_API_KEY')
     
@@ -8172,6 +8225,8 @@ def main():
         if args.extra_sources:
             checker.set_extra_sources(args.extra_sources)
 
+        checker.claim_check = claim_check
+
         if args.benchmark:
             return _run_benchmark_cli(checker, args)
         
@@ -8190,6 +8245,8 @@ def main():
                 local_pdf_path=local_pdf_path,
                 input_specs=input_specs,
             )
+        if claim_check is not None:
+            claim_check.close()
 
         # Zero extracted references must not look like success: a single-paper run
         # (or a bulk run in which every paper failed) exits non-zero.

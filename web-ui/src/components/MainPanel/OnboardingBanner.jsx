@@ -6,6 +6,7 @@ import { useKeyStore } from '../../stores/useKeyStore'
 import { useAiDetectionStore } from '../../stores/useAiDetectionStore'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import * as api from '../../utils/api'
+import Icon from '../common/Icon'
 
 /**
  * First-launch guidance for the app.
@@ -85,189 +86,129 @@ export default function OnboardingBanner({ onOpenSettings }) {
     setDismissed(true)
   }
 
+  const link = (section, text) => (
+    <button type="button" onClick={() => onOpenSettings?.(section)} className="rc-text-btn" style={{ fontSize: 'inherit' }}>{text}</button>
+  )
+  const site = (url, text) => (
+    <button type="button" onClick={() => openExternal(url)} className="rc-text-btn" style={{ fontSize: 'inherit' }}>{text}</button>
+  )
+
+  const steps = [
+    {
+      id: 'llm',
+      title: 'Add an LLM API key',
+      done: hasLlm,
+      section: 'LLM',
+      why: (
+        <>
+          Needed for accurate bibliography parsing and for the hallucination check.
+          {multiuser
+            ? ' OpenAI, Anthropic, Google, or Azure are supported.'
+            : ' OpenAI, Anthropic, Google, Azure, or a local vLLM server are supported.'}
+          {' '}Paste your key, choose Test connection first, then Save.
+        </>
+      ),
+    },
+    !multiuser && {
+      id: 'db',
+      title: '(Optional) Download the offline database pack',
+      done: dbPathSet,
+      doneText: 'directory configured',
+      section: 'General',
+      why: (
+        <>
+          Verifies against copies of Semantic Scholar, DBLP and OpenAlex on this computer, so most lookups need no
+          network round trip. In {link('General', 'Settings, General')}, choose Use default next to Local Database
+          Directory, then Build local databases below it.
+        </>
+      ),
+    },
+    {
+      id: 's2',
+      title: 'Bonus: Semantic Scholar API key',
+      done: hasSemanticScholarKey,
+      section: 'API Keys',
+      why: (
+        <>
+          Lookups with a key have their own rate limit, so checks wait less. The key is free
+          at {site('https://www.semanticscholar.org/product/api', 'semanticscholar.org/product/api')}.
+        </>
+      ),
+    },
+    {
+      id: 'paperclip',
+      title: 'Bonus: Paperclip key (biomedical / arXiv full-text)',
+      done: hasPaperclipKey,
+      section: 'API Keys',
+      why: (
+        <>
+          Adds a second verification source over PMC, bioRxiv, medRxiv, and arXiv full text, for medical and
+          life-sciences references the main sources miss. Get a key
+          at {site('https://paperclip.gxl.ai/keys', 'paperclip.gxl.ai/keys')}. The next check picks it up.
+        </>
+      ),
+    },
+    {
+      id: 'ai',
+      title: 'Bonus: AI-generated-text detection',
+      done: hasAiDetection,
+      doneText: 'enabled',
+      section: 'AI Detection',
+      why: (
+        <>
+          Optionally flags whether each checked article&apos;s prose looks AI-generated, with a low, medium or high
+          likelihood band.
+          {aiDetectionBackend === 'llm-judge' && ' LLM judge mode uses the same provider and model selected for hallucination checks.'}
+          {' '}Detection is unreliable on technical and non-native-English academic writing. Treat a result as an
+          advisory self-check, never as proof.
+        </>
+      ),
+    },
+  ].filter(Boolean)
+
   return (
-    <div
-      className="rounded-lg border p-4 mb-4"
-      style={{
-        borderColor: 'var(--color-info)',
-        backgroundColor: 'var(--color-info-bg)',
-      }}
-    >
-      <div className="flex items-start justify-between gap-3">
+    <section className="rc-card p-5" aria-labelledby="setup-heading">
+      <div className="flex items-start gap-3">
         <div className="flex-1 min-w-0">
-          <div className="font-semibold mb-1" style={{ color: 'var(--color-text-primary)' }}>
-            Welcome to RefChecker
-          </div>
-          <p className="text-sm mb-3" style={{ color: 'var(--color-text-secondary)' }}>
+          <h2 id="setup-heading" className="rc-section-title">Welcome to RefChecker</h2>
+          <p className="rc-hint mt-1" style={{ fontSize: 13, lineHeight: '20px' }}>
             {multiuser
-              ? 'Adding an LLM API key will make bibliography parsing and hallucination checks more accurate. You can paste an ArXiv ID right now and it will still work using public APIs.'
-              : 'Two quick things will make it noticeably faster and more accurate. Both are optional — you can paste an ArXiv ID right now and it will work out of the box using public APIs.'}
+              ? 'You can check a paper right now with public sources. An LLM API key adds better bibliography parsing and the hallucination check.'
+              : 'You can check a paper right now with public sources. These optional steps add more.'}
           </p>
-
-          <ol className="space-y-3 text-sm" style={{ color: 'var(--color-text-primary)' }}>
-            <li className="flex items-start gap-2">
-              <span
-                className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
-                style={{
-                  width: 22, height: 22, flexShrink: 0,
-                  backgroundColor: hasLlm ? 'var(--color-success, #22c55e)' : 'var(--color-accent, #3b82f6)',
-                  color: 'white',
-                }}
-              >
-                {hasLlm ? '✓' : '1'}
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="font-medium">
-                  Add an LLM API key {hasLlm && <span style={{ color: 'var(--color-success, #22c55e)' }}>— configured</span>}
-                </div>
-                <div style={{ color: 'var(--color-text-secondary)' }}>
-                  Needed for accurate bibliography parsing and for the hallucination check.
-                  {multiuser
-                    ? ' OpenAI, Anthropic, Google, or Azure are supported.'
-                    : ' OpenAI, Anthropic, Google, Azure, or a local vLLM server are supported.'}
-                  Open <button type="button" onClick={() => onOpenSettings?.('LLM')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → LLM</button>{' '}
-                  to paste your key — click <b>Test connection</b> first, then Save.
-                </div>
-              </div>
-            </li>
-
-            {!multiuser && (
-              <li className="flex items-start gap-2">
-                <span
-                  className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
-                  style={{
-                    width: 22, height: 22, flexShrink: 0,
-                    backgroundColor: dbPathSet ? 'var(--color-success, #22c55e)' : 'var(--color-accent, #3b82f6)',
-                    color: 'white',
-                  }}
-                >
-                  {dbPathSet ? '✓' : '2'}
-                </span>
-                <div className="flex-1 min-w-0">
-                  <div className="font-medium">
-                    (Optional) Download the offline database pack {dbPathSet && <span style={{ color: 'var(--color-success, #22c55e)' }}>— directory configured</span>}
-                  </div>
-                  <div style={{ color: 'var(--color-text-secondary)' }}>
-                    Speeds up verification 5–10× and lets you check papers without an internet round-trip.
-                    Open <button type="button" onClick={() => onOpenSettings?.('General')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → General</button>,
-                    click <b>Use default</b> next to <i>Local Database Directory</i>, then{' '}
-                    <b>Build local databases</b> below it (Semantic Scholar, DBLP, OpenAlex).
-                  </div>
-                </div>
-              </li>
-            )}
-
-            <li className="flex items-start gap-2">
-              <span
-                className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
-                style={{
-                  width: 22, height: 22, flexShrink: 0,
-                  backgroundColor: hasSemanticScholarKey ? 'var(--color-success, #22c55e)' : 'var(--color-text-muted, #94a3b8)',
-                  color: 'white',
-                }}
-              >
-                {hasSemanticScholarKey ? '✓' : 'i'}
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="font-medium">
-                  Bonus: Semantic Scholar API key {hasSemanticScholarKey && <span style={{ color: 'var(--color-success, #22c55e)' }}>— configured</span>}
-                </div>
-                <div style={{ color: 'var(--color-text-secondary)' }}>
-                  Cuts verification time from 5–10s to 1–2s per reference.
-                  Free key at{' '}
-                  <button
-                    type="button"
-                    onClick={() => openExternal('https://www.semanticscholar.org/product/api')}
-                    className="underline"
-                    style={{ color: 'var(--color-accent, #3b82f6)' }}
-                  >
-                    semanticscholar.org/product/api
-                  </button>
-                  {' '}— paste it into <button type="button" onClick={() => onOpenSettings?.('API Keys')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → API Keys</button>.
-                </div>
-              </div>
-            </li>
-
-            <li className="flex items-start gap-2">
-              <span
-                className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
-                style={{
-                  width: 22, height: 22, flexShrink: 0,
-                  backgroundColor: hasPaperclipKey ? 'var(--color-success, #22c55e)' : 'var(--color-text-muted, #94a3b8)',
-                  color: 'white',
-                }}
-              >
-                {hasPaperclipKey ? '✓' : 'i'}
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="font-medium">
-                  Bonus: Paperclip key (biomedical / arXiv full-text) {hasPaperclipKey && <span style={{ color: 'var(--color-success, #22c55e)' }}>— configured</span>}
-                </div>
-                <div style={{ color: 'var(--color-text-secondary)' }}>
-                  Activates a secondary verification tier over PMC, bioRxiv, medRxiv, and
-                  arXiv full text — useful for medical / life-sciences references the main
-                  pipeline misses. Get a key at{' '}
-                  <button
-                    type="button"
-                    onClick={() => openExternal('https://paperclip.gxl.ai/keys')}
-                    className="underline"
-                    style={{ color: 'var(--color-accent, #3b82f6)' }}
-                  >
-                    paperclip.gxl.ai/keys
-                  </button>
-                  {' '}— paste it into <button type="button" onClick={() => onOpenSettings?.('API Keys')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → API Keys</button>.
-                  The SDK is already bundled, so the next check picks it up automatically.
-                </div>
-              </div>
-            </li>
-
-            <li className="flex items-start gap-2">
-              <span
-                className="inline-flex items-center justify-center rounded-full text-xs font-semibold"
-                style={{
-                  width: 22, height: 22, flexShrink: 0,
-                  backgroundColor: hasAiDetection ? 'var(--color-success, #22c55e)' : 'var(--color-text-muted, #94a3b8)',
-                  color: 'white',
-                }}
-              >
-                {hasAiDetection ? '✓' : 'i'}
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="font-medium">
-                  Bonus: AI-generated-text detection {hasAiDetection && <span style={{ color: 'var(--color-success, #22c55e)' }}>— enabled</span>}
-                </div>
-                <div style={{ color: 'var(--color-text-secondary)' }}>
-                  Optionally flag whether each checked article's prose looks AI-generated, with a
-                  low/medium/high likelihood band. Enable it under{' '}
-                  <button type="button" onClick={() => onOpenSettings?.('AI Detection')} className="underline" style={{ color: 'var(--color-accent, #3b82f6)' }}>Settings → AI Detection</button>.
-                  {aiDetectionBackend === 'llm-judge' && ' LLM judge mode uses the same provider and model selected for hallucination checks.'}
-                  Note: detection is unreliable on technical and non-native-English academic writing —
-                  treat results as an advisory self-check, never as proof.
-                </div>
-              </div>
-            </li>
-          </ol>
         </div>
-
-        <button
-          type="button"
-          onClick={dismiss}
-          className="text-xs px-2 py-1 rounded border"
-          style={{
-            backgroundColor: 'var(--color-bg-primary)',
-            borderColor: 'var(--color-border)',
-            color: 'var(--color-text-secondary)',
-          }}
-          title="Hide this banner (re-show by clearing site data)"
-        >
+        <button type="button" onClick={dismiss} className="rc-btn rc-btn-ghost rc-control" title="Hide this banner (re-show by clearing site data)">
           Dismiss
         </button>
       </div>
+
+      <ol className="mt-3">
+        {steps.map((step) => (
+          <li key={step.id} className="rc-setup-step">
+            <span className="rc-setup-mark" aria-hidden="true">{step.done && <Icon name="check" size={14} />}</span>
+            <details className="flex-1 min-w-0">
+              <summary>
+                <span>{step.title}</span>
+                {step.done && <span style={{ color: 'var(--color-text-secondary)' }}>— {step.doneText || 'configured'}</span>}
+              </summary>
+              <p className="rc-hint mt-1 mb-1" style={{ fontSize: 13, lineHeight: '20px' }}>{step.why}</p>
+            </details>
+            <button
+              type="button"
+              onClick={() => onOpenSettings?.(step.section)}
+              className="rc-btn rc-btn-outline rc-control"
+              aria-label={`${step.done ? 'Review' : 'Set up'}: ${step.title}`}
+            >
+              {step.done ? 'Review' : 'Set up'}
+            </button>
+          </li>
+        ))}
+      </ol>
       {isTauri() && (
-        <div className="mt-3 text-[11px]" style={{ color: 'var(--color-text-muted)' }}>
-          Tip: keys live in the encrypted local DB, never on a server. Updates are checked on every launch (Settings → App updates).
-        </div>
+        <p className="rc-hint mt-3">
+          Keys are kept in the encrypted local database, never on a server. Updates are checked on every launch (Settings, App updates).
+        </p>
       )}
-    </div>
+    </section>
   )
 }

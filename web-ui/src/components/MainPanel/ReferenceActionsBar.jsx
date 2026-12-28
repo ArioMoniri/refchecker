@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { openExternal } from '../../utils/tauriBridge'
 import { useStyleStore } from '../../stores/useStyleStore'
 import {
@@ -7,6 +7,9 @@ import {
   exportReferenceAsStyle,
 } from '../../utils/formatters'
 import { resolveDoi } from '../../utils/api'
+import Icon, { Spinner } from '../common/Icon'
+import SegmentedControl from '../common/SegmentedControl'
+import { scrollBehavior } from '../../utils/motion'
 
 export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel }) {
   const disabled = busyKey === '__add__'
@@ -69,65 +72,41 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
     setResolveError(null)
   }
 
-  const fieldStyle = { borderColor: 'var(--color-border)', background: 'var(--color-bg-secondary)' }
-
   return (
     <div
       className="px-4 py-3 border-t text-sm"
       style={{ borderColor: 'var(--color-border)', background: 'var(--color-bg-tertiary)' }}
     >
-      {/* Mode toggle — tab strip */}
-      <div className="flex items-center gap-1 mb-3 text-xs">
-        <button
-          onClick={() => switchMode('doi')}
-          className="px-2 py-1 rounded font-medium"
-          style={{
-            background: mode === 'doi' ? 'var(--color-accent)' : 'transparent',
-            color: mode === 'doi' ? '#fff' : 'var(--color-text-secondary)',
-            border: '1px solid var(--color-border)',
-          }}
-        >
-          By DOI (auto-fill)
-        </button>
-        <button
-          onClick={() => switchMode('manual')}
-          className="px-2 py-1 rounded font-medium"
-          style={{
-            background: mode === 'manual' ? 'var(--color-accent)' : 'transparent',
-            color: mode === 'manual' ? '#fff' : 'var(--color-text-secondary)',
-            border: '1px solid var(--color-border)',
-          }}
-        >
-          Manual entry
-        </button>
-      </div>
+      <SegmentedControl
+        size="sm"
+        aria-label="How to add the reference"
+        className="mb-3"
+        value={mode}
+        onValueChange={switchMode}
+        items={[{ value: 'doi', label: 'By DOI' }, { value: 'manual', label: 'Manual entry' }]}
+      />
 
       {mode === 'doi' ? (
         <div>
           <div className="flex gap-2">
             <input
-              className="flex-1 px-2 py-1 rounded border"
-              placeholder="DOI (e.g. 10.1038/s41586-023-06924-6) or https://doi.org/..."
+              className="rc-input flex-1"
+              aria-label="DOI"
+              placeholder="DOI (e.g. 10.5555/example) or https://doi.org/..."
               value={doiInput}
               onChange={e => setDoiInput(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && !resolving) handleResolve() }}
-              style={fieldStyle}
             />
             <button
               onClick={handleResolve}
               disabled={resolving || !doiInput.trim()}
-              className="px-3 py-1 rounded text-sm font-medium"
-              style={{
-                background: 'var(--color-accent)',
-                color: '#fff',
-                opacity: (resolving || !doiInput.trim()) ? 0.6 : 1,
-              }}
+              className="rc-btn rc-btn-form rc-btn-secondary rc-control"
             >
               {resolving ? 'Resolving…' : 'Resolve'}
             </button>
           </div>
           {resolveError && (
-            <div className="mt-2 text-xs" style={{ color: 'var(--color-error, #ef4444)' }}>
+            <div className="mt-2 text-xs" style={{ color: 'var(--color-error)' }}>
               {resolveError}
             </div>
           )}
@@ -140,7 +119,7 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
                 color: 'var(--color-text-primary)',
               }}
             >
-              <div style={{ fontWeight: 600 }}>{resolved.title || '(no title)'}</div>
+              <div style={{ fontWeight: 500 }}>{resolved.title || 'No title on record'}</div>
               {(resolved.authors || []).length > 0 && (
                 <div style={{ color: 'var(--color-text-muted)', marginTop: 2 }}>
                   {(resolved.authors || []).slice(0, 6).join(', ')}
@@ -152,63 +131,61 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
               </div>
             </div>
           )}
-          <div className="mt-1 text-xs" style={{ color: 'var(--color-text-muted)' }}>
-            Paste a DOI and we'll fill in title, authors, year, and venue from CrossRef.
-            If you skip Resolve, we'll still try when you click Add.
+          <div className="mt-1 rc-hint">
+            Title, authors, year and venue are filled in from Crossref.
+            If you skip Resolve, the lookup runs when you add the reference.
           </div>
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-2">
           <input
-            className="px-2 py-1 rounded border"
+            className="rc-input"
+            aria-label="Title"
             placeholder="Title"
             value={newRef.title}
             onChange={e => setNewRef({ ...newRef, title: e.target.value })}
-            style={fieldStyle}
           />
           <input
-            className="px-2 py-1 rounded border"
+            className="rc-input"
+            aria-label="Authors"
             placeholder="Authors (comma-separated)"
             value={newRef.authors}
             onChange={e => setNewRef({ ...newRef, authors: e.target.value })}
-            style={fieldStyle}
           />
           <input
-            className="px-2 py-1 rounded border"
+            className="rc-input"
+            aria-label="Year"
             placeholder="Year"
             value={newRef.year}
             onChange={e => setNewRef({ ...newRef, year: e.target.value })}
-            style={fieldStyle}
           />
           <input
-            className="px-2 py-1 rounded border"
+            className="rc-input"
+            aria-label="DOI"
             placeholder="DOI"
             value={newRef.doi}
             onChange={e => setNewRef({ ...newRef, doi: e.target.value })}
-            style={fieldStyle}
           />
           <input
-            className="px-2 py-1 rounded border col-span-2"
+            className="rc-input col-span-2"
+            aria-label="arXiv ID"
             placeholder="arXiv ID (e.g. 2401.12345)"
             value={newRef.arxiv_id}
             onChange={e => setNewRef({ ...newRef, arxiv_id: e.target.value })}
-            style={fieldStyle}
           />
         </div>
       )}
       <div className="mt-2 flex gap-2 justify-end">
         <button
           onClick={onCancel}
-          className="px-3 py-1 rounded text-sm"
-          style={{ borderColor: 'var(--color-border)', border: '1px solid' }}
+          className="rc-btn rc-btn-form rc-btn-ghost rc-control"
         >
           Cancel
         </button>
         <button
           onClick={handleAddAndResolve}
           disabled={disabled}
-          className="px-3 py-1 rounded text-sm"
-          style={{ background: 'var(--color-accent)', color: '#fff', opacity: disabled ? 0.6 : 1 }}
+          className="rc-btn rc-btn-form rc-btn-primary rc-control"
         >
           {disabled ? 'Adding…' : 'Add reference'}
         </button>
@@ -217,12 +194,19 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
   )
 }
 
-export function SuggestAltPanel({ suggestFor, onClose }) {
+export function SuggestAltPanel({ suggestFor, number, onClose }) {
   // Render suggestions in the user's currently-selected citation style so
   // the candidates can be copied straight into the bibliography without
   // any further formatting work.
   const format = useStyleStore(s => s.format)
   const styleOptions = useStyleStore(s => s.styleOptions)
+  // The answer opens under the row that asked. Move focus there, so it is read
+  // out and scrolled into view by the smallest amount.
+  const panelRef = useRef(null)
+  useEffect(() => {
+    panelRef.current?.focus({ preventScroll: true })
+    panelRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() })
+  }, [suggestFor])
   if (!suggestFor) return null
   const styleLabel = CITATION_STYLES.find(s => s.id === format)?.label || (format.startsWith('custom:') ? 'Custom' : format)
   const effectiveOpts = {
@@ -240,20 +224,22 @@ export function SuggestAltPanel({ suggestFor, onClose }) {
     try { await navigator.clipboard.writeText(text) } catch { /* ignore */ }
   }
   return (
-    <div
+    <section
+      ref={panelRef}
+      tabIndex={-1}
+      aria-label={`Suggested alternatives for reference ${number}`}
       className="px-4 py-3 border-t text-sm"
-      style={{ borderColor: 'var(--color-border)', background: 'var(--color-bg-tertiary)' }}
+      style={{ borderColor: 'var(--color-border)', background: 'var(--color-bg-tertiary)', outline: 'none' }}
     >
       <div className="flex items-center justify-between mb-2">
-        <strong>Suggested alternatives for ref {suggestFor.ref_id}</strong>
+        <h4 className="rc-section-title">Suggested alternatives for reference {number}</h4>
         <div className="flex items-center gap-2">
           <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
             rendered as {styleLabel}
           </span>
           <button
             onClick={onClose}
-            className="text-xs px-2 py-0.5 rounded border"
-            style={{ borderColor: 'var(--color-border)' }}
+            className="rc-btn rc-btn-outline rc-control"
           >
             Close
           </button>
@@ -276,7 +262,7 @@ export function SuggestAltPanel({ suggestFor, onClose }) {
                     className="flex-1 min-w-0"
                     style={{
                       color: 'var(--color-text-primary)',
-                      fontFamily: format === 'bibtex' || format === 'bibitem' ? 'ui-monospace, monospace' : undefined,
+                      fontFamily: format === 'bibtex' || format === 'bibitem' ? 'var(--font-mono)' : undefined,
                       fontSize: format === 'bibtex' || format === 'bibitem' ? '0.78rem' : undefined,
                       whiteSpace: 'pre-wrap',
                       wordBreak: 'break-word',
@@ -286,12 +272,7 @@ export function SuggestAltPanel({ suggestFor, onClose }) {
                   </div>
                   <button
                     onClick={() => copyToClipboard(styled)}
-                    className="text-xs px-2 py-0.5 rounded flex-shrink-0"
-                    style={{
-                      border: '1px solid var(--color-border)',
-                      background: 'var(--color-bg-primary)',
-                      color: 'var(--color-text-secondary)',
-                    }}
+                    className="rc-btn rc-btn-outline rc-control flex-shrink-0"
                     title="Copy this citation"
                   >
                     Copy
@@ -313,9 +294,9 @@ export function SuggestAltPanel({ suggestFor, onClose }) {
                     <span
                       className="px-1.5 py-0.5 rounded"
                       style={{
-                        background: 'rgba(34,197,94,0.12)',
-                        color: 'var(--color-success, #16a34a)',
-                        border: '1px solid rgba(34,197,94,0.35)',
+                        background: 'var(--color-bg-tertiary)',
+                        color: 'var(--color-text-primary)',
+                        border: '1px solid var(--color-border)',
                       }}
                       title="Shares N other references with this paper's bibliography (co-citation overlap)"
                     >
@@ -334,7 +315,7 @@ export function SuggestAltPanel({ suggestFor, onClose }) {
                   )}
                 </div>
                 {c.reason && (
-                  <div style={{ color: 'var(--color-text-muted)', fontSize: '0.8em', fontStyle: 'italic' }}>
+                  <div style={{ color: 'var(--color-text-muted)', fontSize: 12 }}>
                     {c.reason}
                   </div>
                 )}
@@ -343,11 +324,15 @@ export function SuggestAltPanel({ suggestFor, onClose }) {
           })}
         </ul>
       )}
-    </div>
+    </section>
   )
 }
 
-export function ReferenceRowActions({
+/**
+ * Actions under a reference. Memoized: it renders once per row, and only its
+ * own busy flags should make a row draw again.
+ */
+export const ReferenceRowActions = memo(function ReferenceRowActions({
   reference,
   displayIndex,
   selectedCheckId,
@@ -364,48 +349,36 @@ export function ReferenceRowActions({
   removeBusy = false,
   globalBusy = false,
 }) {
-  // Match Settings panel button styling — pill, subtle border, hover lift.
-  const baseStyle = {
-    border: '1px solid var(--color-border)',
-    background: 'var(--color-bg-primary)',
-    color: 'var(--color-text-secondary)',
-    transition: 'background 120ms ease, color 120ms ease, border-color 120ms ease',
-  }
-  const styleFor = (busy) => ({ ...baseStyle, opacity: (busy || !selectedCheckId || globalBusy) ? 0.55 : 1 })
   const disableFor = (busy) => busy || !selectedCheckId || globalBusy
+  const actions = [
+    { label: 'Re-verify', icon: 'refresh', busy: reverifyBusy, run: onReverify, title: 'Re-verify this reference now' },
+    { label: 'Suggest alternative', icon: 'search', busy: suggestBusy, run: onSuggest, title: 'Suggest a real paper the author might have meant' },
+    { label: 'Remove', icon: 'trash', busy: removeBusy, run: onRemove, title: 'Remove this reference from the check', danger: true },
+  ]
   return (
-    <div className="px-4 pb-3 pt-1 flex flex-wrap gap-1.5 text-xs">
-      <button
-        onClick={() => onReverify(reference, displayIndex)}
-        disabled={disableFor(reverifyBusy)}
-        className="px-2.5 py-1 rounded-md font-medium"
-        style={styleFor(reverifyBusy)}
-        title="Re-verify this reference now"
-      >
-        {reverifyBusy ? '…' : 'Re-verify'}
-      </button>
-      <button
-        onClick={() => onSuggest(reference, displayIndex)}
-        disabled={disableFor(suggestBusy)}
-        className="px-2.5 py-1 rounded-md font-medium"
-        style={styleFor(suggestBusy)}
-        title="Suggest a real paper the author might have meant"
-      >
-        {suggestBusy ? '…' : 'Suggest alternative'}
-      </button>
-      <button
-        onClick={() => onRemove(reference, displayIndex)}
-        disabled={disableFor(removeBusy)}
-        className="px-2.5 py-1 rounded-md font-medium"
-        style={{
-          ...styleFor(removeBusy),
-          color: 'var(--color-error, #ef4444)',
-          borderColor: 'var(--color-error, #ef4444)55',
-        }}
-        title="Remove this reference from the check"
-      >
-        {removeBusy ? '…' : 'Remove'}
-      </button>
+    <div className="rc-row-actions">
+      {actions.map(({ label, icon, busy, run, title, danger }) => (
+        <button
+          key={label}
+          type="button"
+          onClick={() => run(reference, displayIndex)}
+          disabled={disableFor(busy)}
+          aria-busy={busy || undefined}
+          className={`rc-btn rc-btn-sm rc-control ${danger ? 'rc-btn-danger' : 'rc-btn-ghost'}`}
+          title={title}
+        >
+          {busy ? <Spinner size={14} /> : <Icon name={icon} size={14} />}
+          {label}
+        </button>
+      ))}
     </div>
   )
-}
+}, (prev, next) => (
+  prev.reference === next.reference
+  && prev.displayIndex === next.displayIndex
+  && prev.selectedCheckId === next.selectedCheckId
+  && prev.reverifyBusy === next.reverifyBusy
+  && prev.suggestBusy === next.suggestBusy
+  && prev.removeBusy === next.removeBusy
+  && prev.globalBusy === next.globalBusy
+))

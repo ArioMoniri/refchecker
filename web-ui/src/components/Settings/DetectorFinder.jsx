@@ -26,7 +26,6 @@ export default function DetectorFinder() {
   const [added, setAdded] = useState(null)
 
   const known = new Set((detectors || []).map((d) => d.key))
-  const accent = 'var(--color-accent, #3b82f6)'
   const inputStyle = {
     borderColor: 'var(--color-border)',
     backgroundColor: 'var(--color-bg-secondary)',
@@ -48,7 +47,7 @@ export default function DetectorFinder() {
     <div className="rounded-lg p-3 border space-y-3" style={{ borderColor: 'var(--color-border)' }}>
       <div>
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Add a detector from Hugging Face</div>
-        <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+        <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
           Any sequence-classification model can be added by its repo id. Added models are not
           reviewed by RefChecker, never run code from their repo, and are uncalibrated until you
           calibrate them. Gated models need the <code>HF_TOKEN</code> environment variable.
@@ -65,21 +64,20 @@ export default function DetectorFinder() {
           aria-label="Search Hugging Face for detectors"
           placeholder="Search Hugging Face, e.g. ai text detector"
           onChange={(e) => setQuery(e.target.value)}
-          className="flex-1 min-w-0 px-2 py-1.5 rounded border text-sm"
+          className="rc-input flex-1 min-w-0"
           style={inputStyle}
         />
         <button
           type="submit"
           disabled={hubBusy || !query.trim()}
-          className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-          style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)', opacity: (hubBusy || !query.trim()) ? 0.5 : 1 }}
+          className="rc-btn rc-btn-form rc-btn-outline rc-control"
         >
           {hubBusy ? 'Searching…' : 'Search'}
         </button>
       </form>
       {hubError && (
         <div className="text-xs rounded p-1.5" role="alert"
-          style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{hubError}</div>
+          style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{hubError}</div>
       )}
       {Array.isArray(hubResults) && hubResults.length === 0 && !hubBusy && (
         <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>No text-classification models matched.</div>
@@ -91,7 +89,7 @@ export default function DetectorFinder() {
               style={{ borderColor: 'var(--color-border)' }}>
               <div className="min-w-0">
                 <div className="font-medium truncate" style={{ color: 'var(--color-text-primary)' }}>{r.repo}</div>
-                <div style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                <div style={{ color: 'var(--color-text-muted)' }}>
                   {[
                     r.downloads != null ? `${r.downloads} downloads` : null,
                     r.license,
@@ -107,8 +105,7 @@ export default function DetectorFinder() {
                   type="button"
                   disabled={addBusy}
                   onClick={() => add(r.key)}
-                  className="px-2 py-1 rounded text-xs font-medium flex-shrink-0"
-                  style={{ backgroundColor: accent, color: 'white', opacity: addBusy ? 0.5 : 1 }}
+                  className="rc-btn rc-btn-secondary rc-control flex-shrink-0"
                 >
                   Add
                 </button>
@@ -128,7 +125,7 @@ export default function DetectorFinder() {
           aria-label="Hugging Face model id"
           placeholder="hf:owner/model or owner/model@revision"
           onChange={(e) => setSpec(e.target.value)}
-          className="flex-1 min-w-0 px-2 py-1.5 rounded border text-sm"
+          className="rc-input flex-1 min-w-0"
           style={inputStyle}
         />
         <input
@@ -139,21 +136,20 @@ export default function DetectorFinder() {
           title="Which output class means AI-generated. Only needed when the model's labels do not say; check its model card."
           placeholder="AI class #"
           onChange={(e) => setAiIndex(e.target.value)}
-          className="w-24 px-2 py-1.5 rounded border text-sm"
+          className="rc-input w-24"
           style={inputStyle}
         />
         <button
           type="submit"
           disabled={addBusy || !spec.trim()}
-          className="px-3 py-1.5 rounded-lg text-sm font-medium"
-          style={{ backgroundColor: accent, color: 'white', opacity: (addBusy || !spec.trim()) ? 0.5 : 1 }}
+          className="rc-btn rc-btn-form rc-btn-secondary rc-control"
         >
           {addBusy ? 'Checking…' : 'Add by id'}
         </button>
       </form>
       {addError && (
         <div className="text-xs rounded p-1.5 whitespace-pre-wrap" role="alert"
-          style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{addError}</div>
+          style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{addError}</div>
       )}
       {added && !addError && (
         <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>

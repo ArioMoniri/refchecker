@@ -7844,7 +7844,7 @@ def normalize_venue_for_display(venue: str) -> str:
     # Remove years, volumes, pages, and other citation metadata
     # But preserve arXiv IDs (don't remove digits after arXiv:)
     if not re.match(r'arxiv:', venue_text, re.IGNORECASE):
-        venue_text = re.sub(r',?\s*\d{4}[a-z]?\s*$', '', venue_text)  # Years like "2024" or "2024b"
+        venue_text = re.sub(r',?\s*(?<!\d)(?<!\d\.)\d{4}[a-z]?\s*$', '', venue_text)  # Years like "2024" or "2024b", not the end of "abs/1409.0473"
         venue_text = re.sub(r',?\s*\(\d{4}\)$', '', venue_text)  # Years in parentheses
         venue_text = re.sub(r"'\d{2}$", '', venue_text)  # Year suffixes like 'CVPR'16'
     venue_text = re.sub(r',?\s*(vol\.?\s*|volume\s*)\d+.*$', '', venue_text, flags=re.IGNORECASE)  # Volume info

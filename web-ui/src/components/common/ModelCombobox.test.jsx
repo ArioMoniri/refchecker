@@ -118,4 +118,36 @@ describe('ModelCombobox', () => {
     fireEvent.focus(screen.getByRole('combobox'))
     expect(screen.getAllByRole('option')).toHaveLength(2)
   })
+
+  it('marks the server default and describes each option', () => {
+    render(<Harness source="live" defaultModel="gpt-6-luna" />)
+    fireEvent.focus(screen.getByRole('combobox'))
+    expect(screen.getByRole('option', { name: 'gpt-6-luna' })).toHaveAccessibleDescription(/Default.*2026-05-20 · 400K ctx/)
+    expect(screen.getAllByText('Default')).toHaveLength(1)
+    // Nothing is said about facts the provider did not report.
+    expect(screen.getByRole('option', { name: 'claude-sonnet-5-5' })).toHaveAccessibleDescription('Claude Sonnet 5.5')
+  })
+
+  it('jumps with Home and End and wraps upwards', () => {
+    const onChange = vi.fn()
+    render(<Harness source="live" onChange={onChange} />)
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenLastCalledWith('claude-sonnet-5-5')
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    fireEvent.keyDown(input, { key: 'Home' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenLastCalledWith('gpt-6.2-astra')
+  })
+
+  it('keeps the list outside a scrolling parent and closes on an outside press', () => {
+    const { container } = render(<div style={{ overflow: 'auto' }}><Harness source="live" /></div>)
+    fireEvent.focus(screen.getByRole('combobox'))
+    expect(container.contains(screen.getByRole('listbox'))).toBe(false)
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
 })

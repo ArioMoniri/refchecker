@@ -193,15 +193,15 @@ describe('SimilarPapersPanel R20 verification + provenance', () => {
     await screen.findByText('Verified overlap')
     // Real verification chips (R20) — not always-null. The cache chip also
     // carries a "×N times-seen" suffix, so match on the substring.
-    expect(screen.getByText(/✓ in cache/)).toBeInTheDocument()
-    expect(screen.getByText('? unconfirmed')).toBeInTheDocument()
+    expect(screen.getByText(/Verified, in cache/)).toBeInTheDocument()
+    expect(screen.getByText('Unconfirmed')).toBeInTheDocument()
 
     // Provenance link (R20): OpenAlex for the row with an openalex_id…
-    const oaLink = screen.getByText('✓ OpenAlex ↗')
+    const oaLink = screen.getByText('OpenAlex record')
     expect(oaLink.tagName).toBe('A')
     expect(oaLink.getAttribute('href')).toBe('https://openalex.org/W100')
     // …and a DOI provenance link for the DOI-only row.
-    const doiLink = screen.getByText('DOI ↗')
+    const doiLink = screen.getByText('DOI')
     expect(doiLink.getAttribute('href')).toBe('https://doi.org/10.3/unconf')
   })
 })

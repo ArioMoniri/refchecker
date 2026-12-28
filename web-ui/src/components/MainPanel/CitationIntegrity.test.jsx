@@ -85,7 +85,7 @@ describe('CitationIntegrity — R15 alphabetic-key scheme', () => {
     render(<CitationIntegrity checkId={CHECK_ID} />)
     fireEvent.click(mainPill())
     await waitFor(() => expect(screen.getByText('scheme: alpha-key')).toBeTruthy())
-    expect(screen.getByText('order: alphabetical ✓')).toBeTruthy()
+    expect(screen.getByText('Order: alphabetical')).toBeTruthy()
   })
 
   it('shows the alpha-key-specific ABSTAIN message (not the generic one) when the refs are not derivable', async () => {
@@ -109,6 +109,6 @@ describe('CitationIntegrity — R15 alphabetic-key scheme', () => {
     } })
     render(<CitationIntegrity checkId={CHECK_ID} />)
     fireEvent.click(mainPill())
-    await waitFor(() => expect(screen.getByText('order: reverse-appearance ✓')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Order: reverse appearance')).toBeTruthy())
   })
 })

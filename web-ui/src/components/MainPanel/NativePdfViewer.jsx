@@ -5,6 +5,7 @@ import { getPaperPdf } from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { getStatusColors } from '../../utils/statusColors'
 import { usePdfFind } from '../../utils/usePdfFind'
+import { flash, scrollBehavior } from '../../utils/motion'
 
 // Vite resolves `?url` to the emitted worker asset; pdfjs needs it set once.
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
@@ -22,6 +23,14 @@ const REF_ENTRY_COLORS = { fill: 'rgba(59,130,246,0.26)', stroke: 'rgba(37,99,23
 // active match stands out from the rest of the hits.
 const FIND_COLORS = { fill: 'rgba(250,204,21,0.45)', stroke: 'rgba(202,138,4,0.95)' }
 const FIND_CURRENT_COLORS = { fill: 'rgba(59,130,246,0.55)', stroke: 'rgba(37,99,235,1)' }
+
+// A checked quote with known coordinates (dataset curator): the whole quote is
+// tinted lightly and the value inside it is outlined.
+const PROVENANCE_COLORS = { fill: 'rgba(59,130,246,0.14)', stroke: 'rgba(37,99,235,0.35)' }
+const PROVENANCE_VALUE_COLORS = { fill: 'rgba(59,130,246,0.22)', stroke: 'rgba(37,99,235,1)' }
+
+const prefersReducedMotion = () =>
+  typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
 
 const ESC = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const norm = (s) => (s || '').replace(/\s+/g, ' ').trim()
@@ -92,6 +101,19 @@ function computeHighlights(rawPage, spans) {
   const highlights = []
   let located = 0
   ;(spans || []).forEach((sp, si) => {
+    if (sp?.rects) {
+      // Coordinates (0..1 of the page) computed from the source file. They are
+      // drawn as given or not at all: no text search, no nearest match.
+      if (sp.page !== n || !sp.rects.length) return
+      located += 1
+      const colors = sp.kind === 'value' ? PROVENANCE_VALUE_COLORS : PROVENANCE_COLORS
+      sp.rects.forEach((r, bi) => highlights.push({
+        spanIndex: si, key: `${n}-${si}-${bi}`,
+        x: r.x * rawPage.width, y: r.y * rawPage.height, w: r.w * rawPage.width, h: r.h * rawPage.height,
+        fill: colors.fill, stroke: colors.stroke, span: sp,
+      }))
+      return
+    }
     const range = locate(pageText, sp?.quote || '')
     if (!range) return
     const [qs, qe] = range
@@ -123,6 +145,8 @@ function computeHighlights(rawPage, spans) {
  * no source PDF (404) or it fails to load, so the parent can fall back to text.
  *
  * spans: [{ quote, status?, refId?, label?, _i? }]
+ * renderPageOverlay({ pageNumber, width, height }): extra marks drawn over a page
+ * whose places the caller already knows (width and height in CSS pixels).
  */
 // Clamp the auto-computed fit-width base scale to a sensible band so a
 // very narrow modal doesn't render an unreadably tiny page and a very wide
@@ -137,9 +161,16 @@ const FIT_FALLBACK = 0.85
 // Exported for unit tests of the quote-matching fallbacks. Co-located per the
 // project's existing pattern (see StatusSection's buildCitationViewerSpans).
 // eslint-disable-next-line react-refresh/only-export-components
-export { locate }
+export { locate, computeHighlights }
 
-export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = null, zoom = 1, onJumpToReference, onUnavailable, onLocated, onFindController }) {
+export default function NativePdfViewer({
+  checkId, spans = [], focusSpanIndex = null, zoom = 1, onJumpToReference, onUnavailable, onLocated, onFindController, renderPageOverlay,
+  // For a PDF that does not belong to a check: `loadPdf()` returns the response
+  // and `sourceKey` names the document, so the PDF is loaded once per document.
+  loadPdf = null, sourceKey = null,
+  // Page to show when the focused span has nothing to scroll to.
+  focusPage = null,
+}) {
   // Raw per-page geometry extracted ONCE from the PDF: { pageNumber, width,
   // height, items, pageText }. Highlight rects are derived from this + `spans`
   // separately (see `pages` memo) so a new `spans` array identity never triggers
@@ -174,7 +205,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   // what actually affects geometry/colour — not the array's identity (the caller
   // rebuilds the array on every render). Prevents needless highlight recompute.
   const spansKey = useMemo(() => JSON.stringify(
-    (spans || []).map((s) => [s?.quote, s?.status, s?.kind, s?.refId, s?.refIndex, s?.refEntryIndex, s?._i])
+    (spans || []).map((s) => [s?.quote, s?.status, s?.kind, s?.refId, s?.refIndex, s?.refEntryIndex, s?._i, s?.page, s?.rects])
   ), [spans])
 
   // Derived pages: raw geometry + highlight rects for the current spans. Recomputed
@@ -266,10 +297,8 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   const flashSpanInDoc = useCallback((spanIndex) => {
     const el = containerRef.current?.querySelector(`[data-span="${spanIndex}"]`)
     if (!el) return false
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    const prev = el.style.boxShadow
-    el.style.boxShadow = '0 0 0 3px rgba(37,99,235,0.9)'
-    setTimeout(() => { el.style.boxShadow = prev }, 1500)
+    el.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
+    flash(el)
     return true
   }, [])
 
@@ -310,7 +339,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
     ;(async () => {
       let buf
       try {
-        const res = await getPaperPdf(checkId)
+        const res = await (loadPdf ? loadPdf() : getPaperPdf(checkId))
         buf = res?.data
       } catch (e) {
         if (cancelled) return
@@ -369,7 +398,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
       try { docRef.current?.destroy?.() } catch { /* ignore */ }
       docRef.current = null
     }
-  }, [checkId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [checkId, sourceKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Paint a page's canvas at the current SCALE. Re-renders when SCALE changes so
   // zoomed text stays crisp, but guards against pdf.js render races: a fit-width
@@ -449,11 +478,14 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   // a single fixed timeout. Re-runs on SCALE (zoom) change so re-centering
   // tracks pinch / focus-zoom. No retry loop — one rAF pass is enough now that
   // geometry is layout-driven, not image-load-driven.
+  const lastZoom = useRef(zoom)
   useEffect(() => {
+    // Zooming keeps the passage centred but does not flash it: nothing new was selected.
+    const zoomed = lastZoom.current !== zoom
+    lastZoom.current = zoom
     if (status !== 'ready' || focusSpanIndex == null) return undefined
     let raf1 = 0
     let raf2 = 0
-    let clearFlash = 0
     const center = (smooth) => {
       const root = containerRef.current
       if (!root) return null
@@ -463,28 +495,29 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
       // lands on a highlighted passage instead of dumping the user at page 1.
       const el = root.querySelector(`[data-span="${focusSpanIndex}"]`)
         || root.querySelector('[data-span]')
-      if (!el) return null
-      el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' })
+      if (!el) {
+        if (focusPage != null) root.querySelector(`[data-page="${focusPage}"]`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
+        return null
+      }
+      el.scrollIntoView({ behavior: smooth ? scrollBehavior() : 'auto', block: 'center' })
       return el
     }
     raf1 = requestAnimationFrame(() => {
       // First pass (instant) once the post-scale layout has settled.
       center(false)
+      if (zoomed || prefersReducedMotion()) return
       raf2 = requestAnimationFrame(() => {
         // Second pass (smooth) lands it dead-centre + flashes it.
         const el = center(true)
         if (!el) return
-        const prev = el.style.boxShadow
-        el.style.boxShadow = '0 0 0 3px var(--color-accent, #3b82f6)'
-        clearFlash = setTimeout(() => { el.style.boxShadow = prev }, 1500)
+        flash(el)
       })
     })
     return () => {
       cancelAnimationFrame(raf1)
       cancelAnimationFrame(raf2)
-      clearTimeout(clearFlash)
     }
-  }, [status, focusSpanIndex, pages, SCALE])
+  }, [status, focusSpanIndex, focusPage, pages, SCALE, zoom])
 
   // R42: scroll the ACTIVE find match into view whenever the current index (or
   // the match set) changes. Each match overlay carries `data-find` = its global
@@ -494,7 +527,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
     if (status !== 'ready' || !currentMatch) return undefined
     const raf = requestAnimationFrame(() => {
       const el = containerRef.current?.querySelector(`[data-find="${findCurrent}"]`)
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      el?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
     })
     return () => cancelAnimationFrame(raf)
   }, [status, currentMatch, findCurrent])
@@ -522,7 +555,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   return (
     <div ref={containerRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}>
       {pages.map((p) => (
-        <div key={p.pageNumber} style={{ position: 'relative', width: p.width * SCALE, height: p.height * SCALE,
+        <div key={p.pageNumber} data-page={p.pageNumber} style={{ position: 'relative', width: p.width * SCALE, height: p.height * SCALE,
           boxShadow: '0 1px 3px rgba(0,0,0,0.2), 0 8px 24px rgba(0,0,0,0.12)', background: '#fff', borderRadius: 2 }}>
           <canvas ref={(el) => { canvasRefs.current[p.pageNumber] = el }}
             style={{ display: 'block', width: p.width * SCALE, height: p.height * SCALE }} />
@@ -548,11 +581,11 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
                   position: 'absolute', left: h.x * SCALE, top: h.y * SCALE, width: h.w * SCALE, height: h.h * SCALE,
                   background: h.fill, border: `1px solid ${h.stroke}`, borderRadius: 2,
                   cursor: clickable ? 'pointer' : 'default', mixBlendMode: 'multiply',
-                  transition: 'box-shadow 120ms ease',
                 }}
               />
             )
           })}
+          {renderPageOverlay?.({ pageNumber: p.pageNumber, width: p.width * SCALE, height: p.height * SCALE })}
           {/* R42: find-in-PDF match overlays. Drawn ABOVE the status/citation
               highlights (later in DOM order) but never clickable (pointer-events
               off) so they don't steal the status-highlight hover/click. The
@@ -589,31 +622,31 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
                 top: hover.y * SCALE > 76 ? hover.y * SCALE - 8 : hover.y * SCALE + hover.h * SCALE + 8,
                 transform: hover.y * SCALE > 76 ? 'translateY(-100%)' : 'none',
                 maxWidth: 300, padding: '8px 11px', borderRadius: 8,
-                background: 'var(--color-bg-secondary, #1f2430)',
-                color: 'var(--color-text-primary, #f3f4f6)',
+                background: 'var(--color-bg-secondary)',
+                color: 'var(--color-text-primary)',
                 border: `1px solid ${hover.stroke}`,
                 boxShadow: '0 6px 20px rgba(0,0,0,0.35), 0 1px 3px rgba(0,0,0,0.25)',
                 fontSize: 12, lineHeight: 1.45, opacity: 1,
               }}
             >
               {hover.span.label && (
-                <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--color-text-primary, #f3f4f6)' }}>
+                <div style={{ fontWeight: 500, marginBottom: 4, color: 'var(--color-text-primary)' }}>
                   {hover.span.label}
                 </div>
               )}
               {hover.span.quote && (
                 <div style={{
-                  color: 'var(--color-text-primary, #f3f4f6)',
+                  color: 'var(--color-text-primary)',
                   display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden',
                 }}>
                   “{norm(hover.span.quote).slice(0, 240)}{norm(hover.span.quote).length > 240 ? '…' : ''}”
                 </div>
               )}
               {hover.clickable && (
-                <div style={{ marginTop: 5, fontSize: 11, fontWeight: 600, color: 'var(--color-accent, #10a37f)' }}>
+                <div style={{ marginTop: 5, fontSize: 11, fontWeight: 500, color: 'var(--color-accent)' }}>
                   {hover.canJumpInPdf
-                    ? 'Click to jump to the reference-list entry in this PDF ↓'
-                    : (hover.isAiRef ? 'Click to center this passage →' : 'Click to view this reference →')}
+                    ? 'Click to jump to the reference-list entry in this PDF'
+                    : (hover.isAiRef ? 'Click to center this passage' : 'Click to view this reference')}
                 </div>
               )}
             </div>

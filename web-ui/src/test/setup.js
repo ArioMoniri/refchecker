@@ -48,3 +48,25 @@ MockWebSocket.CLOSING = 2
 MockWebSocket.CLOSED = 3
 
 global.WebSocket = MockWebSocket
+
+// jsdom has neither of these; glisse and the glass wrappers use both.
+if (!window.ResizeObserver) {
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+}
+if (typeof CSS === 'undefined' || !CSS.escape) {
+  globalThis.CSS = { ...(globalThis.CSS || {}), escape: (value) => String(value).replace(/[^\w-]/g, '\\$&'), supports: () => true }
+}
+if (!HTMLDialogElement.prototype.showModal) {
+  HTMLDialogElement.prototype.showModal = function showModal() { this.open = true }
+  HTMLDialogElement.prototype.close = function close() {
+    if (!this.open) return
+    this.open = false
+    this.dispatchEvent(new Event('close'))
+  }
+}
+// jsdom prints "not implemented" for every canvas; glisse treats null as "no rim".
+HTMLCanvasElement.prototype.getContext = () => null
