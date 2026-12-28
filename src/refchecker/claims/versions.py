@@ -11,7 +11,7 @@ SPLIT_PROMPT_VERSION = 'split-1'
 JUDGE_PROMPT_VERSION = 'judge-1'
 RETRIEVAL_VERSION = 'bm25-1'
 NORMALISER_VERSION = 'quote-2'
-RULES_VERSION = 'rules-4'
+RULES_VERSION = 'rules-5'
 
 
 def versions() -> dict:
