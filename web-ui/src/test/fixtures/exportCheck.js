@@ -44,23 +44,23 @@ export const EXPORT_CHECK = {
 }
 
 /** Every file the Export menu can write, as {name: text}. `f` is utils/formatters.js. */
-export function exportEverything(f) {
+export function exportEverything(f, check = EXPORT_CHECK) {
   const out = {}
   const formats = {
     markdown: f.exportResultsAsMarkdown, text: f.exportResultsAsPlainText, bibtex: f.exportResultsAsBibtex,
     ris: f.exportResultsAsRIS, jsonl: f.exportResultsAsJsonl, csv: f.exportResultsAsCsv,
   }
   const modes = {
-    original: EXPORT_CHECK.references.map(f.asCitedReference),
-    corrected: EXPORT_CHECK.references.map(f.applyReferenceCorrections),
+    original: check.references.map(f.asCitedReference),
+    corrected: check.references.map(f.applyReferenceCorrections),
   }
   for (const [mode, references] of Object.entries(modes)) {
-    for (const [name, write] of Object.entries(formats)) out[`${mode}.${name}`] = write({ ...EXPORT_CHECK, references })
+    for (const [name, write] of Object.entries(formats)) out[`${mode}.${name}`] = write({ ...check, references })
   }
-  for (const name of Object.keys(formats)) out[`corrections-only.${name}`] = f.exportCorrectionsOnly(EXPORT_CHECK.references, name)
-  out['diff.markdown'] = f.exportDiffAsMarkdown(EXPORT_CHECK)
-  out['diff.csv'] = f.exportDiffAsCsv(EXPORT_CHECK)
-  for (const { id } of f.CITATION_STYLES) out[`style.${id}`] = EXPORT_CHECK.references.map((r, i) => f.exportReferenceAsStyle(r, id, i)).join('\n')
+  for (const name of Object.keys(formats)) out[`corrections-only.${name}`] = f.exportCorrectionsOnly(check.references, name)
+  out['diff.markdown'] = f.exportDiffAsMarkdown(check)
+  out['diff.csv'] = f.exportDiffAsCsv(check)
+  for (const { id } of f.CITATION_STYLES) out[`style.${id}`] = check.references.map((r, i) => f.exportReferenceAsStyle(r, id, i)).join('\n')
   out['zotero.json'] = JSON.stringify(f.referencesToZoteroItems(modes.corrected), null, 2)
   return out
 }
