@@ -963,6 +963,18 @@ def _convert_ids_eutils(identifier: str, session: Any = None) -> Dict[str, str]:
 # Crossref deposited references
 # ---------------------------------------------------------------------------
 
+def _assembled_citation(item: Dict[str, Any], author: str, title: str, venue: str) -> str:
+    """A readable citation from deposited fields: ``Doe (2020) Title. J Example Med 12(3):300``."""
+    volume, issue, page = (str(item.get(key) or '').strip() for key in ('volume', 'issue', 'first-page'))
+    place = volume + (f'({issue})' if issue else '') + (f':{page}' if page and (volume or issue) else '')
+    if page and not place:
+        place = f'p. {page}'
+    if title and (venue or place) and title[-1] not in '.?!':
+        title += '.'
+    year = f"({item.get('year')})" if item.get('year') else ''
+    return ' '.join(part for part in (author, year, title, venue, place) if part)
+
+
 def _crossref_reference(item: Dict[str, Any]) -> Dict[str, Any]:
     unstructured = _undouble(item.get('unstructured') or '')
     title = (item.get('article-title') or '').strip()
@@ -975,9 +987,7 @@ def _crossref_reference(item: Dict[str, Any]) -> Dict[str, Any]:
     author = (item.get('author') or '').strip()
     year = _extract_year(str(item.get('year') or ''))
     doi = (item.get('DOI') or '').strip()
-    raw_text = unstructured or ' '.join(
-        part for part in (author, f"({item.get('year')})" if item.get('year') else '', title, venue) if part
-    )
+    raw_text = unstructured or _assembled_citation(item, author, title, venue)
     if not year and unstructured:
         year = _extract_year(unstructured)
     reference: Dict[str, Any] = {
