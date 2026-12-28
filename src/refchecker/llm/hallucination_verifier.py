@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 from typing import Any, Dict, List, Optional
 
@@ -310,9 +311,9 @@ Perform the web search and assessment as per the instructions.
 _NO_SEARCH_NOTE = """
 
 NO WEB SEARCH IS AVAILABLE FOR THIS REQUEST. Do not pretend to have searched. \
-Judge only from the validation results: LIKELY needs evidence in them (such as \
-a real paper with this title and entirely different authors). That the \
-reference was not found is not such evidence. Otherwise the verdict is UNCERTAIN."""
+Judge only from the validation results, and never answer LIKELY: without a \
+search a fabricated reference cannot be told from one the databases do not \
+hold or have recorded differently. When in doubt the verdict is UNCERTAIN."""
 
 
 def build_assessment_prompt(error_entry: dict) -> tuple:
@@ -402,6 +403,17 @@ def _build_validation_summary_static(error_entry: dict) -> str:
         )
 
     return '\n'.join(lines)
+
+
+#: The explanation says that the work was seen only where others cite it ...
+_CITED_ONLY_RE = re.compile(
+    r"\b(?:referenced|cited|mentioned|listed|appears|found) (?:in|by) (?:another|other|a different)\b"
+    r"|\b(?:only|merely|solely)\b[^.]{0,60}\b(?:reference lists?|bibliograph\w+|cited|citations?|references?)\b"
+    r"|\b(?:reference list|bibliography) of (?:an?|another|other)\b")
+#: ... unless it also says that the work itself was found.
+_FOUND_ITSELF_RE = re.compile(
+    r"\b(?:exact|cited|same|this) (?:\w+ )?(?:paper|article|book|thesis|work|report|chapter|source|reference) "
+    r"(?:was|is|has been) (?:found|confirmed|available)\b(?! only)")
 
 
 class LLMHallucinationVerifier:
@@ -725,11 +737,25 @@ class LLMHallucinationVerifier:
             if isinstance(results, list):
                 for result in results:
                     add_url(result)
-        searches = fields.get('web_search_results')
-        if searches and not web_urls:      # LiteLLM tells of failed searches only for Anthropic
-            self._note_search(any(isinstance(block.get('content'), list) for block in searches))
+        self._note_search(bool(web_urls) or self._litellm_searched(resp, fields))
 
         return (message.content or '').strip(), web_urls
+
+    @staticmethod
+    def _litellm_searched(resp, fields: Dict[str, Any]) -> bool:
+        """True only when the answer shows a search (https://docs.litellm.ai/docs/completion/web_search)."""
+        blocks = fields.get('web_search_results')
+        if blocks:
+            return any(isinstance(block.get('content'), list) for block in blocks)
+
+        def read(value: Any, key: str) -> Any:
+            return value.get(key) if isinstance(value, dict) else getattr(value, key, None)
+
+        usage = getattr(resp, 'usage', None)
+        counts = [read(read(usage, part), key) for part, key in (
+            ('prompt_tokens_details', 'web_search_requests'), ('server_tool_use', 'web_search_requests'),
+            ('server_side_tool_usage_details', 'web_search_calls'))]
+        return any(isinstance(count, int) and count > 0 for count in counts)
 
     def _call_litellm_chat(self, system_prompt: str, user_prompt: str) -> tuple:
         """LiteLLM chat completion without web search."""
@@ -869,7 +895,7 @@ class LLMHallucinationVerifier:
             from refchecker.utils.cache_utils import cached_llm_response, cache_llm_response
             hit = cached_llm_response(cache_dir, self.model, system_prompt, user_prompt)
             if hit is not None:
-                self._note_search(hit.get('searched', True))
+                self._note_search(hit.get('searched', bool(hit.get('web_urls'))))
                 return hit['text'], hit.get('web_urls', [])
 
         self._note_search(True)
@@ -884,7 +910,7 @@ class LLMHallucinationVerifier:
         self.__dict__.setdefault('_search_state', threading.local()).available = available
 
     def _searched(self) -> bool:
-        """Whether this thread's last answer came with a web search (True when the provider does not tell)."""
+        """Whether this thread's last answer came with a web search as far as it shows."""
         return getattr(self.__dict__.get('_search_state'), 'available', True)
 
     def _chat_without_search(self, call, system_prompt: str, user_prompt: str) -> tuple:
@@ -998,8 +1024,6 @@ class LLMHallucinationVerifier:
             hit = cached_llm_response(cache_dir, self.model, system_prompt, user_prompt)
             if hit is not None:
                 verdict, explanation, paper_link, found_metadata = self._parse_verdict(hit['text'])
-                if not hit.get('searched', True):
-                    verdict, explanation = self._downgrade_unsearched_likely(verdict, explanation, error_entry)
                 web_urls = hit.get('web_urls', [])
                 logger.debug(
                     'deep hallucination check cache hit: provider=%s model=%s ref=%r web_urls=%d',
@@ -1008,18 +1032,9 @@ class LLMHallucinationVerifier:
                     error_entry.get('ref_title', ''),
                     len(web_urls),
                 )
-                # Apply verified-paper safety net to cached results too
-                verdict, explanation = self._downgrade_ungrounded_unlikely(
-                    verdict, explanation, error_entry, web_urls,
-                )
-                verdict, explanation = self._apply_unlikely_author_mismatch_guard(
+                verdict, explanation = self._apply_guards(
                     verdict, explanation, error_entry, web_urls, found_metadata, paper_link,
-                )
-                verdict, explanation = self._apply_citation_evidence_guard(
-                    verdict, explanation, error_entry,
-                )
-                verdict, explanation = self._apply_verified_safety_net(
-                    verdict, explanation, error_entry, web_urls,
+                    searched=hit.get('searched', bool(web_urls)),
                 )
                 return {
                     'verdict': verdict,
@@ -1051,8 +1066,6 @@ class LLMHallucinationVerifier:
             )
             response, web_urls = self._call(system_prompt, user_prompt)
             verdict, explanation, paper_link, found_metadata = self._parse_verdict(response)
-            if not self._searched():
-                verdict, explanation = self._downgrade_unsearched_likely(verdict, explanation, error_entry)
         except Exception as exc:
             logger.warning('LLM hallucination assessment failed: %s', log_text(exc, self.api_key))
             return {
@@ -1086,78 +1099,8 @@ class LLMHallucinationVerifier:
                     if web_verdict == 'EXISTS' and verdict in ('UNCERTAIN', 'LIKELY'):
                         verdict = 'UNLIKELY'
                         explanation += ' (Web search found the paper.)'
-                    elif web_verdict == 'NOT_FOUND' and verdict == 'UNCERTAIN':
-                        # v0.7.59: don't promote UNCERTAIN→LIKELY when
-                        # the venue is a non-English-indexed journal
-                        # (Chinese / Japanese / Korean / Russian /
-                        # Arabic / etc). S2/Crossref/PMC + web search
-                        # all skew toward English-indexed content;
-                        # "not found anywhere" for these venues is
-                        # poor evidence of hallucination. User example
-                        # that broke before this guard: a real paper
-                        # in "Chin J Orthop Trauma" got LIKELY because
-                        # the Chinese-language journal isn't in any
-                        # English index.
-                        venue_text = (
-                            (error_entry.get('ref_venue') or '')
-                            + ' '
-                            + (error_entry.get('ref_venue_correct') or '')
-                        ).lower()
-                        _non_english_markers = (
-                            'chin j', 'chinese j', 'zhonghua', 'zhongguo',
-                            'jpn j', 'japanese j', 'nihon', 'nippon',
-                            'korean j', 'kor j', 'taehan',
-                            'russ j', 'russian j', 'rossii',
-                            'arab j', 'farsi', 'persian',
-                            'rev port', 'rev esp', 'cirugia',  # PT/ES
-                            'rev bras',  # Brazilian Portuguese journals
-                            'turk', 'türk',
-                            'kafkas',  # Turkic-zone titles
-                        )
-                        non_english_venue = any(
-                            marker in venue_text for marker in _non_english_markers
-                        )
-                        # Also detect raw CJK / Cyrillic / Arabic chars
-                        # in venue/title (titles + venues with native
-                        # script almost certainly aren't English-indexed).
-                        title_text = (error_entry.get('ref_title') or '')
-                        scan_text = venue_text + ' ' + title_text
-                        has_non_latin = any(
-                            (
-                                # CJK
-                                0x2E80 <= ord(ch) <= 0x9FFF
-                                # Hiragana/Katakana
-                                or 0x3040 <= ord(ch) <= 0x30FF
-                                # Hangul
-                                or 0xAC00 <= ord(ch) <= 0xD7A3
-                                # Cyrillic
-                                or 0x0400 <= ord(ch) <= 0x04FF
-                                # Arabic
-                                or 0x0600 <= ord(ch) <= 0x06FF
-                                # Hebrew
-                                or 0x0590 <= ord(ch) <= 0x05FF
-                            )
-                            for ch in scan_text
-                        )
-                        if non_english_venue or has_non_latin:
-                            logger.debug(
-                                'Holding UNCERTAIN — venue/title looks '
-                                'non-English-indexed (%r); web NOT_FOUND '
-                                'is poor evidence here',
-                                venue_text.strip()[:60],
-                            )
-                            explanation += (
-                                ' (Note: this looks like a non-English-indexed '
-                                'journal; absence from S2/Crossref/PMC isn\'t '
-                                'reliable evidence of hallucination. Manual '
-                                'review recommended.)'
-                            )
-                            # Leave verdict at UNCERTAIN, which falls
-                            # through to "unverified" downstream rather
-                            # than "hallucinated".
-                        else:
-                            verdict = 'LIKELY'
-                            explanation += ' (Web search also found no evidence this paper exists.)'
+                    # NOT_FOUND leaves the verdict: a second model's word that
+                    # it found nothing does not show that nothing is there.
                 except Exception as exc:
                     logger.debug(f'Web search during assessment failed: {exc}')
 
@@ -1177,18 +1120,8 @@ class LLMHallucinationVerifier:
                 verdict = 'UNLIKELY'
                 explanation += ' (Verdict corrected: explanation confirms exact paper was found.)'
 
-        # Apply verified-paper safety net
-        verdict, explanation = self._downgrade_ungrounded_unlikely(
-            verdict, explanation, error_entry, web_urls,
-        )
-        verdict, explanation = self._apply_unlikely_author_mismatch_guard(
-            verdict, explanation, error_entry, web_urls, found_metadata, paper_link,
-        )
-        verdict, explanation = self._apply_citation_evidence_guard(
-            verdict, explanation, error_entry,
-        )
-        verdict, explanation = self._apply_verified_safety_net(
-            verdict, explanation, error_entry, web_urls,
+        verdict, explanation = self._apply_guards(
+            verdict, explanation, error_entry, web_urls, found_metadata, paper_link, searched=self._searched(),
         )
 
         logger.debug(
@@ -1208,12 +1141,20 @@ class LLMHallucinationVerifier:
             'web_search': web_result,
         }
 
+    def _apply_guards(self, verdict: str, explanation: str, error_entry: Dict[str, Any], web_urls: list,
+                      found_metadata: Dict[str, Any], paper_link: Optional[str], searched: bool) -> tuple:
+        """The checks every answer passes, live or cached. None raises a verdict to LIKELY because of a word in it."""
+        verdict, explanation = self._downgrade_ungrounded_unlikely(verdict, explanation, error_entry, web_urls)
+        verdict, explanation = self._apply_unlikely_author_mismatch_guard(
+            verdict, explanation, error_entry, web_urls, found_metadata, paper_link)
+        verdict, explanation = self._apply_citation_evidence_guard(verdict, explanation, error_entry)
+        verdict, explanation = self._apply_verified_safety_net(verdict, explanation, error_entry, web_urls)
+        return (verdict, explanation) if searched else self._downgrade_unsearched_likely(verdict, explanation)
+
     @staticmethod
-    def _downgrade_unsearched_likely(verdict: str, explanation: str, error_entry: Dict[str, Any]) -> tuple:
-        """"Not found", judged by a model that did not search, is no evidence of fabrication."""
-        kinds = {str(error_entry.get('error_type') or '').lower(),
-                 *(str(issue.get('error_type') or '').lower() for issue in error_entry.get('_original_errors') or [])}
-        if verdict != 'LIKELY' or 'unverified' not in kinds or error_entry.get('ref_authors_correct'):
+    def _downgrade_unsearched_likely(verdict: str, explanation: str) -> tuple:
+        """A model that is not known to have searched the web cannot call a reference fabricated."""
+        if verdict != 'LIKELY':
             return verdict, explanation
         return 'UNCERTAIN', explanation + (
             ' (Verdict downgraded: no web search was made, so the model cannot tell a fabricated '
@@ -1362,31 +1303,17 @@ class LLMHallucinationVerifier:
             return verdict, explanation
 
         text = (explanation or '').lower()
-        citation_only_signals = (
-            'referenced in another',
-            'cited in another',
-            'mentioned in another',
-            'appears in another',
-            'listed in another',
-            'referenced by another',
-            'cited by another',
-            'another arxiv paper',
-            'another academic paper',
-            'another publication',
-            'reference list',
-            'bibliography',
-        )
-        if not any(signal in text for signal in citation_only_signals):
+        if _FOUND_ITSELF_RE.search(text) or not _CITED_ONLY_RE.search(text):
             return verdict, explanation
 
         logger.debug(
-            'Overriding UNLIKELY -> LIKELY because LLM used citation-list evidence ref=%r',
+            'Downgrading UNLIKELY to UNCERTAIN because LLM used citation-list evidence ref=%r',
             error_entry.get('ref_title', ''),
         )
         return (
-            'LIKELY',
+            'UNCERTAIN',
             explanation + (
-                ' (Verdict corrected: finding the title only as a citation or '
+                ' (Verdict downgraded: finding the title only as a citation or '
                 'reference in another paper is not proof that the cited paper '
                 'has its own dedicated publication page.)'
             ),

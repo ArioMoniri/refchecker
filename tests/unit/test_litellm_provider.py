@@ -399,3 +399,25 @@ def test_import_litellm_quiets_console_unless_debugging(fake_litellm, monkeypatc
     import_litellm()
     assert not hasattr(fake_litellm, "suppress_debug_info")
     assert lite_logger.level == logging.NOTSET
+
+
+@pytest.mark.parametrize("evidence, verdict", [
+    ({}, "UNCERTAIN"),                                                      # nothing shows that a search ran
+    ({"usage": {"prompt_tokens_details": {"web_search_requests": 0}}}, "UNCERTAIN"),
+    ({"usage": {"prompt_tokens_details": {"web_search_requests": 2}}}, "LIKELY"),
+    ({"usage": {"server_tool_use": {"web_search_requests": 1}}}, "LIKELY"),
+    ({"usage": {"server_side_tool_usage_details": {"web_search_calls": 1}}}, "LIKELY"),
+    ({"results": [{"content": []}]}, "LIKELY"),
+    ({"results": [{"content": {"error_code": "unavailable"}}], "usage": {"server_tool_use": {"web_search_requests": 1}}}, "UNCERTAIN"),
+])
+@pytest.mark.parametrize("kind", ["unverified", "author", "doi"])
+def test_a_search_must_be_shown_before_a_reference_is_called_fabricated(fake_litellm, evidence, verdict, kind):
+    from refchecker.llm.hallucination_verifier import LLMHallucinationVerifier
+    model = "example/search-model"
+    fake_litellm.web_search_models.add(model)
+    response = _Response("EXPLANATION: No such paper.\nVERDICT: LIKELY")
+    response.usage = evidence.get("usage")
+    response.choices[0].message.provider_specific_fields = {"web_search_results": evidence.get("results")}
+    fake_litellm.responses.append(response)
+    verifier = LLMHallucinationVerifier(provider="litellm", model=model)
+    assert verifier.assess({"error_type": kind, "ref_title": "Imaginary shunts"})["verdict"] == verdict

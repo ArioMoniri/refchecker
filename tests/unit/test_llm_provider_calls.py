@@ -271,10 +271,9 @@ def test_gemini_must_have_searched_before_it_accuses(queries, verdict, monkeypat
     assert verifier.assess(ENTRY)['verdict'] == verdict
 
 
-def test_an_author_conflict_is_evidence_without_a_search():
+def test_no_search_no_accusation_whatever_the_finding():
     downgrade = LLMHallucinationVerifier._downgrade_unsearched_likely
-    entry = {'error_type': 'multiple', '_original_errors': [{'error_type': 'unverified'}], 'ref_authors_correct': 'Ben Doe'}
-    assert downgrade('LIKELY', '', entry)[0] == 'LIKELY'
+    assert downgrade('LIKELY', '')[0] == 'UNCERTAIN' and downgrade('UNLIKELY', 'x') == ('UNLIKELY', 'x')
 
 
 # --- redaction ---------------------------------------------------------------
