@@ -65,6 +65,26 @@ export const llmFoundMetadataMatchesCitation = (reference = {}) => {
     && (!reference.year || String(assessment.found_year || '').includes(String(reference.year)))
 }
 
+// Labels for the kinds of an unverified reference (core/not_found_kind.py).
+export const KIND_LABELS = {
+  not_a_public_work: 'Not a public work',
+  not_indexed_expected: 'Indexing unlikely',
+}
+
+// Nothing was searched for, so no LLM review follows: the status is final at once.
+const NOTHING_SEARCHED_KINDS = ['not_a_public_work', 'unparsed_reference']
+
+/** What stands in place of a title that could not be read. Never part of a citation. */
+export const NO_TITLE = 'No title found in this citation'
+export const hasTitle = (reference = {}) => Boolean(reference?.title) && reference.title !== 'Unknown Title'
+export const titleOrLabel = (reference = {}) => (
+  hasTitle(reference) ? reference.title : (reference?.cited_url || NO_TITLE)
+)
+
+export const isFinalUnverified = (reference = {}) => (
+  NOTHING_SEARCHED_KINDS.includes(reference?.unverified_kind)
+)
+
 export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = false) => {
   const baseStatus = (reference.status || '').trim().toLowerCase()
   const llmMatch = llmFoundMetadataMatchesCitation(reference)
@@ -73,7 +93,8 @@ export const getEffectiveReferenceStatus = (reference = {}, isCheckComplete = fa
     return 'checking'
   }
 
-  if (baseStatus === 'unverified' && !reference.hallucination_assessment && !isCheckComplete) {
+  if (baseStatus === 'unverified' && !reference.hallucination_assessment && !isCheckComplete
+    && !isFinalUnverified(reference)) {
     return 'checking'
   }
 
@@ -160,7 +181,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
   const finalized = processed.filter(r => {
     const s = (r?.status || '').toLowerCase()
     if (r?.hallucination_check_pending && !r?.hallucination_assessment) return false
-    if (s === 'unverified' && !r?.hallucination_assessment && !isCheckComplete) return false
+    if (s === 'unverified' && !r?.hallucination_assessment && !isCheckComplete && !isFinalUnverified(r)) return false
     return true
   })
 
@@ -171,6 +192,8 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
   let withWarnings = 0
   let withSuggestions = 0
   let withUnverified = 0
+  let notPublic = 0
+  let notIndexed = 0
   let hallucinated = 0
   let verified = 0
 
@@ -210,6 +233,8 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
         !r?.hallucination_check_pending && s === 'checking')
     ) {
       withUnverified += 1
+      if (s === 'unverified' && r?.unverified_kind === 'not_a_public_work') notPublic += 1
+      if (s === 'unverified' && r?.unverified_kind === 'not_indexed_expected') notIndexed += 1
     }
 
     // v0.7.59: hallucinated refs are counted ONLY in the hallucinated
@@ -238,9 +263,21 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
     withWarnings,
     withSuggestions,
     withUnverified,
+    notPublic,
+    notIndexed,
     hallucinated,
     verified,
   }
+}
+
+/** Tooltip of the Unverified chip, with the kinds it holds. */
+export const unverifiedChipTitle = ({ unverified = 0, notPublic = 0, notIndexed = 0 } = {}) => {
+  const kinds = [
+    notPublic > 0 && `${notPublic} ${notPublic === 1 ? 'is not a public work' : 'are not public works'}`,
+    notIndexed > 0 && `${notIndexed} ${notIndexed === 1 ? 'is a work' : 'are works'} that indexes often do not hold`,
+  ].filter(Boolean)
+  const base = `${unverified} ${unverified === 1 ? 'reference' : 'references'} could not be verified`
+  return kinds.length > 0 ? `${base}. Of these, ${kinds.join(' and ')}.` : base
 }
 
 const numberOr = (value, fallback = 0) => (
@@ -284,6 +321,9 @@ export const buildReferenceSummary = ({ stats = {}, references = [], isComplete 
       suggestions: derived?.withSuggestions ?? numberOr(stats.refs_with_suggestions_only),
       unverified: derived?.withUnverified ?? numberOr(stats.unverified_count),
       hallucinated: derived?.hallucinated ?? numberOr(stats.hallucination_count),
+      // Kinds within `unverified`.
+      notPublic: derived?.notPublic ?? 0,
+      notIndexed: derived?.notIndexed ?? 0,
     },
     issues: {
       errors: derived?.errorsCount ?? numberOr(stats.errors_count),

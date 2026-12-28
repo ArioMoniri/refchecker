@@ -219,3 +219,86 @@ class TestVerificationCacheKey:
         db = Database(tempfile.mktemp(suffix='.db'))
         assert db._compute_reference_cache_key(dict(KIMI)) == \
             db._compute_reference_cache_key(dict(KIMI))
+
+
+class TestCacheComparesTheCitation:
+    """A stored verdict holds only for a citation with the same fields. All citations are invented."""
+
+    STORED = {
+        'title': 'Imaginary agreement measures in a fictional cohort', 'authors': ['Alder JR', 'Birch GG'], 'year': 1977,
+        'venue': 'J Example Stud', 'doi': '10.5555/example.1', 'status': 'verified', 'errors': [], 'warnings': [],
+    }
+
+    def _lookup(self, tmp_path, cited, **stored):
+        async def run():
+            db = Database(str(tmp_path / 'cache.db'))
+            await db.init_db()
+            await db.upsert_verified_reference(dict(self.STORED, original_reference=dict(self.STORED), **stored))
+            return await db.lookup_verified_reference(cited), await db.find_verified_by_fuzzy(cited)
+        return _run(run())
+
+    def test_a_made_up_title_on_a_known_doi_is_checked_again(self, tmp_path):
+        cited = dict(self.STORED, title='Dietary fibre and imaginary sleep in ferrets', authors=['Roe J', 'Doe A'])
+        assert self._lookup(tmp_path, cited) == (None, None)
+
+    @pytest.mark.parametrize('changes', [{'title': 'Imaginary agreement measures'}, {'authors': ['Roe J', 'Doe A']}, {'venue': 'Other J'}])
+    def test_each_field_counts(self, tmp_path, changes):
+        assert self._lookup(tmp_path, dict(self.STORED, **changes))[0] is None
+
+    def test_the_same_citation_is_reused_whatever_its_punctuation(self, tmp_path):
+        cited = dict(self.STORED, title='Imaginary agreement measures, in a fictional cohort.', authors='Alder JR, Birch GG')
+        assert self._lookup(tmp_path, cited)[0] is not None
+        assert self._lookup(tmp_path, {'doi': '10.5555/example.1', 'year': 1977})[0] is not None  # by identifier only
+
+    def test_an_unverified_row_is_no_record_to_compare_with(self, tmp_path):
+        async def fuzzy(status):
+            db = Database(str(tmp_path / f'{status}.db'))
+            await db.init_db()
+            await db.upsert_verified_reference(dict(self.STORED, status=status, authors='B. Alder, C. Birch'))
+            return await db.find_verified_by_fuzzy(dict(self.STORED, authors='B. Alder, C. Birch', venue='Another J'))
+        assert _run(fuzzy('verified')) is not None
+        assert _run(fuzzy('unverified')) is None and _run(fuzzy('error')) is None
+
+    def test_an_edited_row_does_not_answer_for_the_first_citation(self, tmp_path):
+        async def run():
+            db = Database(str(tmp_path / 'edited.db'))
+            await db.init_db()
+            wrong = dict(self.STORED, title='A wrong invented title')
+            await db.upsert_verified_reference(dict(self.STORED, original_reference=wrong))
+            return await db.lookup_verified_reference(wrong)
+        assert _run(run()) is None
+
+    def test_a_title_read_from_the_doi_record_keeps_its_note(self, tmp_path):
+        parsed = {'title': 'Statistics notes', 'authors': self.STORED['authors'], 'venue': 'J Example Stud', 'journal': 'J Example Stud'}
+        raw = 'Alder JR, Birch GG. Statistics notes. Imaginary agreement measures ...'
+
+        async def run():
+            db = Database(str(tmp_path / 'repaired.db'))
+            await db.init_db()
+            original = dict(self.STORED, raw_text=raw, title_repaired_from_doi=True, title_as_parsed='Statistics notes', fields_as_parsed=parsed)
+            await db.upsert_verified_reference(dict(
+                self.STORED, original_reference=original, reference_notes=[{'code': 'title_repaired_from_doi', 'text': 'x'}]))
+            cited = dict(self.STORED, title='Statistics notes', raw_text=raw)
+            return await db.lookup_verified_reference(cited), await db.lookup_verified_reference(dict(cited, raw_text='another'))
+        same, other = _run(run())
+        assert same['result']['reference_notes'] and other is None
+
+    def test_a_citation_of_no_public_work_is_not_compared_with_earlier_ones(self, monkeypatch):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from backend.database import db
+        from backend.refchecker_wrapper import ProgressRefChecker
+        for name, answer in (('lookup_verified_reference', None), ('find_verified_by_fuzzy', None),
+                             ('cross_check_seen_refs', [{'diffs': [{'field': 'authors', 'cited': 'a', 'cached': 'b'}]}])):
+            monkeypatch.setattr(db, name, AsyncMock(return_value=answer))
+        checker = ProgressRefChecker.__new__(ProgressRefChecker)
+        checker.emit_progress, checker._check_cancelled = AsyncMock(), AsyncMock()
+
+        def check(kind):
+            checker._check_reference_sync = lambda *_args: {'status': 'unverified', 'warnings': [], 'unverified_kind': kind}
+
+            async def run():
+                return await checker._check_single_reference_with_limit(
+                    {'title': 'Personal communication'}, 0, 1, asyncio.get_running_loop(), asyncio.Semaphore(1))
+            return _run(run())['warnings']
+        assert check('not_a_public_work') == [] and check('unparsed_reference') == [] and len(check(None)) == 1

@@ -6,6 +6,25 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.19 · desktop v0.11.18 — clearer kinds of "not found", better citation titles, two optional sources
+
+**New**
+- **Kinds of "not found"**: personal communications, unpublished data, data on file and approval letters are marked "Not a public work"; they are not searched and not flagged. A citation with a language marker, a publisher and city, or a report number is marked "Indexing unlikely" when no source has it, and stays a candidate for review. See `docs/REFERENCE-KINDS.md`.
+- **Optional sources**: Europe PMC and Open Library, off by default. Turn them on with `--extra-sources`, in the research form, or in Settings > General.
+- **PubMed reference lists**: `--structured-sources pubmed` reads the reference list in an article's PubMed record. `all` now includes it; the default is unchanged.
+- **Possible merged deposit**: a warning when the DOI and the title of a deposited reference belong to two different works. Check the printed article.
+
+**Fixes**
+- **Better titles from citation strings**: author lists, group names, quoted words and journal names are no longer taken as the title in Vancouver-style citations. When no title can be read, the title stays empty and the DOI is still looked up.
+- **Title repair from the DOI record**: a badly parsed title is read from the record of the cited DOI when the citation text contains that title together with a listed author and the year. The reference shows a note, and authors, year and venue are still checked.
+- **Translated titles** can match in PubMed by first author, journal, year, volume and first page.
+- **Fewer failed lookups**: cited DOIs are fetched from Crossref in batches, one malformed DOI no longer fails a whole OpenAlex batch, and requests keep to Crossref's published limits.
+- **Release tags**: from v3.4.18 on, each `v*` tag points at the commit of its release.
+
+**Changed**
+- **Research export schema 6**: new outcomes and columns. `n_not_found` no longer includes the two new outcomes, so rates are not directly comparable with older exports; use `not_found_or_not_indexed` in the summary.
+- Verification logic version 15, so cached verdicts are checked again once.
+
 ### v3.4.17 · desktop v0.11.17 — `--structured-sources` follows the order given
 
 **Fixes**

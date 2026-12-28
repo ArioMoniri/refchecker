@@ -52,10 +52,15 @@ KNOWN_SOURCES = (
     'semantic_scholar', 'crossref', 'openalex', 'pubmed', 'dblp', 'acl_anthology', 'openreview',
     'arxiv_citation', 'official_proceedings', 'institutional_reports', 'datacite', 'paperclip',
     'local_s2', 'local_openalex', 'local_crossref', 'local_dblp', 'local_acl',
+    'europe_pmc', 'open_library',
 )
+# Off unless turned on (refchecker.checkers.extra_sources). Their negatives
+# count toward --not-found-min-sources only when --not-found-sources names them.
+OPTIONAL_SOURCES = frozenset({'europe_pmc', 'open_library'})
 _SOURCE_ALIASES = {
     'arxiv': 'arxiv_citation', 's2': 'semantic_scholar', 'semanticscholar': 'semantic_scholar',
     'acl': 'acl_anthology', 'medline': 'pubmed', 'ncbi': 'pubmed',
+    'europepmc': 'europe_pmc', 'openlibrary': 'open_library',
 }
 
 # Indexes whose coverage is limited to computer science and computational
@@ -182,6 +187,13 @@ def negative_sources(answers: Mapping[str, Mapping[str, str]], sources: Optional
         name for name, entry in answers.items()
         if entry.get('state') == STATE_NEGATIVE and (allowed is None or name in allowed)
     ]
+
+
+def counted_negative_sources(answers: Mapping[str, Mapping[str, str]], sources: Optional[Sequence[str]] = None) -> List[str]:
+    """Negatives that count toward ``--not-found-min-sources``."""
+    if sources:
+        return negative_sources(answers, sources)
+    return [name for name in negative_sources(answers) if name not in OPTIONAL_SOURCES]
 
 
 def format_source_answers(answers: Mapping[str, Mapping[str, str]]) -> str:

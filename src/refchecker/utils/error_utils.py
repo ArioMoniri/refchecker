@@ -43,6 +43,54 @@ def is_unverified_issue(issue: Dict[str, Any]) -> bool:
     )
 
 
+def is_note(issue: Dict[str, Any]) -> bool:
+    """True for a remark on how a reference was read or matched.
+
+    A note (``title_repaired_from_doi``, ``matched_by_locator``) is neither an
+    issue nor a suggestion: it is shown with the reference and counted in no
+    total, on every path.
+    """
+    return bool(issue.get('note')) and 'info_type' in issue
+
+
+def apply_reference_updates(reference: Dict[str, Any], issues: Optional[List[Dict[str, Any]]]) -> None:
+    """Write the fields a note changed (a title read from the DOI record) to *reference*.
+
+    Verification updates the reference it is given. A caller that passed a
+    copy uses this to bring its own reference up to date. Idempotent.
+    """
+    for issue in issues or []:
+        if is_note(issue) and isinstance(issue.get('reference_updates'), dict):
+            reference.update(issue['reference_updates'])
+
+
+#: Fields of the ``possible_deposit_merge`` warning that name both works.
+MERGE_FIELDS = ('doi_title', 'doi_url', 'doi_source', 'title_match_title', 'title_match_doi', 'title_match_url',
+                'title_match_source')
+
+
+def result_remarks(issues: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """What a result says besides its issues, for display.
+
+    ``unverified_kind`` and ``unverified_reason`` (the kind of a "not found"
+    and its sentence, None when there is none) and ``reference_notes``.
+    """
+    kind = next((issue for issue in issues or [] if issue.get('unverified_kind')), {})
+    notes = []
+    for issue in issues or []:
+        if is_note(issue):
+            note = {'code': issue['info_type'], 'text': issue.get('info_details') or ''}
+            for key in ('original_title', 'matched_title'):
+                if issue.get(key):
+                    note[key] = issue[key]
+            notes.append(note)
+    return {
+        'unverified_kind': kind.get('unverified_kind'),
+        'unverified_reason': kind.get('unverified_reason'),
+        'reference_notes': notes,
+    }
+
+
 def sort_issues_for_cli_display(issues: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Return non-unverified issues in CLI display order: warnings, errors, information."""
     priority = {

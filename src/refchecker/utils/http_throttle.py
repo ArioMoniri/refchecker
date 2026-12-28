@@ -15,11 +15,12 @@ Clock and sleep are injectable so tests never sleep for real.
 
 from __future__ import annotations
 
+import contextlib
 import email.utils
 import random
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Iterator, Optional
 
 
 class HostThrottle:
@@ -105,6 +106,49 @@ class HostThrottle:
 
 #: The one throttle every source shares (see module docstring).
 HOST_THROTTLE = HostThrottle()
+
+
+class HostGate:
+    """Limit how many requests to one host are in flight, across threads.
+
+    Spacing alone is not enough for a host with a concurrency limit: a slow
+    answer overlaps the next request.
+    """
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._active: Dict[str, int] = {}
+
+    @contextlib.contextmanager
+    def slot(self, host: str, limit: int) -> Iterator[None]:
+        with self._condition:
+            self._condition.wait_for(lambda: self._active.get(host, 0) < max(1, limit))
+            self._active[host] = self._active.get(host, 0) + 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._active[host] -= 1
+                self._condition.notify_all()
+
+
+HOST_GATE = HostGate()
+
+CROSSREF_HOST = 'api.crossref.org'
+
+
+@contextlib.contextmanager
+def crossref_slot(polite: bool, single_doi: bool) -> Iterator[None]:
+    """Hold a Crossref request to the published limits of its pool.
+
+    Public pool: 5 DOI lookups or 1 list request a second, one at a time.
+    Polite pool (a contact e-mail is sent): 10 or 3 a second, three at a time.
+    https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/
+    """
+    interval = (0.1 if single_doi else 0.34) if polite else (0.2 if single_doi else 1.0)
+    with HOST_GATE.slot(CROSSREF_HOST, 3 if polite else 1):
+        HOST_THROTTLE.wait(CROSSREF_HOST, interval)
+        yield
 
 
 def parse_retry_after(value: Any, now: Optional[float] = None) -> Optional[float]:

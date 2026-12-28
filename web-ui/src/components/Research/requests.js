@@ -14,6 +14,7 @@ export const inputClass = 'w-full px-3 py-2 text-sm rounded-lg focus:outline-non
 export const DEFAULT_RESEARCH_OPTIONS = {
   noLlm: false,
   structuredSources: '',
+  extraSources: '',
   notFoundMinSources: 0,
   notFoundSources: '',
   sample: '',
@@ -46,7 +47,7 @@ function optionalNumber(value) {
 }
 
 /**
- * Multipart body for POST /api/research/runs (--no-llm, --structured-sources,
+ * Multipart body for POST /api/research/runs (--no-llm, --structured-sources, --extra-sources,
  * --not-found-min-sources, --not-found-sources, --retry-failed, --retry-indeterminate, --retry-sources,
  * --s2-rps, --s2-max-attempts, --sample, --sample-stratify-by, --seed, --contact-email,
  * --ncbi-api-key). The contact e-mail and NCBI key are sent for this run only; the
@@ -60,6 +61,7 @@ export function buildResearchFormData({ identifiers, file, label, options, llmFi
     label: label?.trim() || null,
     no_llm: options.noLlm,
     structured_sources: options.structuredSources?.trim() || null,
+    extra_sources: options.extraSources?.trim() || null,
     not_found_min_sources: Number(options.notFoundMinSources) || 0,
     not_found_sources: options.notFoundSources?.trim() || null,
     retry_failed: retryFailedValue(options.retryFailed, options.retryTransientOnly),

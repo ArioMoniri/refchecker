@@ -241,7 +241,8 @@ def test_build_research_run_only_for_bulk_inputs(tmp_path):
         ['doi:10.1/x'], {'doi:10.1/x': {'venue': 'V'}}, {'disabled': True},
     )
     assert run.export is not None and run.no_llm and run.min_negative_sources == 2 and run.seed == 9
-    assert run.structured_sources == ('pmc_jats', 'crossref_deposited', 'openalex_referenced_works')
+    assert run.structured_sources == (
+        'pmc_jats', 'crossref_deposited', 'pubmed_reference_list', 'openalex_referenced_works')
     assert run.strata == {'doi:10.1/x': {'venue': 'V'}} and run.progress_stream is not None
     quiet = research_cli.build_research_run(_args(), ['doi:10.1/x'], None, None)
     assert quiet.export is None and quiet.progress_stream is None

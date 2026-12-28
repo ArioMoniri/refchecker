@@ -46,7 +46,7 @@ def test_bibliography_cache_filename_is_llm_specific():
 
 def test_llm_cache_identity_from_extractor_includes_provider_model_and_endpoint():
     assert llm_cache_identity_from_extractor(_Extractor()) == "_Provider:gpt-4.1:https://api.example.test/v1:refparse-v5"
-    assert llm_cache_identity_from_extractor(None) == "no_llm:refparse-v5"
+    assert llm_cache_identity_from_extractor(None) == "no_llm:refparse-v5:parser2"
 
 
 def test_bibliography_cache_ignores_previous_extraction_version(tmp_path):

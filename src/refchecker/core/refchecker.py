@@ -3388,6 +3388,15 @@ class ArxivReferenceChecker:
         # that call it directly get them too.
         return self.verify_reference_standard(source_paper, reference)
 
+    @property
+    def extra_sources(self):
+        """Names of the optional sources that are turned on."""
+        return tuple(getattr(getattr(self, 'non_arxiv_checker', None), 'extra_sources', None) or ())
+
+    def set_extra_sources(self, names):
+        """Turn on optional verification sources (``--extra-sources``)."""
+        self.non_arxiv_checker.enable_extra_sources(names)
+
     def _fixup_reference_fields(self, reference):
         """Correct common field-swap errors in parsed references in-place.
 
@@ -3967,7 +3976,30 @@ class ArxivReferenceChecker:
     def add_error_to_dataset(self, source_paper, reference, errors, reference_url=None, verified_data=None):
         """
         Add an error entry to the consolidated dataset
-        
+
+        Notes (how a title was read or a record matched) are no findings: a
+        reference with nothing else is not listed, and the others carry them
+        in ``notes``. The kind of an unverified reference is kept as well.
+        Takes the arguments of :meth:`_add_findings_to_dataset`.
+        """
+        from refchecker.core.not_found_kind import unverified_kind
+        from refchecker.utils.error_utils import is_note
+        findings = [error for error in errors or [] if not is_note(error)]
+        entry = self._add_findings_to_dataset(source_paper, reference, findings, reference_url, verified_data)
+        if entry is None:
+            return None
+        notes = [error.get('info_details', '') for error in errors if is_note(error)]
+        if notes:
+            entry['notes'] = notes
+        kind, reason = unverified_kind(findings)
+        if kind:
+            entry['unverified_kind'], entry['unverified_reason'] = kind, reason
+        return entry
+
+    def _add_findings_to_dataset(self, source_paper, reference, errors, reference_url=None, verified_data=None):
+        """
+        Add an error entry to the consolidated dataset
+
         Args:
             source_paper: The source paper object
             reference: The reference object
@@ -4517,6 +4549,8 @@ class ArxivReferenceChecker:
                     
                     # Pre-fetch all ArXiv references in batches for better performance
                     self.batch_prefetch_arxiv_references(bibliography)
+                    if len(bibliography) > 1:
+                        self.non_arxiv_checker.prefetch_dois(bibliography)
                     
                     # Check references (parallel or sequential based on configuration)
                     if self.enable_parallel and len(bibliography) > 1:
@@ -5104,7 +5138,11 @@ class ArxivReferenceChecker:
         except Exception as exc:  # heuristics must never abort a run
             logger.warning(f"Single-citation parsing failed: {exc}")
             return []
-        if not reference or not (reference.get('title') or '').strip():
+        if not reference:
+            return []
+        if not (reference.get('title') or '').strip() and not (
+                reference.get('year') or reference.get('doi') or reference.get('arxiv_id')):
+            # Without a title, a year or an identifier it may be any text.
             return []
         self.used_regex_extraction = True
         self.used_unreliable_extraction = True
@@ -7342,7 +7380,16 @@ class ArxivReferenceChecker:
                 print(f"       ✅ Verified via URL: {cited_url}")
                 return
 
+            from refchecker.core.not_found_kind import KIND_NOT_INDEXED, unverified_kind
+            kind, reason = unverified_kind(errors)
+            if kind and kind != KIND_NOT_INDEXED:
+                # Nothing was searched for: the sentence says why.
+                print(f"      ❓ {reason}")
+                return
+
             print(f"      ❓ Could not verify: {reference.get('title', 'Untitled')}")
+            if reason:
+                print(f"         {reason}")
 
             subreason = ''
 
@@ -7454,7 +7501,7 @@ class ArxivReferenceChecker:
     def _display_non_unverified_errors(self, errors, debug_mode, print_output):
         """Display all non-unverified errors and warnings"""
         if not debug_mode and print_output:
-            from refchecker.utils.error_utils import print_labeled_multiline, sort_issues_for_cli_display
+            from refchecker.utils.error_utils import is_note, print_labeled_multiline, sort_issues_for_cli_display
 
             for error in sort_issues_for_cli_display(errors):
                 error_type = error.get('error_type') or error.get('warning_type') or error.get('info_type')
@@ -7466,6 +7513,8 @@ class ArxivReferenceChecker:
                     print_labeled_multiline("⚠️  Warning", error_details)
                 elif 'error_type' in error:
                     print_labeled_multiline("❌ Error", error_details)
+                elif is_note(error):
+                    print_labeled_multiline("ℹ️  Note", error_details)
                 else:
                     print_labeled_multiline("ℹ️  Information", error_details)
 
@@ -7858,6 +7907,11 @@ def main():
                         help="List the locally saved crash reports and exit (nothing is ever sent; "
                              "set REFCHECKER_NO_CRASH_REPORTS=1 to stop recording them)")
 
+    parser.add_argument("--extra-sources", type=str, default=None, metavar="LIST",
+                        help="Also ask these sources when the standard ones have no match: europe_pmc, open_library "
+                             "(books). Off by default; each adds requests and time. Their 'no match' counts toward "
+                             "--not-found-min-sources only when --not-found-sources names them")
+
     research = parser.add_argument_group(
         "research-scale audits",
         "Corpus audits for fabricated or erroneous references. Flags are candidates for manual "
@@ -7873,7 +7927,8 @@ def main():
     research.add_argument("--structured-sources", type=str, default=None, metavar="LIST",
                           help="Structured reference-list sources for DOI/PMID/PMCID/OpenAlex inputs, tried in the order "
                                "given; the first with a reference list wins (e.g. crossref,jats; default: jats,crossref; "
-                               "'all' = jats,crossref,openalex; 'none'). OpenAlex lists only "
+                               "'all' = jats,crossref,pubmed,openalex; 'none'). 'pubmed' is the reference list of the "
+                               "PubMed record; when another source is used first, a different count is noted. OpenAlex lists only "
                                "references it could resolve, so it cannot reveal fabricated references")
     research.add_argument("--not-found-min-sources", type=int, default=0, metavar="K",
                           help="By default an unmatched reference is 'indeterminate' if any source lookup failed. "
@@ -8114,6 +8169,8 @@ def main():
         
         if checker.fatal_error:
             return 1
+        if args.extra_sources:
+            checker.set_extra_sources(args.extra_sources)
 
         if args.benchmark:
             return _run_benchmark_cli(checker, args)

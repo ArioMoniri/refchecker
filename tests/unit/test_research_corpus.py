@@ -215,7 +215,8 @@ def test_hash_specs_is_order_sensitive():
 def test_parse_structured_sources():
     assert parse_structured_sources(None) == ('pmc_jats', 'crossref_deposited')
     assert parse_structured_sources('none') == ()
-    assert parse_structured_sources('all') == ('pmc_jats', 'crossref_deposited', 'openalex_referenced_works')
+    assert parse_structured_sources('all') == (
+        'pmc_jats', 'crossref_deposited', 'pubmed_reference_list', 'openalex_referenced_works')
     assert parse_structured_sources('openalex, jats,jats') == ('openalex_referenced_works', 'pmc_jats')
     with pytest.raises(ValueError):
         parse_structured_sources('scopus')

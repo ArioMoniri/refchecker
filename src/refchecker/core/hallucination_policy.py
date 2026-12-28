@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+from refchecker.utils.error_utils import is_note
 from refchecker.utils.text_utils import enhanced_name_match
 
 
@@ -389,7 +390,9 @@ def count_raw_errors(raw_errors: list) -> tuple:
         if 'warning_type' in e:
             warning_count += 1
         elif 'info_type' in e:
-            info_count += 1
+            # How a reference was read or matched is a remark, not an issue.
+            if not is_note(e):
+                info_count += 1
         elif 'error_type' in e:
             etype = e['error_type']
             if etype == 'unverified':
@@ -1206,6 +1209,20 @@ def _detect_garbled_metadata(error_entry: Dict[str, Any]) -> Optional[Dict[str, 
     return None
 
 
+def nothing_to_assess(error_entry: Dict[str, Any]) -> bool:
+    """True for findings that say nothing about whether the work exists.
+
+    A citation of something never published, a citation string that could not
+    be read, and a deposited entry that mixes two real works are not cues for
+    a fabricated reference, and no LLM is asked about them.
+    """
+    from refchecker.core.not_found_kind import KIND_NOT_PUBLIC, KIND_UNPARSED
+    findings = [e for e in error_entry.get('_original_errors') or [] if 'error_type' in e or 'warning_type' in e]
+    if any(e.get('unverified_kind') in (KIND_NOT_PUBLIC, KIND_UNPARSED) for e in findings):
+        return True
+    return bool(findings) and all(e.get('warning_type') == 'possible_deposit_merge' for e in findings)
+
+
 def pre_screen_hallucination(
     error_entry: Dict[str, Any],
 ) -> tuple:
@@ -1225,6 +1242,10 @@ def pre_screen_hallucination(
         Deterministic checks were inconclusive — run LLM assessment.
     """
     ref_title = error_entry.get('ref_title', '')
+
+    if nothing_to_assess(error_entry):
+        logger.debug(f"pre_screen: skip (nothing to assess) ref={ref_title!r}")
+        return ('skip', None)
 
     if not has_real_errors(error_entry):
         logger.debug(f"pre_screen: skip (no real errors) ref={ref_title!r}")

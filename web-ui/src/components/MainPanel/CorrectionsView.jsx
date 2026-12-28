@@ -18,7 +18,7 @@ import { useStyleStore } from '../../stores/useStyleStore'
 import useReferenceActions from '../../hooks/useReferenceActions'
 import { wordDiff } from '../../utils/wordDiff'
 import { useCheckStore } from '../../stores/useCheckStore'
-import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
+import { getEffectiveReferenceStatus, isFinalUnverified, titleOrLabel } from '../../utils/referenceStatus'
 
 /**
  * Mirrors the chip ids exposed by the Summary panel above the tab.
@@ -43,7 +43,9 @@ function classifyReference(ref, isCheckComplete) {
   if (status === 'error') tags.add('error')
   else if (status === 'warning') tags.add('warning')
   else if (status === 'suggestion') tags.add('suggestion')
-  else if (status === 'unverified') tags.add('unverified')
+  // Not a public work, or no title read: nothing was searched for, so there
+  // is nothing to correct against.
+  else if (status === 'unverified' && !isFinalUnverified(ref)) tags.add('unverified')
   else if (status === 'hallucinated' || status === 'hallucination') tags.add('hallucination')
   // Hallucination is an extra signal that can co-exist with errors when the
   // verifier confirms it — keep both tags so the filter can find it via
@@ -274,6 +276,9 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     try { return exportReferenceAsStyle(citedShell(ref), format, i, effectiveOptions) } catch { return '' }
   }
 
+  /** False when the suggested text is the citation as it stands. */
+  const hasFix = (ref, i) => renderCited(ref, i) !== renderCorrected(ref, i)
+
   const setDecision = (k, payload) => {
     setDecisions(prev => {
       const next = { ...prev }
@@ -406,7 +411,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     const targets = []
     filtered.forEach(({ ref }, i) => {
       const k = keyFor(ref, i)
-      if (decisions[k]?.status === 'edited') return
+      if (decisions[k]?.status === 'edited' || !hasFix(ref, i)) return
       targets.push({ ref, i, k })
     })
     // Snapshot every targeted ref BEFORE marking decisions, so Restore
@@ -833,6 +838,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
           const decision = decisions[key]
           const correctedStr = renderCorrected(ref, i)
           const citedStr = renderCited(ref, i)
+          const changes = citedStr !== correctedStr
           const ops = showDiff && decision?.status !== 'edited' ? wordDiff(citedStr, correctedStr) : null
           const tagBadges = Object.entries(CATEGORY_META).filter(([id]) => tags.has(id)).map(([id, m]) => ({ id, ...m }))
 
@@ -855,7 +861,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                 }}>
                 <div className="flex items-center gap-2 min-w-0">
                   <strong style={{ color: 'var(--color-text-primary)' }} className="truncate">
-                    [{ref.index ?? '?'}] {ref.title || '(no title)'}
+                    [{typeof ref.index === 'number' ? ref.index + 1 : '?'}] {titleOrLabel(ref)}
                   </strong>
                   <div className="flex gap-1 flex-shrink-0">
                     {tagBadges.map(t => (
@@ -878,13 +884,13 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                   </div>
                 </div>
                 <div className="flex items-center gap-1 flex-wrap">
-                  <button onClick={() => applyAndReverify(ref, i)}
+                  {(changes || decision) && <button onClick={() => applyAndReverify(ref, i)}
                     className="px-2 py-0.5 rounded text-xs"
                     style={{ backgroundColor: decision?.status === 'applied' ? 'var(--color-success, #22c55e)' : 'var(--color-bg-primary)',
                              color: decision?.status === 'applied' ? 'white' : 'var(--color-text-primary)',
                              border: '1px solid var(--color-border)' }}
                     type="button"
-                  >Apply fix</button>
+                  >Apply fix</button>}
                   <button onClick={() => rejectCorrection(ref, i, key)}
                     className="px-2 py-0.5 rounded text-xs"
                     style={{ backgroundColor: decision?.status === 'rejected' ? 'var(--color-text-muted, #94a3b8)' : 'var(--color-bg-primary)',
@@ -969,10 +975,13 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                       ))}
                     </ul>
                   )}
+                  {ref.unverified_reason && tags.has('unverified') && (
+                    <div className="mt-2 text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>{ref.unverified_reason}</div>
+                  )}
                 </div>
                 <div className="p-3" style={{ borderLeft: '1px solid var(--color-border)', minWidth: 0 }}>
                   <div className="text-[10px] uppercase tracking-wider mb-1 flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
-                    Suggested correction
+                    {changes || decision ? 'Suggested correction' : 'No correction to suggest'}
                     {decision?.status === 'edited' && <span style={{ color: 'var(--color-accent, #3b82f6)' }}>(edited)</span>}
                   </div>
                   {editingKey === key ? (
@@ -1001,6 +1010,10 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                           type="button"
                         >Cancel</button>
                       </div>
+                    </div>
+                  ) : !changes && !decision ? (
+                    <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                      No source gave other values for this reference. Check it by hand.
                     </div>
                   ) : (
                     <div className="p-2 rounded" style={{

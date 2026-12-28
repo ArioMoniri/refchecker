@@ -132,8 +132,40 @@ def fixup_reference_fields(reference):
     strip_citation_tail_from_venue(reference)
 
 
+#: What a stored result keeps only in its ``original_reference``.
+_CITATION_KEYS = ('raw_text', 'raw_text_synthesized', 'deposit_source', 'doi_source', 'cited_volume', 'cited_first_page',
+                  'type')
+
+
+def stored_result_as_reference(result):
+    """The reference to verify again, from a stored web result.
+
+    The result's own fields win (the user may have edited them). The citation
+    text comes from ``original_reference``, and a title read from the DOI
+    record goes back to the title as it was parsed, so that a re-check runs
+    on the same input as the first check.
+    """
+    from refchecker.utils.doi_title_repair import REPAIR_KEYS, restore_parsed_fields
+
+    reference = dict(result)
+    original = result.get('original_reference')
+    if isinstance(original, dict):
+        for key in _CITATION_KEYS:
+            if original.get(key) and not reference.get(key):
+                reference[key] = original[key]
+        if original.get('title_repaired_from_doi') and reference.get('title') == original.get('title'):
+            for key in REPAIR_KEYS:
+                if key in original:
+                    reference[key] = original[key]
+            restore_parsed_fields(reference)
+    if reference.get('title') == 'Unknown Title':
+        reference['title'] = ''
+    return reference
+
+
 __all__ = [
     "VENUE_TAIL_QUOTES",
+    "stored_result_as_reference",
     "fixup_reference_fields",
     "strip_citation_tail_from_venue",
 ]

@@ -84,7 +84,9 @@ def test_typing_does_not_change_the_outcome(reference, verified, monkeypatch):
     monkeypatch.setattr(rx, 'classify_reference_type', lambda _reference: 'paper')
     as_paper = rx.build_reference_row({}, 1, dict(reference), errors, None, data, trace)
     assert typed['reference_type'] != 'paper' and as_paper['reference_type'] == 'paper'
-    assert typed['outcome'] == ('verified' if verified else 'not_found')
+    # The second citation names a publisher and city, which books do.
+    unmatched = 'not_indexed_expected' if 'McGraw-Hill' in reference.get('raw_text', '') else 'not_found'
+    assert typed['outcome'] == ('verified' if verified else unmatched)
     differing = {column for column in typed if typed[column] != as_paper[column]}
     assert differing <= {'reference_type', 'academic_like'}
 

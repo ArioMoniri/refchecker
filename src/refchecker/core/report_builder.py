@@ -13,7 +13,9 @@ import logging
 import re
 from typing import Any, Dict, IO, List, Optional
 
-from refchecker.core.hallucination_policy import check_author_hallucination, _detect_garbled_metadata
+from refchecker.core.hallucination_policy import (
+    _detect_garbled_metadata, check_author_hallucination, nothing_to_assess,
+)
 from refchecker.utils.extraction_status import (
     EXTRACTION_FAILED_STATUS,
     EXTRACTION_OK_STATUS,
@@ -143,6 +145,9 @@ class ReportBuilder:
             # Only run the fast deterministic check for entries that were
             # never assessed.  LLM-based checks are done inline during
             # verification and should already be stored on the entry.
+            if assessment is None and nothing_to_assess(record):
+                records.append(record)
+                continue
             if assessment is None:
                 assessment = _detect_garbled_metadata(record)
                 if assessment:
@@ -454,6 +459,10 @@ class ReportBuilder:
             f.write(f'    Type:    {error_type}\n')
             if error_details:
                 f.write(f'    Details: {error_details}\n')
+            if record.get('unverified_reason') and record['unverified_reason'] != error_details:
+                f.write(f'    Kind:    {record["unverified_reason"]}\n')
+            for note in record.get('notes') or []:
+                f.write(f'    Note:    {note}\n')
 
             if verdict == 'LIKELY':
                 explanation = assessment.get('explanation', '')

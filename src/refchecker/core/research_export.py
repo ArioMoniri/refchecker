@@ -22,6 +22,16 @@ Outcome model (``outcome`` column)
     never evidence that a work does not exist.
 ``not_checked``
     The reference was not sent for verification (e.g. a bare URL).
+``not_a_public_work``
+    The citation describes something that was never published (a personal
+    communication, unpublished data, data on file, an approval letter). Not
+    searched, not flagged.
+``not_indexed_expected``
+    Every source that was asked answered and none had the work, but the
+    citation has a feature of works these sources often do not hold (see
+    ``outcome_reason``). It is still a candidate for review: a fabricated
+    citation can carry the same feature. Schema 5 counted it, and
+    ``not_a_public_work``, as ``not_found``.
 
 Per-source answers (``source_answers`` column)
 ----------------------------------------------
@@ -57,11 +67,13 @@ from refchecker.utils.source_trace import (
     answers_from_trace,
     called_sources,
     count_states,
+    counted_negative_sources,
     failed_sources,
     format_queries,
     format_source_answers,
     negative_sources,
 )
+from refchecker.utils.doi_title_repair import restore_parsed_fields
 from refchecker.utils.extraction_status import (
     EXIT_CODE_OK,
     EXIT_CODE_PARTIAL_FAILURE,
@@ -78,7 +90,10 @@ logger = logging.getLogger(__name__)
 #    occupied-locator columns (locator_*).
 # 5: source_queries (each source's queries and hit counts) and the
 #    near-miss diagnostics (near_miss_*) for unmatched references.
-SCHEMA_VERSION = 5
+# 6: outcomes not_a_public_work and not_indexed_expected (outcome_reason),
+#    titles read from the DOI record (title_*), matched_by, the second work
+#    of a possible deposit merge (merge_*), locator_same_first_author.
+SCHEMA_VERSION = 6
 #: Cited years before routine MEDLINE indexing (1966): a database negative is
 #: weak evidence for them (``pre_indexing_era``).
 PRE_INDEXING_YEAR = 1966
@@ -95,6 +110,10 @@ OUTCOME_VERIFIED = 'verified'
 OUTCOME_NOT_FOUND = 'not_found'
 OUTCOME_INDETERMINATE = 'indeterminate'
 OUTCOME_NOT_CHECKED = 'not_checked'
+OUTCOME_NOT_PUBLIC = 'not_a_public_work'
+OUTCOME_NOT_INDEXED = 'not_indexed_expected'
+#: Every source that was asked answered, and none had the work.
+UNMATCHED_OUTCOMES = frozenset({OUTCOME_NOT_FOUND, OUTCOME_NOT_INDEXED})
 
 STAGE_DETERMINISTIC = 'deterministic'
 STAGE_LLM = 'llm'
@@ -144,15 +163,18 @@ REFERENCE_COLUMNS = [
     'extraction_method', 'extraction_confidence', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
     'ref_doi', 'ref_arxiv_id', 'ref_url', 'ref_volume', 'ref_first_page', 'reference_type', 'academic_like',
     'pre_indexing_era',
-    'outcome', 'verdict', 'error_codes', 'minor_error_codes', 'warning_codes', 'info_codes', 'error_details',
+    'outcome', 'outcome_reason', 'outcome_reason_text', 'verdict', 'error_codes', 'minor_error_codes', 'warning_codes', 'info_codes', 'error_details',
     'matched_source', 'matched_id', 'matched_url', 'matched_title', 'matched_authors', 'matched_year',
-    'matched_venue', 'verified_by', 'ref_doi_source',
+    'matched_venue', 'matched_by', 'verified_by', 'ref_doi_source',
+    'title_as_parsed', 'title_repaired_from_doi', 'title_repair_doi', 'title_repair_match', 'title_repair_similarity',
+    'merge_title', 'merge_doi', 'merge_source',
     'title_similarity', 'author_match', 'first_author_match', 'year_delta',
     'sources_queried', 'sources_failed', 'n_sources_negative', 'n_sources_negative_counted', 'source_answers', 'source_queries',
     'near_miss_source', 'near_miss_title', 'near_miss_id', 'near_miss_title_similarity', 'near_miss_agree',
     'near_miss_conflict',
     'hallucination_verdict', 'hallucination_explanation', 'deciding_stage', 'evidence_url',
-    'locator_check', 'locator_occupied_by_title', 'locator_occupied_by_doi', 'locator_title_similarity', 'locator_source',
+    'locator_check', 'locator_occupied_by_title', 'locator_occupied_by_doi', 'locator_title_similarity',
+    'locator_same_first_author', 'locator_source',
     'locator_query',
     'flagged', 'flag_basis', 'from_cache', 'checked_at',
 ]
@@ -161,6 +183,7 @@ PAPER_COLUMNS = [
     'paper_id', 'input_spec', 'spec_type', 'status', 'failure_reason', 'paper_title', 'paper_year',
     'paper_venue', 'paper_url', 'extraction_method', 'extraction_notes',
     'n_references', 'n_academic_like', 'n_low_confidence', 'n_verified', 'n_not_found', 'n_indeterminate', 'n_not_checked',
+    'n_not_a_public_work', 'n_not_indexed_expected',
     'n_with_errors', 'n_flagged', 'n_flagged_academic_like', 'n_duplicates_removed', 'elapsed_seconds',
     'completed_at',
 ]
@@ -506,6 +529,12 @@ def classify_outcome(
     sources (``--not-found-sources``). Sources that were not applicable or
     skipped never count, either way.
     """
+    from refchecker.core.not_found_kind import KIND_NOT_PUBLIC, KIND_UNPARSED, unverified_kind
+    kind, _sentence = unverified_kind(errors)
+    if kind == KIND_NOT_PUBLIC:
+        return OUTCOME_NOT_PUBLIC
+    if kind == KIND_UNPARSED:
+        return OUTCOME_NOT_CHECKED
     error_codes, _warnings, _info = _codes(errors)
     unverified = 'unverified' in error_codes or any(
         (error.get('warning_type') == 'unverified' or error.get('info_type') == 'unverified')
@@ -536,7 +565,7 @@ def classify_outcome(
             return OUTCOME_INDETERMINATE
         if not n_failed:
             return OUTCOME_NOT_FOUND
-        counted = len(negative_sources(answers, count_sources)) if count_sources else n_negative
+        counted = len(counted_negative_sources(answers, count_sources))
         if min_negative_sources and counted >= min_negative_sources:
             return OUTCOME_NOT_FOUND
         return OUTCOME_INDETERMINATE
@@ -630,6 +659,7 @@ def _matched_fields(verified_data: Optional[Dict[str, Any]], reference_url: Opti
         'matched_source': matched_source,
         'matched_id': matched_id,
         'matched_url': matched_url,
+        'matched_by': str(data.get('_match_basis') or ''),
         'matched_title': data.get('title') or '',
         'matched_authors': _author_names(data.get('authors')),
         'matched_year': data.get('year'),
@@ -642,7 +672,8 @@ def _similarities(reference: Dict[str, Any], matched: Dict[str, Any]) -> Dict[st
     result: Dict[str, Any] = {'title_similarity': None, 'author_match': None, 'first_author_match': None, 'year_delta': None}
     if not matched.get('matched_title') and not matched.get('matched_authors'):
         return result
-    cited_title = reference.get('title') or ''
+    # A title read from the DOI record is scored as the citation has it.
+    cited_title = reference.get('title_citation_text') or reference.get('title') or ''
     if cited_title and matched.get('matched_title'):
         try:
             from refchecker.utils.text_utils import calculate_title_similarity
@@ -689,7 +720,7 @@ LOCATOR_NOT_CHECKED = 'not_checked'
 #: Outcomes the occupied-locator check runs for: every source answered and
 #: none had the work. (Indeterminate rows are settled by --retry-indeterminate
 #: first; the retry pass runs the check on rows that end not_found.)
-LOCATOR_OUTCOMES = frozenset({OUTCOME_NOT_FOUND})
+LOCATOR_OUTCOMES = UNMATCHED_OUTCOMES
 
 
 def _pre_indexing_era(year: Any) -> Optional[bool]:
@@ -813,6 +844,34 @@ def apply_locator_check(row: Dict[str, Any], reference: Dict[str, Any], checker:
     except Exception as exc:  # the check must never break the export
         logger.debug('locator check failed: %s', exc)
         row['locator_check'] = 'failed'
+    if row.get('outcome') == OUTCOME_NOT_INDEXED and row.get('locator_check') == 'occupied' \
+            and row.get('locator_same_first_author') is not True:
+        # Another article stands at the cited place: "often not indexed" does
+        # not explain that. One by the cited first author can be the cited
+        # work under another translation of its title.
+        row.update({'outcome': OUTCOME_NOT_FOUND, 'verdict': OUTCOME_NOT_FOUND,
+                    'outcome_reason': '', 'outcome_reason_text': ''})
+        apply_flag(row)
+
+
+def _describe_outcome(outcome: str, reference: Dict[str, Any], errors: Optional[Sequence[Dict[str, Any]]]
+                      ) -> Tuple[str, str, str]:
+    """``(outcome, outcome_reason, outcome_reason_text)`` with the kind of "not found"."""
+    from refchecker.core.not_found_kind import LOCATOR_OCCUPIED_KEY, indexing_cues, not_public_marker
+    cues: List[Sequence[str]] = []
+    if outcome == OUTCOME_NOT_PUBLIC:
+        cues = next((error['unverified_cues'] for error in errors or [] if error.get('unverified_cues')), [])
+    elif outcome == OUTCOME_NOT_FOUND and not any(
+            error.get('error_type') in ('doi', 'arxiv_id', 'url') for error in errors or []):
+        cues = [] if any(error.get(LOCATOR_OCCUPIED_KEY) for error in errors or []) else indexing_cues(reference)
+        if cues:
+            outcome = OUTCOME_NOT_INDEXED
+        else:
+            # "(unpublished data)" on a journal citation: searched for, not
+            # found, and still flagged. The words are recorded.
+            marker = not_public_marker(reference)
+            cues = [marker] if marker else []
+    return outcome, '; '.join(cue[0] for cue in cues), '; '.join(cue[1] for cue in cues)
 
 
 def build_reference_row(
@@ -835,11 +894,15 @@ def build_reference_row(
         (reference.get('title') or '').strip() or reference.get('doi') or _arxiv_id(reference)
         or reference.get('pmid') or reference.get('url') or reference.get('cited_url')
     )
-    if not identifiable and outcome != OUTCOME_VERIFIED:
+    from refchecker.core.not_found_kind import KIND_UNPARSED, unverified_kind
+    if outcome != OUTCOME_VERIFIED and (not identifiable or unverified_kind(errors)[0] == KIND_UNPARSED):
         # Nothing to search for: the citation string was never parsed into a
         # title or identifier. A lookup of an empty reference proves nothing.
         outcome = OUTCOME_NOT_CHECKED
         info_codes = list(dict.fromkeys(info_codes + ['unparsed_reference']))
+        error_codes = [code for code in error_codes if code != 'unverified']
+    outcome, outcome_reason, outcome_reason_text = _describe_outcome(outcome, reference, errors)
+    merge = next((error for error in errors or [] if error.get('warning_type') == 'possible_deposit_merge'), {})
     matched = _matched_fields(verified_data if outcome == OUTCOME_VERIFIED else None,
                               reference_url if outcome == OUTCOME_VERIFIED else None)
     reference_type = classify_reference_type(reference)
@@ -855,7 +918,7 @@ def build_reference_row(
         queried = called_sources(answers)
         failed = failed_sources(answers)
         negative = len(negative_sources(answers))
-        negative_counted = len(negative_sources(answers, count_sources)) if count_sources else negative
+        negative_counted = len(counted_negative_sources(answers, count_sources))
     else:
         # A trace written before per-source states existed.
         queried = list(trace.get('queried') or [])
@@ -903,6 +966,8 @@ def build_reference_row(
         'academic_like': reference_type in ACADEMIC_TYPES,
         'pre_indexing_era': _pre_indexing_era(reference.get('year')),
         'outcome': outcome,
+        'outcome_reason': outcome_reason,
+        'outcome_reason_text': outcome_reason_text,
         'verdict': verdict,
         'error_codes': error_codes,
         # Errors that are only spelling variants (still counted as errors).
@@ -929,10 +994,19 @@ def build_reference_row(
         'hallucination_explanation': '',
         'deciding_stage': STAGE_DETERMINISTIC,
         'evidence_url': matched['matched_url'],
+        'title_as_parsed': reference.get('title_as_parsed') or '',
+        'title_repaired_from_doi': bool(reference.get('title_repaired_from_doi')),
+        'title_repair_doi': reference.get('title_repair_doi') or '',
+        'title_repair_match': reference.get('title_repair_match') or '',
+        'title_repair_similarity': reference.get('title_repair_similarity'),
+        'merge_title': merge.get('title_match_title') or '',
+        'merge_doi': merge.get('title_match_doi') or '',
+        'merge_source': merge.get('title_match_source') or '',
         'locator_check': LOCATOR_NOT_CHECKED,
         'locator_occupied_by_title': '',
         'locator_occupied_by_doi': '',
         'locator_title_similarity': None,
+        'locator_same_first_author': None,
         'locator_source': '',
         'locator_query': '',
         'flagged': False,
@@ -945,7 +1019,7 @@ def build_reference_row(
     }
     row.update(matched)
     row['ref_doi_source'] = doi_source(reference, matched.get('matched_id') or '')
-    if outcome in (OUTCOME_NOT_FOUND, OUTCOME_INDETERMINATE):
+    if outcome in UNMATCHED_OUTCOMES or outcome == OUTCOME_INDETERMINATE:
         try:
             row.update(near_miss(reference, trace.get('queries')))
         except Exception as exc:  # diagnostics must never break the export
@@ -961,8 +1035,8 @@ def build_reference_row(
 _REFERENCE_INPUT_KEYS = (
     'title', 'authors', 'year', 'venue', 'journal', 'booktitle', 'publisher', 'volume', 'issue', 'pages',
     'doi', 'url', 'cited_url', 'arxiv_id', 'pmid', 'pmcid', 'openalex_id', 'isbn', 'type', 'raw_text',
-    'raw_text_synthesized', 'first_author_only', 'crossref_doi_asserted_by', 'extraction_confidence',
-    'cited_volume', 'cited_first_page', 'doi_source',
+    'citation_note', 'raw_text_synthesized', 'first_author_only', 'crossref_doi_asserted_by', 'extraction_confidence',
+    'cited_volume', 'cited_first_page', 'doi_source', 'deposit_source',
 )
 
 
@@ -977,7 +1051,13 @@ def _json_safe(value: Any) -> Any:
 
 
 def reference_input(reference: Dict[str, Any]) -> Dict[str, Any]:
-    """The fields of *reference* that verification reads, JSON-safe."""
+    """The fields of *reference* that verification reads, JSON-safe.
+
+    A title read from the DOI record is stored as it was parsed, so a
+    re-verification repeats the repair instead of trusting it.
+    """
+    reference = dict(reference)
+    restore_parsed_fields(reference)
     return {
         key: _json_safe(reference.get(key))
         for key in _REFERENCE_INPUT_KEYS
@@ -1062,6 +1142,12 @@ def merge_retried_row(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any
     merged = dict(old)
     for key in VERIFICATION_COLUMNS:
         merged[key] = new.get(key)
+    # The verification columns, and so the outcomes, follow the new schema.
+    merged['schema_version'] = new.get('schema_version', old.get('schema_version'))
+    if old.get('title_repaired_from_doi') or new.get('title_repaired_from_doi'):
+        # The repair decides the title, authors and journal shown.
+        for key in ('ref_title', 'ref_authors', 'ref_venue'):
+            merged[key] = new.get(key)
     if 'reference_input' in new and 'reference_input' not in old:
         merged['reference_input'] = new['reference_input']
     return merged
@@ -1090,14 +1176,17 @@ def apply_flag(row: Dict[str, Any]) -> None:
       rules, or the LLM/web-search stage when enabled) returned LIKELY.
     * ``not_found`` — every queried source answered and none had the work, and
       the policy did not clear it (verdict is not UNLIKELY).
+    * ``not_indexed_expected`` — the same, for a citation with a feature of
+      works the sources often do not hold. It stays flagged, under its own
+      basis, because a fabricated citation can carry that feature.
 
-    ``indeterminate`` references are never flagged.
+    ``indeterminate`` and ``not_a_public_work`` references are never flagged.
     """
     verdict = (row.get('hallucination_verdict') or '').upper()
     if verdict == 'LIKELY':
         row['flagged'], row['flag_basis'] = True, 'hallucination_likely'
-    elif row.get('outcome') == OUTCOME_NOT_FOUND and verdict != 'UNLIKELY':
-        row['flagged'], row['flag_basis'] = True, 'not_found'
+    elif row.get('outcome') in UNMATCHED_OUTCOMES and verdict != 'UNLIKELY':
+        row['flagged'], row['flag_basis'] = True, row['outcome']
     else:
         row['flagged'], row['flag_basis'] = False, ''
 
@@ -1119,6 +1208,7 @@ def apply_final_assessment(row: Dict[str, Any], error_entry: Optional[Dict[str, 
             row['evidence_url'] = link
     if error_entry.get('_resolved_unverified_by_hallucination') and row.get('outcome') != OUTCOME_VERIFIED:
         row['outcome'] = OUTCOME_VERIFIED
+        row['outcome_reason'] = row['outcome_reason_text'] = ''
         row['verdict'] = 'verified'
         row['matched_source'] = error_entry.get('matched_database') or row.get('matched_source') or 'web search'
         row['matched_url'] = error_entry.get('ref_verified_url') or row.get('matched_url') or ''
@@ -1147,6 +1237,8 @@ def summarize_paper(paper: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -> Di
         'n_not_found': outcomes.get(OUTCOME_NOT_FOUND, 0),
         'n_indeterminate': outcomes.get(OUTCOME_INDETERMINATE, 0),
         'n_not_checked': outcomes.get(OUTCOME_NOT_CHECKED, 0),
+        'n_not_a_public_work': outcomes.get(OUTCOME_NOT_PUBLIC, 0),
+        'n_not_indexed_expected': outcomes.get(OUTCOME_NOT_INDEXED, 0),
         'n_with_errors': sum(1 for row in rows if any(code != 'unverified' for code in row.get('error_codes') or [])),
         'n_flagged': sum(1 for row in rows if row.get('flagged')),
         'n_flagged_academic_like': sum(1 for row in rows if row.get('flagged') and row.get('academic_like')),
@@ -1173,6 +1265,11 @@ def _aggregate(papers: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         'not_found': sum(int(paper.get('n_not_found') or 0) for paper in ok),
         'indeterminate': indeterminate,
         'not_checked': sum(int(paper.get('n_not_checked') or 0) for paper in ok),
+        'not_a_public_work': sum(int(paper.get('n_not_a_public_work') or 0) for paper in ok),
+        'not_indexed_expected': sum(int(paper.get('n_not_indexed_expected') or 0) for paper in ok),
+        # Comparable with not_found before schema 6.
+        'not_found_or_not_indexed': sum(
+            int(paper.get('n_not_found') or 0) + int(paper.get('n_not_indexed_expected') or 0) for paper in ok),
         'with_metadata_errors': sum(int(paper.get('n_with_errors') or 0) for paper in ok),
         'flagged_all': flagged_all,
         'flagged_academic_like': flagged_academic,
@@ -1203,6 +1300,8 @@ def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any
             excluded[f"not_academic_like:{row.get('reference_type')}"] += 1
         if row.get('outcome') == OUTCOME_NOT_CHECKED:
             excluded['not_checked'] += 1
+        if row.get('outcome') == OUTCOME_NOT_PUBLIC:
+            excluded['not_a_public_work'] += 1
         if row.get('outcome') == OUTCOME_INDETERMINATE:
             excluded['indeterminate'] += 1
         if not row.get('ref_title'):
@@ -1218,7 +1317,7 @@ def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any
     for row in rows:
         for name, entry in parse_source_answers(row.get('source_answers') or '').items():
             source_counts[name][entry.get('state', '')] += 1
-            if row.get('outcome') in (OUTCOME_NOT_FOUND, OUTCOME_INDETERMINATE):
+            if row.get('outcome') in UNMATCHED_OUTCOMES or row.get('outcome') == OUTCOME_INDETERMINATE:
                 unmatched_source_counts[name][entry.get('state', '')] += 1
 
     strata = []
@@ -1251,6 +1350,8 @@ def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any
             'Flags are candidates for manual review, not findings of fabrication.',
             'Report both denominators: all references and academic-paper-like references.',
             'Indeterminate references could not be checked (a source failed); they are never flagged.',
+            'not_found excludes not_indexed_expected; not_found_or_not_indexed is their sum, comparable with '
+            'not_found in exports before schema 6. References that describe no public work are counted apart.',
             'Rates from PDF-extracted references are inflated by extraction artefacts; stratify by extraction_method.',
         ],
     }
@@ -1869,6 +1970,7 @@ class ResearchRun:
             'input_list_sha256': hash_specs(self.input_specs),
             'input_count': len(self.input_specs),
             'structured_sources': list(self.structured_sources),
+            'extra_sources': list(self.config.get('extra_sources') or []),
             'thresholds': {
                 'not_found_min_negative_sources': self.min_negative_sources,
                 'not_found_sources': list(self.not_found_sources),

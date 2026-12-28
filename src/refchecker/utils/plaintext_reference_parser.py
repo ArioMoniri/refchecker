@@ -17,6 +17,8 @@ Two layers:
 * :func:`parse_reference_text` - parse one reference string into
   authors / title / venue / year / DOI / arXiv id / URL.  Recognised layouts:
 
+    - Vancouver             ``Author A, Author B. Title. J Example. 2015;10(2):100-5.``
+                            (see :mod:`refchecker.utils.vancouver_citation`)
     - quoted title          ``A. Author and B. Author, "Title," in Venue, 2015.``
     - year after authors    ``Ann Author and Bob Author. 2018. Title. Venue.``  (ACL / ACM)
     - parenthesised year    ``Author, A. (2018). Title. Venue.``               (APA)
@@ -28,7 +30,14 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
+from refchecker.utils.doi_utils import trim_doi
+from refchecker.utils.vancouver_citation import (
+    is_author_list, is_group_name, is_journal_before_locator, journal_and_place, parse_vancouver,
+)
+
 EXTRACTION_METHOD = 'plaintext-heuristic'
+#: ``layout`` of a citation that gives only the journal, year, volume and pages.
+JOURNAL_ONLY_LAYOUT = 'journal-only'
 
 # Below this share of references with a usable title and author the heuristic
 # result is considered a failed extraction rather than a reference list.
@@ -442,7 +451,8 @@ def _merge_surname_first_pieces(pieces: List[str], original: str) -> List[str]:
 # identifiers
 # ---------------------------------------------------------------------------
 
-_DOI_RE = re.compile(r'\b(10\.\d{4,9}/[^\s"<>]+)', re.I)
+# Old Wiley DOIs hold "<...>": 10.5555/(SICI)1097-0258(19980815)17:15<1661::AID-SIM968>3.0.CO;2-2
+_DOI_RE = re.compile(r'\b(10\.\d{4,9}/(?:\(SICI\)[^\s"]+|[^\s"<>]+))', re.I)
 _ARXIV_NEW_RE = re.compile(r'(?:arxiv[:\s]\s*|arxiv\.org/(?:abs|pdf)/|abs/)(\d{4}\.\d{4,5})(?:v\d+)?', re.I)
 _ARXIV_OLD_RE = re.compile(r'(?:arxiv[:\s]\s*|arxiv\.org/(?:abs|pdf)/)([a-z\-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?', re.I)
 _URL_RE = re.compile(r'(https?://[^\s<>"]+|www\.[^\s<>"]+)', re.I)
@@ -455,11 +465,7 @@ def extract_identifiers(text: str) -> Dict[str, str]:
     joined = re.sub(r'(https?://\S*[./\-_])\s+(?=[a-z0-9]\S*[./])', r'\1', text)
     doi_match = _DOI_RE.search(joined)
     if doi_match:
-        doi = doi_match.group(1).rstrip('.,;)]}')
-        # balanced parentheses inside DOIs such as 10.1016/S0004-3702(99)00052-1
-        if doi.count('(') > doi.count(')'):
-            doi = doi + ')'
-        result['doi'] = doi
+        result['doi'] = trim_doi(doi_match.group(1))
     arxiv_match = _ARXIV_NEW_RE.search(joined) or _ARXIV_OLD_RE.search(joined)
     if arxiv_match:
         result['arxiv_id'] = arxiv_match.group(1)
@@ -510,15 +516,41 @@ _MONTH = (r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|
           r'Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?')
 
 
+_QUOTE_PAIRS = {'“': '”', '"': '"', '‘': '’', '`': "'", "'": "'"}
+
+
+def _strip_outer_quotes(title: str) -> str:
+    """Drop quotes around the whole title, and keep quoted words inside it.
+
+    ``“Title”`` -> ``Title``; ``“Post-close” haemostasis`` and ``Therapy
+    “on demand”`` stay as they are. A quote without its partner is dropped.
+    """
+    title = title.strip()
+    while title:
+        first, last = title[0], title[-1]
+        if first in _QUOTE_PAIRS:
+            close = title.find(_QUOTE_PAIRS[first], 1)
+            if close == -1 or close == len(title) - 1:
+                title = (title[1:] if close == -1 else title[1:-1]).strip()
+                continue
+        if last in _QUOTE_PAIRS.values():
+            openers = [o for o, c in _QUOTE_PAIRS.items() if c == last]
+            if not any(o in title[:-1] for o in openers):
+                title = title[:-1].strip()
+                continue
+        break
+    return title
+
+
 def _clean_title(title: str) -> str:
     title = _collapse(title)
     # a URL glued to the title ("Title https://arxiv.org/abs/..." / "Title. URL https://...")
     title = re.sub(r'\s*(?:\bURL\b|\bAvailable\s+(?:at|from|online)\b|\bRetrieved\s+from\b|\[Online\])?:?\s*'
                    r'(?:https?://|www\.)\S*.*$', '', title, flags=re.I)
     title = re.sub(r'[.,;]?\s*(?:\bURL\b|\bAvailable\s+(?:at|online)\b|\[Online\])\s*:?$', '', title, flags=re.I)
-    title = title.strip(' \t"“”‘’\'`')
+    title = _strip_outer_quotes(title)
     title = re.sub(r'[,.;:]+$', '', title).strip()
-    title = title.strip('"“”')
+    title = _strip_outer_quotes(title)
     # ", 2019" tail left by @misc entries rendered as "Title, 2019."
     title = re.sub(r',\s*' + _YEAR_SUFFIX + r'$', '', title).strip()
     # ", May 2024" / ", December 12, 2023" / ", july" date tails of web references
@@ -573,7 +605,7 @@ def clean_venue(venue: str, year: Optional[int] = None) -> str:
     """Reduce a venue fragment to the venue name (drop year, pages, volume tails)."""
     venue = _collapse(venue)
     venue = _URL_RE.sub('', venue)
-    venue = re.sub(r'\b(?:doi|DOI)\s*:?\s*10\.\S+', '', venue)
+    venue = re.sub(r'\b(?:(?:doi|DOI)\s*:?\s*10\.\S+|10\.\d{4,9}/\S+)', '', venue)
     venue = re.sub(r'^(?:In|in)\s*:?\s+', '', venue)
     venue = re.sub(r'^(?:Proc\.|Proceedings)\s+of\s+the\s+', 'Proceedings of the ', venue)
     # year tails: ", 2017." / "(2017)" / " 2017"
@@ -679,13 +711,23 @@ def _prefix_may_grow_into_author_list(prefix: str) -> bool:
     return all(_is_name_token(t.strip('.')) or t.lower() in ('and', '&') for t in tokens)
 
 
+def _closing_quote_ends_title(text: str, end: int) -> bool:
+    """True when the quote that closes before *end* also ends the title.
+
+    In ``“Post-close” haemostasis using a device`` the quotes mark one word.
+    """
+    if re.search(r'[.,?!;:]\s*["”’\']{1,2}\s*$', text[:end]) or re.search(r'["”’\'][.,;:]\s*$', text[:end]):
+        return True
+    return not re.match(r'[a-zß-ÿ]', text[end:]) or bool(re.match(r'in:?\s+[A-Z]', text[end:]))
+
+
 def _split_title_venue(rest: str) -> Tuple[str, str]:
     """Split ``Title. Venue, year.`` into title and venue."""
     rest = rest.strip()
     if not rest:
         return '', ''
     quoted = re.match(r'^["“‘`]{1,2}(.+?)[,.]?["”’\']{1,2}[,.]?\s*(.*)$', rest)
-    if quoted and len(quoted.group(1)) > 5:
+    if quoted and len(quoted.group(1)) > 5 and _closing_quote_ends_title(rest, quoted.start(2)):
         return quoted.group(1), quoted.group(2)
     boundaries = sorted(set(_sentence_boundaries(rest)) | set(_lowercase_venue_boundaries(rest)))
     for end in boundaries:
@@ -780,6 +822,39 @@ def _strip_label(text: str) -> Tuple[str, str]:
     return '', text
 
 
+def _quotes_hold_title(body: str, start: int, end: int) -> bool:
+    """True when the quoted span is the whole title, not words quoted within one."""
+    if not _closing_quote_ends_title(body, end + len(body[end:]) - len(body[end:].lstrip())):
+        return False
+    before = body[:start].rstrip()
+    return (not before or before[-1] in '.,:;)]' or looks_like_author_list(before)
+            or bool(re.search(_YEAR_SUFFIX + r'$|\\[a-z]{2,20}$', before)))
+
+
+def _title_and_journal(title: str, venue: str, authors_read: bool) -> Tuple[str, str]:
+    """``(title, venue)`` once authors in the title position are passed over.
+
+    An author list, or a short group name, stands there when the list was not
+    read to its end: the title is then the next segment. When no further
+    title follows, a group name directly before ``Journal. year;volume`` is
+    kept after an author list that was read ("Guidelines of the FABLE Study
+    Group"), and otherwise there is no title.
+    """
+    def is_group(text: str) -> bool:
+        return is_group_name(text) and len(text.split()) <= 6
+
+    if not (is_author_list(title) or is_group(title)):
+        return title, venue
+    following, rest = _split_title_venue(venue)
+    following = _clean_title(following)
+    if rest and not is_author_list(following) and not is_group(following) \
+            and re.search(r'[a-z]{3}.*\s.*[a-z]{3}', following):
+        return following, rest
+    if authors_read and venue and is_group(title) and not re.match(r'(?:and|for|on\s+behalf)\b', title, re.I):
+        return title, venue
+    return '', venue or title
+
+
 def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
     """Parse one plain-text reference into structured fields.
 
@@ -800,11 +875,23 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
     authors_text, title, venue = '', '', ''
     layout = ''
 
+    # 0. Vancouver author list ("Alder B, Birch C. Title. J Example. 2015;10:1")
+    vancouver = parse_vancouver(body)
+    if vancouver:
+        title, venue = vancouver.title, vancouver.journal
+        year = vancouver.year or year
+        layout = 'vancouver'
+    # 0b. "J Example Radiol. 1999 Jun;39(6):467-71": no authors and no title
+    place = None if vancouver else journal_and_place(body)
+    if place:
+        venue, year = place
+        layout = JOURNAL_ONLY_LAYOUT
+
     # 1. quoted title
-    quoted = re.search(r'["“]\s*(.{4,}?)\s*[,.]?["”]', body) or \
+    quoted = None if layout else re.search(r'["“]\s*(.{4,}?)\s*[,.]?["”]', body) or \
         re.search(r'``\s*(.{4,}?)\s*[,.]?\'\'', body) or \
         re.search(r'(?<![A-Za-z])‘\s*(.{8,}?)\s*[,.]?’(?![A-Za-z])', body)
-    if quoted:
+    if quoted and _quotes_hold_title(body, quoted.start(), quoted.end()):
         candidate_authors = body[:quoted.start()].strip().rstrip(',.: ')
         year_tail = re.search(r'[\s,.(]*\(?' + _YEAR_SUFFIX + r'\)?[.,:]?$', candidate_authors)
         if year_tail and not looks_like_author_list(candidate_authors):
@@ -887,7 +974,14 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
         layout = 'title-only'
 
     title = _clean_title(title)
-    if layout == 'organisation-author':
+    if title and layout in ('sentence', 'title-only') and is_journal_before_locator(title, venue):
+        # "Alder B. J Example Radiol. 2015;10:100" names no title.
+        title, venue = '', title
+    if title:
+        title, venue = _title_and_journal(title, venue, bool(vancouver))
+    if vancouver:
+        authors = vancouver.authors
+    elif layout == 'organisation-author':
         # "The Gemma Team and Google" -> two organisations
         authors = [a.strip() for a in re.split(r'\s+(?:and|&)\s+', authors_text) if a.strip()]
     else:
@@ -920,6 +1014,8 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
 _BRACKET_NUM_RE = re.compile(r'(?m)^[ \t]*\[(\d{1,4})\][ \t]*')
 _BRACKET_ALPHA_RE = re.compile(r'(?m)^[ \t]*\[([A-Za-z][A-Za-zÀ-ɏ+\-]{0,12}\d{2,4}[a-z]?)\][ \t]*')
 _DOT_NUM_RE = re.compile(r'(?m)^[ \t]*(\d{1,4})\.[ \t]+(?=\S)')
+
+_PAREN_NUM_RE = re.compile(r'(?m)^[ \t]*\(?(\d{1,4})\)[ \t]+(?=\S)')
 
 _HEADING_RE = re.compile(r'^\s*(?:references|bibliography|references and notes|literature cited|works cited)\s*:?\s*$', re.I)
 
@@ -964,6 +1060,48 @@ def _sequential_subset(matches) -> list:
             kept.append(match)
             expected = number + 1
     return kept
+
+
+def _consecutive_labels(matches, text: str) -> list:
+    """Labels n, n+1, ... of a list whose first entry opens *text*, else [].
+
+    Two labels need more, since a wrapped line of one citation can start with
+    a number ("... phase\\n2. A trial in ..."): each entry has a year of its
+    own, the second one opens with authors, or the list starts at 1 and its
+    first entry ends as a sentence does.
+    """
+    if not matches or text[:matches[0].start()].strip():
+        return []
+    kept = [matches[0]]
+    for match in matches[1:]:
+        if int(match.group(1)) == int(kept[-1].group(1)) + 1:
+            kept.append(match)
+    if len(kept) != 2:
+        return kept if len(kept) > 2 else []
+    first, second = text[kept[0].end():kept[1].start()].strip(), text[kept[1].end():].strip()
+    if (re.search(_YEAR, first) and re.search(_YEAR, second)) or _looks_like_author_start(second.split('\n')[0]) \
+            or (int(kept[0].group(1)) == 1 and first.endswith(('.', ')', ']'))):
+        return kept
+    return []
+
+
+def _bracket_list_labels(matches, text: str) -> list:
+    """Labels "(1)" or "1)" of a numbered list, else [].
+
+    A wrapped issue number ("... Studies, 11\\n(1) pp. 10-20") and an
+    enumeration inside one citation look the same. So the first label must
+    open the text, all labels are written alike, and most entries have a year
+    or open with authors. Text before the first label would be lost otherwise.
+    """
+    if not matches or text[:matches[0].start()].strip():
+        return []
+    opened = '(' in matches[0].group(0)
+    labels = _sequential_subset([match for match in matches if ('(' in match.group(0)) == opened]) or \
+        [match for match in matches if ('(' in match.group(0)) == opened]
+    ends = [match.start() for match in labels[1:]] + [len(text)]
+    entries = [text[match.end():end].strip() for match, end in zip(labels, ends)]
+    citations = sum(1 for entry in entries if re.search(_YEAR, entry) or _looks_like_author_start(entry.split('\n')[0]))
+    return labels if citations * 2 > len(entries) else []
 
 
 def _looks_like_author_start(line: str) -> bool:
@@ -1054,7 +1192,8 @@ def split_reference_entries(bibliography_text: str) -> Tuple[List[str], str]:
     """Split a plain-text bibliography into single-reference strings.
 
     Returns ``(entries, style)`` where ``style`` is one of ``'numeric-bracket'``,
-    ``'alpha-bracket'``, ``'numeric-dot'``, ``'author-year'`` or ``''``.
+    ``'alpha-bracket'``, ``'numeric-dot'``, ``'numeric-paren'``, ``'author-year'``
+    or ``''``.
     """
     if not bibliography_text or not bibliography_text.strip():
         return [], ''
@@ -1078,9 +1217,16 @@ def split_reference_entries(bibliography_text: str) -> Tuple[List[str], str]:
     if len(alpha) >= 2:
         return _split_by_matches(text, alpha), 'alpha-bracket'
 
-    dotted = _sequential_subset(list(_DOT_NUM_RE.finditer(text)))
-    if len(dotted) >= 3:
-        return _split_by_matches(text, dotted), 'numeric-dot'
+    # "1. ... 2. ..." and "1) ... 2) ...". Labels of one list have one style.
+    for pattern, style in ((_DOT_NUM_RE, 'numeric-dot'), (_PAREN_NUM_RE, 'numeric-paren')):
+        labels = list(pattern.finditer(text))
+        if style == 'numeric-paren':
+            labels = _bracket_list_labels(labels, text)
+        numbered = _sequential_subset(labels)
+        if len(numbered) < 3:
+            numbered = _consecutive_labels(labels, text)
+        if numbered:
+            return _split_by_matches(text, numbered), style
 
     entries = _split_author_year(text)
     if len(entries) >= 2:
@@ -1114,7 +1260,7 @@ def is_plausible_reference(ref: Dict[str, Any]) -> bool:
     title = ref.get('title') or ''
     has_identifier = bool(ref.get('doi') or ref.get('arxiv_id') or ref.get('url'))
     if not title and not ref.get('authors'):
-        return False
+        return ref.get('layout') == JOURNAL_ONLY_LAYOUT
     if not ref.get('year') and not has_identifier and not ref.get('authors'):
         return False
     if len(title) > 400:
@@ -1173,7 +1319,10 @@ def parse_citation_string(text: str) -> Optional[Dict[str, Any]]:
     """
     if not text or not text.strip():
         return None
-    ref = parse_reference_text(text)
+    lines = text.strip().split('\n')
+    while len(lines) > 1 and (not lines[0].strip() or _HEADING_RE.match(lines[0])):
+        lines.pop(0)  # a pasted "References" heading is not an author
+    ref = parse_reference_text('\n'.join(lines))
     # prose ("Just a paragraph. No reference list here.") is not a citation:
     # a reference needs a year, an identifier or an author list besides its title
     if not is_plausible_reference(ref):

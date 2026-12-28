@@ -35,7 +35,9 @@ from refchecker.config.settings import get_config
 from refchecker.utils.source_trace import logs_query
 from refchecker.utils.doi_utils import compare_dois, extract_doi_from_url, normalize_doi
 from refchecker.utils.error_utils import format_doi_mismatch, format_year_mismatch
-from refchecker.utils.text_utils import clean_title_for_search, compare_authors, find_best_match
+from refchecker.utils.text_utils import (
+    calculate_title_similarity, clean_title_for_search, compare_authors, find_best_match,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +134,40 @@ def _first_surname(authors: Any) -> str:
         if len(surname) >= 2:
             return surname
     return ''
+
+
+def record_errors(reference: Dict[str, Any], candidate: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Author, year and DOI differences between the citation and a matched record."""
+    errors: List[Dict[str, Any]] = []
+    cited_authors = [a for a in reference.get('authors') or [] if a]
+    if cited_authors and candidate.get('authors'):
+        authors_match, author_error = compare_authors(cited_authors, candidate['authors'])
+        if not authors_match:
+            errors.append({
+                'error_type': 'author',
+                'error_details': author_error,
+                'ref_authors_correct': ', '.join(author['name'] for author in candidate['authors']),
+            })
+    cited_year = reference.get('year')
+    record_year = candidate.get('year')
+    if cited_year and record_year:
+        try:
+            if abs(int(cited_year) - int(record_year)) > 1:
+                errors.append({
+                    'warning_type': 'year',
+                    'warning_details': format_year_mismatch(cited_year, record_year),
+                    'ref_year_correct': record_year,
+                })
+        except (TypeError, ValueError):
+            pass
+    cited_doi = reference.get('doi') or extract_doi_from_url(reference.get('url') or '') or ''
+    if cited_doi and candidate.get('doi') and not compare_dois(normalize_doi(cited_doi), candidate['doi']):
+        errors.append({
+            'error_type': 'doi',
+            'error_details': format_doi_mismatch(cited_doi, candidate['doi']),
+            'ref_doi_correct': candidate['doi'],
+        })
+    return errors
 
 
 class PubMedReferenceChecker:
@@ -288,6 +324,12 @@ class PubMedReferenceChecker:
                 records.append(self._to_verified_data(record))
         return records
 
+    def records_at_locator(self, journal: str, volume: str, first_page: str, year: int) -> List[Dict[str, Any]]:
+        """Records of *journal* that start on *first_page* of *volume* in *year*."""
+        name = re.sub(r'["\[\]]', ' ', journal).strip()
+        pmids = self._esearch(f'"{name}"[journal] AND {volume}[vi] AND {first_page}[pg] AND {year}[dp]')
+        return self._esummary(pmids)
+
     def search(self, reference: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Candidate records for *reference* (title + first author + year, then title alone)."""
         title = clean_title_for_search(reference.get('title') or '')
@@ -356,12 +398,49 @@ class PubMedReferenceChecker:
             'externalIds': external,
             'url': PUBMED_RECORD_URL.format(pmid=pmid) if pmid else '',
             'publication_types': list(record.get('pubtype') or []),
+            'language': [str(lang) for lang in record.get('lang') or []],
+            'vernacular_title': _clean_record_title(record.get('vernaculartitle') or ''),
+            # PubMed gives the English translation of a title in brackets.
+            'title_is_translation': str(record.get('title') or '').lstrip().startswith('['),
             '_matched_database': 'PubMed',
             'source': 'pubmed',
         }
         if doi:
             data['doi'] = doi
         return data
+
+    @staticmethod
+    def _is_listed_work(reference: Dict[str, Any], record: Dict[str, Any]) -> bool:
+        """Whether a record found by PMID is the work the citation names.
+
+        A PMID in PubMed's own reference lists was assigned by NLM's matching,
+        not by the authors, so the citation text must agree with the record:
+        its title, or for an untitled citation the first author and year, or
+        the journal, year, volume and first page.
+        """
+        if reference.get('deposit_source') != 'pubmed_reference_list':
+            return True
+        from refchecker.utils.doi_title_repair import _find, _locate, _words
+        title, raw = str(reference.get('title') or ''), str(reference.get('raw_text') or '')
+        if title and calculate_title_similarity(title, record.get('title') or '') >= SIMILARITY_THRESHOLD:
+            return True
+        if record.get('title') and _locate(record['title'], raw):
+            return True
+        if title:
+            return False
+        year = str(record.get('year') or '')
+        words = [word.text for word in _words(raw)]
+        if not year or year not in words:
+            return False
+        surname = [word.text for word in _words(_first_surname(record.get('authors')))]
+        if surname and _find(surname, words[:words.index(year)]) >= 0:
+            return True
+        from refchecker.checkers.locator_match import _same_journal
+        from refchecker.core.locator_check import _page_parts, cited_locator
+        journal, volume, first_page = cited_locator(reference)
+        cited, start = _page_parts(first_page), _page_parts(record.get('pages'))
+        return bool(journal and volume and volume == str(record.get('volume') or '').strip()
+                    and cited and start and cited[:2] == start[:2] and _same_journal(journal, record))
 
     # -- verification ----------------------------------------------------------
     def verify_reference(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
@@ -376,6 +455,8 @@ class PubMedReferenceChecker:
         if pmid:
             records = self._esummary([pmid])
             candidate = records[0] if records else None
+            if candidate is not None and not self._is_listed_work(reference, candidate):
+                candidate = None
         if candidate is None:
             title = clean_title_for_search(reference.get('title') or '')
             if not title:
@@ -390,33 +471,4 @@ class PubMedReferenceChecker:
                 return None, [], None
             candidate = best
 
-        errors: List[Dict[str, Any]] = []
-        cited_authors = [a for a in reference.get('authors') or [] if a]
-        if cited_authors and candidate.get('authors'):
-            authors_match, author_error = compare_authors(cited_authors, candidate['authors'])
-            if not authors_match:
-                errors.append({
-                    'error_type': 'author',
-                    'error_details': author_error,
-                    'ref_authors_correct': ', '.join(author['name'] for author in candidate['authors']),
-                })
-        cited_year = reference.get('year')
-        record_year = candidate.get('year')
-        if cited_year and record_year:
-            try:
-                if abs(int(cited_year) - int(record_year)) > 1:
-                    errors.append({
-                        'warning_type': 'year',
-                        'warning_details': format_year_mismatch(cited_year, record_year),
-                        'ref_year_correct': record_year,
-                    })
-            except (TypeError, ValueError):
-                pass
-        cited_doi = reference.get('doi') or extract_doi_from_url(reference.get('url') or '') or ''
-        if cited_doi and candidate.get('doi') and not compare_dois(normalize_doi(cited_doi), candidate['doi']):
-            errors.append({
-                'error_type': 'doi',
-                'error_details': format_doi_mismatch(cited_doi, candidate['doi']),
-                'ref_doi_correct': candidate['doi'],
-            })
-        return candidate, errors, candidate.get('url') or None
+        return candidate, record_errors(reference, candidate), candidate.get('url') or None

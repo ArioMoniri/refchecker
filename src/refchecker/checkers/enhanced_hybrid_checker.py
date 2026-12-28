@@ -123,7 +123,8 @@ class EnhancedHybridReferenceChecker:
                  debug_mode: bool = False,
                  cache_dir: Optional[str] = None,
                  enable_pubmed: bool = True,
-                 ncbi_api_key: Optional[str] = None):
+                 ncbi_api_key: Optional[str] = None,
+                 extra_sources: Any = None):
         """
         Initialize the enhanced hybrid reference checker
         
@@ -140,6 +141,8 @@ class EnhancedHybridReferenceChecker:
             enable_pubmed: Whether to search PubMed (NCBI E-utilities)
             ncbi_api_key: NCBI API key (default: NCBI_API_KEY); raises the
                 PubMed limit from 3 to 10 requests per second
+            extra_sources: Names of optional sources to ask last (none by
+                default; see refchecker.checkers.extra_sources)
         """
         self.contact_email = contact_email
         self.debug_mode = debug_mode
@@ -354,6 +357,32 @@ class EnhancedHybridReferenceChecker:
         self._api_sem_wait_time: Dict[str, float] = {k: 0.0 for k in self.api_stats}
         self._api_retry_sleep_time: float = 0.0
         self._api_time_lock = threading.Lock()
+
+        self.extra_sources: Dict[str, Any] = {}
+        self.enable_extra_sources(extra_sources)
+
+    def enable_extra_sources(self, names: Any) -> None:
+        """Ask these optional sources as well (replaces an earlier choice).
+
+        Raises ``ValueError`` for a name that is not offered.
+        """
+        from refchecker.checkers.extra_sources import EXTRA_SOURCES, parse_extra_sources
+        chosen: Dict[str, Any] = {}
+        for name in parse_extra_sources(names):
+            source = EXTRA_SOURCES[name]
+            checker = self._initialize_checker(source.module, source.class_name, source.label)
+            if checker is None:
+                continue
+            checker.cache_dir = self.cache_dir
+            chosen[name] = checker
+            self.api_stats.setdefault(name, {
+                'success': 0, 'failure': 0, 'avg_time': 0, 'throttled': 0,
+                'no_match': 0, 'error': 0, 'not_applicable': 0, 'skipped': 0,
+            })
+            self._api_total_time.setdefault(name, 0.0)
+            self._api_sem_wait_time.setdefault(name, 0.0)
+            self._api_semaphores.setdefault(name, threading.Semaphore(1))
+        self.extra_sources = chosen
     
     def _update_api_stats(self, api_name: str, success: bool, duration: float):
         """Update API performance statistics"""
@@ -533,6 +562,8 @@ class EnhancedHybridReferenceChecker:
             'acl_anthology': 'ACL Anthology',
             'pubmed': 'PubMed',
             'datacite': 'DataCite',
+            'europe_pmc': 'Europe PMC',
+            'open_library': 'Open Library',
         }.get(api_name, api_name.replace('_', ' '))
 
     def _annotate_match_source(
@@ -2129,7 +2160,11 @@ class EnhancedHybridReferenceChecker:
         """
         if not isinstance(verified_data, dict) or errors is None:
             return
-        cited_title = reference.get('title') or ''
+        if any(entry.get('info_type') == 'matched_by_locator' or entry.get('warning_type') == 'possible_deposit_merge'
+               for entry in errors):
+            return  # the titles are known to differ, and the finding says so
+        # A title read from the DOI record is compared as the citation wrote it.
+        cited_title = reference.get('title_citation_text') or reference.get('title') or ''
         matched_title = verified_data.get('title') or ''
         if isinstance(matched_title, list):
             matched_title = matched_title[0] if matched_title else ''
@@ -2153,6 +2188,197 @@ class EnhancedHybridReferenceChecker:
             'ref_title_correct': matched_title,
         })
 
+    def would_repair_title(self, reference: Dict[str, Any], record: Dict[str, Any]) -> bool:
+        """True when *record*, found by the cited DOI, supplies a title the parse got wrong."""
+        from refchecker.utils.doi_title_repair import clean_record_title, find_title_repair
+        from refchecker.utils.text_utils import compare_titles_with_latex_cleaning
+        doi = self._cited_doi(reference)
+        if not doi or doi.startswith('10.48550/arxiv.') or doi not in self._record_dois(record):
+            return False
+        title = str(reference.get('title') or '')
+        if title and compare_titles_with_latex_cleaning(title, clean_record_title(record.get('title'))) >= 0.8:
+            return False
+        return find_title_repair(reference, record) is not None
+
+    def _repair_title_from_doi(self, reference, verified_data, errors) -> List[Dict[str, Any]]:
+        """Read a badly parsed title from the record of the cited DOI.
+
+        See :mod:`refchecker.utils.doi_title_repair` for the conditions. Only
+        the title finding is dropped. Authors and journal are compared again
+        when the citation text around the title gives them; every other
+        finding stays.
+        """
+        errors = list(errors or [])
+        if not isinstance(verified_data, dict) or any(e.get('error_type') == 'unverified' for e in errors):
+            return errors
+        has_title_finding = any('title' in (e.get('error_type'), e.get('warning_type')) for e in errors)
+        if (reference.get('title') and not has_title_finding) or not self.would_repair_title(reference, verified_data):
+            return errors
+        from refchecker.utils.doi_title_repair import find_title_repair, repair_note, repair_updates, wording_differences
+        from refchecker.utils.error_utils import create_venue_warning, format_title_mismatch
+        from refchecker.utils.text_utils import are_venues_substantially_different, compare_authors
+        updates = repair_updates(
+            reference, verified_data, find_title_repair(reference, verified_data), self._cited_doi(reference),
+            authors_disputed=any((e.get('error_type') or '').startswith('author') for e in errors),
+        )
+        kept = [e for e in errors if 'title' not in (e.get('error_type'), e.get('warning_type'))]
+        record_authors = [a if isinstance(a, dict) else {'name': str(a)} for a in verified_data.get('authors') or []]
+        record_authors = [a for a in record_authors if a.get('name')]
+        if 'authors' in updates and record_authors:
+            kept = [e for e in kept if not (e.get('error_type') or '').startswith('author')]
+            matches, message = compare_authors(updates['authors'], record_authors)
+            if not matches:
+                kept.append({
+                    'error_type': 'author', 'error_details': message,
+                    'ref_authors_correct': ', '.join(a['name'] for a in record_authors),
+                })
+        if 'venue' in updates:
+            kept = [e for e in kept if 'venue' not in (e.get('error_type'), e.get('warning_type'))]
+            record_venue = _venue_text(verified_data.get('venue') or verified_data.get('journal'))
+            if record_venue and are_venues_substantially_different(
+                    updates['venue'], record_venue, paper_title=updates['title']):
+                kept.append(create_venue_warning(updates['venue'], record_venue))
+        reference.update(updates)
+        kept.append(repair_note(updates))
+        cited_text = updates.get('title_citation_text') or ''
+        changed = wording_differences(cited_text, updates['title']) if cited_text else []
+        if changed:
+            kept.append({
+                'warning_type': 'title',
+                'warning_details': format_title_mismatch(cited_text, updates['title']) + ' (wording differs: '
+                + '; '.join(f"'{cited}' vs '{record}'" for cited, record in changed) + ')',
+                'ref_title_correct': updates['title'],
+            })
+        return kept
+
+    def _check_deposit_merge(self, reference, verified_data, errors) -> List[Dict[str, Any]]:
+        """Replace the title finding when a deposited entry mixes two references.
+
+        One title search, only for an entry of a deposited reference list whose
+        DOI record has the cited authors but another title (see
+        :mod:`refchecker.checkers.deposit_merge`).
+        """
+        errors = errors or []
+        if not reference.get('deposit_source') or not isinstance(verified_data, dict) or not self.crossref:
+            return errors
+        if any((e.get('error_type') or '').startswith('author') for e in errors):
+            return errors  # the DOI record is not by the cited authors
+        if not any(e.get('error_type') == 'title' for e in errors) or \
+                self._cited_doi(reference) not in self._record_dois(verified_data):
+            return errors
+        from refchecker.checkers import deposit_merge
+        from refchecker.utils.text_utils import clean_title_for_search
+        if not deposit_merge.is_candidate(reference, verified_data):
+            return errors
+        try:
+            self.crossref._reset_lookup_failures()
+            candidates = self.crossref.search_works(clean_title_for_search(reference['title']))
+            if self.crossref._lookup_failure_count():
+                return errors  # could not ask: the title error stands
+        except Exception as exc:
+            logger.debug('Deposit merge search failed: %s', exc)
+            return errors
+        other = deposit_merge.other_work(reference, verified_data, candidates)
+        if other is None:
+            return errors
+        warning = deposit_merge.merge_warning(
+            verified_data, str(verified_data.get('_matched_database') or 'CrossRef'), other, 'CrossRef')
+        return [e for e in errors if 'title' not in (e.get('error_type'), e.get('warning_type'))] + [warning]
+
+    def prefetch_dois(self, references: List[Dict[str, Any]]) -> int:
+        """Fetch the Crossref records of many cited DOIs in a few requests.
+
+        Only fills the memo the DOI lookup reads; a DOI without an answer goes
+        through the ordinary single lookup, so results are the same without it.
+        Returns the number of records fetched.
+        """
+        fetch = getattr(self.crossref, 'prefetch_works', None) if self.crossref else None
+        if not callable(fetch):
+            return 0
+        dois = [doi for doi in (self._cited_doi(reference) for reference in references)
+                if doi and not doi.startswith('10.48550/arxiv.')]
+        try:
+            return int(fetch(dois) or 0)
+        except Exception as exc:
+            logger.debug('DOI prefetch failed: %s', exc)
+            return 0
+
+    def _source_names(self) -> List[str]:
+        """Names of the configured sources, in the order they are asked."""
+        names = [key for key, _label, _checker in self._iter_local_db_checkers()]
+        for name in ('semantic_scholar', 'crossref', 'openalex', 'pubmed', 'dblp', 'acl_anthology', 'paperclip',
+                     'arxiv_citation', 'openreview', 'official_proceedings', 'institutional_reports', 'datacite'):
+            if getattr(self, name, None):
+                names.append(name)
+        return names + list(getattr(self, 'extra_sources', None) or {})
+
+    def _unsearchable_result(self, reference: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The finding for a citation there is nothing to search for, or None.
+
+        Either it describes no public work, or no title or identifier could
+        be read from it. No source is asked, and none counts as a negative.
+        """
+        from refchecker.core.not_found_kind import (
+            KIND_NOT_PUBLIC, KIND_UNPARSED, not_public_cue, not_public_error, unparsed_error,
+        )
+        cue = not_public_cue(reference)
+        if cue is None:
+            has_identifier = any(reference.get(key) for key in (
+                'doi', 'url', 'cited_url', 'pmid', 'pmcid', 'arxiv_id', 'externalIds'))
+            if (reference.get('title') or '').strip() or has_identifier:
+                return None
+            if self.arxiv_citation and self.arxiv_citation.is_arxiv_reference(reference):
+                return None
+        reason = KIND_NOT_PUBLIC if cue else KIND_UNPARSED
+        for name in self._source_names():
+            self._note_source_answer(name, STATE_NOT_APPLICABLE, reason)
+        return not_public_error(cue) if cue else unparsed_error()
+
+    def _locator_checker(self):
+        """Looks up what stands at a cited place, or None without PubMed."""
+        if not getattr(self, 'pubmed', None):
+            return None
+        from refchecker.core.locator_check import LocatorChecker
+        return LocatorChecker(pubmed=self.pubmed, email=self.contact_email, use_crossref=bool(self.crossref))
+
+    def _try_locator_match(self, reference, attempted_apis, failed_apis):
+        """Find a citation with a translated title by its place in the journal."""
+        if not getattr(self, 'pubmed', None) or not hasattr(self.pubmed, 'records_at_locator'):
+            return None
+        if any(api['name'] == 'pubmed' and api.get('active', True) for api in failed_apis):
+            return None
+        from refchecker.checkers.locator_match import cited_place, find_by_locator, locator_note
+        if cited_place(reference) is None:
+            return None
+        try:
+            record = find_by_locator(reference, self.pubmed)
+        except Exception as exc:
+            # PubMed answered the title search but not this one, so it has not
+            # said that it does not hold the work.
+            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+            failure = ('timeout' if isinstance(exc, requests.exceptions.Timeout)
+                       else 'throttled' if status == 429 else 'server_error' if status and status >= 500 else 'other')
+            self._append_attempted_api(attempted_apis, 'pubmed')
+            self._note_source_answer('pubmed', STATE_FAILED, normalize_failure_reason(failure))
+            failed_apis.append({
+                'name': 'pubmed', 'instance': self.pubmed, 'failure_type': failure,
+                'failure_detail': self._format_failure_detail('pubmed', failure, str(exc) or None), 'active': True,
+            })
+            return None
+        if record is None:
+            return None
+        from refchecker.utils.text_utils import compare_authors
+        errors = [locator_note(reference, record)]
+        matches, message = compare_authors([a for a in reference.get('authors') or [] if a], record['authors'])
+        if not matches:
+            errors.append({
+                'error_type': 'author', 'error_details': message,
+                'ref_authors_correct': ', '.join(author['name'] for author in record['authors']),
+            })
+        record['_match_basis'] = 'locator'
+        self._note_source_answer('pubmed', STATE_FOUND)
+        return self._annotate_match_source(record, 'pubmed', self.pubmed), errors, record.get('url') or None
+
     def verify_reference(self, reference: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[str]]:
         """Verify a reference and apply the shared severity policy."""
         from refchecker.utils.error_utils import apply_severity_policy
@@ -2172,15 +2398,24 @@ class EnhancedHybridReferenceChecker:
         # and would otherwise skip the fixups. Idempotent, so paths that also
         # apply them earlier are unaffected.
         fixup_reference_fields(reference)
+        # A reference verified before may hold a title read from its DOI
+        # record: start again from the citation as it was parsed.
+        from refchecker.utils.doi_title_repair import restore_parsed_fields
+        restore_parsed_fields(reference)
 
         self._open_source_trace(None, None)
         verified_data = None
         try:
             verified_data, errors, url = self._verify_reference_core(reference)
+            errors = self._repair_title_from_doi(reference, verified_data, errors)
+            errors = self._check_deposit_merge(reference, verified_data, errors)
         finally:
             # Record which sources were asked and which could not answer, so
             # reports can tell "not found" from "could not check".
             self._stamp_source_trace(reference, verified_data)
+
+        from refchecker.core.not_found_kind import describe_unmatched
+        describe_unmatched(reference, errors, verified_data, url, self._locator_checker())
 
         # Post-process: ArXiv re-verify, independent ArXiv ID check
         verified_data, errors, url = self._postprocess_verification(
@@ -2405,6 +2640,9 @@ class EnhancedHybridReferenceChecker:
         failed_apis = []
         attempted_apis = []
         self._open_source_trace(attempted_apis, failed_apis)
+        unsearchable = self._unsearchable_result(reference)
+        if unsearchable is not None:
+            return None, [unsearchable], None
         db_not_found = False
         incomplete_data = None
         is_arxiv = self.arxiv_citation and self.arxiv_citation.is_arxiv_reference(reference)
@@ -2602,6 +2840,12 @@ class EnhancedHybridReferenceChecker:
                     'active': True,
                 })
 
+        # A translated title cannot be found by title; its place in the
+        # journal identifies it.
+        locator_result = self._try_locator_match(reference, attempted_apis, failed_apis)
+        if locator_result is not None:
+            return locator_result
+
         # Prefer authoritative proceedings to incomplete database metadata.
         if getattr(self, 'official_proceedings', None):
             self._append_attempted_api(attempted_apis, 'official_proceedings')
@@ -2647,6 +2891,18 @@ class EnhancedHybridReferenceChecker:
             if dc_result is not None:
                 logger.debug("Enhanced Hybrid: DataCite verification succeeded")
                 return dc_result
+
+        # PHASE 3.7: optional sources the user turned on.
+        for name, checker in (getattr(self, 'extra_sources', None) or {}).items():
+            self._append_attempted_api(attempted_apis, name)
+            data, errors, url, success, failure_type, failure_detail = self._try_api(name, checker, reference)
+            if success and self._is_data_complete(data, reference):
+                return data, errors, url
+            if not success and failure_type not in ('none', 'not_found'):
+                failed_apis.append({
+                    'name': name, 'instance': checker, 'failure_type': failure_type,
+                    'failure_detail': failure_detail, 'active': True,
+                })
 
         # If all APIs failed, return unverified with source tracking metadata
         active_failures = [api for api in failed_apis if api.get('active', True)]
