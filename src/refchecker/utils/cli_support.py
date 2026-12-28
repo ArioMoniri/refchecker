@@ -57,6 +57,18 @@ def positive_float(value: str) -> float:
     return number
 
 
+def database_path_error(args: Any) -> Optional[str]:
+    """Why a --database-dir or per-database option cannot be used, else None."""
+    if args.database_dir and not os.path.isdir(os.path.expanduser(args.database_dir)):
+        return f'--database-dir {args.database_dir}: no such folder'
+    for name in ('s2_db', 'db_path', 'openalex_db', 'crossref_db', 'dblp_db', 'acl_db'):
+        path = getattr(args, name, None)
+        if path and not os.path.exists(os.path.expanduser(path)):
+            return (f"--{name.replace('_', '-')} {path}: no such file. "
+                    'academic-refchecker --update-databases creates it')
+    return None
+
+
 def output_path_error(path: Optional[str]) -> Optional[str]:
     """Why *path* cannot be written, checked before a long run. Creates its folder."""
     if not path or path == '-':

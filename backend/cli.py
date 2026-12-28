@@ -30,14 +30,16 @@ import json
 import asyncio
 import argparse
 import contextlib
+import errno
 import logging
+import socket
 from pathlib import Path
 
 from refchecker.utils.extraction_status import (
     EXIT_CODE_ERROR, EXIT_CODE_EXTRACTION_FAILED, EXIT_CODE_INTERRUPTED, EXIT_CODE_OK, EXTRACTION_FAILED_STATUS,
 )
 from refchecker.utils.cli_support import (
-    CliParser, leave, output_path_error, positive_float, positive_int, print_error, save_stdin_document, write_file_atomically,
+    CliParser, database_path_error, leave, output_path_error, positive_float, positive_int, print_error, save_stdin_document, write_file_atomically,
 )
 
 
@@ -141,8 +143,27 @@ def _apply_db_env(args):
         os.environ["REFCHECKER_ACL_DB_PATH"] = args.acl_db
 
 
+def _listen_error(host, port):
+    """Why the server cannot listen on *host*:*port*, else None."""
+    try:
+        info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)[0]
+        with socket.socket(info[0], info[1]) as probe:
+            if os.name != "nt":  # there the option would allow a port in use
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(info[4])
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            return f"port {port} is already in use. Is RefChecker already running? Otherwise choose another one with --port"
+        return f"cannot listen on {host}, port {port}: {exc.strerror or exc}"
+    return None
+
+
 def run_serve(args):
     """Start the uvicorn server (the historical ``refchecker-webui`` behaviour)."""
+    problem = database_path_error(args)
+    if problem:
+        print_error(problem)
+        return 1
     _apply_db_env(args)
     if not 0 < args.port < 65536:
         print_error(f"--port {args.port} is not a port number (1 to 65535)")
@@ -152,6 +173,11 @@ def run_serve(args):
         import uvicorn
     except ImportError:
         print_error("uvicorn is not installed. Install it with: pip install 'academic-refchecker[webui]'")
+        return 1
+
+    problem = _listen_error(args.host, args.port)
+    if problem:
+        print_error(problem)
         return 1
 
     # Check if static frontend is bundled
@@ -1385,6 +1411,9 @@ def _prepare_check(args):
             return "--check-hallucinations with --no-llm needs --hallucination-provider"
     if args.corrections and not args.export:
         return "--corrections has no effect without --export"
+    problem = database_path_error(args)
+    if problem:
+        return problem
     for path in args.export or []:
         if os.path.splitext(path)[1].lower() not in _EXPORT_FORMATS:
             return f"--export {path}: the name must end in {', '.join(_EXPORT_FORMATS)}"

@@ -64,7 +64,7 @@ from refchecker.utils.url_utils import (
 )
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.cli_support import (
-    CliParser, ResultStream, leave, output_path_error, positive_int, print_error, save_stdin_document, write_file_atomically,
+    CliParser, ResultStream, database_path_error, leave, output_path_error, positive_int, print_error, save_stdin_document, write_file_atomically,
 )
 from refchecker.utils.config_validator import ConfigValidator
 from refchecker.utils.text_files import read_text_file
@@ -7808,13 +7808,9 @@ def _output_option_error(args):
         if getattr(args, name) and not any(getattr(args, option) for option in needed):
             choices = ' or '.join(f"--{option.replace('_', '-')}" for option in needed)
             return f"--{name.replace('_', '-')} has no effect without {choices}"
-    if not args.update_databases:
-        if args.database_dir and not os.path.isdir(os.path.expanduser(args.database_dir)):
-            return f"--database-dir {args.database_dir}: no such folder"
-        for name in ('s2_db', 'db_path', 'openalex_db', 'crossref_db', 'dblp_db', 'acl_db'):
-            path = getattr(args, name)
-            if path and not os.path.exists(os.path.expanduser(path)):
-                return f"--{name.replace('_', '-')} {path}: no such file. --update-databases creates it"
+    problem = None if args.update_databases else database_path_error(args)
+    if problem:
+        return problem
     if args.openalex_since:
         try:
             datetime.date.fromisoformat(args.openalex_since)

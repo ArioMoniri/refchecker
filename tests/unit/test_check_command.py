@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import signal
+import socket
 import sys
 import threading
 
@@ -209,3 +210,19 @@ def test_requests_carry_no_built_in_contact_address(monkeypatch):
     assert '@' not in corpus.client_identity()
     monkeypatch.setenv('REFCHECKER_CONTACT_EMAIL', 'someone@example.org')
     assert 'mailto:someone@example.org' in corpus.client_identity()
+
+
+def test_serve_says_what_to_do_when_the_port_is_taken(monkeypatch, capsys):
+    with socket.socket() as taken:
+        taken.bind(('127.0.0.1', 0))
+        taken.listen()
+        monkeypatch.setattr(sys, 'argv', ['refchecker-webui', '--host', '127.0.0.1', '--port', str(taken.getsockname()[1])])
+        assert cli.main() == 1
+    assert 'already in use' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('command', [['serve'], ['check', '--paper', 'refs.bib']])
+def test_a_missing_database_is_reported_before_any_work(monkeypatch, capsys, command):
+    monkeypatch.setattr(sys, 'argv', ['refchecker-webui', *command, '--s2-db', 'none.db'])
+    assert cli.main() == 1
+    assert '--s2-db none.db: no such file' in capsys.readouterr().err
