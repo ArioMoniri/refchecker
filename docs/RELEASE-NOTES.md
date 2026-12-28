@@ -24,7 +24,8 @@ The newest build is first. For every build (including patch releases), see the
 - **Prompts** mark the text of a paper as data, so that it cannot give the model instructions.
 - **AI-text scores** are no longer given for text that is not in English, and are worded as scores, not as authorship.
 - **Research export schema 7**: `place_*`, `author_near_miss*`, `ref_issue` and `repeats_ref_index` columns, and counts per journal in `PREFIX.journals.csv`. `n_duplicates_removed` is always 0, because repeats are kept (`n_repeated_references`).
-- Verification logic version 16, so cached verdicts are checked again once.
+- Verification logic version 16: references checked by an earlier version are looked up again once, so first checks after the update take longer.
+- **Limits**: a cited page over 10 MB, a cited PDF over 60 MB or a paper over 100 MB is reported as too large.
 
 **Fixes**
 - Counts and statuses agree between the summary, lists, sidebar and exports. Undo puts a reference back in its place, and cancel says when it failed.
@@ -37,6 +38,7 @@ The newest build is first. For every build (including patch releases), see the
 **Security and privacy**
 - Links from a paper can no longer make RefChecker open private network addresses, and only administrators of a shared server can use an internal model address.
 - On a shared server, sentences from one user's manuscript are no longer stored with shared references.
+- A reference in the shared library counts as verified only when the server itself checked it. Entries from earlier versions stay listed but are not reused.
 - Titles of references can no longer run code in the 3D graph, and unsafe links are not made clickable in reports.
 - Requests to outside services no longer carry a developer's e-mail address.
 
