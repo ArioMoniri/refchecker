@@ -153,7 +153,9 @@ export default function MainPanel({ banner = null }) {
   
   // Show content when viewing any check
   // Without the check itself there is nothing true to say about it.
-  const couldNotOpen = isViewingCheck && detailError?.id === selectedCheckId && !selectedCheck?.results
+  // A check running here is known from its live events, and must stay cancellable.
+  const isRunningHere = selectedCheckId === currentCheckId && checkStoreStatus === 'checking'
+  const couldNotOpen = isViewingCheck && !isRunningHere && detailError?.id === selectedCheckId && !selectedCheck?.results
   const showContent = isViewingCheck && !couldNotOpen
 
   // Unified data source - all checks treated equally
