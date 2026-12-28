@@ -1,3 +1,4 @@
+import { errorText } from '../../utils/errorText'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getPaperText } from '../../utils/api'
 import { isTauri, openExternal } from '../../utils/tauriBridge'
@@ -185,7 +186,7 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
       .catch((e) => {
         if (!alive) return
         setState({ loading: false, text: '', available: false, truncated: false,
-          error: e?.response?.data?.detail || e?.message || 'Could not load the document text.' })
+          error: errorText(e) })
       })
     return () => { alive = false }
   }, [checkId, mode])

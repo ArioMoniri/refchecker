@@ -75,11 +75,40 @@ const uncheck = (label) => {
   fireEvent.click(box)
 }
 
+const quickLink = async () => {
+  fireEvent.click(screen.getByText('Quick link'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Upload and get link' }))
+}
+
+it('uploads nothing to the public host until the reader agrees', async () => {
+  open()
+  fireEvent.click(screen.getByText('Quick link'))
+  expect(await screen.findByText(/tmpfiles.org/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByText(/tmpfiles.org/)).toBeNull())
+  expect(publishCheck).not.toHaveBeenCalled()
+})
+
+it('sends nothing when every section is off: the server would read that as everything', () => {
+  open()
+  for (const label of ['Summary & verdict', 'AI-text detection', 'Issues to address', 'Full reference list']) uncheck(label)
+  expect(screen.getByRole('button', { name: /^Download/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Quick link' })).toBeDisabled()
+  expect(screen.getByText(/Choose at least one section/)).toBeInTheDocument()
+})
+
+it("shows the server's reason when a download fails, though it arrives as a file", async () => {
+  exportCheckFile.mockRejectedValueOnce({ message: 'Request failed', response: { status: 501, data: new Blob([JSON.stringify({ detail: 'No PDF engine is installed.' })]) } })
+  open()
+  fireEvent.click(screen.getByRole('button', { name: /^Download/ }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('The report could not be made. No PDF engine is installed.')
+})
+
 describe('publish paths carry the dialog’s report options', () => {
   it('quick link sends the selected sections', async () => {
     open()
     uncheck('AI-text detection')
-    fireEvent.click(screen.getByText('Quick link'))
+    await quickLink()
 
     await waitFor(() => expect(publishCheck).toHaveBeenCalled())
     const [, opts] = publishCheck.mock.calls[0]
@@ -93,7 +122,7 @@ describe('publish paths carry the dialog’s report options', () => {
     open()
     uncheck('Full reference list')
     uncheck('Include suggested corrections')
-    fireEvent.click(screen.getByText('Publish to web'))
+    fireEvent.click(screen.getByText('Publish to GitHub'))
     fireEvent.change(screen.getByPlaceholderText(/GitHub token/i), { target: { value: 'tok' } })
     fireEvent.click(screen.getByText('Publish & get link'))
 
@@ -106,7 +135,7 @@ describe('publish paths carry the dialog’s report options', () => {
 
   it('publishes the same canonical summary the download uses', async () => {
     open()
-    fireEvent.click(screen.getByText('Quick link'))
+    await quickLink()
     await waitFor(() => expect(publishCheck).toHaveBeenCalled())
     const publishSummary = publishCheck.mock.calls[0][1].summary
 
@@ -164,7 +193,7 @@ describe('exports carry the findings the app is showing', () => {
 
   it('both publish paths send the same keep-list as the download', async () => {
     open()
-    fireEvent.click(screen.getByText('Quick link'))
+    await quickLink()
     await waitFor(() => expect(publishCheck).toHaveBeenCalled())
     expect(publishCheck.mock.calls[0][1].filteredRefs).toEqual(expected)
   })

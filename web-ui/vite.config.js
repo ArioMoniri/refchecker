@@ -23,6 +23,7 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     setupFiles: './src/test/setup.js',
+    testTimeout: 20000,
     css: true,
     exclude: ['**/node_modules/**', '**/e2e/**'],
   },

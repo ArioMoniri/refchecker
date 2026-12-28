@@ -10,67 +10,69 @@ import { resolveDoi } from '../../utils/api'
 import Icon, { Spinner } from '../common/Icon'
 import SegmentedControl from '../common/SegmentedControl'
 import { scrollBehavior } from '../../utils/motion'
+import { errorText } from '../../utils/errorText'
+import useCopy from '../../hooks/useCopy'
 
+/** "Jane Roe; Ali Doe" or "Jane Roe, Ali Doe". Semicolons keep "Roe, J." whole. */
+const readAuthors = (text) => text.split(text.includes(';') ? ';' : ',').map((name) => name.trim()).filter(Boolean)
+
+/**
+ * Add one reference, by DOI or by hand. `onSave` gets exactly what this form
+ * shows: a record that was looked up counts only for the DOI it was looked up
+ * for, and anything left over from the other way of entering is not sent.
+ */
 export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel }) {
-  const disabled = busyKey === '__add__'
-  // Two entry modes:
-  //   'doi'    — paste a DOI, click Resolve, all fields auto-fill from CrossRef.
-  //   'manual' — fill in title/authors/year/etc. by hand (the original form).
-  // We default to 'doi' because that's the path the user explicitly asked
-  // for ("Automated reference adding by only doi"); the manual form stays
-  // available for cases where CrossRef doesn't have the paper.
+  const adding = busyKey === '__add__'
   const [mode, setMode] = useState('doi')
-  const [doiInput, setDoiInput] = useState(newRef.doi || '')
+  const [doiInput, setDoiInput] = useState('')
   const [resolving, setResolving] = useState(false)
   const [resolveError, setResolveError] = useState(null)
-  const [resolved, setResolved] = useState(null) // { title, authors, year, venue }
+  const [found, setFound] = useState(null) // { typed, record }
+  const [yearError, setYearError] = useState(false)
+
+  const typed = doiInput.trim()
+  const latest = useRef(typed)
+  const changeDoi = (value) => {
+    setDoiInput(value)
+    latest.current = value.trim()
+    setResolveError(null)
+  }
+  const resolved = found && found.typed === typed ? found.record : null
+  const setField = (field) => (e) => { setNewRef({ ...newRef, [field]: e.target.value }); if (field === 'year') setYearError(false) }
+  const hasManual = ['title', 'doi', 'arxiv_id'].some((field) => (newRef[field] || '').trim())
 
   const handleResolve = async () => {
-    const value = (doiInput || '').trim()
-    if (!value) { setResolveError('Enter a DOI first'); return }
-    setResolving(true); setResolveError(null); setResolved(null)
+    if (!typed) return
+    setResolving(true); setResolveError(null); setFound(null)
     try {
-      const res = await resolveDoi(value)
-      const meta = res?.data || {}
-      const authorsText = Array.isArray(meta.authors) ? meta.authors.join(', ') : (meta.authors || '')
-      setNewRef({
-        ...newRef,
-        title: meta.title || '',
-        authors: authorsText,
-        year: meta.year ? String(meta.year) : '',
-        doi: meta.doi || value,
-        arxiv_id: newRef.arxiv_id || '',
-      })
-      setResolved(meta)
+      const { data } = await resolveDoi(typed)
+      if (latest.current === typed) setFound({ typed, record: data || {} })
     } catch (e) {
-      setResolveError(e?.response?.data?.detail || e?.message || 'Resolution failed')
+      if (latest.current === typed) {
+        setResolveError(e?.response?.status === 404
+          ? 'Crossref has no record that could be read for this DOI. Check it for typing mistakes, or use Manual entry.'
+          : errorText(e))
+      }
     } finally {
       setResolving(false)
     }
   }
 
-  const handleAddAndResolve = async () => {
-    // Convenience: if the user clicks Add reference with only a DOI typed
-    // but never clicked Resolve, the backend will still fall back to
-    // CrossRef inside the add endpoint — so just forward what we have.
-    // setNewRef is async (React state batch), so we can't depend on
-    // newRef.doi being updated by the time onSave reads it; pass the
-    // typed DOI through onSave's override path instead. The parent's
-    // handleAddRef accepts a patch and merges it over its closure of
-    // newRef before building the request body.
-    if (mode === 'doi' && doiInput && !newRef.doi) {
-      const trimmed = doiInput.trim()
-      setNewRef({ ...newRef, doi: trimmed })
-      onSave({ doi: trimmed })
+  const add = () => {
+    if (mode === 'doi') {
+      const { title, authors, year, venue, doi, cited_url } = resolved || {}
+      onSave({ title, authors, year, venue, cited_url, doi: doi || typed })
       return
     }
-    onSave()
+    const year = (newRef.year || '').trim()
+    if (year && !/^\d{4}$/.test(year)) { setYearError(true); return }
+    onSave({ ...newRef, year, authors: readAuthors(newRef.authors || '') })
   }
 
-  const switchMode = (next) => {
-    setMode(next)
-    setResolveError(null)
-  }
+  const manualField = (field, label, placeholder, extra = {}) => (
+    <input className={`rc-input ${extra.wide ? 'col-span-2' : ''}`} aria-label={label} placeholder={placeholder}
+      value={newRef[field] || ''} onChange={setField(field)} />
+  )
 
   return (
     <div
@@ -82,7 +84,7 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
         aria-label="How to add the reference"
         className="mb-3"
         value={mode}
-        onValueChange={switchMode}
+        onValueChange={(next) => { setMode(next); setResolveError(null) }}
         items={[{ value: 'doi', label: 'By DOI' }, { value: 'manual', label: 'Manual entry' }]}
       />
 
@@ -94,24 +96,26 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
               aria-label="DOI"
               placeholder="DOI (e.g. 10.5555/example) or https://doi.org/..."
               value={doiInput}
-              onChange={e => setDoiInput(e.target.value)}
+              onChange={e => changeDoi(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && !resolving) handleResolve() }}
             />
             <button
+              type="button"
               onClick={handleResolve}
-              disabled={resolving || !doiInput.trim()}
+              disabled={resolving || !typed}
               className="rc-btn rc-btn-form rc-btn-secondary rc-control"
             >
               {resolving ? 'Resolving…' : 'Resolve'}
             </button>
           </div>
           {resolveError && (
-            <div className="mt-2 text-xs" style={{ color: 'var(--color-error)' }}>
+            <div role="alert" className="mt-2 text-xs" style={{ color: 'var(--color-error)' }}>
               {resolveError}
             </div>
           )}
           {resolved && (
             <div
+              role="status"
               className="mt-2 p-2 rounded text-xs"
               style={{
                 background: 'var(--color-bg-secondary)',
@@ -122,12 +126,12 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
               <div style={{ fontWeight: 500 }}>{resolved.title || 'No title on record'}</div>
               {(resolved.authors || []).length > 0 && (
                 <div style={{ color: 'var(--color-text-muted)', marginTop: 2 }}>
-                  {(resolved.authors || []).slice(0, 6).join(', ')}
-                  {(resolved.authors || []).length > 6 ? ', …' : ''}
+                  {resolved.authors.slice(0, 6).join(', ')}
+                  {resolved.authors.length > 6 ? ', …' : ''}
                 </div>
               )}
               <div style={{ color: 'var(--color-text-muted)', marginTop: 2 }}>
-                {resolved.venue || '—'}{resolved.year ? ` · ${resolved.year}` : ''}
+                {resolved.venue || 'No venue on record'}{resolved.year ? ` · ${resolved.year}` : ''}
               </div>
             </div>
           )}
@@ -137,62 +141,42 @@ export function AddReferencePanel({ newRef, setNewRef, busyKey, onSave, onCancel
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-2">
-          <input
-            className="rc-input"
-            aria-label="Title"
-            placeholder="Title"
-            value={newRef.title}
-            onChange={e => setNewRef({ ...newRef, title: e.target.value })}
-          />
-          <input
-            className="rc-input"
-            aria-label="Authors"
-            placeholder="Authors (comma-separated)"
-            value={newRef.authors}
-            onChange={e => setNewRef({ ...newRef, authors: e.target.value })}
-          />
-          <input
-            className="rc-input"
-            aria-label="Year"
-            placeholder="Year"
-            value={newRef.year}
-            onChange={e => setNewRef({ ...newRef, year: e.target.value })}
-          />
-          <input
-            className="rc-input"
-            aria-label="DOI"
-            placeholder="DOI"
-            value={newRef.doi}
-            onChange={e => setNewRef({ ...newRef, doi: e.target.value })}
-          />
-          <input
-            className="rc-input col-span-2"
-            aria-label="arXiv ID"
-            placeholder="arXiv ID (e.g. 2401.12345)"
-            value={newRef.arxiv_id}
-            onChange={e => setNewRef({ ...newRef, arxiv_id: e.target.value })}
-          />
+        <div>
+          <div className="grid grid-cols-2 gap-2">
+            {manualField('title', 'Title', 'Title')}
+            {manualField('authors', 'Authors', 'Authors (Jane Roe; Ali Doe)')}
+            {manualField('venue', 'Journal or venue', 'Journal or venue')}
+            {manualField('year', 'Year', 'Year')}
+            {manualField('doi', 'DOI', 'DOI')}
+            {manualField('arxiv_id', 'arXiv ID', 'arXiv ID (e.g. 2401.12345)')}
+          </div>
+          {yearError
+            ? <div role="alert" className="mt-1 text-xs" style={{ color: 'var(--color-error)' }}>Enter the year as four digits, for example 2021, or leave it empty.</div>
+            : <div className="mt-1 rc-hint">Give at least a title, a DOI or an arXiv ID.</div>}
         </div>
       )}
       <div className="mt-2 flex gap-2 justify-end">
         <button
+          type="button"
           onClick={onCancel}
           className="rc-btn rc-btn-form rc-btn-ghost rc-control"
         >
           Cancel
         </button>
         <button
-          onClick={handleAddAndResolve}
-          disabled={disabled}
+          type="button"
+          onClick={add}
+          disabled={adding || resolving || !(mode === 'doi' ? typed : hasManual)}
           className="rc-btn rc-btn-form rc-btn-primary rc-control"
         >
-          {disabled ? 'Adding…' : 'Add reference'}
+          {adding ? 'Adding…' : 'Add to this check'}
         </button>
       </div>
     </div>
   )
 }
+
+const SOURCE_NAMES = { llm: 'Suggested by the language model', semantic_scholar: 'Semantic Scholar', crossref: 'Crossref' }
 
 export function SuggestAltPanel({ suggestFor, number, onClose }) {
   // Render suggestions in the user's currently-selected citation style so
@@ -203,6 +187,7 @@ export function SuggestAltPanel({ suggestFor, number, onClose }) {
   // The answer opens under the row that asked. Move focus there, so it is read
   // out and scrolled into view by the smallest amount.
   const panelRef = useRef(null)
+  const { copy, label } = useCopy()
   useEffect(() => {
     panelRef.current?.focus({ preventScroll: true })
     panelRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() })
@@ -213,15 +198,12 @@ export function SuggestAltPanel({ suggestFor, number, onClose }) {
     ...(CITATION_STYLE_DEFAULTS[format] || {}),
     ...(styleOptions || {}),
   }
-  const renderInStyle = (c, i) => {
+  const renderInStyle = (c) => {
     try {
-      return exportReferenceAsStyle(c, format, i, effectiveOpts)
+      return exportReferenceAsStyle(c, format, number - 1, effectiveOpts)
     } catch {
       return c.title || ''
     }
-  }
-  const copyToClipboard = async (text) => {
-    try { await navigator.clipboard.writeText(text) } catch { /* ignore */ }
   }
   return (
     <section
@@ -246,11 +228,13 @@ export function SuggestAltPanel({ suggestFor, number, onClose }) {
         </div>
       </div>
       {(!suggestFor.candidates || suggestFor.candidates.length === 0) ? (
-        <div style={{ color: 'var(--color-text-muted)' }}>No alternatives found.</div>
+        <div style={{ color: 'var(--color-text-secondary)' }}>
+          No matching paper was found. The cited title may be too generic, or the work may not be in the indexes searched (Semantic Scholar and Crossref).
+        </div>
       ) : (
         <ul className="space-y-2">
           {suggestFor.candidates.map((c, i) => {
-            const styled = renderInStyle(c, i)
+            const styled = renderInStyle(c)
             return (
               <li
                 key={i}
@@ -271,11 +255,12 @@ export function SuggestAltPanel({ suggestFor, number, onClose }) {
                     {styled}
                   </div>
                   <button
-                    onClick={() => copyToClipboard(styled)}
+                    type="button"
+                    onClick={() => copy(styled, i)}
                     className="rc-btn rc-btn-outline rc-control flex-shrink-0"
                     title="Copy this citation"
                   >
-                    Copy
+                    {label('Copy', i)}
                   </button>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap text-xs" style={{ color: 'var(--color-text-muted)' }}>
@@ -287,7 +272,7 @@ export function SuggestAltPanel({ suggestFor, number, onClose }) {
                         border: '1px solid var(--color-border)',
                       }}
                     >
-                      {c.source === 'llm' ? 'LLM' : c.source === 'semantic_scholar' ? 'S2' : c.source}
+                      {SOURCE_NAMES[c.source] || c.source}
                     </span>
                   )}
                   {typeof c.overlap === 'number' && c.overlap > 0 && (
@@ -298,7 +283,7 @@ export function SuggestAltPanel({ suggestFor, number, onClose }) {
                         color: 'var(--color-text-primary)',
                         border: '1px solid var(--color-border)',
                       }}
-                      title="Shares N other references with this paper's bibliography (co-citation overlap)"
+                      title="How many works it cites that this paper also cites"
                     >
                       shares {c.overlap} ref{c.overlap === 1 ? '' : 's'}
                       {c.overlap_winner ? ' · best match' : ''}

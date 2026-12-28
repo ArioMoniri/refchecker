@@ -21,14 +21,17 @@ import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { useShallow } from 'zustand/react/shallow'
-import { applyStatusFilter, computeReferenceStats, getEffectiveReferenceStatus, isFinalUnverified } from '../../utils/referenceStatus'
-import { filterIssuesForStyle, CITATION_STYLES, listCustomCitationStyles } from '../../utils/formatters'
+import { applyStatusFilter, computeReferenceStats, correctionTags } from '../../utils/referenceStatus'
+import { applyStyleToReference } from '../../utils/styleIssues'
+import { CITATION_STYLES, listCustomCitationStyles } from '../../utils/formatters'
+import { openPaper } from '../../stores/useInputRequestStore'
 import { useViewStore } from '../../stores/useViewStore'
 import CitationCheckLauncher from '../CitationCheck/CitationCheckLauncher'
 import GlassBar from '../common/GlassBar'
 import GlassSurface from '../common/GlassSurface'
 import SegmentedControl from '../common/SegmentedControl'
 import Icon from '../common/Icon'
+import Notice from '../common/Notice'
 import lazyPanel from '../common/lazyPanel'
 import { scrollBehavior } from '../../utils/motion'
 
@@ -105,7 +108,7 @@ export default function MainPanel({ banner = null }) {
     clearStatusFilter: s.clearStatusFilter,
     statusFilter: s.statusFilter,
   })))
-  const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch } = useHistoryStore()
+  const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch, detailError, selectCheck } = useHistoryStore()
   // Subscribe so the tab badges re-evaluate the style-aware corrections
   // count whenever the user flips the citation style dropdown.
   const activeStyle = useStyleStore(s => s.format)
@@ -149,7 +152,11 @@ export default function MainPanel({ banner = null }) {
   const showInput = isNewRefcheckSelected || !isViewingCheck
   
   // Show content when viewing any check
-  const showContent = isViewingCheck
+  // Without the check itself there is nothing true to say about it.
+  // A check running here is known from its live events, and must stay cancellable.
+  const isRunningHere = selectedCheckId === currentCheckId && checkStoreStatus === 'checking'
+  const couldNotOpen = isViewingCheck && !isRunningHere && detailError?.id === selectedCheckId && !selectedCheck?.results
+  const showContent = isViewingCheck && !couldNotOpen
 
   // Unified data source - all checks treated equally
   // Source from selectedCheck for ANY selected check (current or not)
@@ -167,6 +174,8 @@ export default function MainPanel({ banner = null }) {
   // Nothing is running any more. A failed run counts: its unfinished references
   // have no result and must not look as if one were still on its way.
   const hasEnded = isComplete || displayStatus === 'error'
+  // The reader asked for the text analysis alone, so there is nothing to say about references.
+  const aiOnly = displayStatus === 'completed' && (hasSelectedCheckData ? selectedCheck : checkStoreStats)?.extraction_method === 'ai_only'
   // Get paper title and source for export
   const displayPaperTitle = hasSelectedCheckData 
     ? (selectedCheck.custom_label || selectedCheck.paper_title)
@@ -295,19 +304,15 @@ export default function MainPanel({ banner = null }) {
   // style-suppressed venue mismatch shows as "Corrections 1" while the view
   // reads "No corrections needed".
   const tabItems = useMemo(() => {
-    const refsForCount = (statusFilter || []).length
-      ? applyStatusFilter(displayRefs, statusFilter, hasEnded)
-      : (displayRefs || [])
-    const correctionsCount = refsForCount.filter(r => !(isFinalUnverified(r) && getEffectiveReferenceStatus(r, hasEnded) === 'unverified') && (
-      (filterIssuesForStyle(r.errors, r, activeStyle) || []).length ||
-      (filterIssuesForStyle(r.warnings, r, activeStyle) || []).length ||
-      r.status === 'unverified' ||
-      r.status === 'hallucinated'
-    )).length
+    const refsForCount = applyStatusFilter(
+      (displayRefs || []).map(r => applyStyleToReference(r, activeStyle)), statusFilter, hasEnded,
+    )
+    const correctionsCount = refsForCount.filter(r => correctionTags(r, hasEnded).size > 0).length
     return [
       { value: 'references', label: 'References', count: refsForCount.length },
       { value: 'corrections', label: 'Corrections', count: correctionsCount },
-      { value: 'graph', label: 'Graph', count: refsForCount.length },
+      // The graph always draws the whole bibliography.
+      { value: 'graph', label: 'Graph', count: (displayRefs || []).length },
       { value: 'similar', label: 'Similar Papers', count: null },
     ]
   }, [displayRefs, statusFilter, hasEnded, activeStyle])
@@ -354,13 +359,23 @@ export default function MainPanel({ banner = null }) {
         )}
         {showInput && <FieldGuide />}
 
+        {couldNotOpen && (
+          <Notice
+            tone="error"
+            title="This check could not be opened"
+            action={<button type="button" className="rc-btn rc-btn-outline rc-control" onClick={() => selectCheck(selectedCheckId, { force: true })}>Retry</button>}
+          >
+            {detailError.message}
+          </Notice>
+        )}
+
         {/* Status Section */}
         {showContent && (
           <StatusSection />
         )}
 
         {/* Stats Section — minimal health chip sits in its header row */}
-        {showContent && (
+        {showContent && !aiOnly && (
           <StatsSection
             stats={displayStats}
             isComplete={hasEnded}
@@ -432,7 +447,7 @@ export default function MainPanel({ banner = null }) {
           />
         )}
 
-        {showContent && hasEnded && (
+        {showContent && hasEnded && !aiOnly && (
           <CitationCheckLauncher
             key={`cc-${selectedCheckId}`}
             checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
@@ -479,6 +494,7 @@ export default function MainPanel({ banner = null }) {
                 isLoading={isLoadingDetail}
                 isCheckComplete={hasEnded}
                 runStatus={isInProgress ? 'in_progress' : displayStatus}
+                aiOnly={aiOnly}
               />
             </div>
             <div style={{ display: resultsTab === 'corrections' ? 'block' : 'none' }}>
@@ -488,10 +504,12 @@ export default function MainPanel({ banner = null }) {
                 references={displayRefs}
                 isCheckComplete={hasEnded}
                 runStatus={isInProgress ? 'in_progress' : displayStatus}
+                aiOnly={aiOnly}
               />
             </div>
             <div style={{ display: resultsTab === 'graph' ? 'block' : 'none' }}>
-              {visitedTabs.graph && <GraphView references={displayRefs} paperTitle={displayPaperTitle} />}
+              {/* Keyed: added nodes and the selection belong to one check. */}
+              {visitedTabs.graph && <GraphView key={`graph-${selectedCheckId}`} references={displayRefs} paperTitle={displayPaperTitle} />}
             </div>
             <div style={{ display: resultsTab === 'similar' ? 'block' : 'none' }}>
               {/* ResearchRabbit-style Explore graph entry (#68): opens a
@@ -514,13 +532,7 @@ export default function MainPanel({ banner = null }) {
                 paperSource={displayPaperSource}
                 checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
                 onCheckPaper={(source) => {
-                  // Switch UI to "New refcheck" so the input panel is visible,
-                  // then dispatch the URL to InputSection which auto-submits.
-                  useHistoryStore.getState().selectCheck?.(-1)
-                  const url = String(source || '').match(/^https?:\/\//)
-                    ? source
-                    : `https://arxiv.org/abs/${source}`
-                  window.dispatchEvent(new CustomEvent('refchecker:check-url', { detail: { url } }))
+                  openPaper(/^https?:\/\//.test(String(source || '')) ? source : `https://arxiv.org/abs/${source}`)
                 }}
               />}
             </div>

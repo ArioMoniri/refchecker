@@ -1,4 +1,7 @@
 import { useState, useMemo, memo } from 'react'
+import { useViewStore } from '../../stores/useViewStore'
+import { errorText } from '../../utils/errorText'
+import RenameField from './RenameField'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useStyleStore } from '../../stores/useStyleStore'
@@ -34,13 +37,14 @@ function expandArxivId(source) {
  * @param {boolean} props.isSelected - Whether this item is currently selected
  * @param {boolean} [props.compact=false] - Whether to show in compact mode (for batch groups)
  */
-const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = false }) {
-  const { selectCheck, updateLabel, deleteCheck, updateHistoryProgress } = useHistoryStore()
+const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = false, onOpen }) {
+  const { selectCheck, updateLabel, deleteCheck, updateHistoryProgress, fetchHistory } = useHistoryStore()
+  const setView = useViewStore(s => s.setView)
   // Only subscribe to the specific values we need to minimize re-renders
   const currentSessionId = useCheckStore(state => state.sessionId)
   const storeCancelCheck = useCheckStore(state => state.cancelCheck)
   const [isEditing, setIsEditing] = useState(false)
-  const [editValue, setEditValue] = useState('')
+  const [problem, setProblem] = useState(null) // a change to this check that did not go through
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false)
   const [isCancelling, setIsCancelling] = useState(false)
 
@@ -90,39 +94,25 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
   const hallucinationCount = summaryCounts.references.hallucinated
 
   const handleClick = () => {
-    if (!isEditing && !isSelected) {
-      logger.info('HistoryItem', `Selecting check ${item.id}`)
-      selectCheck(item.id)
-    }
+    if (isEditing) return
+    // Seen references may be covering the check, even the selected one.
+    setView('check')
+    if (!isSelected) selectCheck(item.id)
+    onOpen?.()
   }
 
   const handleEditStart = (e) => {
     e.stopPropagation()
-    setEditValue(displayLabel)
     setIsEditing(true)
   }
 
-  const handleEditSave = async () => {
-    if (editValue.trim() && editValue.trim() !== displayLabel) {
-      try {
-        await updateLabel(item.id, editValue.trim())
-        logger.info('HistoryItem', `Label updated for ${item.id}`)
-      } catch (error) {
-        logger.error('HistoryItem', 'Failed to update label', error)
-      }
-    }
+  const handleEditSave = async (name) => {
     setIsEditing(false)
-  }
-
-  const handleEditCancel = () => {
-    setIsEditing(false)
-  }
-
-  const handleKeyDown = (e) => {
-    if (e.key === 'Enter') {
-      handleEditSave()
-    } else if (e.key === 'Escape') {
-      handleEditCancel()
+    setProblem(null)
+    try {
+      await updateLabel(item.id, name)
+    } catch (error) {
+      setProblem(`The name was not saved. ${errorText(error)}`)
     }
   }
 
@@ -133,11 +123,12 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
 
   const handleConfirmDelete = async (e) => {
     e.stopPropagation()
+    setProblem(null)
     try {
       await deleteCheck(item.id)
       logger.info('HistoryItem', `Deleted check ${item.id}`)
     } catch (error) {
-      logger.error('HistoryItem', 'Failed to delete', error)
+      setProblem(`This check was not deleted. ${errorText(error)}`)
     }
     setIsConfirmingDelete(false)
   }
@@ -152,6 +143,7 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
     if (!item.session_id || isCancelling) return
     
     setIsCancelling(true)
+    setProblem(null)
     try {
       logger.info('HistoryItem', `Cancelling check ${item.session_id}`)
       await api.cancelCheck(item.session_id)
@@ -166,12 +158,9 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
       
       logger.info('HistoryItem', `Check ${item.id} cancelled`)
     } catch (error) {
-      logger.error('HistoryItem', 'Failed to cancel check', error)
-      // Still mark as cancelled since the check may have already finished
-      updateHistoryProgress(item.id, { status: 'cancelled' })
-      if (item.session_id === currentSessionId) {
-        storeCancelCheck()
-      }
+      // The server no longer runs it: it ended before the request arrived.
+      if (error.response?.status === 404) fetchHistory()
+      else setProblem(`This check is still running. ${errorText(error)}`)
     } finally {
       setIsCancelling(false)
     }
@@ -207,18 +196,7 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
       data-selected={isSelected || undefined}
     >
       {isEditing ? (
-        <input
-          type="text"
-          value={editValue}
-          onChange={(e) => setEditValue(e.target.value)}
-          onBlur={handleEditSave}
-          onKeyDown={handleKeyDown}
-          onClick={(e) => e.stopPropagation()}
-          autoFocus
-          aria-label="Check label"
-          className="rc-input"
-          style={{ height: 28 }}
-        />
+        <RenameField value={displayLabel} label="Check label" onSave={handleEditSave} onCancel={() => setIsEditing(false)} />
       ) : isPlaceholder ? (
         // The "New refcheck" button above does the same for the keyboard.
         <div className="rc-history-title">{displayLabel}</div>
@@ -282,6 +260,8 @@ const HistoryItem = memo(function HistoryItem({ item, isSelected, compact = fals
           </button>
         )}
       </div>
+
+      {problem && <p role="alert" className="rc-history-meta" style={{ color: 'var(--color-error)' }}>{problem}</p>}
 
       {isInProgress && totalRefs > 0 && (
         <div className="mt-1">

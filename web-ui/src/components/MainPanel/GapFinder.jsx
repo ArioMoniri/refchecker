@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getCheckGaps, addReferenceToCheck, getCitationRenumberPreview, getCorrectedReferenceList } from '../../utils/api'
 import { useHistoryStore } from '../../stores/useHistoryStore'
+import { errorText } from '../../utils/errorText'
+import { countLabel } from '../../utils/formatters'
+import { downloadBlob } from '../../utils/download'
+import Notice from '../common/Notice'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import Button from '../common/Button'
 import IconButton from '../common/IconButton'
@@ -13,7 +17,7 @@ const GRID_ID = 'gapfinder'
 
 // Pre-run trigger labels — longest reserves the width so the analyzing swap
 // doesn't jump (BUTTON_DESIGN §3.1).
-const GAP_LABELS = ['Did you miss these?', 'Analyzing co-citations…']
+const GAP_LABELS = ['Did you miss these?', 'Analyzing co-citations…', 'Not compared — try again']
 // In the 2×2 grid the pill stays visible after the run and reports the count,
 // so it needs the post-run labels in its width sizer too.
 const GRID_GAP_LABELS = [...GAP_LABELS, '99 to add — re-check', 'No gaps — re-check']
@@ -74,6 +78,7 @@ export default function GapFinder({ checkId, references }) {
   // reopens collapsed/expanded exactly as the user last left it.
   const [collapsed, setCollapsed] = useState(() => readCollapsed(checkId))
   const [dl, setDl] = useState(false)              // R18 — "Download new reference list" busy flag
+  const [dlError, setDlError] = useState(null)
   // R49 — persist every collapse toggle (declared before the early return so
   // the hook count stays stable when `hasDoi` flips — rules-of-hooks).
   useEffect(() => { writeCollapsed(checkId, collapsed) }, [checkId, collapsed])
@@ -95,7 +100,7 @@ export default function GapFinder({ checkId, references }) {
       const status = e?.response?.status
       const friendly = status === 404
         ? 'Gap finder is unavailable — please update the app'
-        : (e?.response?.data?.detail || e?.message || 'Gap analysis failed')
+        : errorText(e)
       setState({ loading: false, data: null, error: friendly })
     }
   }
@@ -112,7 +117,7 @@ export default function GapFinder({ checkId, references }) {
       const res = await getCitationRenumberPreview(checkId) // omit insert_at => append
       setPreview((p) => ({ ...p, [k]: { open: true, loading: false, data: res.data, error: null } }))
     } catch (e) {
-      setPreview((p) => ({ ...p, [k]: { open: true, loading: false, data: null, error: e?.response?.data?.detail || e?.message || 'Preview unavailable' } }))
+      setPreview((p) => ({ ...p, [k]: { open: true, loading: false, data: null, error: errorText(e) } }))
     }
   }
   const closePreview = (k) => setPreview((p) => ({ ...p, [k]: { ...(p[k] || {}), open: false } }))
@@ -165,20 +170,14 @@ export default function GapFinder({ checkId, references }) {
   // references (preferring verified corrected values), never invented entries.
   const downloadNewList = async () => {
     setDl(true)
+    setDlError(null)
     try {
       const res = await getCorrectedReferenceList(checkId, { style: 'plaintext', renumber: true })
       const text = res?.data?.text || ''
       const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-      const href = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = href
-      a.download = `reference-list-${checkId}.txt`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(href)
-    } catch {
-      /* best-effort download; surfaced state stays "done" */
+      downloadBlob(blob, `reference-list-${checkId}.txt`)
+    } catch (e) {
+      setDlError(errorText(e))
     } finally {
       setDl(false)
     }
@@ -229,14 +228,18 @@ export default function GapFinder({ checkId, references }) {
   // In the 2×2 action grid the pill stays in its cell and reports the live
   // count; clicking runs (or re-runs) the analysis and opens the list below.
   const onTrigger = () => { run(); if (grid) grid.open(GRID_ID) }
-  const gridVariant = !d ? 'outline' : suggestions.length > 0 ? 'status-warning' : 'status-success'
+  // Nothing found means little when nothing could be compared.
+  const compared = !d || (d.analyzed ?? 1) > 0
+  const gridVariant = !d || !compared ? 'outline' : suggestions.length > 0 ? 'status-warning' : 'status-success'
   const gridLabel = state.loading
     ? 'Analyzing co-citations…'
     : !d
       ? 'Did you miss these?'
       : suggestions.length > 0
         ? `${suggestions.length} to add — re-check`
-        : 'No gaps — re-check'
+        : compared
+          ? 'No gaps — re-check'
+          : 'Not compared — try again'
   const runPill = (
     <Button size="pill" variant={grid ? gridVariant : 'outline'} onClick={onTrigger} loading={state.loading}
       icon={d ? REFRESH_ICON : SEARCH_ICON} className={grid ? 'rc-grid-trigger' : ''}
@@ -257,7 +260,7 @@ export default function GapFinder({ checkId, references }) {
               className="flex-1 flex items-center text-left rc-control"
               style={{ fontWeight: 500, color: 'var(--color-text-primary)', background: 'transparent', border: 'none' }}
               aria-expanded={!collapsed}>
-              <span>{suggestions.length} work{suggestions.length === 1 ? '' : 's'} your references cite that you might add</span>
+              <span>{suggestions.length} {suggestions.length === 1 ? 'work' : 'works'} your references cite and your list does not</span>
             </button>
             <IconButton chevron rotated={!collapsed} onClick={() => setCollapsed((c) => !c)}
               aria-expanded={!collapsed} title={collapsed ? 'Show' : 'Hide'}
@@ -288,7 +291,7 @@ export default function GapFinder({ checkId, references }) {
                 {s.resolved && s.openalex_url && (
                   <a href={s.openalex_url} onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(s.openalex_url) } }}
                     target="_blank" rel="noopener noreferrer" className="ml-1.5 text-xs" style={{ color: 'var(--color-success)' }}
-                    title="Verified: a real OpenAlex record (not AI-generated)">OpenAlex record</a>
+                    title="Open the OpenAlex record of this work">OpenAlex record</a>
                 )}
                 {(() => {
                   const k = keyOf(s, i)
@@ -420,18 +423,28 @@ export default function GapFinder({ checkId, references }) {
                 title="Download the full reference list re-numbered 1..N to reflect the additions">
                 Download new reference list
               </Button>
+                {dlError && <p role="alert" className="text-xs mt-1" style={{ color: 'var(--color-error)' }}>The list could not be downloaded. {dlError}</p>}
             </div>
           )}
           <div className="text-xs mt-1.5" style={{ color: 'var(--color-text-muted)' }}>
-            Advisory only (OpenAlex co-citation). Each is a real OpenAlex-resolved work cited by your own references — not AI-generated. Judge relevance yourself.
+            Works that two or more of your references cite, from OpenAlex. Whether one belongs in your paper is for you to judge.
           </div>
           </div>
           </div>
         </div>
       )}
+      {d && (d.lookup_failed > 0 || d.untitled > 0) && (
+        <Notice tone="warning">
+          {d.lookup_failed > 0 && `OpenAlex did not answer for ${countLabel(d.lookup_failed, 'reference')}. `}
+          {d.untitled > 0 && `${countLabel(d.untitled, 'candidate')} had no record to show. `}
+          Check again for a complete answer.
+        </Notice>
+      )}
       {d && suggestions.length === 0 && (
         <div className="rounded-lg p-2.5 text-xs" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-secondary)' }}>
-          {d.note || `No frequently co-cited works are missing from your ${d.checked} DOI-bearing reference${d.checked === 1 ? '' : 's'}.`}
+          {d.note || (compared
+            ? `No work is cited by two or more of the ${d.analyzed ?? d.checked} references OpenAlex holds and missing from your list.`
+            : 'OpenAlex returned no reference list for any of your references, so nothing could be compared.')}
         </div>
       )}
     </>

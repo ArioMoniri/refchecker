@@ -207,6 +207,43 @@ def _ref_meta(ref: Dict[str, Any]) -> str:
     )
 
 
+def _one_line(text: Any, issue: Dict[str, Any]) -> str:
+    """A finding on one line, with the cited and found values its text leaves out."""
+    line = " ".join(str(text).split())
+    values = [f"{name}: {value}" for name, key in (("cited", "cited_value"), ("actual", "actual_value"))
+              if (value := " ".join(str(issue.get(key) or "").split())) and value not in line]
+    return f"{line.rstrip('.:')}: {' '.join(values)}" if values else line
+
+
+def _findings(ref: Dict[str, Any], status: str) -> List[Tuple[str, str]]:
+    """Everything the reference card says about a reference, as (kind, text).
+
+    Every format draws its lines from this one list. A reference that was not
+    found is "unverified", which is not an error in what the author wrote.
+    """
+    errors, major, minor = _issues_for(ref)
+    not_found = [e for e in (ref.get("errors") or []) if isinstance(e, dict)
+                 and str(e.get("error_type") or "").lower() == "unverified"]
+    not_found_lines = set(_issues_for({"errors": not_found})[0])
+    out: List[Tuple[str, str]] = []
+    if status == "hallucinated":
+        why = " ".join(str((_as_dict(ref.get("hallucination_assessment")) or {}).get("explanation") or "").split())
+        out.append(("hallucinated", why or "Strong fabrication signals detected."))
+    out += [("unverified" if d in not_found_lines else "error", d) for d in errors]
+    out += [("warning", d) for d in major] + [("minor", d) for d in minor]
+    for s in ref.get("suggestions") or []:
+        text = s if isinstance(s, str) else (s.get("suggestion_details") if isinstance(s, dict) else None)
+        if text:
+            out.append(("suggestion", " ".join(str(text).split())))
+    return out + [("note", d) for d in _remarks_for(ref)]
+
+
+# What needs a decision: these kinds put a reference under "Issues to address".
+_PROBLEM_KINDS = {"hallucinated", "error", "unverified", "warning"}
+_FINDING_LABEL = {"hallucinated": "Likely hallucinated: ", "unverified": "Could not verify: ",
+                  "suggestion": "Suggestion: "}
+
+
 def _issues_for(ref: Dict[str, Any]) -> Tuple[List[str], List[str], List[str]]:
     """Split a reference's findings into (errors, major_warnings, minor_warnings)."""
     errors: List[str] = []
@@ -216,7 +253,7 @@ def _issues_for(ref: Dict[str, Any]) -> Tuple[List[str], List[str], List[str]]:
         if not isinstance(er, dict) or er.get("unverified_kind") in _NOTHING_SEARCHED:
             continue  # said by _remarks_for: there was nothing to look up
         d = er.get("error_details") or _humanize_issue_type(er.get("error_type"), "Unspecified error")
-        errors.append(str(d))
+        errors.append(_one_line(d, er))
     for wn in (ref.get("warnings") or []):
         if not isinstance(wn, dict):
             continue
@@ -226,7 +263,7 @@ def _issues_for(ref: Dict[str, Any]) -> Tuple[List[str], List[str], List[str]]:
             # Report the type rather than dropping the finding, so the listed
             # issues always account for every warning the summary counts.
             d = _humanize_issue_type(wt, "Unspecified warning")
-        (minor if wt in _MINOR_WARNING_TYPES else major).append(str(d))
+        (minor if wt in _MINOR_WARNING_TYPES else major).append(_one_line(d, wn))
     return errors, major, minor
 
 
@@ -725,7 +762,7 @@ def _title_or_label(ref: Dict[str, Any]) -> str:
 def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[str]],
            summary: Any = None) -> Dict[str, Any]:
     sections = sections if sections else set(ALL_SECTIONS)
-    title = check.get("paper_title") or check.get("custom_label") or "RefChecker results"
+    title = check.get("custom_label") or check.get("paper_title") or "RefChecker results"
     refs = _as_list(check.get("results")) or _as_list(check.get("references"))
     ai = _as_dict(check.get("ai_detection"))
     watermark = _as_dict(check.get("watermark"))
@@ -746,7 +783,7 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
     not_public = 0     # nothing to check in databases: left out of the health score
     rows: List[Dict[str, Any]] = []
     for ref in refs:
-        errors, major, minor = _issues_for(ref)
+        _, major, _ = _issues_for(ref)
         status = _effective_status(ref)
         counts[status] = counts.get(status, 0) + 1
         if status == "warning" and major:
@@ -767,10 +804,7 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
             "status": status,
             "meta": _ref_meta(ref),
             "url": _ref_url(ref),
-            "errors": errors,
-            "major": major,
-            "minor": minor,
-            "remarks": _remarks_for(ref),
+            "findings": _findings(ref, status),
             "inline": bool(ref.get("is_inline_cited") or (ref.get("citation_contexts") or [])),
             "corrected": _corrected_str(ref) if corrections else None,
             # The original cited line — the "was" side of the tracked-change diff.
@@ -1032,9 +1066,20 @@ def _numbered(r: Dict[str, Any]) -> str:
 
 
 def _problem_rows(m: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """References carrying an error or a major warning — the "Issues to address"
+    """References with a finding that asks for a decision — the "Issues to address"
     set. Shared by every format so they agree on what counts as a problem."""
-    return [r for r in m["rows"] if r["errors"] or r["major"]]
+    return [r for r in m["rows"] if any(kind in _PROBLEM_KINDS for kind, _ in r["findings"])]
+
+
+def _problems_of(r: Dict[str, Any]) -> List[Tuple[str, str]]:
+    return [f for f in r["findings"] if f[0] in _PROBLEM_KINDS]
+
+
+def _finding_html(kind: str, text: str) -> str:
+    css, mark = {"hallucinated": ("err", "⛔ "), "error": ("err", "⛔ "), "warning": ("warn", "⚠ "),
+                 "minor": ("minor", "· ")}.get(kind, ("minor", ""))
+    tag = ' <span class="tag">minor</span>' if kind == "minor" else ""
+    return f'<div class="issue {css}">{mark}{_FINDING_LABEL.get(kind, "")}{_e(text)}{tag}</div>'
 
 
 def _issues_section_html(m: Dict[str, Any]) -> str:
@@ -1046,10 +1091,8 @@ def _issues_section_html(m: Dict[str, Any]) -> str:
     for r in problems:
         color = _STATUS_COLOR.get(r["status"], "#8e8ea0")
         detail = ""
-        for d in r["errors"]:
-            detail += f'<div class="issue err">⛔ {_e(d)}</div>'
-        for d in r["major"]:
-            detail += f'<div class="issue warn">⚠ {_e(d)}</div>'
+        for finding in _problems_of(r):
+            detail += _finding_html(*finding)
         if r.get("corrected"):
             detail += (f'<div class="fix"><span class="fix-lbl">was → should be:</span> '
                        f'{_diff_html(r.get("cited"), r["corrected"])}</div>')
@@ -1068,14 +1111,8 @@ def _issues_section_html(m: Dict[str, Any]) -> str:
 def _ref_row_html(r: Dict[str, Any]) -> str:
     color = _STATUS_COLOR.get(r["status"], "#8e8ea0")
     issues = ""
-    for d in r["errors"]:
-        issues += f'<div class="issue err">⛔ {_e(d)}</div>'
-    for d in r["major"]:
-        issues += f'<div class="issue warn">⚠ {_e(d)}</div>'
-    for d in r["minor"]:
-        issues += f'<div class="issue minor">· {_e(d)} <span class="tag">minor</span></div>'
-    for d in r["remarks"]:
-        issues += f'<div class="issue minor">{_e(d)}</div>'
+    for finding in r["findings"]:
+        issues += _finding_html(*finding)
     if r.get("corrected"):
         diff = _diff_html(r.get("cited"), r["corrected"])
         issues += (f'<div class="fix"><span class="fix-lbl">was → should be:</span> '
@@ -1281,6 +1318,11 @@ def serialize_check_to_markdown(check: Dict[str, Any], *, corrections: bool = Fa
     return _md_for_model(m, level=1)
 
 
+def _finding_md(kind: str, text: str) -> str:
+    lead = {"error": "⛔ error: ", "warning": "⚠ warning: ", "minor": "minor note: "}.get(kind, _FINDING_LABEL.get(kind, ""))
+    return f"  - {lead}{text}"
+
+
 def _md_for_model(m: Dict[str, Any], *, level: int = 1) -> str:
     h = "#" * level
     sec = m["sections"]
@@ -1331,13 +1373,9 @@ def _md_for_model(m: Dict[str, Any], *, level: int = 1) -> str:
             out.append("_No errors or major warnings._")
             out.append("")
         for r in problems:
-            emoji = "🔴" if r["errors"] else "🟡"
-            tag = "ERROR" if r["errors"] else "WARNING"
-            out.append(f"- {emoji} **[{tag}] {_numbered(r)}**")
-            for d in r["errors"]:
-                out.append(f"  - ⛔ error: {d}")
-            for d in r["major"]:
-                out.append(f"  - ⚠ warning: {d}")
+            tag = _STATUS_LABEL.get(r["status"], r["status"]).upper()
+            out.append(f"- {_STATUS_EMOJI.get(r['status'], '⚪')} **[{tag}] {_numbered(r)}**")
+            out.extend(_finding_md(*f) for f in _problems_of(r))
             if r.get("corrected"):
                 out.append(f"  - ✎ was → should be: {_diff_markdown(r.get('cited'), r['corrected'])}")
         out.append("")
@@ -1346,7 +1384,7 @@ def _md_for_model(m: Dict[str, Any], *, level: int = 1) -> str:
         out.append("")
         out.append("Legend: " + "  ·  ".join(
             f"{_STATUS_EMOJI[k]} {_STATUS_LABEL[k]}"
-            for k in ("verified", "warning", "error", "hallucinated", "unverified")))
+            for k in ("verified", "warning", "error", "hallucinated", "unverified", "suggestion")))
         out.append("")
         for r in m["rows"]:
             emoji = _STATUS_EMOJI.get(r["status"], "⚪")
@@ -1359,14 +1397,7 @@ def _md_for_model(m: Dict[str, Any], *, level: int = 1) -> str:
             # Spell out every finding here too. The reference list is often
             # exported on its own, and a bare "error"/"warning" status that
             # never says what is wrong is not actionable.
-            for d in r["errors"]:
-                out.append(f"  - ⛔ error: {d}")
-            for d in r["major"]:
-                out.append(f"  - ⚠ warning: {d}")
-            for d in r["minor"]:
-                out.append(f"  - minor note: {d}")
-            for d in r["remarks"]:
-                out.append(f"  - {d}")
+            out.extend(_finding_md(*f) for f in r["findings"])
         out.append("")
     out.append("---")
     out.append("_Generated by RefChecker. A verification aid, not a determination of misconduct._")
@@ -1416,6 +1447,25 @@ def _ai_markdown(ai: Dict[str, Any], level: int) -> str:
 # PDF (PyMuPDF Story — already bundled)
 # --------------------------------------------------------------------------- #
 
+# Marker, colour (PDF hex, also used by Word) and trailing word of each finding.
+_FINDING_STYLE = {
+    "hallucinated": ("✗", "x", "#ef4146", ""), "error": ("✗", "x", "#ef4146", ""),
+    "warning": ("!", "!", "#f59e0b", ""), "minor": ("·", "·", "#8e8ea0", " (minor)"),
+}
+
+
+def _finding_pdf(kind: str, text: str, indent: str = "0") -> str:
+    mark, _, color, tail = _FINDING_STYLE.get(kind, ("", "", "#5d5d6b", ""))
+    return (f'<p style="margin:2px 0 2px {indent};color:{color};font-size:9pt">'
+            f'{mark} {_FINDING_LABEL.get(kind, "")}{_e(text)}{tail}</p>')
+
+
+def _finding_docx(kind: str, text: str) -> str:
+    _, mark, color, tail = _FINDING_STYLE.get(kind, ("", "", "#5d5d6b", ""))
+    return _docx_para(f"   {mark + '  ' if mark else ''}{_FINDING_LABEL.get(kind, '')}{text}{tail}",
+                      size=18, color=color.lstrip("#").upper(), space_after=20)
+
+
 def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
     """A print-simplified HTML (no flex/grid/svg) that fitz.Story renders well.
 
@@ -1438,14 +1488,8 @@ def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
         issues = ""
         # Markers below are geometric glyphs (✗ ! · ✓) that fitz renders cleanly,
         # NOT colour-emoji (which fitz garbles). Colour carries the meaning.
-        for d in r["errors"]:
-            issues += f'<p style="margin:2px 0;color:#ef4146;font-size:9pt">✗ {_e(d)}</p>'
-        for d in r["major"]:
-            issues += f'<p style="margin:2px 0;color:#f59e0b;font-size:9pt">! {_e(d)}</p>'
-        for d in r["minor"]:
-            issues += f'<p style="margin:2px 0;color:#8e8ea0;font-size:8.5pt">· {_e(d)} (minor)</p>'
-        for d in r["remarks"]:
-            issues += f'<p style="margin:2px 0;color:#5d5d6b;font-size:8.5pt">{_e(d)}</p>'
+        for finding in r["findings"]:
+            issues += _finding_pdf(*finding)
         if r.get("corrected"):
             diff = _diff_html(r.get("cited"), r["corrected"])
             issues += (f'<p style="margin:2px 0;font-size:9pt">'
@@ -1477,7 +1521,8 @@ def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
             f'<b style="font-size:14pt"><font color="{_STATUS_COLOR.get(k, "#0d0d0d")}">{s.get(k, 0)}</font></b>'
             f'<br/><font color="#8e8ea0" style="font-size:8pt">{l}</font></td>'
             for k, l in [("total", "refs"), ("verified", "verified"), ("warning", "warnings"),
-                         ("error", "errors"), ("unverified", "unverified")])
+                         ("error", "errors"), ("unverified", "unverified"),
+                         ("hallucinated", "likely hallucinated")])
         parts.append(f'<table style="width:100%;border-collapse:collapse;margin:6pt 0"><tr>{cells}</tr></table>')
     if "ai" in sec and m["ai"]:
         ai = m["ai"]
@@ -1500,10 +1545,7 @@ def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
             parts.append('<p style="color:#8e8ea0;font-size:9pt">No errors or major warnings.</p>')
         for r in problems:
             parts.append(f'<p style="margin:6pt 0 0;font-size:10pt"><b>{_e(_numbered(r))}</b></p>')
-            for d in r["errors"]:
-                parts.append(f'<p style="margin:2px 0 2px 10pt;color:#ef4146;font-size:9pt">✗ {_e(d)}</p>')
-            for d in r["major"]:
-                parts.append(f'<p style="margin:2px 0 2px 10pt;color:#f59e0b;font-size:9pt">! {_e(d)}</p>')
+            parts.extend(_finding_pdf(*f, indent="10pt") for f in _problems_of(r))
             if r.get("corrected"):
                 parts.append(f'<p style="margin:2px 0 2px 10pt;font-size:9pt">'
                              f'<font color="#8e8ea0">was → should be: </font>'
@@ -1625,10 +1667,7 @@ def _docx_blocks_for_model(m: Dict[str, Any]) -> List[str]:
             blocks.append(_docx_para(f"{_numbered(r)}", size=22, bold=True, space_after=20))
             # Markers are plain ASCII (x / ! / ->) coloured by the run — Word
             # renders these reliably, unlike colour-emoji which show as tofu.
-            for d in r["errors"]:
-                blocks.append(_docx_para(f"   x  {d}", size=20, color="EF4146", space_after=20))
-            for d in r["major"]:
-                blocks.append(_docx_para(f"   !  {d}", size=20, color="F59E0B", space_after=20))
+            blocks.extend(_finding_docx(*f) for f in _problems_of(r))
             if r.get("corrected"):
                 if r.get("cited"):
                     blocks.append(_docx_para(f"   was: {r['cited']}", size=20, color="EF4146"))
@@ -1638,7 +1677,7 @@ def _docx_blocks_for_model(m: Dict[str, Any]) -> List[str]:
         # Status legend — same traffic-light language as the HTML chips / Markdown,
         # but with clean geometric markers (the colour-emoji garble in Word).
         legend = "   ".join(f"{_STATUS_MARK[k]} {_STATUS_LABEL[k]}"
-                            for k in ("verified", "warning", "error", "hallucinated", "unverified"))
+                            for k in ("verified", "warning", "error", "hallucinated", "unverified", "suggestion"))
         blocks.append(_docx_para(legend, size=18, color="8E8EA0", space_after=60))
         for r in m["rows"]:
             mark = _STATUS_MARK.get(r["status"], "●")
@@ -1651,14 +1690,7 @@ def _docx_blocks_for_model(m: Dict[str, Any]) -> List[str]:
                 blocks.append(_docx_para(f"   {meta}", size=18, color="8E8EA0", space_after=20))
             # Spell out every finding here too — the reference list is often
             # exported on its own, and a bare status is not actionable.
-            for d in r["errors"]:
-                blocks.append(_docx_para(f"   x  {d}", size=18, color="EF4146", space_after=20))
-            for d in r["major"]:
-                blocks.append(_docx_para(f"   !  {d}", size=18, color="F59E0B", space_after=20))
-            for d in r["minor"]:
-                blocks.append(_docx_para(f"   · {d} (minor)", size=18, color="9AA0AD", space_after=20))
-            for d in r["remarks"]:
-                blocks.append(_docx_para(f"   {d}", size=18, color="5D5D6B", space_after=20))
+            blocks.extend(_finding_docx(*f) for f in r["findings"])
     blocks.append(_docx_para("Generated by RefChecker — a verification aid, not a determination of misconduct.",
                              size=16, color="9AA0AD", italic=True))
     return blocks

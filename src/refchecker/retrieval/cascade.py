@@ -700,11 +700,11 @@ def _not_found(ids: PaperIds, trace: List[StepTrace]) -> FullTextResult:
     asked = [step for step in trace if step.status != m.SKIPPED and step.step not in ('identify', 'upload')]
     silent = [step for step in trace if step.status in m.NO_ANSWER]
     if silent:
-        names = ', '.join(dict.fromkeys(step.source for step in silent))
+        names = list(dict.fromkeys(step.source for step in silent))
         return FullTextResult(
             m.RESULT_COULD_NOT_CHECK,
-            f'Could not check: {len(silent)} {"source" if len(silent) == 1 else "sources"} did not give an answer '
-            f'({names}). An open copy may exist.', ids, trace=trace)
+            f'Could not check: {len(names)} {"source" if len(names) == 1 else "sources"} did not give an answer '
+            f'({", ".join(names)}). An open copy may exist.', ids, trace=trace)
     if not asked:
         return FullTextResult(m.RESULT_NOT_FOUND, 'No source could be asked for this paper; see the steps.', ids, trace=trace)
     if all(step.status == m.NO_RECORD and not step.reason for step in asked):

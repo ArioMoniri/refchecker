@@ -1,9 +1,11 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { getTeams, createTeam, getTeamMembers, addTeamMember, removeTeamMember, leaveTeam, getTeamActivity, getTeamChecks } from '../../utils/api'
 import { logger } from '../../utils/logger'
 import GlassMenu, { MenuLabel } from '../common/GlassMenu'
+import { errorText } from '../../utils/errorText'
+import { useConfirm } from '../common/useConfirm'
 import Icon from '../common/Icon'
 
 /**
@@ -25,6 +27,7 @@ export default function TeamMenu() {
   const [teamChecks, setTeamChecks] = useState([])
   const [newTeamName, setNewTeamName] = useState('')
   const [memberEmail, setMemberEmail] = useState('')
+  const [confirm, confirmDialog] = useConfirm()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -36,53 +39,43 @@ export default function TeamMenu() {
       setSelectedId((prev) => (prev && list.some((t) => t.id === prev) ? prev : (list[0]?.id ?? null)))
     } catch (e) {
       logger.error('TeamMenu', 'Failed to load teams', e)
-      setError('Could not load teams')
+      setTeams(null)
+      setError(`Could not load teams. ${errorText(e)}`)
     }
   }, [])
 
-  const loadMembers = useCallback(async (teamId) => {
-    if (!teamId) { setMembers([]); return }
-    try {
-      const resp = await getTeamMembers(teamId)
-      setMembers(resp.data.members || [])
-    } catch (e) {
-      logger.error('TeamMenu', 'Failed to load members', e)
-      setMembers([])
+  // Everything the menu shows about one team. The answer for a team that is no
+  // longer selected is dropped.
+  const shown = useRef(null)
+  const loadTeam = useCallback(async (teamId) => {
+    if (shown.current !== teamId) { setMembers([]); setActivity([]); setTeamChecks([]) }
+    shown.current = teamId
+    if (!teamId) return
+    const parts = await Promise.allSettled([getTeamMembers(teamId), getTeamActivity(teamId), getTeamChecks(teamId)])
+    if (shown.current !== teamId) return
+    const failed = []
+    const take = (part, name, label, set) => {
+      if (part.status === 'fulfilled') { set(part.value.data[name] || []); return }
+      logger.error('TeamMenu', `Failed to load ${label}`, part.reason)
+      set(null)
+      failed.push(label)
     }
-  }, [])
-
-  const loadActivity = useCallback(async (teamId) => {
-    if (!teamId) { setActivity([]); return }
-    try {
-      const resp = await getTeamActivity(teamId)
-      setActivity(resp.data.activity || [])
-    } catch (e) {
-      logger.error('TeamMenu', 'Failed to load activity', e)
-      setActivity([])
-    }
-  }, [])
-
-  const loadTeamChecks = useCallback(async (teamId) => {
-    if (!teamId) { setTeamChecks([]); return }
-    try {
-      const resp = await getTeamChecks(teamId)
-      setTeamChecks(resp.data.checks || [])
-    } catch (e) {
-      logger.error('TeamMenu', 'Failed to load team checks', e)
-      setTeamChecks([])
-    }
+    take(parts[0], 'members', 'members', setMembers)
+    take(parts[1], 'activity', 'activity', setActivity)
+    take(parts[2], 'checks', 'shared checks', setTeamChecks)
+    if (failed.length) setError(`Could not load ${failed.join(', ')}. Close this menu and open it again.`)
   }, [])
 
   // Load teams when the menu opens.
-  useEffect(() => { if (open) loadTeams() }, [open, loadTeams])
+  useEffect(() => { if (open) { setError(''); loadTeams() } }, [open, loadTeams])
   // Load members + activity + shared checks whenever the selected team changes (while open).
   useEffect(() => {
-    if (open) { loadMembers(selectedId); loadActivity(selectedId); loadTeamChecks(selectedId) }
-  }, [open, selectedId, loadMembers, loadActivity, loadTeamChecks])
+    if (open) loadTeam(selectedId)
+  }, [open, selectedId, loadTeam])
 
   if (!authRequired || !user) return null
 
-  const selectedTeam = teams.find((t) => t.id === selectedId) || null
+  const selectedTeam = (teams || []).find((t) => t.id === selectedId) || null
   const isOwner = selectedTeam && selectedTeam.owner_user_id === user.id
 
   const handleCreate = async () => {
@@ -96,7 +89,7 @@ export default function TeamMenu() {
       const created = resp.data.team
       if (created?.id) setSelectedId(created.id)
     } catch (e) {
-      setError(e.response?.data?.detail || 'Could not create team')
+      setError(`Could not create team. ${errorText(e)}`)
     } finally {
       setBusy(false)
     }
@@ -111,24 +104,38 @@ export default function TeamMenu() {
       setMemberEmail('')
       setMembers(resp.data.members || [])
       await loadTeams() // refresh member counts
-      await loadActivity(selectedId)
+      await loadTeam(selectedId)
     } catch (e) {
-      setError(e.response?.data?.detail || 'Could not add member')
+      setError(`Could not add member. ${errorText(e)}`)
     } finally {
       setBusy(false)
     }
   }
 
-  const handleRemoveMember = async (userId) => {
+  // The menu gives way to the question and comes back with the result.
+  const ask = async (question) => {
+    setOpen(false)
+    const yes = await confirm(question)
+    setOpen(true)
+    return yes
+  }
+
+  const handleRemoveMember = async (member) => {
+    const userId = member.user_id
     if (!selectedId || !userId) return
+    if (!await ask({
+      title: `Remove ${member.name || member.email || 'this member'} from ${selectedTeam.name}?`,
+      description: 'They lose access to the checks shared with this team. You can add them again later.',
+      actionLabel: 'Remove member', destructive: true,
+    })) return
     setBusy(true); setError('')
     try {
       const resp = await removeTeamMember(selectedId, userId)
       setMembers(resp.data.members || [])
       await loadTeams() // refresh member counts
-      await loadActivity(selectedId)
+      await loadTeam(selectedId)
     } catch (e) {
-      setError(e.response?.data?.detail || 'Could not remove member')
+      setError(`Could not remove member. ${errorText(e)}`)
     } finally {
       setBusy(false)
     }
@@ -136,13 +143,18 @@ export default function TeamMenu() {
 
   const handleLeave = async () => {
     if (!selectedId) return
+    if (!await ask({
+      title: `Leave ${selectedTeam.name}?`,
+      description: isOwner ? 'You are the only member, so nobody will be left in this team.' : 'You lose access to the checks shared with this team until its owner adds you again.',
+      actionLabel: 'Leave team', destructive: true,
+    })) return
     setBusy(true); setError('')
     try {
       await leaveTeam(selectedId)
       setSelectedId(null)
       await loadTeams()
     } catch (e) {
-      setError(e.response?.data?.detail || 'Could not leave team')
+      setError(`Could not leave team. ${errorText(e)}`)
     } finally {
       setBusy(false)
     }
@@ -169,6 +181,8 @@ export default function TeamMenu() {
   }
 
   return (
+    <>
+    {confirmDialog}
     <GlassMenu
       role="dialog"
       label="Teams"
@@ -184,7 +198,7 @@ export default function TeamMenu() {
           <MenuLabel>Teams</MenuLabel>
 
           {/* Team switcher */}
-          {teams.length > 0 ? (
+          {teams?.length > 0 ? (
             <div className="px-2 pb-2">
               <select
                 value={selectedId ?? ''}
@@ -198,7 +212,7 @@ export default function TeamMenu() {
                 ))}
               </select>
             </div>
-          ) : (
+          ) : teams && (
             <p className="px-2 pb-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
               You are not in any team yet.
             </p>
@@ -211,7 +225,7 @@ export default function TeamMenu() {
                 Members
               </p>
               <ul className="max-h-40 overflow-y-auto space-y-1">
-                {members.map((m) => (
+                {(members || []).map((m) => (
                   <li key={m.user_id} className="flex items-center justify-between text-sm gap-2" style={{ color: 'var(--color-text-primary)' }}>
                     <span className="truncate flex-1 min-w-0">{m.name || m.email || `User ${m.user_id}`}</span>
                     <span className="text-xs flex-none" style={{ color: 'var(--color-text-secondary)' }}>{m.role}</span>
@@ -219,7 +233,7 @@ export default function TeamMenu() {
                     {isOwner && m.user_id !== selectedTeam.owner_user_id && (
                       <button
                         type="button"
-                        onClick={() => handleRemoveMember(m.user_id)}
+                        onClick={() => handleRemoveMember(m)}
                         disabled={busy}
                         className="text-xs flex-none disabled:opacity-50 hover:opacity-80"
                         style={{ color: 'var(--color-error)' }}
@@ -234,7 +248,7 @@ export default function TeamMenu() {
               </ul>
 
               {/* Leave the team (hidden for an owner who still has other members). */}
-              {!(isOwner && members.length > 1) && (
+              {members && !(isOwner && members.length > 1) && (
                 <button
                   type="button"
                   onClick={handleLeave}
@@ -272,7 +286,7 @@ export default function TeamMenu() {
               {/* Activity log — who created the team, added/removed which member, who left. */}
               <div className="mt-2 pt-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
                 <p className="text-xs font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>Activity</p>
-                {activity.length === 0 ? (
+                {!activity ? null : activity.length === 0 ? (
                   <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>No activity yet.</p>
                 ) : (
                   <ul className="max-h-40 overflow-y-auto space-y-1">
@@ -289,7 +303,7 @@ export default function TeamMenu() {
               {/* Shared checks — checks any member shared with this team (R26). */}
               <div className="mt-2 pt-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
                 <p className="text-xs font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>Shared checks</p>
-                {teamChecks.length === 0 ? (
+                {!teamChecks ? null : teamChecks.length === 0 ? (
                   <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>No checks shared with this team yet.</p>
                 ) : (
                   <ul className="max-h-40 overflow-y-auto space-y-1">
@@ -341,5 +355,6 @@ export default function TeamMenu() {
             <p role="alert" className="px-2 pb-2 text-xs" style={{ color: 'var(--color-error)' }}>{error}</p>
           )}
     </GlassMenu>
+    </>
   )
 }

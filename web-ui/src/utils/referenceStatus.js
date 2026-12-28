@@ -219,8 +219,6 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
   for (const r of processed) {
     const s = getEffectiveReferenceStatus(r, isCheckComplete)
     const llmMatch = llmFoundMetadataMatchesCitation(r)
-    const likelyHallucinated =
-      r?.hallucination_assessment?.verdict === 'LIKELY' && !llmMatch
 
     // Hallucinated refs contribute their per-issue items only to the
     // hallucinated bucket, not to errors/warnings (those error entries
@@ -237,20 +235,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
     else if (s === 'warning') withWarnings += 1
     else if (s === 'suggestion') withSuggestions += 1
 
-    if (
-      s === 'unverified' ||
-      (s !== 'checking' && r?.errors?.some(e => e?.error_type === 'unverified')) ||
-      // A ref backend-labeled `status === 'unverified'` that hasn't yet
-      // entered the hallucination LLM phase has its effective status
-      // overridden to 'checking' (see getEffectiveReferenceStatus L76)
-      // so the row shows a spinner. The Summary chip still needs to
-      // show the count so the user knows how many refs are coming up
-      // for that second-pass check. We DO NOT count refs flagged with
-      // hallucination_check_pending=true — those are transient,
-      // mid-LLM-call, and would otherwise double-flicker the badge.
-      (r?.status === 'unverified' && !r?.hallucination_assessment &&
-        !r?.hallucination_check_pending && s === 'checking')
-    ) {
+    if (matchesVerdictFilter(r, 'unverified', isCheckComplete)) {
       withUnverified += 1
       if (s === 'unverified' && r?.unverified_kind === 'not_a_public_work') notPublic += 1
       if (s === 'unverified' && r?.unverified_kind === 'not_indexed_expected') notIndexed += 1
@@ -263,7 +248,7 @@ export const computeReferenceStats = (references = [], isCheckComplete = false) 
     // each article don't match the summary". Hallucination is a more
     // severe verdict than unverified; surfacing it in two places
     // exaggerated the bad-count surface.
-    if (s === 'hallucination' || likelyHallucinated) {
+    if (matchesVerdictFilter(r, 'hallucination', isCheckComplete)) {
       hallucinated += 1
     }
 
@@ -356,43 +341,47 @@ export const buildReferenceSummary = ({ stats = {}, references = [], isComplete 
   }
 }
 /**
+ * Whether a reference belongs under one Summary chip. The chip counts and the
+ * filtered lists both come from here, so a chip that says 2 lists 2.
+ */
+export const matchesVerdictFilter = (reference, filter, isCheckComplete = false) => {
+  const ref = reference || {}
+  const status = getEffectiveReferenceStatus(ref, isCheckComplete)
+  switch (filter) {
+    case 'verified':
+      return status === 'verified' || status === 'suggestion'
+    case 'unverified':
+      return status === 'unverified'
+        || (status !== 'checking' && Boolean(ref.errors?.some(e => e?.error_type === 'unverified')))
+        // Waiting for the LLM review: the card shows a spinner, but the reader
+        // should see how many are coming. A review already under way is left
+        // out, because the count would flicker.
+        || (status === 'checking' && ref.status === 'unverified'
+          && !ref.hallucination_assessment && !ref.hallucination_check_pending)
+    case 'hallucination':
+      return status === 'hallucination'
+        || (ref.hallucination_assessment?.verdict === 'LIKELY' && !llmFoundMetadataMatchesCitation(ref))
+    default:
+      return status === filter
+  }
+}
+
+/**
  * Apply the multi-select status filter (the Summary chips) to a list of
- * references and return the subset that matches.
- *
- * Shared between the References tab (so the tab pill count matches the
- * inline "Showing X" label) and the per-tab content list.
+ * references and return the subset that matches any of them.
  */
 export function applyStatusFilter(references, statusFilter, isCheckComplete = false) {
   const filters = (statusFilter || []).map(f => String(f).toLowerCase())
   if (filters.length === 0) return references || []
-  return (references || []).filter(ref => {
-    const status = (getEffectiveReferenceStatus(ref, isCheckComplete) || '').toLowerCase()
-    const hasMetaMatch = llmFoundMetadataMatchesCitation(ref)
-    return filters.some(filter => {
-      switch (filter) {
-        case 'verified':
-          return status === 'verified' || status === 'suggestion'
-        case 'error':
-          if (status === 'hallucination') return false
-          if (hasMetaMatch) return false
-          return (ref.errors || []).some(e => e?.error_type !== 'unverified')
-        case 'warning':
-          if (status === 'hallucination') return false
-          if (hasMetaMatch) return false
-          return (ref.warnings || []).length > 0
-        case 'suggestion':
-          return (ref.suggestions || []).length > 0
-        case 'unverified':
-          if (status === 'checking') return false
-          if (status === 'unverified' || status === 'hallucination') return true
-          if ((ref.errors || []).some(e => e?.error_type === 'unverified')) return true
-          return ref.hallucination_assessment?.verdict === 'LIKELY' && !hasMetaMatch
-        case 'hallucination':
-          if (status === 'hallucination') return true
-          return ref.hallucination_assessment?.verdict === 'LIKELY' && !hasMetaMatch
-        default:
-          return status === filter
-      }
-    })
-  })
+  return (references || []).filter(ref => filters.some(f => matchesVerdictFilter(ref, f, isCheckComplete)))
+}
+
+/** What puts a reference on the Corrections tab: its verdicts that ask for a decision. */
+export const correctionTags = (reference, isCheckComplete = false) => {
+  const status = getEffectiveReferenceStatus(reference || {}, isCheckComplete)
+  const tags = new Set()
+  if (['error', 'warning', 'suggestion', 'hallucination'].includes(status)) tags.add(status)
+  if (status === 'unverified' && !isFinalUnverified(reference)) tags.add('unverified')
+  if (matchesVerdictFilter(reference, 'hallucination', isCheckComplete)) tags.add('hallucination')
+  return tags
 }

@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
 import HistoryItem from './HistoryItem'
 import * as api from '../../utils/api'
+import { useViewStore } from '../../stores/useViewStore'
+import { errorText } from '../../utils/errorText'
+import RenameField from './RenameField'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { formatDate } from '../../utils/formatters'
-import { logger } from '../../utils/logger'
 import Icon, { Spinner } from '../common/Icon'
 
 /**
@@ -16,37 +18,27 @@ export default function BatchGroup({
   isCollapsed,
   onToggle,
   selectedCheckId,
+  onOpen,
 }) {
   const [isCancelling, setIsCancelling] = useState(false)
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false)
   const [isEditingLabel, setIsEditingLabel] = useState(false)
-  const [editValue, setEditValue] = useState('')
-  const { fetchHistory, deleteCheck, selectBatch } = useHistoryStore()
+  const [problem, setProblem] = useState(null)
+  const { fetchHistory, deleteBatch, updateBatchLabel, selectBatch, selectedBatchId } = useHistoryStore()
+  const setView = useViewStore(s => s.setView)
 
   const handleEditStart = (e) => {
     e.stopPropagation()
-    setEditValue(batchLabel || `Batch of ${items.length} ${items.length === 1 ? 'paper' : 'papers'}`)
     setIsEditingLabel(true)
   }
 
-  const handleEditSave = async () => {
-    if (editValue.trim() && editValue.trim() !== batchLabel) {
-      try {
-        await api.updateBatchLabel(batchId, editValue.trim())
-        await fetchHistory()
-        logger.info('BatchGroup', `Label updated for batch ${batchId}`)
-      } catch (error) {
-        logger.error('BatchGroup', 'Failed to update label', error)
-      }
-    }
+  const handleEditSave = async (name) => {
     setIsEditingLabel(false)
-  }
-
-  const handleEditKeyDown = (e) => {
-    if (e.key === 'Enter') {
-      handleEditSave()
-    } else if (e.key === 'Escape') {
-      setIsEditingLabel(false)
+    setProblem(null)
+    try {
+      await updateBatchLabel(batchId, name)
+    } catch (error) {
+      setProblem(`The name was not saved. ${errorText(error)}`)
     }
   }
 
@@ -56,6 +48,7 @@ export default function BatchGroup({
     const completed = items.filter(i => i.status === 'completed').length
     const inProgress = items.filter(i => i.status === 'in_progress').length
     const errors = items.filter(i => i.status === 'error').length
+    const cancelled = items.filter(i => i.status === 'cancelled').length
     
     // Get most recent timestamp from items
     const timestamps = items
@@ -69,26 +62,27 @@ export default function BatchGroup({
       completed,
       inProgress,
       errors,
-      isComplete: completed + errors === total && inProgress === 0,
+      cancelled,
+      // History lists the newest checks; a large batch may reach further back.
+      unlisted: Math.max(0, (items[0]?.batch_total || 0) - total),
       mostRecentTimestamp,
     }
   }, [items])
 
   // Check if any item in batch is selected
-  const hasSelectedItem = items.some(i => i.id === selectedCheckId)
+  const hasSelectedItem = items.some(i => i.id === selectedCheckId) || (selectedCheckId === null && selectedBatchId === batchId)
 
   const handleCancelBatch = async (e) => {
     e.stopPropagation()
     if (isCancelling) return
     
     setIsCancelling(true)
+    setProblem(null)
     try {
-      logger.info('BatchGroup', `Cancelling batch ${batchId}`)
       await api.cancelBatch(batchId)
       await fetchHistory()
-      logger.info('BatchGroup', `Batch ${batchId} cancelled`)
     } catch (error) {
-      logger.error('BatchGroup', 'Failed to cancel batch', error)
+      setProblem(`This batch is still running. ${errorText(error)}`)
     } finally {
       setIsCancelling(false)
     }
@@ -101,29 +95,13 @@ export default function BatchGroup({
 
   const handleConfirmDelete = async (e) => {
     e.stopPropagation()
-    // v0.7.47: Delete now cancels any in-progress children FIRST, then
-    // deletes the lot. User asked: "delete button should cancel and the
-    // delete all". This single confirmation does both — no more
-    // dangling running tasks after the user thought they killed the
-    // batch.
+    setProblem(null)
     try {
-      const inProgress = items.filter(i => i.status === 'in_progress').length
-      if (inProgress > 0) {
-        logger.info('BatchGroup', `Pre-cancelling ${inProgress} in-progress before delete`)
-        try { await api.cancelBatch(batchId) } catch (e) { logger.warning?.('BatchGroup', 'cancelBatch pre-delete failed', e) }
-        // Tiny grace period so the backend's cancel propagation lands
-        // before the delete fires. Without this we sometimes raced and
-        // deleted rows whose async tasks were still mid-write,
-        // producing FK constraint warnings in the server log.
-        await new Promise(r => setTimeout(r, 300))
-      }
-      // Delete all items in the batch
-      for (const item of items) {
-        await deleteCheck(item.id)
-      }
-      logger.info('BatchGroup', `Batch ${batchId} cancelled and all children deleted`)
+      // One request for the whole batch: the server stops the papers still
+      // running, and deletes those too old to be in this list.
+      await deleteBatch(batchId)
     } catch (error) {
-      logger.error('BatchGroup', 'Failed to cancel+delete batch', error)
+      setProblem(`This batch was not deleted. ${errorText(error)}`)
     }
     setIsConfirmingDelete(false)
   }
@@ -138,7 +116,9 @@ export default function BatchGroup({
     // first child. The aggregate counts, budget chip, and per-paper
     // status list live there; users can Open into a specific child
     // from the summary if they want.
+    setView('check')
     selectBatch(batchId)
+    onOpen?.()
   }
 
   const handleToggleClick = (e) => {
@@ -146,7 +126,8 @@ export default function BatchGroup({
     onToggle()
   }
 
-  const label = batchLabel || `Batch of ${stats.total} ${stats.total === 1 ? 'paper' : 'papers'}`
+  const size = stats.total + stats.unlisted
+  const label = batchLabel || `Batch of ${size} ${size === 1 ? 'paper' : 'papers'}`
 
   return (
     <div>
@@ -169,18 +150,7 @@ export default function BatchGroup({
         </button>
 
         {isEditingLabel ? (
-          <input
-            type="text"
-            value={editValue}
-            onChange={(e) => setEditValue(e.target.value)}
-            onBlur={handleEditSave}
-            onKeyDown={handleEditKeyDown}
-            onClick={(e) => e.stopPropagation()}
-            autoFocus
-            aria-label="Batch label"
-            className="rc-input"
-            style={{ height: 28 }}
-          />
+          <RenameField value={label} label="Batch label" onSave={handleEditSave} onCancel={() => setIsEditingLabel(false)} />
         ) : (
           <button
             type="button"
@@ -199,8 +169,9 @@ export default function BatchGroup({
         <div className="rc-history-meta flex items-center gap-2">
           <span className="flex-1 inline-flex items-center gap-1.5 tabular-nums">
             {stats.inProgress > 0 && <Spinner size={12} />}
-            {stats.completed}/{stats.total} done
+            {stats.unlisted > 0 ? `Newest ${stats.total} of ${size} papers` : `${stats.completed}/${stats.total} done`}
             {stats.errors > 0 && <span style={{ color: 'var(--color-error)' }}>{stats.errors} failed</span>}
+            {stats.cancelled > 0 && <span style={{ color: 'var(--color-warning)' }}>{stats.cancelled} cancelled</span>}
           </span>
           {stats.inProgress > 0 && (
             <button
@@ -214,6 +185,8 @@ export default function BatchGroup({
             </button>
           )}
         </div>
+
+        {problem && <p role="alert" className="rc-history-meta" style={{ color: 'var(--color-error)' }}>{problem}</p>}
 
         {isConfirmingDelete ? (
           <div className="rc-history-actions" style={{ opacity: 1 }}>
@@ -244,6 +217,7 @@ export default function BatchGroup({
               item={item}
               isSelected={item.id === selectedCheckId}
               compact
+              onOpen={onOpen}
             />
           ))}
         </div>

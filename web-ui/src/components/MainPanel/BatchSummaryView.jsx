@@ -7,6 +7,7 @@ import PresenceAvatars from '../Presence/PresenceAvatars'
 import { formatCost, formatCostLabel, formatTokens } from '../../utils/usageFormat'
 import { plural } from '../../utils/formatters'
 import { VERDICTS } from '../../utils/verdicts'
+import { errorText } from '../../utils/errorText'
 import Icon, { Spinner } from '../common/Icon'
 import Notice from '../common/Notice'
 import StatusMark from '../common/StatusMark'
@@ -32,6 +33,11 @@ const ShareModal = lazyPanel(() => import('../Modals/ShareModal'), { overlay: tr
  *  - Auto-refresh while any child is in_progress so the user sees
  *    progress without manually reloading
  */
+
+// References, not issues: a reference with two errors is one reference, as in
+// the paper's own Summary.
+const refsWithErrors = (c) => c.refs_with_errors ?? c.errors_count ?? 0
+const refsWithWarnings = (c) => c.refs_with_warnings_only ?? c.warnings_count ?? 0
 
 const RUN_STATUS = {
   completed: { label: 'Completed', color: 'var(--color-text-secondary)' },
@@ -84,6 +90,7 @@ export default function BatchSummaryView() {
   const [myTeams, setMyTeams] = useState([])
   const [sharedTeamId, setSharedTeamId] = useState(null)
   const [shareBusy, setShareBusy] = useState(false)
+  const [problem, setProblem] = useState(null)
   const [confirm, confirmDialog] = useConfirm()
 
   const batchId = selectedBatch?.batch_id
@@ -103,8 +110,8 @@ export default function BatchSummaryView() {
       else if (c.status === 'error') errored += 1
       else if (c.status === 'cancelled') cancelled += 1
       totalRefs += c.total_refs || 0
-      errorsRefs += c.errors_count || 0
-      warningsRefs += c.warnings_count || 0
+      errorsRefs += refsWithErrors(c)
+      warningsRefs += refsWithWarnings(c)
       hallucRefs += c.hallucination_count || 0
       unverifiedRefs += c.unverified_count || 0
       // Only a finished check can say what is verified: in a running or stopped
@@ -126,7 +133,7 @@ export default function BatchSummaryView() {
       const resp = await api.getBatchLLMUsage(batchId)
       setUsage(resp.data || {})
     } catch (e) {
-      logger.warning?.('BatchSummary', 'fetchUsage failed', e)
+      logger.warn('BatchSummary', 'fetchUsage failed', e)
     }
   }, [batchId])
 
@@ -159,13 +166,14 @@ export default function BatchSummaryView() {
     if (!batchId) return
     const teamId = Number(teamIdRaw) || 0 // 0 == unshare
     setShareBusy(true)
+    setProblem(null)
     try {
       await api.shareBatchWithTeam(batchId, teamId)
       setSharedTeamId(teamId || null)
       // Refresh so the summary + child rows reflect the new team_id.
       await selectBatch(batchId)
     } catch (e) {
-      logger.warning?.('BatchSummary', 'shareBatchWithTeam failed', e)
+      setProblem(`Sharing was not changed. ${errorText(e)}`)
     } finally {
       setShareBusy(false)
     }
@@ -216,7 +224,7 @@ export default function BatchSummaryView() {
       await api.cancelBatch(batchId)
       await selectBatch(batchId)
     } catch (e) {
-      logger.error('BatchSummary', 'cancelBatch failed', e)
+      setProblem(`The papers are still running. ${errorText(e)}`)
     } finally {
       setIsCancelling(false)
     }
@@ -236,19 +244,9 @@ export default function BatchSummaryView() {
     if (!ok) return
     setIsCancelling(true)
     try {
-      if (agg.inProgress > 0) {
-        try { await api.cancelBatch(batchId) } catch (e) { logger.warning?.('BatchSummary', 'cancelBatch failed', e) }
-        await new Promise(r => setTimeout(r, 300))
-      }
-      // Deleting one-by-one is fine here; even 800 DELETE rows is
-      // milliseconds with the timestamp index added in v0.7.46.
-      for (const c of checks) {
-        try { await api.deleteCheck(c.id) } catch (e) { logger.warning?.('BatchSummary', `delete ${c.id} failed`, e) }
-      }
-      useHistoryStore.getState().clearSelection()
-      useHistoryStore.getState().fetchHistory?.()
+      await useHistoryStore.getState().deleteBatch(batchId)
     } catch (e) {
-      logger.error('BatchSummary', 'cancel+delete failed', e)
+      setProblem(`This batch was not deleted. ${errorText(e)}`)
     } finally {
       setIsCancelling(false)
     }
@@ -259,8 +257,8 @@ export default function BatchSummaryView() {
     return checks.filter(c => {
       if (filter === 'in_progress') return c.status === 'in_progress'
       if (filter === 'completed') return c.status === 'completed'
-      if (filter === 'error') return (c.errors_count || 0) > 0 || c.status === 'error'
-      if (filter === 'warning') return (c.warnings_count || 0) > 0
+      if (filter === 'error') return refsWithErrors(c) > 0 || c.status === 'error'
+      if (filter === 'warning') return refsWithWarnings(c) > 0
       if (filter === 'unverified') return (c.unverified_count || 0) > 0
       if (filter === 'hallucinated') return (c.hallucination_count || 0) > 0
       if (filter === 'ai_flagged') return c.ai_detection_band === 'high' || c.ai_detection_band === 'medium'
@@ -403,6 +401,8 @@ export default function BatchSummaryView() {
         </p>
       </section>
 
+      {problem && <Notice tone="error" onDismiss={() => setProblem(null)}>{problem}</Notice>}
+
       {/* Papers list */}
       <section className="rc-card overflow-hidden" aria-label="Papers">
         <div
@@ -425,8 +425,8 @@ export default function BatchSummaryView() {
         <div style={{ maxHeight: '60vh', overflowY: 'auto' }}>
           {filteredChecks.map(c => {
             const issues = [
-              ['error', c.errors_count, plural(c.errors_count, 'error')],
-              ['warning', c.warnings_count, plural(c.warnings_count, 'warning')],
+              ['error', refsWithErrors(c), `with ${plural(refsWithErrors(c), 'an error', 'errors')}`],
+              ['warning', refsWithWarnings(c), `with ${plural(refsWithWarnings(c), 'a warning', 'warnings')}`],
               ['unverified', c.unverified_count, 'unverified'],
               ['hallucination', c.hallucination_count, 'likely hallucinated'],
             ].filter(([, n]) => (n || 0) > 0)
@@ -444,9 +444,9 @@ export default function BatchSummaryView() {
                   <div
                     className="text-[13px] font-medium truncate"
                     style={{ color: 'var(--color-text-primary)' }}
-                    title={c.paper_title || c.paper_source}
+                    title={c.custom_label || c.paper_title || c.paper_source}
                   >
-                    {c.paper_title || c.paper_source || `Check #${c.id}`}
+                    {c.custom_label || c.paper_title || c.paper_source || `Check #${c.id}`}
                   </div>
                   <div className="text-xs mt-0.5 flex flex-wrap gap-2" style={{ color: 'var(--color-text-secondary)' }}>
                     {c.status !== 'completed' && (

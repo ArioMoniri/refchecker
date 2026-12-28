@@ -67,6 +67,7 @@ afterEach(() => { alertSpy.mockRestore() })
 const openAddForm = async () => {
   // The "Add reference" toggle button reveals the manual-add form.
   fireEvent.click(screen.getByRole('button', { name: 'Add reference' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Manual entry' }))
   return screen.findByPlaceholderText('Title')
 }
 
@@ -112,7 +113,7 @@ describe('CorrectionsView — R17 add-form 409 duplicate surfacing', () => {
     render(<CorrectionsView references={FLAGGED_REFS} isCheckComplete={true} />)
     const titleInput = await openAddForm()
     fireEvent.change(titleInput, { target: { value: 'Attention Is All You Need' } })
-    fireEvent.click(screen.getByText('Save reference'))
+    fireEvent.click(screen.getByText('Add to this check'))
 
     // Shown in the page, next to the list, not in a browser alert.
     expect(await screen.findByRole('status')).toHaveTextContent(/already reference \[4\]/i)
@@ -127,7 +128,7 @@ describe('CorrectionsView — R17 add-form 409 duplicate surfacing', () => {
     render(<CorrectionsView references={FLAGGED_REFS} isCheckComplete={true} />)
     const titleInput = await openAddForm()
     fireEvent.change(titleInput, { target: { value: 'A Genuinely New Work' } })
-    fireEvent.click(screen.getByText('Save reference'))
+    fireEvent.click(screen.getByText('Add to this check'))
 
     await waitFor(() => expect(addReferenceToCheck).toHaveBeenCalled())
     expect(alertSpy).not.toHaveBeenCalled()
@@ -142,7 +143,7 @@ describe('CorrectionsView — R17 add-form 409 duplicate surfacing', () => {
 
     render(<CorrectionsView references={FLAGGED_REFS} isCheckComplete={true} />)
     fireEvent.change(await openAddForm(), { target: { value: 'Example work' } })
-    fireEvent.click(screen.getByText('Save reference'))
+    fireEvent.click(screen.getByText('Add to this check'))
 
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't add the reference. The database is locked.")
   })

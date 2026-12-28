@@ -229,10 +229,35 @@ def test_a_corrected_reference_is_checked_again_not_read_from_the_cache(client):
     assert res["reference"]["venue"] == "J Example Stud"
     assert res["reference"]["status"] == "verified"
     assert stored.raw()[1]["venue"] == "J Example Stud"
-    # Without an edit the cache still answers, and the row stays the same one.
+    # Every checked reference is in the library with this very result, so an
+    # answer from there would make "Re-verify" do nothing.
     again = api.post(f"{URL}/2/verify").json()
-    assert again["from_cache"] is True
+    assert again["from_cache"] is False
     assert (again["reference"]["uid"], again["reference"]["index"]) == ("r2", 2)
+
+
+def test_a_reference_just_added_may_take_its_first_result_from_the_library(client):
+    api, stored, main = client
+    known = {"title": "Example study 9", "year": 2009, "authors": ["Jane Roe"]}
+    asyncio.run(main.db.upsert_verified_reference({**known, "status": "verified", "verified_title": "Example study 9"}))
+    uid = api.post(URL, json=known).json()["reference"]["uid"]
+    assert api.post(f"{URL}/{uid}/verify").json()["from_cache"] is True
+
+
+@pytest.mark.parametrize("found, edit, status, kept", [
+    (False, None, "hallucination", True),
+    (False, {"title": "Another study"}, "unverified", False),
+    (True, None, "verified", False),
+])
+def test_a_likely_hallucination_is_kept_until_the_work_is_found_or_the_citation_changes(client, monkeypatch, found, edit, status, kept):
+    api, stored, _ = client
+    stored.write([_ref(1, status="hallucination", hallucination_assessment={"verdict": "LIKELY"})])
+    answer = ({"title": "Example study 1", "source": "Example index"}, [], "https://example.org/x") if found else (
+        None, [{"error_type": "unverified", "error_details": "Paper not found by any checker"}], None)
+    monkeypatch.setattr(_Checker, "verify_reference", lambda self, ref: answer)
+    row = api.post(f"{URL}/1/verify", json={"overrides": edit}).json()["reference"]
+    assert row["status"] == status
+    assert bool(row.get("hallucination_assessment")) is kept
 
 
 def test_ids_reach_neither_the_shared_library_nor_an_export(client):

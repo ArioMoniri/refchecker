@@ -95,7 +95,9 @@ for (const legacy of [false, true]) {
   for (const mode of ['original', 'corrected', 'corrections-only', 'diff']) {
     test(`${legacy ? 'legacy' : 'snapshot'} check: actual downloads in ${mode} mode`, async ({ page }) => {
       await loadCheck(page, references(legacy))
-      for (const format of formats) {
+      // Side by side is offered as Markdown and CSV only.
+      const offered = mode === 'diff' ? formats.filter(f => ['md', 'csv'].includes(f.extension)) : formats
+      for (const format of offered) {
         const { filename, content } = await downloadFile(page, format, mode)
         expect(content.trim().length).toBeGreaterThan(0)
         expect(content).not.toContain('undefined')
@@ -150,7 +152,7 @@ test('corrections-only displays an empty state without triggering any download',
   for (const format of formats) {
     await openMenu(page, 'corrections-only')
     await page.getByRole('button', { name: format.name }).click()
-    await expect(page.getByRole('status')).toHaveText('No verified corrections are available to export.')
+    await expect(page.getByRole('status').filter({ hasText: 'No verified corrections are available to export.' })).toBeVisible()
   }
   expect(downloads).toHaveLength(0)
 })

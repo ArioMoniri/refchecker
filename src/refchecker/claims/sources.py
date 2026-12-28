@@ -388,7 +388,11 @@ def source_from_upload(reference: Dict[str, Any], data: bytes, *, confirmed: boo
         raise UploadError('The PDF could not be read. It may be damaged or password protected.') from exc
     finally:
         _READERS.release()
-    if len(document.text) < MIN_FULLTEXT_CHARS:
+    readable = len(document.text.strip())
+    if 80 <= readable < MIN_FULLTEXT_CHARS:
+        raise UploadError(f'Only {readable} characters of text could be read from this PDF, too little for a full text '
+                          f'(at least {MIN_FULLTEXT_CHARS}). Choose the complete paper with a text layer.')
+    if readable < MIN_FULLTEXT_CHARS:
         raise UploadError('No text could be read from this PDF. It may be a scan.')
     source = Source(basis=BASIS_UPLOAD, origin='upload', retrieved_at=retrieved_at or utc_now())
     matches, how, flags = check_identity(reference, document.text)

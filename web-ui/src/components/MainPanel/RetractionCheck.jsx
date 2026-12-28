@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getCheckRetractions } from '../../utils/api'
+import { errorText } from '../../utils/errorText'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import Button from '../common/Button'
 import LabelSizer from '../common/LabelSizer'
@@ -13,7 +14,8 @@ const GRID_ID = 'retractions'
 const RETRACTION_LABELS = [
   'Check for retractions',
   'Checking retractions…',
-  'No retractions — re-check',
+  'None retracted — re-check',
+  'Not checked — try again',
   '99 retracted — re-check',
   '99 withdrawn — re-check',
   '99 with notices — re-check',
@@ -112,7 +114,7 @@ export default function RetractionCheck({ checkId, references }) {
       const res = await getCheckRetractions(checkId)
       setState({ loading: false, data: res.data, error: null })
     } catch (e) {
-      setState({ loading: false, data: null, error: e?.response?.data?.detail || e?.message || 'Retraction check failed' })
+      setState({ loading: false, data: null, error: errorText(e) })
     }
   }
 
@@ -135,13 +137,15 @@ export default function RetractionCheck({ checkId, references }) {
   // never changes across the states (BUTTON_DESIGN §3.1, R52).
   const variant = !checked ? 'outline'
     : retracted + withdrawn > 0 ? 'status-error'
-      : notices + publishedNotices > 0 || failed > 0 ? 'status-warning' : 'status-success'
+      : notices + publishedNotices > 0 || failed > 0 ? 'status-warning'
+        : answered > 0 ? 'status-success' : 'outline'
   const btnLabel = state.loading ? 'Checking retractions…'
     : !checked ? 'Check for retractions'
       : retracted ? `${retracted} retracted — re-check`
         : withdrawn ? `${withdrawn} withdrawn — re-check`
           : notices + publishedNotices ? `${notices + publishedNotices} with notices — re-check`
-            : failed ? 'Not all checked — re-check' : 'No retractions — re-check'
+            : !answered ? 'Not checked — try again'
+              : failed ? 'Not all checked — re-check' : 'None retracted — re-check'
 
   // In the 2×2 action grid, clicking the pill runs the check AND opens this
   // panel's details in the shared full-width region below the grid.
@@ -180,7 +184,7 @@ export default function RetractionCheck({ checkId, references }) {
       {d && (
         /* A caption (BUTTON_DESIGN §2.2): plain muted text, no card. */
         <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-          {notices + publishedNotices === 0 ? 'No notices found. ' : ''}{answered} of {results.length} references looked up in Crossref (with Retraction Watch), OpenAlex and arXiv
+          {notices + publishedNotices > 0 ? '' : answered > 0 ? 'No notices found. ' : 'No reference could be checked. '}{answered} of {results.length} references looked up in Crossref (with Retraction Watch), OpenAlex and arXiv
           {noId > 0 ? ` · ${noId} had no DOI or arXiv id` : ''}
           {unknown > 0 ? ` · ${unknown} not in these sources` : ''}
           {failed > 0 ? ` · ${failed} got no answer, run it again` : ''}

@@ -73,6 +73,12 @@ def test_no_dois_returns_empty_note():
     assert "note" in res
 
 
+def test_a_failed_lookup_is_counted_not_read_as_no_gaps():
+    res = gap_finder.find_gaps(_refs(), fetch_refs=lambda dois: {d: {"error": "offline"} for d in dois}, fetch_titles=_fetch_titles)
+    assert (res["analyzed"], res["suggestions"]) == (0, [])
+    assert res["lookup_failed"] == res["checked"] > 0
+
+
 # --------------------------------------------------------------------------- #
 # R39 — route smoke test: GET /api/check/<id>/gaps returns JSON, not SPA HTML.  #
 # --------------------------------------------------------------------------- #

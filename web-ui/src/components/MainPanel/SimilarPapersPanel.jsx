@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useReducer, useState } from 'react'
 import { findSimilarPapers } from '../../utils/api'
 import { openExternal } from '../../utils/tauriBridge'
+import { errorText } from '../../utils/errorText'
+import { countLabel } from '../../utils/formatters'
 import Icon, { Spinner } from '../common/Icon'
 import Notice from '../common/Notice'
 import SegmentedControl from '../common/SegmentedControl'
@@ -86,43 +88,26 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
     (paperSource ? `src:${paperSource}` : '') ||
     `title:${paperTitle || ''}`
   const cacheKey = `${mode}::${articleKey}`
+  // Everything shown is read from the entry of this article and mode, so an
+  // answer that arrives late lands under the mode it was asked for.
+  const [, redraw] = useReducer(n => n + 1, 0)
   const cached = SIMILAR_CACHE.get(cacheKey)
   const inflight = SIMILAR_INFLIGHT.get(cacheKey)
-  const [loading, setLoading] = useState(Boolean(inflight))
-  const [searchStartedAt, setSearchStartedAt] = useState(inflight?.startedAt || null)
-  const [error, setError] = useState(null)
-  const [candidates, setCandidates] = useState(cached?.candidates || [])
-  const [sourceCounts, setSourceCounts] = useState(cached?.sourceCounts || {})
-  const [loaded, setLoaded] = useState(Boolean(cached))
+  const loading = Boolean(inflight)
+  const loaded = Boolean(cached)
+  const candidates = cached?.candidates || []
+  const [failure, setFailure] = useState(null) // { key, text }
+  const error = failure?.key === cacheKey && !loading ? failure.text : null
+  const searchStartedAt = inflight?.startedAt || null
   const [expandedShared, setExpandedShared] = useState(null) // paperId of expanded
 
   const refsForRequest = (references || [])
     .filter((r) => r && (r.doi || r.arxiv_id || r.title))
     .map((r) => ({ doi: r.doi, arxiv_id: r.arxiv_id, title: r.title, authors: r.authors }))
 
-  const load = async () => {
-    // Reuse an in-flight search for the same paperTitle so two tab
-    // mounts don't fire duplicate backend calls. Also makes the
-    // "search continues across tab change" behaviour automatic — when
-    // the user comes back, they're attaching to the same Promise.
-    const existing = SIMILAR_INFLIGHT.get(cacheKey)
-    if (existing) {
-      setLoading(true)
-      setSearchStartedAt(existing.startedAt)
-      try {
-        const { cands, counts } = await existing.promise
-        setCandidates(cands); setSourceCounts(counts); setLoaded(true); setError(null)
-      } catch (e) {
-        setError(e?.response?.data?.detail || e?.message || 'Lookup failed')
-      } finally {
-        setLoading(false); setSearchStartedAt(null)
-      }
-      return
-    }
-
-    setLoading(true); setError(null)
-    const startedAt = Date.now()
-    setSearchStartedAt(startedAt)
+  const load = () => {
+    if (SIMILAR_INFLIGHT.has(cacheKey)) return
+    setFailure(null)
     const promise = findSimilarPapers({
       references: refsForRequest,
       paper_title: paperTitle,
@@ -130,54 +115,27 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
       limit: 5,
       mode,
     }).then(res => {
-      const cands = res.data?.candidates || []
-      const counts = res.data?.source_counts || {}
-      SIMILAR_CACHE.set(cacheKey, { candidates: cands, sourceCounts: counts })
-      return { cands, counts }
-    }).finally(() => {
-      SIMILAR_INFLIGHT.delete(cacheKey)
-    })
-    SIMILAR_INFLIGHT.set(cacheKey, { promise, startedAt })
-    try {
-      const { cands, counts } = await promise
-      setCandidates(cands); setSourceCounts(counts); setLoaded(true)
-    } catch (e) {
-      setError(e?.response?.data?.detail || e?.message || 'Lookup failed')
-    } finally {
-      setLoading(false); setSearchStartedAt(null)
-    }
+      SIMILAR_CACHE.set(cacheKey, {
+        candidates: res.data?.candidates || [],
+        knowsPaper: res.data?.source_work !== null,
+        unanswered: res.data?.unanswered || 0,
+      })
+    }).finally(() => { SIMILAR_INFLIGHT.delete(cacheKey) })
+    SIMILAR_INFLIGHT.set(cacheKey, { promise, startedAt: Date.now() })
+    redraw()
   }
 
+  // Attach to the search of this article and mode, also one started before the
+  // tab was left.
+  const pending = inflight?.promise
   useEffect(() => {
-    // Reset / restore state when the ARTICLE or the mode changes. Priority:
-    //   1. completed cache → show those candidates
-    //   2. in-flight search → attach to its promise and show loading
-    //   3. neither → empty + Find papers button
-    // Cache key is article-specific AND mode-aware (`${mode}::${articleKey}`)
-    // so each article keeps its own per-mode results and never inherits a
-    // sibling article's similar-papers list in a batch.
-    setError(null)
-    const c = SIMILAR_CACHE.get(cacheKey)
-    const inFly = SIMILAR_INFLIGHT.get(cacheKey)
-    if (c) {
-      setCandidates(c.candidates)
-      setSourceCounts(c.sourceCounts)
-      setLoaded(true); setLoading(false); setSearchStartedAt(null)
-    } else if (inFly) {
-      // Re-attach to the in-flight promise so the loading spinner
-      // continues correctly and results land here when done.
-      setLoading(true); setLoaded(false)
-      setSearchStartedAt(inFly.startedAt)
-      inFly.promise
-        .then(({ cands, counts }) => {
-          setCandidates(cands); setSourceCounts(counts); setLoaded(true)
-        })
-        .catch(e => setError(e?.message || 'Lookup failed'))
-        .finally(() => { setLoading(false); setSearchStartedAt(null) })
-    } else {
-      setLoaded(false); setCandidates([]); setLoading(false); setSearchStartedAt(null)
-    }
-  }, [articleKey, mode, cacheKey])
+    if (!pending) return undefined
+    let current = true
+    pending
+      .catch(e => { if (current) setFailure({ key: cacheKey, text: errorText(e) }) })
+      .finally(() => { if (current) redraw() })
+    return () => { current = false }
+  }, [pending, cacheKey])
 
   // Elapsed seconds since the search started, kept as STATE updated by an
   // interval — so render stays pure (no Date.now() during render, which the
@@ -197,7 +155,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
         className="rounded-lg border p-4 text-center text-sm"
         style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)' }}
       >
-        Run a check first — Similar Papers needs at least one verified reference.
+        No reference in this check has a title, DOI or arXiv ID to compare.
       </div>
     )
   }
@@ -221,10 +179,10 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
       >
         <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
           {mode === 'references'
-            ? 'Find papers that share the most references with this paper — overlap in their bibliographies (real OpenAlex data).'
+            ? 'Papers that share the most references with this paper, from OpenAlex.'
             : mode === 'citations'
-            ? 'Find papers that share the most citations with this paper — works co-cited alongside it (real OpenAlex data).'
-            : 'Find papers that share this paper\'s references AND its citations, merged into one list (real OpenAlex data).'}
+            ? 'Papers that are most often cited together with this paper, from OpenAlex.'
+            : 'Papers that share references with this paper or are cited together with it, in one list, from OpenAlex.'}
         </div>
         <button
           onClick={load}
@@ -240,7 +198,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                 ? 'Find shared references'
                 : mode === 'citations'
                 ? 'Find shared citations'
-                : 'Find shared references + citations'))}
+                : 'Find both'))}
         </button>
       </div>
 
@@ -249,7 +207,7 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
       {loading && (
         <div className="rc-card p-3 flex items-center gap-2 text-[13px]" role="status" style={{ color: 'var(--color-text-secondary)' }}>
           <Spinner size={14} />
-          Searching Semantic Scholar, OpenAlex and, when configured, the LLM. You can switch tabs meanwhile.
+          Asking OpenAlex. You can switch tabs meanwhile.
         </div>
       )}
 
@@ -257,37 +215,13 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
 
       {loaded && candidates.length === 0 && !loading && (
         <div className="rc-card p-4 text-[13px]" style={{ color: 'var(--color-text-secondary)' }}>
-          <div className="mb-1">Nothing surfaced from any source.</div>
-          {Object.keys(sourceCounts).length === 0 ? (
-            <div style={{ color: 'var(--color-text-muted)' }}>
-              All four sources returned empty. Common causes:
-              <ul className="list-disc pl-5 mt-1 space-y-0.5">
-                <li>Semantic Scholar / OpenAlex rate-limited — set <code>SEMANTIC_SCHOLAR_API_KEY</code> in Settings, API Keys for faster, ungated calls</li>
-                <li>Your references don't carry DOIs / arXiv IDs that S2 or OpenAlex can resolve</li>
-                <li>The configured LLM provider doesn't have web-search enabled (Anthropic / OpenAI / Gemini only)</li>
-              </ul>
-            </div>
-          ) : (
-            <div style={{ color: 'var(--color-text-muted)' }}>
-              Sources tried:{' '}
-              {Object.entries(sourceCounts).map(([s, n]) => (
-                <span key={s} className="mr-2">
-                  {s === 'semantic_scholar' ? 'S2' : s === 'openalex' ? 'OpenAlex' : s === 'web' ? 'Web' : s === 'llm' ? 'LLM' : s}: {n}
-                </span>
-              ))}
-            </div>
-          )}
+          {cached.knowsPaper
+            ? 'OpenAlex lists no paper that overlaps with this one in this way.'
+            : 'OpenAlex has no record of this paper under its title or identifier, so there is nothing to compare. This is usual for a new manuscript or a list of references on its own.'}
         </div>
       )}
-      {loaded && candidates.length > 0 && Object.keys(sourceCounts).length > 0 && (
-        <div className="text-xs px-1" style={{ color: 'var(--color-text-muted)' }}>
-          Pulled from:{' '}
-          {Object.entries(sourceCounts).map(([s, n], i) => (
-            <span key={s}>
-              {i > 0 ? ' · ' : ''}{s === 'semantic_scholar' ? 'S2' : s === 'openalex' ? 'OpenAlex' : s === 'web' ? 'Web' : s === 'llm' ? 'LLM' : s} ({n})
-            </span>
-          ))}
-        </div>
+      {loaded && cached.unanswered > 0 && !loading && (
+        <Notice tone="warning">OpenAlex left {countLabel(cached.unanswered, 'request')} without an answer, so this list may be incomplete. Refresh to try again.</Notice>
       )}
 
       <div className="space-y-2">
@@ -361,8 +295,8 @@ export default function SimilarPapersPanel({ references, paperTitle, paperSource
                           background: 'var(--color-bg-primary)',
                         }}
                         title={openalexUrl
-                          ? 'Verified provenance: a real OpenAlex record (not AI-generated)'
-                          : 'Provenance: resolve this candidate via its DOI'}
+                          ? 'Open the OpenAlex record of this paper'
+                          : 'Open this paper through its DOI'}
                       >
                         {provenanceLabel}
                       </a>
