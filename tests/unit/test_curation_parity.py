@@ -271,6 +271,45 @@ def test_a_run_is_started_once_and_resumes_with_a_new_limit(model, app, monkeypa
     assert detail['status'] == 'completed' and len(model['requests']) == detail['summary']['usage']['calls'] == 8
 
 
+def test_a_run_being_prepared_is_reserved_and_released_after_a_refusal(model, app, monkeypatch):
+    from backend import curation_api
+    from refchecker.curation import run as runner
+    backend_main, _user = app
+
+    async def resolved(**_kwargs):
+        return 'openai', 'stub-model', 'stub-secret-key', model['endpoint']
+
+    monkeypatch.setattr(backend_main, '_resolve_llm_config_for_request', resolved)
+    form = {'table': json.dumps(schema_dict()), 'papers': json.dumps([{'spec': '', 'files': [0]}]), 'llm_provider': 'openai'}
+    run_id = request(app, 'POST', '/datasets', wait=True, data=form,
+                     files=[('files', ('0.pdf', other_papers(1)[0]))]).json()['run_id']
+    entered, release, failure = threading.Event(), threading.Event(), [runner.RunError('Refused here.')]
+
+    def prepare(*_args, **_kwargs):
+        entered.set()
+        assert release.wait(10)
+        raise failure[0]
+
+    monkeypatch.setattr(runner, 'prepare_resume', prepare)
+
+    async def while_it_is_prepared():
+        transport = httpx.ASGITransport(app=backend_main.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url='http://webui') as client:
+            url = f'/api/curation/datasets/{run_id}/resume'
+            first = asyncio.create_task(client.post(url, json={'llm_provider': 'openai'}))
+            assert await asyncio.to_thread(entered.wait, 10)
+            second = await client.post(url, json={'llm_provider': 'openai'})
+            deleted = await client.delete(f'/api/curation/runs/{run_id}')
+            release.set()
+            return (await first).status_code, second.status_code, deleted.status_code
+
+    assert asyncio.run(while_it_is_prepared()) == (409, 409, 409) and not curation_api._preparing
+    for failure[0], status in ((OSError('disk'), 500), (runner.RunError('Refused here.'), 409)):
+        entered.clear()
+        release.clear()
+        assert asyncio.run(while_it_is_prepared()) == (status, 409, 409) and not curation_api._preparing
+
+
 def test_a_full_text_result_is_replaced_in_its_place(app, files, monkeypatch):
     from refchecker.retrieval import cascade, manifest, models
 

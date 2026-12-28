@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import Button from '../common/Button'
 import { Card, ErrorText, Field, SectionTitle } from '../Research/ui'
-import { inputClass, inputStyle } from '../Research/requests'
+import { inputClass, inputStyle } from './inputs'
 import { apiError } from '../Research/format'
 import { proposeSchema } from '../../utils/api'
 import { compactFields, collectLlmRequestFields } from '../../utils/llmRequestFields'
