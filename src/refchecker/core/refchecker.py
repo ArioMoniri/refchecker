@@ -352,7 +352,7 @@ class ArxivReferenceChecker:
         self.fatal_error = False
         self.fatal_error_message = None
         self.last_download_error = None
-        # Set by the CLI with --check-claims (refchecker.claims.runner.ClaimCheckJob).
+        # Set by the CLI with --check-claims or --check-retractions (ClaimCheckJob, NoticeJob or both).
         self.claim_check = None
         self._claim_check_results = {}
         self.semantic_scholar_api_key = semantic_scholar_api_key
@@ -8009,6 +8009,8 @@ def main():
 
     from refchecker.claims.runner import add_arguments as add_claim_arguments
     add_claim_arguments(parser, evaluation=True)
+    from refchecker.notices.job import add_arguments as add_notice_arguments
+    add_notice_arguments(parser)
 
     args = parser.parse_args()
 
@@ -8196,6 +8198,8 @@ def main():
             args, provider=args.llm_provider, model=args.llm_model, api_key=api_key, endpoint=args.llm_endpoint,
             cache_dir=args.cache, several=bool(args.research_export or (input_specs and len(input_specs) > 1)),
         )
+        from refchecker.notices.job import group, job_from_args as notice_job_from_args
+        claim_check = group(claim_check, notice_job_from_args(args))
     except ValueError as e:
         print(f"Error: {e}")
         return 1
