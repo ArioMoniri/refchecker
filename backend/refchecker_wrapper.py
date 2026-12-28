@@ -6,6 +6,7 @@ import os
 import re
 import io
 import asyncio
+import hashlib
 import logging
 import tempfile
 import time
@@ -32,6 +33,7 @@ from backend.auth import is_multiuser_mode
 from backend.database import get_data_dir
 from backend.reference_status import classify_verification_result, split_errors_and_warnings
 
+from refchecker.config.settings import resolve_endpoint
 from refchecker.core.not_found_kind import NOTHING_SEARCHED_KINDS
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
@@ -1703,7 +1705,12 @@ class ProgressRefChecker:
         verifier = self.hallucination_verifier
         if not verifier or not getattr(verifier, 'available', False):
             return None
-        return f"{verifier.provider}/{verifier.model}"
+        name = f"{verifier.provider}/{verifier.model}"
+        endpoint = getattr(verifier, 'endpoint', None)
+        if endpoint and endpoint != resolve_endpoint(verifier.provider):
+            # Another server can answer differently under the same model name.
+            name += '@' + hashlib.sha256(endpoint.encode('utf-8')).hexdigest()[:12]
+        return name
 
     def _mark_hallucination_checked(self, result: Dict[str, Any]) -> None:
         """Note which model the finished result comes from (None: no model).
@@ -3651,7 +3658,6 @@ class ProgressRefChecker:
                 reference=reference,
                 standard_refchecker=self._standard_refcheck_for_hallucination,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
             return ('resolved', updated)
         elif outcome == 'skip':
@@ -3782,7 +3788,6 @@ class ProgressRefChecker:
             assessment = run_hallucination_check(
                 error_entry,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
         if not assessment:
             return result
@@ -3807,7 +3812,6 @@ class ProgressRefChecker:
                 reference=reference,
                 standard_refchecker=self._standard_refcheck_for_hallucination,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
         return result
 

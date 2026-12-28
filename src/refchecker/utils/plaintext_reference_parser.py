@@ -802,7 +802,9 @@ def _split_comma_authors_sentence_title(body: str) -> Optional[Tuple[str, str, s
     ``None`` when the title ends at a comma instead (``Title, Phys. Rev. B 41``).
     """
     end = 0
-    for match in re.finditer(r'(.+?)\s*,\s+', body):
+    up_to_comma = re.compile(r'(.+?)\s*,\s+')
+    # Not finditer: without a further comma it would search again from every character.
+    while match := up_to_comma.match(body, end):
         # "J. L. Roe, J. Example Chem., 2010, 128, 1": a journal, and no title
         if end and _JOURNAL_BETWEEN_COMMAS_RE.match(body[end:]):
             return body[:end].rstrip(', '), '', body[end:]
@@ -862,7 +864,7 @@ def _split_title_venue(rest: str) -> Tuple[str, str]:
         if len(core) < 4:
             continue
         # do not cut inside abbreviations such as "vs." / "et al." / single initials
-        last_word = core.split()[-1] if core.split() else ''
+        last_word = core.rsplit(None, 1)[-1]
         if last_word.lower() in ('vs', 'cf', 'e.g', 'i.e', 'etc', 'st', 'dr', 'mr', 'fig', 'no', 'al', 'approx'):
             continue
         if len(last_word) == 1 and last_word.isupper() and not re.match(r'(?:In|arXiv|Proc|CoRR)\b', after):

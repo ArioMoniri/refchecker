@@ -16,6 +16,12 @@ class _FakeResponse:
         self.headers = headers or {'content-type': 'application/pdf'}
         self.content = content
 
+    def iter_content(self, size):
+        yield self.content
+
+    def close(self):
+        pass
+
     def raise_for_status(self):
         if self.status_code >= 400:
             raise requests.HTTPError(f"status={self.status_code}")
@@ -100,3 +106,9 @@ def test_download_pdf_bytes_allows_public_pdf(monkeypatch):
 
     assert content == b'pdf-bytes'
     assert seen_urls == ["https://public.example/paper.pdf"]
+
+@pytest.mark.parametrize('url, academic', [
+    ('https://arxiv.org/abs/2001.00001', True), ('https://www.nature.com/articles/x', True), ('https://export.arxiv.org/abs/1', True),
+    ('https://example.com/post', False), ('https://notarxiv.org/abs/1', False), ('', False)])
+def test_is_academic_url(url, academic):
+    assert url_utils.is_academic_url(url) is academic

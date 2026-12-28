@@ -318,13 +318,12 @@ class AsyncHallucinationPool:
             thread_name_prefix='HallucinationLLM',
         )
 
-    def submit(self, error_entry: Dict[str, Any], llm_verifier: Any, web_searcher: Any) -> Any:
+    def submit(self, error_entry: Dict[str, Any], llm_verifier: Any) -> Any:
         """Submit a hallucination check.  Returns a concurrent.futures.Future."""
         return self._executor.submit(
             run_hallucination_check,
             error_entry,
             llm_client=llm_verifier,
-            web_searcher=web_searcher,
         )
 
     def shutdown(self, wait: bool = True) -> None:
@@ -1986,7 +1985,6 @@ def _submit_hallucination_assessments_async(
     pairs are returned so the caller can collect them later.
     """
     llm_verifier = checker.report_builder.llm_verifier
-    web_searcher = checker.report_builder.web_searcher
     pending: List[tuple] = []
 
     for error_entry in checker.errors:
@@ -2005,7 +2003,7 @@ def _submit_hallucination_assessments_async(
                 and (getattr(llm_verifier, 'available', False) or getattr(llm_verifier, 'cache_dir', None))
             ):
                 # Defer to LLM instead of applying immediately
-                future = hallucination_pool.submit(filtered, llm_verifier, web_searcher)
+                future = hallucination_pool.submit(filtered, llm_verifier)
                 pending.append((checker, error_entry, future))
                 continue
             error_entry['hallucination_assessment'] = assessment
@@ -2019,7 +2017,7 @@ def _submit_hallucination_assessments_async(
         if not getattr(llm_verifier, 'available', False) and not getattr(llm_verifier, 'cache_dir', None):
             continue
 
-        future = hallucination_pool.submit(filtered, llm_verifier, web_searcher)
+        future = hallucination_pool.submit(filtered, llm_verifier)
         pending.append((checker, error_entry, future))
 
     return pending
@@ -2048,7 +2046,6 @@ def _finalize_hallucination_on_result(
                     reference=reference,
                     standard_refchecker=lambda found_ref, checker=checker: checker.verify_reference_standard(None, found_ref),
                     llm_client=getattr(checker.report_builder, 'llm_verifier', None) if hasattr(checker, 'report_builder') else None,
-                    web_searcher=getattr(checker.report_builder, 'web_searcher', None) if hasattr(checker, 'report_builder') else None,
                 )
                 error_entry['hallucination_assessment'] = applied.get('hallucination_assessment', assessment)
                 if applied.get('matched_database'):

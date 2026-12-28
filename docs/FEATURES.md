@@ -217,13 +217,14 @@ Three clearly-scoped discovery modes over **real OpenAlex** data:
 
 Each candidate is rescored by per-candidate reference-overlap and can be expanded
 to reveal **which shared works** drive the match (the common-works detail). Similar
-candidates from Semantic Scholar / OpenAlex / web-search / your LLM are deduped
+candidates from Semantic Scholar / OpenAlex / your LLM are deduped
 with source badges and **re-verified** before display. Web/desktop only.
 
 ### Seen-library graphs (radial + 3D)
 
 Every verified reference is persisted to a global identity cache (DOI / arXiv /
-normalized-title key). The library renders as a **radial graph** (clickable DOIs,
+normalized-title key). What it says about a reference comes from RefChecker's own
+checks only; a reference that you add without one is listed as not checked. The library renders as a **radial graph** (clickable DOIs,
 full article info on hover) and an **Obsidian-style 3D force-directed graph**
 (node size = times seen, edges = shared authors / venue). Web/desktop only.
 

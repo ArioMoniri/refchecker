@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
+from backend.reference_status import classify_verification_result  # noqa: E402
 from backend.cites_refs import fetch_cites_and_refs, normalize_mode
 
 # --------------------------------------------------------------------------- #
@@ -55,6 +56,7 @@ _WANTED = [
     # verbatim; its heavy collaborators (db, checker) are doubled in the ns.
     "_build_similar_papers_checker",
     "_verify_candidates_in_place",
+    "_add_verified_candidate",
 ]
 
 
@@ -98,6 +100,8 @@ def _load_dispatch_namespace():
         "asyncio": asyncio,
         # Doubles for heavy module-level names the bodies touch.
         "logger": _NullLogger(),
+        "classify_verification_result": classify_verification_result,
+        "_CITED_FIELDS": ("title", "authors", "year", "venue", "doi", "arxiv_id"),
         "HTTPException": _FakeHTTPException,
         # R20 — the verification pass talks to the global identity cache via
         # `db`. Offline double: every lookup is a cache MISS so no row is
