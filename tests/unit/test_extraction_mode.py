@@ -57,6 +57,22 @@ def test_bibtex_is_parsed_without_a_model_by_default(path, server, monkeypatch):
     assert server.calls == []
 
 
+@pytest.mark.parametrize('text, method', [(BIB, 'bib'), (BBL, 'bbl')], ids=['bib', 'bbl'])
+@pytest.mark.parametrize('mode, calls, count', [('llm-only', 1, 2), ('cascade', 0, 1)])
+def test_a_paper_with_a_source_list_is_read_once(text, method, mode, calls, count, server, monkeypatch, tmp_path):
+    """The command line's whole extraction step, not only its parsers."""
+    from types import SimpleNamespace
+    from backend.refchecker_wrapper import _make_cli_checker
+    monkeypatch.setenv('REFCHECKER_EXTRACTION_MODE', mode)
+    monkeypatch.setattr('refchecker.utils.arxiv_utils.get_bibtex_content', lambda paper: text)
+    checker = _make_cli_checker(llm(server))
+    checker.cache_dir = None
+    paper = SimpleNamespace(title='Example paper', get_short_id=lambda: 'example')
+    assert len(checker.extract_bibliography(paper)) == count
+    assert len(server.calls) == calls
+    assert checker.last_bibliography_extraction_method == ('llm' if mode == 'llm-only' else method)
+
+
 def test_a_failing_model_falls_back_to_the_parser(server, monkeypatch):
     monkeypatch.setenv('REFCHECKER_EXTRACTION_MODE', 'llm-only')
     server.mode = '401'

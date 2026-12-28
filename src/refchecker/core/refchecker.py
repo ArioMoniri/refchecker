@@ -6757,7 +6757,7 @@ class ArxivReferenceChecker:
                         logger.warning("No LLM available for fallback, using original parsing results")
                 else:
                     logger.debug(f"LaTeX parsing validation passed (quality: {validation['quality_score']:.2f})")
-            else:
+            elif not compiled_latex:
                 # Parse BibTeX using the standard flow (LLM or regex based on config)
                 self.last_bibliography_extraction_method = 'bib'
                 references = self.parse_references(bibtex_content)

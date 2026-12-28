@@ -43,6 +43,8 @@ from .base import (
     truncate_quote,
 )
 
+from refchecker.llm.untrusted import UNTRUSTED_NOTE, cut_note, fence_untrusted, one_line
+
 logger = logging.getLogger(__name__)
 
 #: Cap the body sent to the LLM (mirrors the 60k-char ceiling used elsewhere).
@@ -68,6 +70,8 @@ MULTIPLE, SPECIFIC, CONVERGING indicators — and even then state it is not proo
 - NEVER claim a specific tool/person wrote the text. NEVER output a probability \
 of guilt. NEVER assert a sentence is AI-written as fact.
 
+""" + UNTRUSTED_NOTE + """
+
 Return ONLY a single JSON object, no prose around it, matching exactly:
 {
   "abstain": true|false,
@@ -84,11 +88,9 @@ Return ONLY a single JSON object, no prose around it, matching exactly:
 """
 
 _USER_TEMPLATE = """\
-Assess the following manuscript body text. Title: {title}
+Assess the following manuscript body text.
 
---- BEGIN MANUSCRIPT ---
-{body}
---- END MANUSCRIPT ---
+{manuscript}
 
 Apply the rules. Return only the JSON object."""
 
@@ -241,8 +243,8 @@ class LLMJudgeBackend(DetectionBackend):
             return make_inconclusive(reason, self.name, wc)
 
         truncated = len(body) > _MAX_CHARS
-        prompt_body = body[:_MAX_CHARS]
-        user = _USER_TEMPLATE.format(title=title or "(untitled)", body=prompt_body)
+        manuscript = fence_untrusted(f'Title: {one_line(title) or "(untitled)"}\n\n{cut_note(body, _MAX_CHARS)}', 'MANUSCRIPT')
+        user = _USER_TEMPLATE.format(manuscript=manuscript)
         try:
             raw = self._call(_SYSTEM_PROMPT, user)
         except Exception as exc:  # noqa: BLE001

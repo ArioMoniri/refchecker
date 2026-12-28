@@ -3747,7 +3747,7 @@ async def get_reference_fulltext(
     """
     try:
         await _get_owned_check_or_404(check_id, current_user)
-        from refchecker.utils.reference_fulltext import get_reference_fulltext as _get_ft
+        from refchecker.utils.reference_fulltext import _MAX_FULLTEXT_CHARS, get_reference_fulltext as _get_ft
         reference = {
             "doi": req.doi,
             "verified_doi": req.verified_doi,
@@ -3757,6 +3757,8 @@ async def get_reference_fulltext(
         }
         text, source = await asyncio.to_thread(_get_ft, reference)
         if source == "pdf" and text:
+            if len(text) >= _MAX_FULLTEXT_CHARS:
+                text += "\n[The paper is longer; the rest was left out here]"
             return {"source": "pdf", "grounding": text}
         # Honest fallback — no full text resolved; FE keeps the TL;DR disclaimer.
         return {"source": "tldr", "grounding": None}

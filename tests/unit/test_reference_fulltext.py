@@ -67,10 +67,6 @@ def test_oa_hit_returns_full_text_and_pdf_source(monkeypatch):
 
 
 def test_fulltext_capped_to_chat_grounding_budget(monkeypatch, caplog):
-    # In ref-mode the fetched full text rides into the chat as a message-history
-    # turn, so the backend's MAX_GROUNDING_CHARS guard never truncates it — this
-    # cap is the REAL bound. It must stay in lockstep with the chat budget so an
-    # oversized reference body can't overflow the model context / inflate cost.
     monkeypatch.setattr(rf, "_find", lambda reference: _result("F" * (rf._MAX_FULLTEXT_CHARS * 3)))
     with caplog.at_level("INFO", logger=rf.__name__):
         text, source = rf.get_reference_fulltext({"arxiv_id": "2101.00001"})
@@ -78,12 +74,9 @@ def test_fulltext_capped_to_chat_grounding_budget(monkeypatch, caplog):
     assert text is not None and len(text) == rf._MAX_FULLTEXT_CHARS
     assert "cut from" in caplog.text
 
-    # The cap must match the backend chat grounding budget it is documented to
-    # mirror, so the two bounds can't silently drift apart. Skip cleanly when
-    # the (desktop-only) backend package isn't present — this util ships in the
-    # core library independently of the FastAPI backend.
-    article_chat = pytest.importorskip("backend.article_chat")
-    assert rf._MAX_FULLTEXT_CHARS == article_chat.MAX_GROUNDING_CHARS
+    # The chat has its own limit; a text cut here must not be cut there again.
+    from refchecker.llm.side_tasks import MAX_PAPER_CHARS
+    assert rf._MAX_FULLTEXT_CHARS < MAX_PAPER_CHARS
 
 
 def test_delegates_to_the_cascade_with_the_held_link_and_the_users_contact(monkeypatch):
