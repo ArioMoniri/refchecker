@@ -109,11 +109,16 @@ def get_cached_artifact_path(
     return os.path.join(entry_dir, filename)
 
 
+#: Raise when the deterministic citation parser reads fields differently, so
+#: lists parsed without an LLM by an older version are not reused.
+PLAINTEXT_PARSER_VERSION = 'parser2'
+
+
 def llm_cache_identity_from_extractor(llm_extractor: Any) -> str:
     """Return a stable bibliography-cache identity for the extraction LLM."""
     provider = getattr(llm_extractor, 'llm_provider', None) if llm_extractor else None
     if not provider:
-        return f'no_llm:{BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION}'
+        return f'no_llm:{BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION}:{PLAINTEXT_PARSER_VERSION}'
 
     provider_name = provider.__class__.__name__
     model = getattr(provider, 'model', None) or getattr(provider, 'model_name', None) or 'default'

@@ -22,8 +22,7 @@ const prefersReducedMotion = () =>
 
 function computeScore(references, style) {
   const list = Array.isArray(references) ? references : []
-  const total = list.length
-  if (total === 0) return { score: null, total: 0 }
+  if (list.length === 0) return { score: null, total: 0 }
 
   // R48 / R16: the badge MUST count from the one canonical, style-aware summary
   // (buildReferenceSummary) — the SAME source StatsSection's report card and the
@@ -41,6 +40,11 @@ function computeScore(references, style) {
     return { ...r, errors: fe, warnings: fw }
   })
   const refSummary = buildReferenceSummary({ references: styleFiltered, isComplete: true }).references
+  // Nothing can be checked about a personal communication or data on file, so
+  // these references neither raise nor lower the score.
+  const notPublic = refSummary.notPublic
+  const total = list.length - notPublic
+  if (total === 0) return { score: null, total: 0, notPublic }
   // verified already folds suggestion-only refs in (matches the "Verified" chip).
   const verified = refSummary.verified
   const halluc = refSummary.hallucinated
@@ -58,7 +62,7 @@ function computeScore(references, style) {
   const raw = verifyRatio * 70 + cleanRatio * 30 - (warnings / total) * 5
   const penalty = halluc > 0 ? Math.min(20, 8 + halluc * 4) : 0
   const score = Math.max(0, Math.min(100, Math.round(raw - penalty)))
-  return { score, total, verified, halluc, errors, warnings }
+  return { score, total, notPublic, verified, halluc, errors, warnings }
 }
 
 function colorFor(score) {
@@ -93,9 +97,10 @@ export default function HealthBadge({ references }) {
     })
     return () => anim.pause()
   }, [stats.score])
+  const leftOut = stats.notPublic ? ` · ${stats.notPublic} not public, left out` : ''
   const tooltip = stats.total === 0
-    ? 'No references checked yet'
-    : `${stats.verified || 0} verified · ${stats.warnings || 0} warning${stats.warnings === 1 ? '' : 's'} · ${stats.errors || 0} error${stats.errors === 1 ? '' : 's'}${stats.halluc ? ` · ${stats.halluc} likely hallucinated` : ''} · ${stats.total} total`
+    ? (stats.notPublic ? 'No reference here can be checked in databases' : 'No references checked yet')
+    : `${stats.verified || 0} verified · ${stats.warnings || 0} warning${stats.warnings === 1 ? '' : 's'} · ${stats.errors || 0} error${stats.errors === 1 ? '' : 's'}${stats.halluc ? ` · ${stats.halluc} likely hallucinated` : ''} · ${stats.total} total${leftOut}`
 
   return (
     <span

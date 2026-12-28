@@ -277,3 +277,30 @@ def test_quality_score_reflects_usable_title_and_authors():
     assert plaintext_quality([]) == 0.0
     broken = [dict(refs[0], title='', authors=[])] + refs[1:]
     assert plaintext_quality(broken) < 1.0
+
+
+_ENTRY_A = 'Alder B. Outcomes of imaginary shunts in a cohort. J Example Radiol. 2015;10(2):100-5.'
+_ENTRY_B = 'Roe J. Imaginary shunts revisited. J Example Stud. 2014;1:2.'
+_ENTRY_C = 'Doe J. More imaginary shunts. J Example Stud. 2013;3:4.'
+
+
+@pytest.mark.parametrize('text,count', [
+    (f'1. {_ENTRY_A}\n2. {_ENTRY_B}', 2), (f'1) {_ENTRY_A}\n2) {_ENTRY_B}', 2), (f'(1) {_ENTRY_A}\n(2) {_ENTRY_B}', 2),
+    (f'7. {_ENTRY_A}\n8. {_ENTRY_B}', 2), (f'7) {_ENTRY_A}\n8) {_ENTRY_B}\n9) {_ENTRY_C}', 3),
+    (f'1) {_ENTRY_A}\n2) {_ENTRY_B}\n3) {_ENTRY_C}', 3),
+    ('1. Data on file, Example Medical.\n2. Example Agency guideline.', 2),
+    # one citation with a wrapped line that starts with a number
+    ('1. Alder B, Birch C. Outcomes of imaginary shunts, phase\n2. A trial in a fictional cohort. J Example Radiol. 2015;10:1.', 1),
+    ('12. Alder B, Birch C. Outcomes of imaginary shunts, phase\n13. A trial in a cohort. J Example Radiol. 2015;10:1.', 1),
+    (f'7. {_ENTRY_A}\n2. Imaginary data', 1),
+])
+def test_short_numbered_lists(text, count):
+    entries, _style = split_reference_entries(text)
+    assert len(entries) == count
+    assert len(parse_plaintext_references(text)) <= count
+
+
+def test_labels_with_a_bracket_are_not_part_of_the_reference():
+    refs = parse_plaintext_references(f'1) {_ENTRY_A}\n2) {_ENTRY_B}')
+    assert [ref['title'] for ref in refs] == ['Outcomes of imaginary shunts in a cohort', 'Imaginary shunts revisited']
+    assert [ref['bibitem_label'] for ref in refs] == ['1', '2']

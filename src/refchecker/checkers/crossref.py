@@ -31,7 +31,8 @@ import logging
 import re
 from typing import Dict, List, Tuple, Optional, Any, Union
 from urllib.parse import quote_plus
-from refchecker.utils.doi_utils import compare_dois, extract_doi_from_url
+from refchecker.utils.doi_utils import compare_dois, extract_doi_from_url, normalize_doi
+from refchecker.utils.http_throttle import crossref_slot, parse_retry_after, retry_delay
 from refchecker.utils.source_trace import logs_query
 from refchecker.utils.text_utils import (
     normalize_author_name, normalize_text, clean_title_basic, find_best_match,
@@ -106,6 +107,73 @@ class CrossRefReferenceChecker:
         # 5xx, timeouts).  The checker is shared by the parallel workers, so
         # this must not be a plain attribute.
         self._lookup_state = threading.local()
+        self._memo: Dict[str, Dict[str, Any]] = {}
+        self._memo_lock = threading.Lock()
+
+    def _rate_limit_wait(self, attempt: int, retry_after: Any) -> float:
+        """Seconds to wait after a 429: ``Retry-After`` (seconds or a date), else back-off."""
+        if parse_retry_after(retry_after) is not None:
+            return retry_delay(attempt, retry_after) + 1
+        return self.request_delay * (self.backoff_factor ** attempt) + 1
+
+    def _get(self, endpoint: str, params: Dict[str, Any], single_doi: bool = False) -> Any:
+        """One request within Crossref's rate and concurrency limits."""
+        with crossref_slot('mailto:' in self.headers['User-Agent'], single_doi):
+            return requests.get(endpoint, headers=self.headers, params=params, timeout=30)
+
+    #: Works fetched by DOI, kept in memory (answers only, never failures).
+    MEMO_SIZE = 4096
+
+    def _remember(self, doi: str, work: Dict[str, Any]) -> None:
+        with self._memo_lock:
+            if len(self._memo) >= self.MEMO_SIZE:
+                self._memo.pop(next(iter(self._memo)))
+            self._memo[doi] = work
+
+    def prefetch_works(self, dois: List[str]) -> int:
+        """Fetch many DOIs with ``filter=doi:a,doi:b`` requests; returns the number found.
+
+        A DOI Crossref does not return is left to the single lookup, which
+        also follows DOI aliases.
+        """
+        from refchecker.utils.cache_utils import cached_api_response
+        from refchecker.utils.doi_batch import CROSSREF_CHUNK, fits_a_filter, lookup_dois
+        wanted = [doi for doi in dict.fromkeys(dois) if doi not in self._memo and fits_a_filter(doi)
+                  and cached_api_response(getattr(self, 'cache_dir', None), 'crossref', 'get_by_doi', doi) is None]
+        if len(wanted) < 2:
+            return 0
+        result = lookup_dois(wanted, self._fetch_doi_chunk, chunk=CROSSREF_CHUNK)
+        for doi, work in result.found.items():
+            self._remember(doi, work)
+        return len(result.found)
+
+    def _fetch_doi_chunk(self, dois: Any) -> List[Dict[str, Any]]:
+        from refchecker.utils.doi_batch import BadRequest, BatchFailed
+        params = {'filter': ','.join(f'doi:{doi}' for doi in dois), 'rows': len(dois)}
+        reason = 'error'
+        for attempt in range(self.max_retries):
+            retry_after = None
+            try:
+                response = self._get(f'{self.base_url}/works', params)
+            except requests.exceptions.Timeout:
+                reason = 'timeout'
+            except requests.exceptions.RequestException:
+                reason = 'error'
+            else:
+                if response.status_code == 200:
+                    try:
+                        return (response.json().get('message') or {}).get('items') or []
+                    except ValueError as exc:
+                        raise BatchFailed('non_json_response') from exc
+                if response.status_code == 400:
+                    raise BadRequest()
+                if response.status_code != 429 and response.status_code < 500:
+                    raise BatchFailed('error')
+                reason = 'rate_limited' if response.status_code == 429 else 'server_error'
+                retry_after = response.headers.get('Retry-After') if response.headers else None
+            if attempt + 1 < self.max_retries:
+                time.sleep(retry_delay(attempt, retry_after, cap=20.0))
+        raise BatchFailed(reason)
 
     def _reset_lookup_failures(self) -> None:
         self._lookup_state.failures = []
@@ -155,19 +223,13 @@ class CrossRefReferenceChecker:
         # Make the request with retries and backoff
         for attempt in range(self.max_retries):
             try:
-                # Add delay to respect rate limits
-                time.sleep(self.request_delay)
-                
-                response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
+                response = self._get(endpoint, params)
                 
                 # Check for rate limiting
                 if response.status_code == 429:
                     # Check if rate limit info is in headers
                     retry_after = response.headers.get('Retry-After')
-                    if retry_after:
-                        wait_time = int(retry_after) + 1
-                    else:
-                        wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
+                    wait_time = self._rate_limit_wait(attempt, retry_after)
                     
                     logger.debug(f"CrossRef rate limit exceeded. Retrying in {wait_time} seconds...")
                     time.sleep(wait_time)
@@ -249,11 +311,10 @@ class CrossRefReferenceChecker:
                 pass
         for attempt in range(self.max_retries):
             try:
-                time.sleep(self.request_delay)
-                response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
+                response = self._get(endpoint, params)
                 if response.status_code == 429:
                     retry_after = response.headers.get('Retry-After')
-                    wait_time = int(retry_after) + 1 if retry_after else self.request_delay * (self.backoff_factor ** attempt) + 1
+                    wait_time = self._rate_limit_wait(attempt, retry_after)
                     logger.debug(f"CrossRef rate limit exceeded (bib). Retrying in {wait_time}s")
                     time.sleep(wait_time)
                     continue
@@ -296,10 +357,13 @@ class CrossRefReferenceChecker:
     @logs_query('crossref', 'doi')
     def get_work_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
-        hit = cached_api_response(getattr(self, 'cache_dir', None), 'crossref', 'get_by_doi', doi)
+        key = normalize_doi(doi)
+        hit = self._memo.get(key) or cached_api_response(getattr(self, 'cache_dir', None), 'crossref', 'get_by_doi', doi)
         if hit is not None:
             return _normalize_crossref_work(hit)
         result = self._get_work_by_doi_uncached(doi)
+        if result:
+            self._remember(key, result)
         cache_api_response(getattr(self, 'cache_dir', None), 'crossref', 'get_by_doi', doi, result)
         return _normalize_crossref_work(result)
 
@@ -322,18 +386,12 @@ class CrossRefReferenceChecker:
         # Make the request with retries and backoff
         for attempt in range(self.max_retries):
             try:
-                # Add delay to respect rate limits
-                time.sleep(self.request_delay)
-                
-                response = requests.get(endpoint, headers=self.headers, params=params, timeout=30)
+                response = self._get(endpoint, params, single_doi=True)
                 
                 # Check for rate limiting
                 if response.status_code == 429:
                     retry_after = response.headers.get('Retry-After')
-                    if retry_after:
-                        wait_time = int(retry_after) + 1
-                    else:
-                        wait_time = self.request_delay * (self.backoff_factor ** attempt) + 1
+                    wait_time = self._rate_limit_wait(attempt, retry_after)
                     
                     logger.debug(f"CrossRef rate limit exceeded. Retrying in {wait_time} seconds...")
                     time.sleep(wait_time)

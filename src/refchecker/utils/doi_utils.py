@@ -48,6 +48,37 @@ def extract_doi_from_url(url: str) -> Optional[str]:
     return None
 
 
+_CLOSERS = {')': '(', ']': '[', '}': '{', '>': '<'}
+
+
+def trim_doi(text: str) -> str:
+    """Cut what a citation string glued to the end of a DOI.
+
+    The DOI ends at white space, at a closing bracket that was never opened
+    and at an opening ``[``, ``{`` or ``<`` that is never closed
+    (``10.5555/abc[published`` -> ``10.5555/abc``). Brackets in pairs belong to
+    the DOI: ``10.5555/0012-9658(2006)87[2614:TITLE]2.0.CO;2`` stays whole.
+    """
+    match = re.match(r'\s*(\S+)', text or '')
+    if not match:
+        return ''
+    doi = match.group(1)
+    opened = []
+    for index, char in enumerate(doi):
+        if char in '([{<':
+            opened.append((char, index))
+        elif char in _CLOSERS:
+            if opened and opened[-1][0] == _CLOSERS[char]:
+                opened.pop()
+            else:
+                doi = doi[:index]
+                break
+    unclosed = [index for char, index in opened if char != '(' and index < len(doi)]
+    if unclosed:
+        doi = doi[:min(unclosed)]
+    return doi.rstrip('.,;:"\'\u201d\u2019(')
+
+
 def normalize_doi(doi: str) -> str:
     """
     Normalize a DOI by removing common prefixes, cleaning whitespace, and converting to lowercase.
@@ -71,11 +102,8 @@ def normalize_doi(doi: str) -> str:
     # Remove hash fragments and query parameters
     normalized = normalized.split('#')[0].split('?')[0]
     
-    # Clean whitespace and trailing punctuation
-    normalized = normalized.strip()
-    
-    # Remove trailing punctuation that might be included in extraction
-    normalized = normalized.rstrip('.,;:)')
+    # Clean whitespace, trailing punctuation and glued-on text
+    normalized = trim_doi(normalized)
     
     # Convert to lowercase for consistency (DOI suffixes are case-insensitive)
     return normalized.lower()

@@ -11,6 +11,7 @@ import { invokeTauri, isTauri, openExternal, getAppVersion } from '../../utils/t
 import { collectDiagnostics, diagnosticsToText } from '../../utils/diagnostics'
 import EnableAccountsForm from './EnableAccountsForm'
 import WatermarkSettings from './WatermarkSettings'
+import ExtraSources from './ExtraSources'
 import CrashReportsSection from './CrashReportsSection'
 import { isEventInside } from '../../utils/clickOutside'
 
@@ -1441,6 +1442,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           </svg>
         </div>
       </div>
+
+      <ExtraSources />
 
       {/* Reference Extraction Mode */}
       {settings.extraction_mode && (

@@ -14,7 +14,10 @@ import {
 } from '../../utils/formatters'
 import {
   getEffectiveReferenceStatus,
+  hasTitle,
+  KIND_LABELS,
   llmFoundMetadataMatchesCitation,
+  NO_TITLE,
 } from '../../utils/referenceStatus'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import { fetchAuthorProfile, findAuthorProfile, getVenueProfile } from '../../utils/api'
@@ -29,6 +32,8 @@ import {
 } from '../../utils/venueAbbreviations'
 import ReferenceEnrichmentStrip from './ReferenceEnrichmentStrip'
 import AdditionalInfoBar from './AdditionalInfoBar'
+import ReferenceKindBadge from './ReferenceKindBadge'
+import ReferenceNotes, { LabelledRow } from './ReferenceNotes'
 import ArticleAssistant from '../MainPanel/ArticleAssistant'
 import { consolidateCacheWarnings } from '../../utils/referenceWarnings'
 import { googleScholarProfileUrl } from '../../utils/authorLinks'
@@ -324,6 +329,14 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     : reference
   const statusIsComplete = isCheckComplete || (hallucinationTimedOut && isHallucinationPending)
   const status = getEffectiveReferenceStatus(statusReference, statusIsComplete)
+  // The kind of a "not found". A likely-hallucinated verdict takes its place.
+  // Another icon (a warning) does not change that a work is not public.
+  const kind = status === 'unverified' || (reference.unverified_kind === 'not_a_public_work' && status !== 'hallucination')
+    ? reference.unverified_kind : null
+  const unverifiedDetails = reference.errors?.find(e => e.error_type === 'unverified')?.error_details
+  const sourcesFailed = /checker failures:|All available checkers failed/.test(unverifiedDetails || '')
+  const noTitleRead = !hasTitle(reference)
+    && !reference.cited_url && Boolean(originalReference?.raw_text)
 
   // Subscribe to the shared citation-style store so the card re-renders
   // when the user changes the style picker on the References tab.
@@ -575,7 +588,12 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
 
     // unverified/default
     return (
-      <span className="flex-shrink-0 inline-block" title="Unverified">
+      <span
+        className="flex-shrink-0 inline-block"
+        title="Unverified"
+        role="img"
+        aria-label={KIND_LABELS[kind] ? `Unverified, ${KIND_LABELS[kind].toLowerCase()}` : 'Unverified'}
+      >
         <svg className={commonSize} viewBox="0 0 24 24" fill="none">
           <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />
           <path d="M10.75 9.5c.1-1.1.95-2 2.2-2 1.21 0 2.2.89 2.2 1.99 0 .86-.56 1.6-1.4 1.83-.55.15-.95.63-.95 1.2v.23" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" />
@@ -710,7 +728,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               className="font-bold flex-1"
               style={{ color: 'var(--color-text-primary)' }}
             >
-              {reference.title || reference.cited_url || 'Unknown Title'}
+              {noTitleRead ? NO_TITLE : (reference.title || reference.cited_url || 'Unknown Title')}
             </div>
 
             {/* Export button */}
@@ -793,6 +811,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
               </div>
             )
           })()}
+
+          <ReferenceKindBadge kind={kind} />
 
           {originalText && (
             <details className="mt-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
@@ -1135,6 +1155,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           {(displayUrls.length > 0 ||
             displayErrors.length > 0 ||
             displayWarnings.length > 0 ||
+            reference.reference_notes?.length > 0 ||
             reference.status === 'unverified') && (
             <div className="my-3 flex items-center gap-3">
               <span className="text-xs uppercase tracking-wide font-medium" style={{ color: 'var(--color-text-primary)' }}>
@@ -1221,9 +1242,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
           {reference.status === 'unverified' && (
             <div
               className="flex items-start gap-2"
-              style={{ color: 'var(--color-text-muted)', wordBreak: 'break-word' }}
+              style={{ color: 'var(--color-text-secondary)', wordBreak: 'break-word' }}
             >
-              <span className="pt-0.5 inline-block flex-shrink-0">
+              <span className="pt-0.5 inline-block flex-shrink-0" aria-hidden="true">
                 <svg
                   className="w-4 h-4"
                   viewBox="0 0 24 24"
@@ -1233,16 +1254,28 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                   <text x="12" y="16" textAnchor="middle" fill="#fff" fontSize="14" fontWeight="bold">?</text>
                 </svg>
               </span>
-              <div>
-                <div>Could not verify: {reference.title || 'Unknown'}</div>
+              {kind && reference.unverified_reason ? (
+                <div>
+                  <div>{reference.unverified_reason}</div>
+                  {kind === 'not_indexed_expected' && unverifiedDetails && (
+                    <div>Sources: {renderTextWithLinks(unverifiedDetails)}</div>
+                  )}
+                </div>
+              ) : <div>
+                <div>Could not verify: {noTitleRead ? 'no title found in this citation' : (reference.title || 'Unknown')}</div>
                 {reference.errors?.find(e => e.error_type === 'unverified') && (
                   <div>
-                    Subreason: {renderTextWithLinks(reference.errors.find(e => e.error_type === 'unverified')?.error_details || 'Paper not found by any checker')}
+                    Subreason: {renderTextWithLinks(unverifiedDetails || 'Paper not found by any checker')}
                   </div>
                 )}
-              </div>
+                {sourcesFailed && (
+                  <div>Some sources did not answer, so this result is incomplete. Check the reference again later.</div>
+                )}
+              </div>}
             </div>
           )}
+
+          <ReferenceNotes notes={reference.reference_notes} CollapsibleText={CollapsibleText} />
 
           {/* Hallucination assessment */}
           {reference.hallucination_assessment?.verdict === 'LIKELY' && !foundMetadataMatchesCitation && (
@@ -1296,6 +1329,18 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
             // "Unknown mismatch" that hides its real text. Normalize both.
             const wType = warning.error_type || warning.warning_type
             const wDetails = warning.error_details || warning.warning_details
+            if (wType === 'possible_deposit_merge') {
+              return (
+                <div key={`warning-${i}`} className="flex items-start gap-2" style={{ color: 'var(--color-text-primary)', wordBreak: 'break-word' }}>
+                  <span aria-hidden="true">⚠️</span>
+                  <div className="min-w-0">
+                    <div><span className="font-bold">Warning:</span> {wDetails}</div>
+                    <LabelledRow label="DOI record:" url={warning.doi_url} onOpen={handleExternalClick}>{warning.doi_title}</LabelledRow>
+                    <LabelledRow label="Title match:" url={warning.title_match_url} onOpen={handleExternalClick}>{warning.title_match_title}</LabelledRow>
+                  </div>
+                </div>
+              )
+            }
             const parsedDetails = parseErrorDetails(wDetails)
             const hasParsedCitedActual = parsedDetails?.cited || parsedDetails?.actual
 
@@ -1453,6 +1498,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     prev.errors === next.errors &&
     prev.warnings === next.warnings &&
     prev.suggestions === next.suggestions &&
+    prev.unverified_kind === next.unverified_kind &&
+    prev.unverified_reason === next.unverified_reason &&
+    prev.reference_notes === next.reference_notes &&
     (prev.matched_database ?? null) === (next.matched_database ?? null) &&
     prev.authoritative_urls === next.authoritative_urls
   )

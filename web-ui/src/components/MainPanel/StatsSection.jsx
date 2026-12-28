@@ -22,7 +22,7 @@ import {
   plural,
   countLabel
 } from '../../utils/formatters'
-import { buildReferenceSummary } from '../../utils/referenceStatus'
+import { buildReferenceSummary, unverifiedChipTitle } from '../../utils/referenceStatus'
 import { sendReferencesToZotero } from '../../utils/api'
 import { isEventInside } from '../../utils/clickOutside'
 
@@ -718,7 +718,7 @@ export default function StatsSection({ stats, isComplete, references, paperTitle
             }}
             onMouseEnter={() => setHoveredChip('unverified')}
             onMouseLeave={() => setHoveredChip(prev => (prev === 'unverified' ? null : prev))}
-            title={`${countLabel(refsUnverified, 'reference')} could not be verified`}
+            title={unverifiedChipTitle(summaryCounts.references)}
           >
             <svg className="w-3.5 h-3.5 flex-shrink-0" viewBox="0 0 24 24" fill="none">
               <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />

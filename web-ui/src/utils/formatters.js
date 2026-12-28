@@ -1,6 +1,7 @@
 /**
  * Formatting utilities
  */
+import { hasTitle, isFinalUnverified, titleOrLabel } from './referenceStatus'
 import { shouldSuppressVenueWarning, venuesCoreMatch } from './venueAbbreviations'
 
 /**
@@ -303,6 +304,26 @@ function parseErrorDetailsForMarkdown(details) {
  * @param {object} ref - Reference object with errors/warnings
  * @returns {object} Corrected reference data
  */
+/**
+ * How many unverified references are of each kind (see core/not_found_kind.py).
+ */
+function unverifiedKindCounts(references) {
+  const count = kind => (references || [])
+    .filter(ref => ref?.status === 'unverified' && ref.unverified_kind === kind).length
+  return { notPublic: count('not_a_public_work'), notIndexed: count('not_indexed_expected') }
+}
+
+/**
+ * The report line of an unverified reference. The sentence of its kind comes
+ * from the core and replaces the list of sources; when nothing was searched it
+ * stands alone. A likely-hallucinated reference keeps the plain line.
+ */
+function unverifiedLine(ref, unverifiedError, prefix) {
+  const details = unverifiedError.error_details || 'Paper not found by any checker'
+  if (ref.status !== 'unverified' || !ref.unverified_reason) return `${prefix}${details}`
+  return ref.unverified_kind === 'not_indexed_expected' ? `${prefix}${ref.unverified_reason}` : ref.unverified_reason
+}
+
 /**
  * Render a single error/warning/suggestion object as a human string.
  *
@@ -716,7 +737,7 @@ function getVerifiedReferenceCorrections(ref) {
 export function getCorrectedReferenceData(ref) {
   if (ref[AS_CITED_EXPORT]) {
     return {
-      title: ref.title, authors: citationAuthorNames(ref.authors),
+      title: hasTitle(ref) ? ref.title : '', authors: citationAuthorNames(ref.authors),
       year: displayReferenceValue(ref.year), venue: displayReferenceValue(ref.venue),
       doi: ref.doi, arxivId: ref.arxiv_id,
       citedUrl: ref.cited_url || ref.url, url: ref.cited_url || ref.url,
@@ -730,7 +751,7 @@ export function getCorrectedReferenceData(ref) {
   const arxivFromUrls = typedUrls.find(u => u && u.type === 'arxiv')?.url
 
   const corrected = {
-    title: ref.title,
+    title: hasTitle(ref) ? ref.title : '',
     authors: ref.authors,
     year: displayReferenceValue(ref.year),
     venue: displayReferenceValue(ref.venue),
@@ -809,6 +830,9 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
   lines.push(`| With Errors | ${stats.refs_with_errors ?? 0} |`)
   lines.push(`| With Warnings | ${stats.refs_with_warnings_only ?? 0} |`)
   lines.push(`| Unverified | ${stats.unverified_count ?? 0} |`)
+  const { notPublic, notIndexed } = unverifiedKindCounts(references)
+  if (notPublic > 0) lines.push(`| Of which not public works | ${notPublic} |`)
+  if (notIndexed > 0) lines.push(`| Of which indexing unlikely | ${notIndexed} |`)
   lines.push(`| Likely Hallucinated | ${stats.hallucination_count ?? 0} |`)
   lines.push('')
   lines.push(`| Issue Type | Count |`)
@@ -836,7 +860,7 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
         hallucination: '🚩',
       }[status] || '❓'
       
-      lines.push(`### ${index + 1}. ${ref.title || ref.cited_url || 'Unknown Title'} ${statusEmoji}`)
+      lines.push(`### ${index + 1}. ${titleOrLabel(ref)} ${statusEmoji}`)
       lines.push('')
       
       // Authors
@@ -909,7 +933,7 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
         
         if (unverifiedError && (status === 'unverified' || status === 'hallucination')) {
           lines.push('')
-          lines.push(`**Could not verify:** ${unverifiedError.error_details || 'Paper not found by any checker'}`)
+          lines.push(unverifiedLine(ref, unverifiedError, '**Could not verify:** '))
         }
       }
 
@@ -921,6 +945,11 @@ export function exportResultsAsMarkdown({ paperTitle, paperSource, stats, refere
         }
       }
       
+      if (ref.reference_notes?.length > 0) {
+        lines.push('')
+        ref.reference_notes.forEach(note => lines.push(`Note: ${note.text}`))
+      }
+
       // Warnings
       if (ref.warnings?.length > 0) {
         lines.push('')
@@ -1024,6 +1053,9 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
   lines.push(`Errors: ${stats.errors_count || 0}`)
   lines.push(`Warnings: ${stats.warnings_count || 0}`)
   lines.push(`Unverified: ${stats.unverified_count ?? 0}`)
+  const { notPublic, notIndexed } = unverifiedKindCounts(references)
+  if (notPublic > 0) lines.push(`  Of which not public works: ${notPublic}`)
+  if (notIndexed > 0) lines.push(`  Of which indexing unlikely: ${notIndexed}`)
   lines.push(`Likely Hallucinated: ${stats.hallucination_count ?? 0}`)
   lines.push('')
   lines.push('REFERENCES')
@@ -1034,8 +1066,9 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
   } else {
     references.forEach((ref, index) => {
       const status = (ref.status || 'unknown').toUpperCase()
+      const statusLabel = status === 'UNVERIFIED' && ref.unverified_kind === 'not_a_public_work' ? 'NOT A PUBLIC WORK' : status
       lines.push('')
-      lines.push(`[${index + 1}] ${ref.title || ref.cited_url || 'Unknown Title'} [${status}]`)
+      lines.push(`[${index + 1}] ${titleOrLabel(ref)} [${statusLabel}]`)
       if (ref.authors?.length > 0) {
         lines.push(`    Authors: ${formatAuthors(ref.authors)}`)
       }
@@ -1056,8 +1089,9 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
       }
       const unverifiedError = ref.errors?.find(e => e.error_type === 'unverified')
       if (unverifiedError && (status === 'UNVERIFIED' || status === 'HALLUCINATION')) {
-        lines.push(`    Could not verify: ${unverifiedError.error_details || 'Paper not found by any checker'}`)
+        lines.push(`    ${unverifiedLine(ref, unverifiedError, 'Could not verify: ')}`)
       }
+      ref.reference_notes?.forEach(note => lines.push(`    Note: ${note.text}`))
       if (ref.hallucination_assessment?.verdict === 'LIKELY') {
         lines.push(`    HALLUCINATION: ${ref.hallucination_assessment.explanation || 'Strong fabrication signals detected.'}`)
         if (ref.hallucination_assessment.link) {
@@ -1205,13 +1239,16 @@ export function exportResultsAsBibtex({ references }) {
  * shape regardless of which path produced the report.
  */
 function _flattenReferenceForReport(ref, index, paperTitle, paperSource) {
-  const errors = (ref.errors || []).map(formatIssueLine)
+  // Nothing was searched for: the kind and its sentence say so, it is no error.
+  const errors = (ref.errors || [])
+    .filter(error => !(error.error_type === 'unverified' && isFinalUnverified(ref))).map(formatIssueLine)
   const warnings = (ref.warnings || []).map(formatIssueLine)
+  const listsKind = (ref.status || '') !== 'hallucination'
   return {
     index,
     paper_title: paperTitle || '',
     paper_source: paperSource || '',
-    cited_title: ref.title || '',
+    cited_title: hasTitle(ref) ? ref.title : '',
     cited_authors: ref.authors || '',
     cited_year: displayReferenceValue(ref.year) || '',
     cited_venue: displayReferenceValue(ref.venue) || '',
@@ -1228,6 +1265,9 @@ function _flattenReferenceForReport(ref, index, paperTitle, paperSource) {
     hallucination_verdict: ref.hallucination_assessment?.verdict || '',
     hallucination_explanation: ref.hallucination_assessment?.explanation || '',
     hallucination_link: ref.hallucination_assessment?.link || '',
+    unverified_kind: (listsKind && ref.unverified_kind) || '',
+    unverified_reason: (listsKind && ref.unverified_reason) || '',
+    notes: (ref.reference_notes || []).map(note => note.text),
   }
 }
 
@@ -1254,6 +1294,7 @@ export function exportResultsAsCsv({ paperTitle, paperSource, references }) {
     'cited_arxiv_id', 'cited_url', 'matched_db', 'verified_url', 'status',
     'error_count', 'warning_count', 'errors', 'warnings',
     'hallucination_verdict', 'hallucination_explanation', 'hallucination_link',
+    'unverified_kind', 'unverified_reason', 'notes',
   ]
   const header = columns.join(',')
   if (!references || references.length === 0) return header

@@ -102,6 +102,7 @@ list instead of parsing a PDF. Each paper records which one it used in
 |---|---|---|
 | `pmc_jats` | PubMed Central full-text XML | Tagged fields per reference. References the publisher supplied as untagged text are parsed from the citation string (`extraction_confidence` `low` without an LLM). |
 | `crossref_deposited` | References the publisher deposited with Crossref | Often only the first author, so author errors from this source concern the first author only. Some publishers (Elsevier among them) often deposit no article title: such a reference is verified by its DOI alone, with no title check, and is never searched by author and journal. Some publishers deposit one unparsed string per reference (parsed the same way), or nothing. |
+| `pubmed_reference_list` | The reference list of the article's PubMed record (`ReferenceList`) | **Opt-in** (`pubmed`). Citation strings with the DOI, PMID and PMCID NLM matched to them, also for articles whose XML PMC withholds. Entries without ids are kept. Many articles have no list, and a list can be partial. `ref_doi_source` is `pubmed`: the authors did not write these ids. |
 | `openalex_referenced_works` | OpenAlex outgoing citations | **Opt-in.** Lists only references OpenAlex resolved to a real work, so a fabricated reference cannot appear. Not usable for fabrication rates. |
 | `latex_source_bbl`, `latex_source_bib`, `latex_file`, `bibtex_file`, `text_file` | arXiv source (compiled `.bbl` or `.bib`) or local files | Author-supplied fields. |
 | `pdf_llm`, `pdf_grobid`, `pdf_text_regex`, `pdf_text_heuristic` | PDF text | Subject to extraction errors; see [Caveats](#caveats). `pdf_text_heuristic` is the deterministic parser used when neither an LLM nor GROBID is available, and is the least reliable. |
@@ -110,8 +111,10 @@ list instead of parsing a PDF. Each paper records which one it used in
 in the order given, and the first with a reference list is used. For example,
 `crossref,jats` uses a Crossref deposit when there is one and PMC only
 otherwise. The default is `jats,crossref`. `all` means
-`jats,crossref,openalex`, and `none` refuses identifier inputs that have no
-PDF. Before v3.4.17 the order given was ignored: JATS was always tried first.
+`jats,crossref,pubmed,openalex`, and `none` refuses identifier inputs that have no
+PDF. When `pubmed` is listed but another source is used, `extraction_notes`
+gives both reference counts if they differ; the lists are never merged, and
+equal counts do not prove a list complete. Before v3.4.17 the order given was ignored: JATS was always tried first.
 
 A paper with no reference list in any enabled source is recorded as
 `extraction_failed` with `failure_reason` starting
@@ -171,12 +174,14 @@ records the model ids and token usage.
 
 ### Not found, or could not check
 
-Each reference gets one of four outcomes:
+Each reference gets one of six outcomes:
 
 | `outcome` | Meaning |
 |---|---|
 | `verified` | A source returned a matching record. Metadata disagreements are in `error_codes`. |
 | `not_found` | Every source that was asked answered, and none had the work. |
+| `not_indexed_expected` | As `not_found`, but the citation has a feature of works these sources often do not hold. Still flagged. See [REFERENCE-KINDS.md](REFERENCE-KINDS.md). |
+| `not_a_public_work` | The citation describes something never published. Not searched, not flagged. |
 | `indeterminate` | No match, and at least one source could not answer (rate limit, timeout, outage). |
 | `not_checked` | Not sent for verification: an unparsed citation string, or a reference the checker skips. |
 
@@ -220,6 +225,7 @@ because the strict rule does not count sources. Names are those in
 `source_answers`: `semantic_scholar`, `crossref`, `openalex`, `pubmed`,
 `dblp`, `acl_anthology`, `openreview`, `arxiv_citation`,
 `official_proceedings`, `institutional_reports`, `datacite`, `paperclip` and
+`europe_pmc`, `open_library` (only when turned on), and
 the local snapshots `local_s2`, `local_openalex`, `local_crossref`,
 `local_dblp`, `local_acl` (aliases: `s2`, `arxiv`, `acl`, `medline`, `ncbi`).
 
@@ -233,6 +239,15 @@ sources are written to the manifest (`thresholds.not_found_rule`,
 `thresholds.not_found_sources`, `thresholds.domain_limited_sources`).
 
 ### Sources
+
+`--extra-sources LIST` (also a field of the research form, and Settings >
+General for ordinary checks) asks `europe_pmc` and `open_library` as well,
+after the standard sources found no match. Both are off by default. Europe PMC
+holds PubMed's records, so the two are not independent evidence, and Open
+Library holds books only. Their negative answers are recorded, but count
+toward `--not-found-min-sources` only when `--not-found-sources` names them.
+See [REFERENCE-KINDS.md](REFERENCE-KINDS.md#optional-sources) for terms, limits
+and the sources left out.
 
 Each reference is checked against the shared verification core's sources:
 Semantic Scholar, Crossref, OpenAlex, DBLP, ACL Anthology, OpenReview, arXiv,
@@ -504,7 +519,15 @@ A reproducible report states:
 ### `PREFIX.references.*`
 
 In CSV, list fields are joined with `; ` and `sources_failed` is written as
-`name:reason` pairs. `schema_version` is 3. Version 3 added
+`name:reason` pairs. `schema_version` is 6. Version 6 added the
+outcomes `not_a_public_work` and `not_indexed_expected` with `outcome_reason`,
+the `title_*` repair columns, `matched_by` and the `merge_*` columns. `n_not_found`
+no longer includes those two outcomes: compare the summary's
+`not_found_or_not_indexed` with `not_found` of an older export, and note that
+citations of works never published were also in the old count. Parsing, DOI
+and locator changes move references between outcomes too, so rates from
+schema 5 and 6 are not directly comparable. Exports of schema 5 can still be
+resumed, retried and scored. Version 3 added
 `source_answers` and `n_sources_negative_counted`, limited `sources_queried`
 to sources that were called, and stopped counting sources that were not
 called or that failed as negative. Version 2 added `extraction_confidence`
@@ -525,21 +548,26 @@ and `n_low_confidence`, and renamed the paper status
 | `reference_type` | `paper`, `book`, `thesis`, `dataset`, `software`, `web`, `standard`, `report`, `meeting_abstract`, `guideline`, `instructions_for_use`, `regulatory`, `trial_registration` or `other`. Heuristic and descriptive only: it never changes the outcome or verdict. See [Reference types](#reference-types). |
 | `academic_like` | True for `paper` and `thesis`. |
 | `pre_indexing_era` | True when the cited year is before 1966, when routine MEDLINE indexing began. A database negative is weak evidence for these references; empty when the year is missing. |
-| `outcome` | `verified`, `not_found`, `indeterminate` or `not_checked`. |
+| `outcome` | `verified`, `not_found`, `not_indexed_expected`, `not_a_public_work`, `indeterminate` or `not_checked`. |
+| `outcome_reason`, `outcome_reason_text` | For `not_a_public_work`: `personal_communication`, `unpublished_data`, `data_on_file` or `approval_letter`. For `not_indexed_expected`: `language_marker`, `publisher_place`, `report_number`, joined with `; `. The second column has the words in the citation that gave it. |
 | `verdict` | `verified`, `verified_with_warnings`, `verified_with_errors`, or the outcome. |
 | `error_codes`, `warning_codes`, `info_codes`, `error_details` | Findings of the shared checker (title, author, year, venue, doi, url, unverified, …). |
 | `minor_error_codes` | The subset of `error_codes` whose difference is only a spelling variant (case, diacritics, symbols, British/American or unit spelling such as Colour/Color, micron/μm). They still count as errors. |
 | `matched_source`, `matched_id`, `matched_url` | Database and record that matched. |
 | `matched_title`, `matched_authors`, `matched_year`, `matched_venue` | Metadata of the matched record. |
+| `matched_by` | `locator` when the record was matched by first author, journal, year, volume and first page because the cited title is a translation; `title_similarity` is the real one. Otherwise empty. |
 | `verified_by` | All sources that confirmed the match, when more than one did. |
 | `ref_doi_source` | Where the reference's DOI came from: `cited` (written in the citation), `publisher` (a Crossref deposit whose DOI the citing publisher asserted), `crossref` (a Crossref deposit whose DOI Crossref's own matching asserted), `matched` (no DOI was cited; the matched record has one), or empty. A `crossref` DOI implies the work was already found, so audits limited to references with identifiers should not treat it as independent. |
+| `title_repaired_from_doi`, `title_as_parsed` | True when the title was read from the record of the cited DOI, and the title as first parsed. `ref_title` is then the record's title and `title_similarity` is 1.0 by construction: it is not independent evidence. |
+| `title_repair_doi`, `title_repair_match`, `title_repair_similarity` | The DOI used, `exact` or `fuzzy`, and how similar the citation text is to the title. |
+| `merge_title`, `merge_doi`, `merge_source` | With the warning `possible_deposit_merge`: the work the cited title belongs to. The `matched_*` columns hold the work of the DOI. |
 | `title_similarity` | 0–1 similarity between cited and matched title. |
 | `author_match`, `first_author_match` | Whether the author lists agree, and whether the first surnames agree. |
 | `year_delta` | Cited year minus matched year. |
 | `sources_queried` | Sources that were called for this reference. |
 | `sources_failed` | Sources that were called and could not answer, with the reason. |
 | `n_sources_negative` | Sources that were called and gave a valid answer without a match. |
-| `n_sources_negative_counted` | The negative answers that count toward `--not-found-min-sources` (all of them unless `--not-found-sources` is set). |
+| `n_sources_negative_counted` | The negative answers that count toward `--not-found-min-sources` (all but those of optional sources unless `--not-found-sources` is set). |
 | `source_answers` | Every source's answer: `name:state`, with the reason for `failed`, `not_applicable` and `skipped` (for example `crossref:negative; datacite:not_applicable(no_doi); semantic_scholar:failed(rate_limited)`). The same string in CSV and JSONL. See [Not found, or could not check](#not-found-or-could-not-check). |
 | `source_queries` | What each source was asked for this reference and how many records came back, in order: `source/kind: query -> hits` (for example `pubmed/esearch: anatomy[ti] AND ... -> 0`), with `failed` for a lookup that raised. Kind is `search`, `bibliographic`, `doi`, `arxiv`, `title_match` or `esearch`. A `0` is a negative answer only where `source_answers` says `negative`: some sources return an empty list when they fail. Up to 40 queries of up to 300 characters each. Descriptive only. |
 | `near_miss_source`, `near_miss_title`, `near_miss_id` | For `not_found` and `indeterminate` rows: the record, among those the sources returned, that is closest to the citation (by title similarity, then by agreeing fields), with its source and DOI or source id. Empty when no source returned a record. |
@@ -548,11 +576,12 @@ and `n_low_confidence`, and renamed the paper status
 | `hallucination_verdict`, `hallucination_explanation` | Result of the shared hallucination policy, when it ran. |
 | `deciding_stage` | `deterministic`, `llm` or `llm_web_search`. |
 | `evidence_url` | Link supporting the outcome. |
-| `locator_check` | For `not_found` rows: `occupied` (another article is at the cited journal, volume and page), `free` (every lookup answered and nothing indexed is there), `failed` (a lookup failed, or the volume was too large to read), `not_applicable` (the citation gives no journal, volume and page, or the page is a supplement page or e-locator such as `S45`, `e123` or `1234A`, or the issue is a supplement). Other rows: `not_checked`. Descriptive only. See [Occupied-locator check](#occupied-locator-check). |
+| `locator_check` | For `not_found` rows: `occupied` (an article is at the cited journal, volume and page), `free` (every lookup answered and nothing indexed is there), `failed` (a lookup failed, or the volume was too large to read), `not_applicable` (the citation gives no journal, volume and page, or the page is a supplement page or e-locator such as `S45`, `e123` or `1234A`, or the issue is a supplement). Other rows: `not_checked`. Descriptive only. See [Occupied-locator check](#occupied-locator-check). |
 | `locator_occupied_by_title`, `locator_occupied_by_doi`, `locator_source` | The article at the cited locator, and whether PubMed or Crossref named it. |
 | `locator_title_similarity` | 0–1 similarity between the cited title and that article's title. |
+| `locator_same_first_author` | Whether that article has the cited first author: the same surname, and the same first initial when both give one. `true` can mean the cited work itself, listed under another translation of its title. Empty when the citation or the record names no author. |
 | `locator_query` | The queries actually sent, in order, separated by ` \| ` (for example `pubmed: "J Example Stud"[journal] AND 48[vi] AND 214[pg]`), so that a `free` or `occupied` result can be audited. |
-| `flagged`, `flag_basis` | Candidate for manual review, and why (`not_found` or `hallucination_likely`). |
+| `flagged`, `flag_basis` | Candidate for manual review, and why (`not_found`, `not_indexed_expected` or `hallucination_likely`). |
 | `from_cache` | The result was reused from an identical reference in another paper of this run. |
 | `checked_at` | UTC timestamp. |
 | `stratum_<column>` | Extra columns from a CSV paper list (JSONL only). |
@@ -567,7 +596,7 @@ and `n_low_confidence`, and renamed the paper status
 | `paper_title`, `paper_year`, `paper_venue`, `paper_url` | Paper metadata. |
 | `extraction_method`, `extraction_notes` | Reference source and anything notable about it. |
 | `n_references`, `n_academic_like` | Denominators. |
-| `n_verified`, `n_not_found`, `n_indeterminate`, `n_not_checked` | Outcome counts. |
+| `n_verified`, `n_not_found`, `n_indeterminate`, `n_not_checked`, `n_not_a_public_work`, `n_not_indexed_expected` | Outcome counts; they add up to `n_references`. |
 | `n_low_confidence` | References with `extraction_confidence` `low`. |
 | `n_with_errors` | Verified references with a metadata error. |
 | `n_flagged`, `n_flagged_academic_like` | Flag counts. |
@@ -578,7 +607,7 @@ and `n_low_confidence`, and renamed the paper status
 
 `tool_version`, `git_sha` (embedded in installed builds at build time, from
 git in a source checkout), `status`, `deterministic_no_llm`, `model_ids`,
-`seed`, `input_list_sha256`, `input_count`, `structured_sources`,
+`seed`, `input_list_sha256`, `input_count`, `structured_sources`, `extra_sources`,
 `thresholds`, `config` (credentials replaced by `<set>`), `counts`,
 `excluded_or_qualified_references`, and `sessions`. Each session has start and
 end time, status, exit code, papers resumed and processed, API call counts per
@@ -607,7 +636,8 @@ then asks Crossref the same way.
   common in fabricated and chimeric citations: a plausible title on a real
   journal, with a volume and page that belong to another paper. A high
   `locator_title_similarity` instead means the cited work is there and the
-  verification missed it.
+  verification missed it, and `locator_same_first_author` that it may be there
+  under another translation of its title.
 - `free` means nothing indexed covers the page. This is typical of
   unindexed works such as regional journals and old volumes.
 
@@ -616,8 +646,9 @@ Supplement pages and e-locators (`S45`, `e123`, `1234A`, or any page in a
 unindexed, and e-locators are article numbers rather than pages, so "nothing
 indexed there" would say nothing. `locator_query` records every query sent.
 
-The check adds columns only. Outcomes, verdicts and flags are the same with or
-without it, in every path. It runs in the same worker as the verification,
+The check never verifies a reference and never removes a flag. It has one
+effect on an outcome: `not_indexed_expected` becomes `not_found` when the
+article at the cited place does not have the cited first author. It runs in the same worker as the verification,
 uses the same contact details and per-host spacing as the verification
 sources, and runs again on rows that the `--retry-indeterminate` pass leaves
 `not_found`.

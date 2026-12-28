@@ -27,6 +27,7 @@ from refchecker.core.hallucination_policy import (
 )
 from refchecker.utils.arxiv_utils import get_bibtex_content
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
+from refchecker.utils.error_utils import is_note
 from refchecker.utils.extraction_status import is_extraction_failure_record
 from refchecker.utils.text_utils import (
     detect_latex_bibliography_format,
@@ -129,13 +130,27 @@ class BulkVerificationCache:
 
     def put(self, reference: Dict[str, Any], result: Any) -> None:
         key = _normalize_cache_key(reference)
-        if key is None:
+        if key is None or self._depends_on_citation_text(reference, result):
             return
         with self._lock:
             self._cache[key] = result
             trace = reference.get('_source_trace')
             if trace:
                 self._traces[key] = trace
+
+    @staticmethod
+    def _depends_on_citation_text(reference: Dict[str, Any], result: Any) -> bool:
+        """True when the result was read from this citation string, not only its fields.
+
+        A title read from the DOI record, a match by journal and page and the
+        kind of a "not found" do not hold for another citation that has the
+        same title, author and year.
+        """
+        if reference.get('title_repaired_from_doi'):
+            return True
+        errors = result[0] if isinstance(result, tuple) and result else None
+        return any(is_note(error) or error.get('unverified_kind') or error.get('warning_type') == 'possible_deposit_merge'
+                   for error in errors or [] if isinstance(error, dict))
 
     @property
     def size(self) -> int:
@@ -489,6 +504,7 @@ def _print_bulk_reference_block_unlocked(error_entry: Dict[str, Any], ref_idx: i
         _safe_print(f'       Verified URL: {ref_verified_url}')
 
     # Use original per-error dicts when available (preserves error/warning/info type)
+    from refchecker.core.not_found_kind import KIND_NOT_INDEXED, unverified_kind
     original_errors = error_entry.get('_original_errors')
     if original_errors:
         has_unverified = any(
@@ -497,8 +513,13 @@ def _print_bulk_reference_block_unlocked(error_entry: Dict[str, Any], ref_idx: i
             or e.get('info_type') == 'unverified'
             for e in original_errors
         )
-        if has_unverified:
+        kind, reason = unverified_kind(original_errors)
+        if has_unverified and kind and kind != KIND_NOT_INDEXED:
+            _safe_print(f'      ❓ {reason}')
+        elif has_unverified:
             _safe_print(f'      ❓ Could not verify: {ref_title}')
+            if reason:
+                _safe_print(f'         {reason}')
             unverified_errs = [
                 e for e in original_errors
                 if e.get('error_type') == 'unverified'
@@ -524,6 +545,8 @@ def _print_bulk_reference_block_unlocked(error_entry: Dict[str, Any], ref_idx: i
                 _safe_print_labeled('❌', error_details)
             else:
                 _safe_print_labeled('ℹ️ ', error_details)
+        for note in error_entry.get('notes') or []:
+            _safe_print_labeled('ℹ️ ', f'Note: {note}')
     else:
         # Fallback for entries without original errors (legacy / single-error)
         error_type = error_entry.get('error_type', '')
@@ -613,6 +636,7 @@ class _BulkCheckerConfig:
     max_workers: int
     report_format: str
     cache_dir: Optional[str]
+    extra_sources: tuple = ()
 
     @classmethod
     def from_checker(cls, checker: Any) -> '_BulkCheckerConfig':
@@ -626,9 +650,16 @@ class _BulkCheckerConfig:
             max_workers=getattr(checker, 'max_workers', 4),
             report_format=getattr(checker, 'report_format', 'json'),
             cache_dir=getattr(checker, 'cache_dir', None),
+            extra_sources=tuple(getattr(checker, 'extra_sources', None) or ()),
         )
 
     def create_worker_checker(self) -> Any:
+        worker = self._new_checker()
+        if self.extra_sources:
+            worker.set_extra_sources(self.extra_sources)
+        return worker
+
+    def _new_checker(self) -> Any:
         return self.checker_cls(
             semantic_scholar_api_key=self.semantic_scholar_api_key,
             db_path=self.db_path,
@@ -1252,13 +1283,19 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
     return None
 
 
+#: What a structured source said about a reference besides its citation string.
+_DEPOSIT_KEYS = ('pmid', 'pmcid', 'doi_source', 'deposit_source', 'crossref_doi_asserted_by',
+                 'cited_volume', 'cited_first_page')
+
+
 def _parse_citation_string(original: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Parse one untagged citation string with the shared deterministic parser.
 
     Returns the reference with parsed fields and ``extraction_confidence='low'``,
-    or None when the heuristics found no usable title (the reference then stays
-    unparsed rather than guessed at). Identifiers the source supplied win over
-    anything found in the string.
+    or None when the string gave nothing. When it holds no title the title
+    stays empty, never a guess, and the authors, year and DOI that were found
+    are kept so the DOI can still be looked up. Identifiers the source supplied
+    win over anything found in the string.
     """
     from refchecker.utils.plaintext_reference_parser import parse_citation_string
 
@@ -1270,7 +1307,9 @@ def _parse_citation_string(original: Dict[str, Any]) -> Optional[Dict[str, Any]]
     if not parsed:
         return None
     title = (parsed.get('title') or '').strip()
-    if len(title) < 8:
+    if len(title) < 8 and parsed.get('layout') != 'vancouver':
+        title = ''
+    if not (title or parsed.get('authors') or parsed.get('venue') or parsed.get('doi') or parsed.get('arxiv_id')):
         return None
     combined = dict(original)
     combined['title'] = title
@@ -1286,7 +1325,10 @@ def _parse_citation_string(original: Dict[str, Any]) -> Optional[Dict[str, Any]]
     elif not url and combined['doi']:
         url = f"https://doi.org/{combined['doi']}"
     combined['url'] = url
-    combined['type'] = 'arxiv' if (arxiv_id or 'arxiv.org' in url.lower()) else 'non-arxiv'
+    if arxiv_id or 'arxiv.org' in url.lower():
+        combined['type'] = 'arxiv'
+    else:
+        combined['type'] = 'non-arxiv' if (title or combined['doi'] or url) else 'other'
     combined['extraction_confidence'] = 'low'
     combined['reference_extraction_method'] = parsed.get('extraction_method') or 'plaintext-heuristic'
     return combined
@@ -1334,6 +1376,9 @@ def _parse_unstructured_references(
                     if not combined.get('url'):
                         combined['url'] = original.get('url') or ''
                 combined.setdefault('type', 'non-arxiv')
+                for key in _DEPOSIT_KEYS:
+                    if original.get(key) and not combined.get(key):
+                        combined[key] = original[key]
                 merged[index] = combined
             checker.extraction_method = f'{checker.extraction_method}+llm'
             notes.append(f'{len(pending)} untagged citation strings parsed with the LLM extractor')
@@ -1344,11 +1389,14 @@ def _parse_unstructured_references(
         )
 
     parsed_count = 0
+    changed = False
     for index in pending:
         combined = _parse_citation_string(references[index])
         if combined is not None:
             merged[index] = combined
-            parsed_count += 1
+            changed = True
+            if combined['title'] or combined['doi'] or combined['url'] or combined.get('pmid'):
+                parsed_count += 1
     if parsed_count:
         notes.append(
             f'{parsed_count} of {len(references)} references were untagged citation strings parsed with '
@@ -1358,7 +1406,7 @@ def _parse_unstructured_references(
         notes.append(
             f'{len(pending) - parsed_count} untagged citation strings could not be parsed and are reported as not_checked'
         )
-    return merged if parsed_count else references
+    return merged if changed else references
 
 
 def _process_structured_paper(
@@ -1962,6 +2010,8 @@ def _batch_prefetch_ss_metadata(
                     continue  # Not found — let normal verification handle it
 
                 ref = bibliography[idx]
+                if _settled_per_reference(checker, ref, paper_data):
+                    continue
                 # Run the checker's comparison logic against the batch result
                 try:
                     errors = _compare_reference_with_ss_data(checker, ref, paper_data)
@@ -1992,6 +2042,22 @@ def _batch_prefetch_ss_metadata(
         logger.debug('SS batch prefetch resolved %d/%d references', resolved, len(id_map))
 
     return resolved
+
+
+def _settled_per_reference(checker: Any, reference: Dict[str, Any], paper_data: Dict[str, Any]) -> bool:
+    """True when a title that differs from the batch record needs the full checker.
+
+    A badly parsed title is read from the DOI record, and a deposited entry
+    that may mix two references is searched for, in the per-reference path
+    that every path shares.
+    """
+    from refchecker.utils.text_utils import calculate_title_similarity
+    title = str(reference.get('title') or '')
+    if title and calculate_title_similarity(title, str(paper_data.get('title') or '')) >= 0.8:
+        return False
+    hybrid = getattr(checker, 'non_arxiv_checker', None)
+    return bool(reference.get('deposit_source')) or (
+        hasattr(hybrid, 'would_repair_title') and hybrid.would_repair_title(reference, paper_data) is True)
 
 
 def _compare_reference_with_ss_data(checker: Any, reference: Dict[str, Any], paper_data: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
@@ -2106,6 +2172,11 @@ def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence
                 cached_results[index] = cached
                 continue
         uncached_indices.append(index)
+
+    # Many cited DOIs are fetched from Crossref in a few requests.
+    prefetch = getattr(getattr(checker, 'non_arxiv_checker', None), 'prefetch_dois', None)
+    if callable(prefetch) and len(uncached_indices) > 1:
+        prefetch([bibliography[index] for index in uncached_indices])
 
     # Verify only uncached references
     fresh_results: Dict[int, Any] = {}

@@ -81,8 +81,22 @@ History:
         venue is no longer a venue mismatch ('BMJ' / 'BMJ (Clinical research
         ed.)', 'Lancet' / 'The Lancet'), and the same check keeps such a
         candidate from being rejected as another work.
+   15 - Citation strings: Vancouver author lists, quoted words and journals
+        are no longer taken as the title, and a string without a title gives
+        none (such a reference without an identifier is not searched for).
+        A title the parse got wrong is read from the record of the cited DOI
+        when the citation text contains it with a listed author and the year
+        (no title error, a note instead; words that differ are a title
+        warning). A title that was read correctly is never replaced. Personal
+        communications, unpublished data, data on file and approval letters
+        are not searched for, unless a title in a journal is cited. An
+        unmatched citation with a translated title can match by first author,
+        journal, year, volume and first page. In a deposited reference list, a
+        DOI and a title that belong to two works by different authors give the
+        warning possible_deposit_merge instead of a title error. A DOI is cut
+        at an unbalanced bracket or a space before it is looked up.
 """
 
-VERIFICATION_LOGIC_VERSION = 14
+VERIFICATION_LOGIC_VERSION = 15
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]
