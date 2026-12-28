@@ -863,7 +863,10 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
 .rc-lazy-wait { display: inline-flex; align-items: center; gap: 8px; padding: 12px 16px; color: var(--color-text-secondary); font-size: 13px; }
 
 /* ── Shell ── */
-.rc-main { padding-top: var(--topbar-h); scroll-padding: calc(var(--topbar-h) + 64px) 0 24px; }
+/* The room for the top bar is a spacer inside the scroller, not padding on it:
+   padding would also push sticky children down by the same amount. */
+.rc-main { scroll-padding: calc(var(--topbar-h) + 64px) 0 24px; }
+.rc-main::before { content: ""; display: block; height: var(--topbar-h); flex: none; }
 .rc-main::-webkit-scrollbar-track { margin-top: var(--topbar-h); }
 .rc-content { max-width: 1024px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
 @media (min-width: 1200px) { .rc-content { padding: 24px 32px; } }
@@ -1034,3 +1037,22 @@ summary.rc-text-btn { display: list-item; width: fit-content; cursor: pointer; }
 .rc-combo-list { position: fixed; z-index: var(--z-menu); overflow-y: auto; list-style: none; margin: 0; padding: 4px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); box-shadow: var(--shadow-float); }
 .rc-combo-list > li { border-radius: 6px; }
 .rc-tag { display: inline-block; padding: 0 5px; border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text-secondary); font-weight: 500; }
+
+/* Narrow windows and 200% zoom: the toolbar takes two lines, no label is cut. */
+@media (max-width: 767px) {
+  .rc-glass-bar-sticky .rc-glass-bar-content { flex-wrap: wrap; }
+  .rc-glass-bar-sticky .rc-seg { width: 100%; }
+  .rc-glass-bar-sticky .rc-seg-item { flex: 1 0 auto; padding: 0 6px; }
+  .rc-glass-bar-sticky .rc-seg-label { overflow: visible; }
+  .rc-main { scroll-padding-top: calc(var(--topbar-h) + 100px); }
+}
+@media (max-width: 559px) {
+  .rc-wordmark { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rc-glass-bar-sticky .rc-seg-count, .rc-glass-bar-top .header-github-link { display: none; }
+  .rc-glass-bar-top .rc-seg-item { padding: 0 5px; }
+  .rc-glass-bar-sticky { position: relative; top: auto; }
+  .rc-glass-bar-top { padding: 0 8px !important; }
+  .rc-glass-bar-top .rc-glass-bar-content, .rc-topbar-side { gap: 2px; }
+  .rc-glass-bar-top .header-iconbtn { width: 30px; min-width: 30px; padding: 0; }
+  .rc-main { scroll-padding-top: calc(var(--topbar-h) + 16px); }
+}

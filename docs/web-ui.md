@@ -81,7 +81,7 @@ npm run dev
 - Per-reference links to Semantic Scholar, DOI, and ArXiv
 - API-backed verification via Semantic Scholar, OpenAlex, CrossRef, DBLP, and ACL Anthology
 - Optional local/offline databases via `semantic_scholar.db`, `openalex.db`, `crossref.db`, `dblp.db`, and `acl_anthology.db`
-- Theme support and hosted multi-user mode
+- Light, dark and system theme, a "Reduce transparency" setting, and hosted multi-user mode. See [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) for how the interface is built
 - Separate extraction and hallucination LLM selectors with per-config API keys
 - Checked-paper author cards below the paper title, including when opening a
   paper from a batch or history. Authors are resolved from an indexed work by

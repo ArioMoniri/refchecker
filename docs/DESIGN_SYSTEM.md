@@ -1,0 +1,131 @@
+# Design system
+
+How the web and desktop interface is built, and the rules that keep it consistent.
+The source of truth is `web-ui/src/index.css` (tokens) and `web-ui/src/components/common/` (parts).
+
+RefChecker tells a researcher, reviewer or editor which references match a real record, which do
+not, and why. The interface behaves like a proofreader's desk: a quiet white page, ink, and a sheet
+of clear glass laid over it for the tools. Colour is reserved for verdicts and one accent.
+
+## Glass
+
+Glass comes from [glisse](https://github.com/0kzh/glisse) 1.0.2.
+
+| Allowed on | Never on |
+|---|---|
+| Top bar, results toolbar | Reference cards, tables, lists |
+| Segmented-control thumb, switch | Forms, banners, long text |
+| Menus and popovers | The sidebar, the PDF page, full-screen graphs |
+| Dialog title bar and footer, confirm dialogs | Anything repeated per list item |
+
+Rules, with the place that enforces them:
+
+- Only files in `components/common/` import `glisse` (`src/test/designRules.test.js`).
+- `GlassSurface` is an empty layer beside the content, not a wrapper. A wrapper with
+  `backdrop-filter` becomes the containing block of fixed children and misplaces menus.
+- Bending what is behind a surface is limited by `glassPolicy.js` to a thumb while it moves and to
+  menus up to 40,000 square pixels. Bars and dialogs only frost.
+- Never add `data-glisse-backdrop`: Firefox and WebKit would redraw the marked content.
+- If the glass engine throws, the plain surface stays (`glassWrappers.test.jsx`).
+- Glass turns into a solid surface when the browser has no `backdrop-filter`, the system asks for
+  reduced transparency or more contrast, the desktop app runs on Linux, or the user turns on
+  **Settings, General, Reduce transparency**.
+- The theme sets the `dark` class and `data-theme` on `<html>` together (`utils/appearance.js`, and
+  `index.html` before the first paint). glisse reads the second one.
+
+A Content Security Policy in front of the app must allow `style-src 'unsafe-inline'` and
+`img-src data:`, which glisse needs for its filters.
+
+## Verdicts
+
+`utils/verdicts.js` is the only map from a status to its word and colour, and `StatusMark` the only
+place that draws it. The status always comes from `getEffectiveReferenceStatus`. Each verdict has its
+own silhouette and is always accompanied by its word or, in a dense row, by a mark with an
+accessible name. A status the app does not know shows as "Unknown", never as a pass.
+
+| Verdict | Mark | Light | On surface | Dark | On surface |
+|---|---|---|---|---|---|
+| Verified | disc, check | `#0b7a5e` | 5.3 | `#3cc9a0` | 8.0 |
+| Likely hallucinated | octagon, bang | `#a8480b` | 5.8 | `#ff9e5e` | 8.2 |
+| Error | rounded square, cross | `#c02b30` | 5.8 | `#ff8a8a` | 7.3 |
+| Warning | triangle, bang | `#8f5600` | 6.0 | `#f2b84b` | 9.3 |
+| Suggestion | bulb | `#6d45c9` | 6.3 | `#b9a0ff` | 7.6 |
+| Unverified | disc, question mark | `#5c6762` | 5.9 | `#97a29d` | 6.3 |
+| Not checked | dashed ring, bar | `#5c6762` | 5.9 | `#97a29d` | 6.3 |
+| Checking | turning arc | `#4a5450` | 7.9 | `#b0bab6` | 8.4 |
+| Waiting | ring, clock hands | `#5c6762` | 5.9 | `#97a29d` | 6.3 |
+| Unknown | plain ring | `#5c6762` | 5.9 | `#97a29d` | 6.3 |
+
+Ratios are WCAG 2 contrast ratios computed from the tokens. `src/test/tokens.contrast.test.js`
+recomputes them from the stylesheet and fails below 4.5 for text or 3 for the sign inside a mark, on
+every surface, and for text on glass over white, black, red and amber. The lowest results on glass
+are 5.7 (light) and 4.9 (dark), for secondary text.
+
+Graph nodes are too small for the full marks and use the outline only: disc, square, triangle,
+diamond (likely hallucinated) and ring (no verdict). `utils/graphMarks.js` holds the shapes.
+The 3D graph can draw spheres only, so it relies on colour, its legend and the hover label.
+
+Wording: a flagged reference is "likely hallucinated". The app reports what it found and does not
+call a reference fake or fabricated. A run that stopped early says so and gets no health score.
+
+## Tokens
+
+- **Neutrals**: one ramp with a trace of green: `--color-bg-primary` (page), `--color-surface`
+  (cards), `--color-bg-tertiary` (raised, tracks), `--color-bg-hover`.
+- **Text**: `--color-text-primary`, `-secondary`, `-muted`. Do not go lighter.
+- **Accent**: `--color-accent`, for the main action, links, focus and the selected item.
+- **Type**: system font, 14/20 body, 13/20 dense rows, 12 for hints. Weights 400, 500 and 600.
+  Sentence case, no letter-spacing, tabular figures for counts. Serif only for the paper's own text.
+- **Shape**: controls 8px, cards 12px, dialogs 16px. Hairline borders; a shadow only on things that float.
+- **Motion**: one curve, `--ease`; 140, 200 or 320 ms. Only opacity and transform. With reduced
+  motion, movement and count-ups are off.
+- **Layers**: `--z-toolbar`, `--z-topbar`, `--z-drawer`, `--z-dialog`, `--z-viewer`, `--z-menu`,
+  `--z-tooltip`, `--z-drop`. Do not write z-index numbers.
+- **Icons**: `Icon`, one 24px grid and one 1.75 stroke. No emoji or typed symbols as icons.
+
+## Parts
+
+| Need | Use |
+|---|---|
+| A bar over scrolling content | `GlassBar` |
+| One of a few choices, or tabs | `SegmentedControl` (`semantics`: buttons, tabs, radio) |
+| A menu, or a small form in a popover | `GlassMenu` with `MenuItem` (`role`: menu, dialog) |
+| A panel over the page | `GlassDialog`; it traps focus and Escape closes the top layer only |
+| A yes/no question | `const [confirm, confirmDialog] = useConfirm()`. Never `window.confirm` |
+| A message in place | `Notice`. Never `alert` |
+| Nothing to show | `EmptyState` |
+| On/off | `Switch` |
+| A panel that is heavy to load | `lazyPanel(() => import(...))`, with a retry when the download fails |
+| A window-filling view | `FullscreenPanel` |
+| Buttons and fields | `rc-btn` with `rc-btn-primary`, `-secondary`, `-outline`, `-ghost`, `-danger`; `rc-input`, `rc-select`, `rc-textarea` |
+
+New screens should need no new colours. If a test in `designRules.test.js` fails, use the token or
+the part it points to rather than adding an exception.
+
+## Measurements
+
+Taken on 28 December 2026 in headless Chromium 158 on a shared 4-core Linux machine without a GPU,
+1440 by 900, a synthetic finished check, scrolling 60px per frame for 240 frames, median of 5 runs.
+"Before" is commit `8bb10ff2`.
+
+| 500 references | Mean frame | 95th percentile | Main thread per frame | Idle for 2 s |
+|---|---|---|---|---|
+| Light, before | 16.7 ms | 19.0 ms | 7.4 ms | 306 ms |
+| Light, now | 16.7 ms | 18.8 ms | 7.6 ms | 0.4 ms |
+| Dark, before | 16.7 ms | 18.5 ms | 7.3 ms | 208 ms |
+| Dark, now | 16.7 ms | 19.1 ms | 8.7 ms | 0.5 ms |
+
+- JavaScript for the first page: 263 kB gzip in five files; before, 384 kB in one.
+- Streaming 300 results: no task over 50 ms; cumulative layout shift 0.014, the same as before.
+- No glass filter is active while nothing moves.
+
+The machine was busy, and other runs of the same build varied by several milliseconds at the 95th
+percentile. Firefox, Safari and the desktop webviews (WebView2, WKWebView, WebKitGTK) were not
+measured.
+
+## Credits
+
+- glisse by Kelvin Zhang, MIT license.
+- The review method behind this redesign follows
+  [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky, CC BY 4.0. The method was adapted
+  to this product; its text is not reproduced here.
