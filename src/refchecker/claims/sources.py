@@ -10,6 +10,7 @@ import hashlib
 import logging
 import re
 import threading
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
@@ -158,14 +159,25 @@ _AFTER_TITLE = re.compile(
 #: The same on a line of its own; inside a line these can be words of a longer title.
 _NEXT_LINE = re.compile(r'(?:journal|vol|volume|issue|page|open|original|research|article|review|preprint|version|citation|department|dept|institute|'
                         r'university|faculty|school|division|hospital|cent(?:er|re))\b[^\n]{0,60}(?:\n|$)', re.I)
-#: "Title | A randomised trial": the kind of study as a subtitle.
-_SUBTITLE = re.compile(r'(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,6}?(?:trial|study|review|meta-analys[ie]s|analysis|cohort|survey|experiment)\b', re.I)
+#: "Title | A randomised trial": the kind of study as a subtitle. Other words in it may name another study ("A Diabetes Trial").
+_KIND = r'(?:trials?|study|studies|reviews?|meta-?\s?analys[ie]s|analysis|cohort|survey|experiments?|report)\b'
+_DESIGN = (r'(?:(?:randomi[sz]ed|(?:placebo-|un)?controlled|clinical|(?:single|double|triple|open|observer|assessor)[- ](?:blind(?:ed)?|masked|label)|'
+           r'(?:multi|single|two)-?\s?cent(?:er|re)|multinational|international|national|nationwide|population-based|registry-based|hospital-based|'
+           r'prospective|retrospective|observational|cross-?sectional|longitudinal|cohort|case-control|case|parallel-group|cross-?over|cluster|factorial|'
+           r'pragmatic|adaptive|pilot|feasibility|exploratory|experimental|comparative|qualitative|quantitative|mixed-methods?|simulation|'
+           r'modell?ing|systematic|scoping|narrative|literature|critical|umbrella|rapid|network|non-?inferiority|equivalence|superiority|'
+           r'phase\s+(?:\d[ab]?|i{1,3}|iv))[\s,]+)')
+_SUBTITLE = re.compile(r'(?:an?\s+|the\s+)?%s{0,8}%s(?:\s+(?:and|with|of)\s+(?:an?\s+)?%s{0,8}%s)*' % (_DESIGN, _KIND, _DESIGN, _KIND), re.I)
+#: "Title - Example Journal", as in the heading of a web page.
+_SITE = re.compile(r'(?:[\w&.]+[ \t]+){0,6}journal[ \t]*(?:\||\n|$)', re.I)
 #: Papers that carry the title of another one.
 _COMPANION = re.compile(r'\b(?:protocol|rationale\s+and\s+design|design\s+and\s+rationale|statistical\s+analysis\s+plan|follow-?\s?up|secondary\s+analysis|'
-                        r'sub-?study|cost\W?effectiveness|cost\s+analysis|part\s+(?:\d|[ivx]+\b|one|two|three|four)|update|supplement\w*)\b', re.I)
+                        r'sub-?study|sub-?group|post\W?hoc|interim|cost\W?effectiveness|cost\s+analysis|part\s+(?:\d|[ivx]+\b|one|two|three|four)|update|supplement\w*)\b', re.I)
 #: Words that carry a title on. A name does not begin with one.
 _CARRY_ON = frozenset('a an the and or of in on to for from with without by at as versus vs via per among amongst between during after before under '
                       'over through using undergoing receiving following part phase ii iii iv vi vii viii ix aged who that which is are not'.split())
+#: Printed before the names of the authors.
+_AUTHOR_LABEL = re.compile(r'^(?:\W*(?:author\s+links\s+open\s+overlay\s+panel|author\(s\)|authors?|by|dr|prof(?:essor)?)(?![^\W_])[\s.:]*)+', re.I)
 _LABELS = frozenset('title article original research paper report review open access study preprint short communication brief full text'.split())
 
 
@@ -184,14 +196,15 @@ class _Authors:
 
     def begin(self, text: str) -> bool:
         """*text* starts with a cited author. "Treated Early | Jane Roe" does not."""
+        text = _AUTHOR_LABEL.sub('', text)
         words = [(match.start(), fold(match.group(0))) for match in re.finditer(r'[^\W\d_]+', text[:120])][:8]
-        if words and words[0][1] == 'by':
-            words = words[1:]
         surname = next((position for position, word in words if word in self.surnames), None)
         if not words or surname is None:
             return False
         first = words[0][1]
         given = first in self.names or len(first) == 1 or first[0] in {name for name in self.names if len(name) == 1}
+        if first == 'a' and len(words) > 1 and not (words[1][1] in self.names or len(words[1][1]) == 1):
+            given = False                          # "A randomised study | Jane Roe" is not "A Roe"
         # Another author may be printed first: "Ann Poe, Jane Roe".
         listed = ',' in text[:surname] and '\n' not in text[:surname]
         return (given or listed) and not any(word in _CARRY_ON and len(word) > 1 for _position, word in words if _position < surname
@@ -203,18 +216,32 @@ def _title_ends(rest: str, authors: _Authors, exactly: bool) -> bool:
 
     Letter case and line breaks say nothing: "in Adults | With Diabetes" is a
     longer title. Unless what follows is known to end a title, the answer is
-    no. *exactly*: a subtitle is not accepted either.
+    no. A subtitle or a bracket may only give the kind of study, and the title
+    has to end after it. *exactly*: a subtitle is not accepted either.
     """
     rest = re.sub(r'^(?:[ \t]*(?:[*\u2020\u2021\u00a7\u00b6#\u00b9\u00b2\u00b3\u2070-\u2079]+|(?<!\s)\d(?!\d)))+', '', rest)
     if not rest.strip():
         return True
     if _NOTICE_AFTER.match(rest):
         return False
-    subtitle = re.match(r'\s*[:\u2013\u2014-]\s*', rest)
+    subtitle = re.match(r'\s*[:\u2013\u2014-]+\s*', rest)
+    bracket = re.match(r'[\s.,;|]*[(\[]\s*([^()\[\]]*)[)\]]?', rest)
     new_paragraph = bool(re.match(r'[^\S\n]*\n\s*\n', rest))
     line = re.split(r'\n\s*\n', rest.strip())[0][:200]
+
+    def ends_after(kind: Optional['re.Match[str]'], text: str) -> bool:
+        return bool(kind) and not exactly and not _COMPANION.search(line) and _title_ends(text[kind.end():], authors, exactly)
+
     if subtitle:
-        return not exactly and not _COMPANION.search(line)
+        text = rest[subtitle.end():]
+        if authors.begin(text) or not exactly and _SITE.match(text):
+            return True
+        return ends_after(_SUBTITLE.match(text), text)
+    if bracket:
+        inside = bracket.group(1).strip()
+        if re.fullmatch(r'\d{4}', inside) or _AFTER_TITLE.match(inside) or inside and set(fold(inside).split()) <= _LABELS:
+            return _title_ends(rest[bracket.end():], authors, exactly)
+        return bool(_SUBTITLE.fullmatch(inside)) and ends_after(bracket, rest)
     text = re.sub(r'^[\s.,;|?!]+', '', rest)
     if not text or not re.match(r'[^\W_]', text) or re.match(r'\d{4}\b|\d+\s*[;:(]|10\.\d{4}', text):
         return True                                # a date, a volume, an identifier or a symbol
@@ -224,9 +251,8 @@ def _title_ends(rest: str, authors: _Authors, exactly: bool) -> bool:
     if authors.begin(text) or _AFTER_TITLE.match(text) or own_line and _NEXT_LINE.match(text):
         return True
     kind = _SUBTITLE.match(text)
-    if kind and (own_line or re.match(r'an?\s', text, re.I)) and not set(fold(kind.group(0)).split()[1:]) & _CARRY_ON \
-            and fold(kind.group(0)).split()[0] not in _CARRY_ON - {'a', 'an', 'the'}:
-        return not exactly and not _COMPANION.search(line)
+    if kind and (own_line or re.match(r'an?\s', text, re.I)):
+        return ends_after(kind, text)
     first = fold(re.match(r'[^\W_]+', text).group(0))
     if new_paragraph:
         # Running text without a heading, or the rest of a title set apart ("With Diabetes").
@@ -279,15 +305,19 @@ def _find_title(title: str, front: str, authors: _Authors = _Authors(), exactly:
         return None
     # The same words with other punctuation, order or small words. One missing word is another title.
     found = [(match.start(), match.end(), fold(match.group(0))) for match in re.finditer(r'\w+', front)]
+    needed = Counter(word for word in wanted.split() if word in words)
     size = len(wanted.split()) + 2
     for index in range(len(found)):
         if found[index][2] not in words:
             continue
         part = found[index:index + size]
-        if set(words) <= {word for _, _, word in part}:
-            last = max(i for i, (_, _, word) in enumerate(part) if word in words)
-            if stands_alone(part[0][0], part[last][1]):
-                return 'words'
+        missing = Counter(needed)
+        for _start, end, word in part:
+            missing[word] -= 1
+            if all(missing[name] <= 0 for name in needed):
+                if stands_alone(part[0][0], end):
+                    return 'words'
+                break
     return None
 
 

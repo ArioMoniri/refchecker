@@ -19,7 +19,11 @@ _WINDOW = 600          # characters looked at on either side; a longer clause is
 #: Words that reverse a statement.
 _REVERSES = re.compile(
     r"\b(?:no|not(?!\s+only\b)|never|neither|nor|none|nobody|nothing|cannot|unable|failed|fails|fail|rarely|hardly|scarcely|barely|seldom|"
-    r"infrequently|unlikely|little(?=\s+(?:or\s+no\b|evidence|effect|support|benefit|difference|change)))\b|n['\u2019]t\b", re.I)
+    r"infrequently|unlikely|little(?=\s+(?:or\s+no\b|to\b|evidence|effect|support|benefit|difference|change))|"
+    r"(?:ineffective|unsuccessful)(?=\s+(?:in|at|for)\b)|(?:is|are|was|were|be|been|proved)\s+(?:\w+ly\s+)?ineffective)\b|"
+    r"n['\u2019]t\b|"
+    # "Few trials found", but not "a few trials" or "had few side effects".
+    r"(?:^|[,;:]|\b(?:that|but|in|across|among|by|whereas|while|although|though)\b)\s*(?:and\s+)?(?:(?:very|only|relatively)\s+)?few\b", re.I)
 #: Words that only limit the part they stand in ("adults without diabetes").
 _LIMITS = re.compile(r'\b(?:without|lack(?:s|ed|ing)?|absence|absent)\b|\bnon-', re.I)
 
@@ -139,19 +143,71 @@ _WHICH_ONES = re.compile(
 _TAKEN_BACK = re.compile(
     r"\b(?:%s)\s+(?:(?:\w+ly|also|yet|been|be|seen|found|observed|reported|noted|shown|had|still|however)[\s,]+){0,3}"
     r"(?:not|no|never|neither|nor|none|rarely|hardly|scarcely|barely|seldom|unlikely|absent|refuted|disproved|disproven|ruled\s+out|"
-    r"(?<!hypothesis was )rejected|(?:in|at|for|with|by|among)\s+(?:no|none|neither)|little)\b|"
+    r"(?<!hypothesis was )rejected|lacking|ineffective|little)\b|"
     r"n['\u2019]t\b|\bcannot\b|\bnever\b|\b(?:failed|fails|fail)\s+to\b|\b(?:rarely|hardly|scarcely|seldom)\b" % '|'.join(sorted(_AUX)), re.I)
 
 
 _NOT_SEEN = re.compile(r'\bnot\s+(?:been\s+)?(?:observed|seen|found|confirmed|shown|detected|demonstrated|reproduced|significant)\b', re.I)
 
 
+#: "reduced mortality in no age group": a place, group or time that is none at all.
+_IN_NONE = re.compile(
+    r'\b(?P<link>in|at|for|with|by|among|across|under|within|during|to|on|of|over|throughout|between|from|after|before|through)\s+'
+    r'(?:(?:almost|virtually|practically|nearly|essentially|very|only|relatively)\s+)?'
+    r'(?:no(?!\s+(?:more|less|fewer|later|earlier)\b)|none|neither|few|not\s+(?:one|a\s+single|any)|(?:zero|0)(?=\s+(?:out\s+)?of\b))\b', re.I)
+#: "compared with no treatment", "in patients with no diabetes": what is compared, or who was studied.
+_COMPARED = re.compile(r'\b(?:compared|comparison|relative|contrast|versus|vs\.?|than)\s+$', re.I)
+_PEOPLE = re.compile(r'\b(?:patients|adults|children|infants|women|men|people|persons|participants|subjects|individuals|volunteers|those|groups?|arms?)\s+$', re.I)
+_DOSE = re.compile(r'\s+(?:[\w-]+\s+){0,2}?(?:doses?|regimens?|agents?)\b', re.I)
+#: "with no increase in harm": a second finding next to a complete one.
+_NO_CHANGE = re.compile(
+    r'\s+(?:[\w-]+\s+){0,3}?(?:increase|decrease|reduction|change|difference|effect|impact|loss|evidence|sign|improvement|benefit|worsening|excess|'
+    r'harm|toxicity|complication|event|death|concern|cost|relapse|recurrence)s?'
+    r'(?=\s*(?:$|[.,;(\[]|(?:in|on|of|or|and|to|for|from|at|with|between|during|after|was|were)\b))', re.I)
+#: "Evidence that ...": the clause is the subject of the sentence. "Adults that smoked ..." is not.
+_AS_SUBJECT = re.compile(r'^\W*(?P<head>(?:[\w-]+\s+){0,8}?)(?:that|whether)\s+(?P<next>[\w-]*)', re.I)
+#: The verb of a main clause right before "that". "Reports" and "claims" can be nouns and are left out.
+_TELLS = re.compile(r'\b(?:\w+ed|found|shown|known|thought|(?:show|suggest|indicate|confirm|demonstrate|conclude|reveal|find|believe|argue|state|note|prove|'
+                    r'establishe?|imply|implie)s?)\s*$', re.I)
+_SAYS = re.compile(r'\b(?:is|are|was|were|has|have|had|remains?|remained|does|do|did|could|can|cannot|may|might|would|should|will|seems?|seemed|appears?|appeared)\b(?P<what>[^,;]*)', re.I)
+_AFFIRMED = re.compile(r'^\s+(?:(?:been|now|also|very|quite|well|[a-z]+ly)\s+)*(?:confirmed|supported|established|demonstrated|shown|proven|proved|replicated|'
+                       r'reproduced|accepted|strong|robust|solid|convincing|compelling|consistent|clear|conclusive|abundant|overwhelming)\b', re.I)
+
+
+def _in_none(after: str, complete: bool) -> bool:
+    for match in _IN_NONE.finditer(after):
+        before, rest = after[:match.start()], after[match.end():]
+        if _COMPARED.search(before):
+            continue
+        if match.group('link').lower() == 'with' and _PEOPLE.search(before) and not _DOSE.match(rest):
+            continue
+        if complete and match.group('link').lower() in ('with', 'at', 'in', 'to') and _NO_CHANGE.match(rest):
+            continue
+        return True
+    return False
+
+
+def _subject_not_affirmed(sentence: str, start: int, end: int) -> bool:
+    """ "Evidence that alpha works | is lacking": unless the sentence clearly affirms the clause, the clause is no finding."""
+    before = _blank(sentence[:start])
+    opening = _AS_SUBJECT.match(before + sentence[start:end])
+    if not opening or opening.start('next') > start or re.search(r'[;,]|\bbut\b', before[opening.start('next'):]):
+        return False
+    following = opening.group('next').lower()
+    if following in _AUX or following in _PLAIN or following in _PAST or following.endswith('ed'):
+        return False                           # "Adults that smoked"
+    if _has_clause(opening.group('head') + ' x', 12, True) or _TELLS.search(opening.group('head')):
+        return False                           # "Trials showed that ..."
+    said = _SAYS.search(_WHICH_ONES.sub(' ', _piece(_blank(sentence[end:]), ';')))
+    return bool(said) and not _AFFIRMED.match(said.group('what'))
+
+
 def taken_back(sentence: str, start: int, end: int) -> bool:
     """The rest of the clause negates ``sentence[start:end]``."""
     after = _WHICH_ONES.sub(' ', around(sentence, start, end)[1])
-    if _TAKEN_BACK.search(after):
-        return True
-    return bool(_NOT_SEEN.search(after)) and not _has_clause(sentence[start:end], 200, True)
+    complete = _has_clause(sentence[start:end], 200, True)
+    return bool(_TAKEN_BACK.search(after) or _in_none(after, complete) or not complete and _NOT_SEEN.search(after)
+                or _subject_not_affirmed(sentence, start, end))
 
 
 def has_negation(text: str) -> bool:

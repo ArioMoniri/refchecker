@@ -166,6 +166,7 @@ def test_hostile_text_is_read_in_linear_time():
 
 WORK = {'title': 'Synthetic trial of alpha treatment in adults', 'authors': ['Jane Roe'], 'doi': '10.5555/example.1'}
 BODY = '\nJane Roe, Max Doe\n\nAbstract\nWe describe a synthetic study.\n\nIntroduction\n' + 'Filler text about nothing. ' * 40
+NO_AUTHOR = BODY[BODY.index('\n\nAbstract'):]
 
 
 @pytest.mark.parametrize('opening, expected', [
@@ -209,6 +210,31 @@ BODY = '\nJane Roe, Max Doe\n\nAbstract\nWe describe a synthetic study.\n\nIntro
 def test_a_text_has_to_be_the_cited_work(opening, expected):
     from refchecker.claims.sources import check_identity
     assert check_identity(WORK, opening + BODY)[:2] == expected
+
+
+@pytest.mark.parametrize('rest', [' (Part 2)', ' (With Diabetes)', '\n(With Diabetes)', ' (ALPHA-2)', ' (2)', ': Results in Diabetes', ': Subgroup in Diabetes',
+                                  ': A Diabetes Trial', ': Subgroup Analysis'])
+def test_more_title_words_name_another_paper(rest):
+    from refchecker.claims.sources import check_identity
+    for author in ('\nJane Roe', '\nMax Poe', ''):
+        assert check_identity(WORK, 'Synthetic Trial of Alpha Treatment in Adults' + rest + author + NO_AUTHOR)[0] is False
+
+
+@pytest.mark.parametrize('rest', [': A Randomised Trial', '\nA Randomized Clinical Trial', ': a systematic review and meta-analysis', ' (Review)', ' (Original Article)',
+                                  ': A Multicentre, Double-Blind, Placebo-Controlled, Randomised Phase 3 Trial'])
+def test_the_kind_of_study_after_a_title_needs_the_cited_author(rest):
+    from refchecker.claims.sources import check_identity
+    title = 'Synthetic Trial of Alpha Treatment in Adults' + rest
+    assert check_identity(WORK, title + '\nJane Roe' + NO_AUTHOR)[:2] == (True, 'title')
+    assert check_identity(WORK, title + '\nMax Poe' + NO_AUTHOR)[0] is False
+
+
+@pytest.mark.parametrize('label', ['Authors: ', 'Author(s): ', 'Authors\n', 'By Dr. ', 'Dr ', 'Prof. ', 'Author links open overlay panel\n'])
+def test_labels_before_the_authors(label):
+    from refchecker.claims.sources import check_identity
+    title = 'Synthetic Trial of Alpha Treatment in Adults\n' + label
+    assert check_identity(WORK, title + 'Jane Roe' + NO_AUTHOR)[:2] == (True, 'title')
+    assert check_identity(WORK, title + 'Max Poe' + NO_AUTHOR)[0] is False
 
 
 def test_the_cited_work_mentioned_in_an_abstract_is_not_the_document():
