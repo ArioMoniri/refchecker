@@ -107,3 +107,11 @@ def test_a_person_called_claude_is_not_the_ai():
     assert _ai_use({}, "Claude Roe", "Claude Roe Studio") is None
     assert _ai_use({}, None, "Claude") == "made or processed with Claude"
     assert _ai_use({}, "Anthropic, PBC", None) == "made or processed with Claude"
+
+
+def test_a_word_that_contains_anthropic_is_not_anthropic():
+    from refchecker.watermark.content_credentials import _ai_use, describe_item
+    assert _ai_use({}, "Example Philanthropic Trust", "Example Camera") is None
+    assert "Anthropic is not on that list" not in describe_item(
+        {"state": "valid", "signer": "Example Philanthropic Trust", "location": "a picture on page 1"})
+    assert _ai_use({}, None, "openai/1.0") == "made or processed with OpenAI"
