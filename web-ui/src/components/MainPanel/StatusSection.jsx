@@ -1252,7 +1252,7 @@ export default function StatusSection() {
         <div className="flex-1 min-w-0">
           {/* Title row: title on the left, Share pinned to the far right of the
               outline (to the right of the thumbnail/title), per request. */}
-          <div className="flex items-start justify-between gap-3">
+          <div className="rc-paper-head flex items-start justify-between gap-3">
             {displayTitle && (
               <h2 className="rc-paper-title">
                 {displayTitle}

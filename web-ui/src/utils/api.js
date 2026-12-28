@@ -441,7 +441,10 @@ export const removeReferenceFromCheck = (checkId, refId) =>
 export const suggestAlternativeReference = (checkId, refId) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/suggest-alternative`)
 export const verifyReferenceInCheck = (checkId, refId, opts = {}) =>
-  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify`, opts)
+  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify`, opts, {
+    // Every source may be tried in turn, each with its own waits.
+    timeout: 300000,
+  })
 
 // Per-check LLM token + cost accumulator for the $ badge
 export const getLLMUsage = (checkId) =>

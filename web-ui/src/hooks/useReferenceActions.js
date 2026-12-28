@@ -9,6 +9,13 @@ import { useHistoryStore } from '../stores/useHistoryStore'
 import { useCheckStore } from '../stores/useCheckStore'
 import { refNumber, refRequestId } from '../utils/referenceIdentity'
 
+/** Why a request failed, in words for the reader. */
+export function failureReason(error) {
+  if (error?.code === 'ECONNABORTED') return 'The server did not answer in time. It may still finish: open the check again later to see.'
+  const detail = error?.response?.data?.detail
+  return (typeof detail === 'string' && detail) || error?.message || ''
+}
+
 /**
  * Replace one row in whatever holds it. The live store is touched only when it
  * is showing the same check: its row numbers mean nothing for another one.
@@ -64,7 +71,7 @@ export default function useReferenceActions() {
   // row, where the reader clicked; without one, above the list.
   const [notice, setNotice] = useState(null)
   const fail = (what, e, refId = null) => {
-    const reason = e?.response?.data?.detail || e?.message
+    const reason = failureReason(e)
     setNotice({ tone: 'error', text: reason ? `${what}. ${reason}` : `${what}.`, refId })
   }
 

@@ -1060,6 +1060,8 @@ summary.rc-text-btn { display: list-item; width: fit-content; cursor: pointer; }
 @media (max-width: 379px) {
   .rc-glass-bar .rc-seg { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   .rc-glass-bar .rc-seg-item { flex: none; }
+  .rc-topbar-side { flex: none; }
+  .rc-paper-head { flex-wrap: wrap; }
 }
 
 /* ── Reduced motion ── Last in the file, so it wins without !important. */

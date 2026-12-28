@@ -65,7 +65,7 @@ export const useHistoryStore = create((set, get) => ({
 
           useCheckStore.setState({
             status: detail.status || 'completed',
-            statusMessage: detail.status === 'completed' ? 'Check completed' : `Status: ${detail.status || ''}`,
+            statusMessage: { cancelled: 'Check cancelled', error: 'Check failed' }[detail.status] || 'Check completed',
             currentCheckId: detail.id,
             paperTitle: detail.paper_title,
             paperSource: detail.paper_source,

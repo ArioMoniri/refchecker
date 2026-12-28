@@ -7,6 +7,8 @@ import {
   applyReferenceCorrections,
   asCitedReference,
   hasReferenceCorrection,
+  countLabel,
+  plural,
   listCustomCitationStyles,
   saveCustomCitationStyle,
   deleteCustomCitationStyle,
@@ -15,10 +17,10 @@ import {
   verifyReferenceInCheck,
 } from '../../utils/api'
 import { useStyleStore } from '../../stores/useStyleStore'
-import useReferenceActions, { patchReferenceRow } from '../../hooks/useReferenceActions'
+import useReferenceActions, { failureReason, patchReferenceRow } from '../../hooks/useReferenceActions'
 import { wordDiff } from '../../utils/wordDiff'
 import { useCheckStore } from '../../stores/useCheckStore'
-import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
+import { computeReferenceStats, getEffectiveReferenceStatus } from '../../utils/referenceStatus'
 import { applyStyleToReference } from '../../utils/styleIssues'
 import { refNumber, refRequestId } from '../../utils/referenceIdentity'
 import { VERDICTS, getVerdict } from '../../utils/verdicts'
@@ -178,7 +180,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   }
 
   // What the reader decided, per reference, keyed by the id the server knows it by:
-  //   { status: 'applied', original, titles, check: 'running'|'done'|'failed', reason? }
+  //   { status: 'applied', original, titles, check: 'running'|'done'|'failed', refused?, reason? }
   //   { status: 'edited', text }  { status: 'rejected' }
   // `original` is the row as it was at the click. The row changes when the
   // reference is checked again, so the cited text, the correction to export and
@@ -321,7 +323,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
       await checkAgain(k, metadataOf(corrected))
       updateDecision(k, { check: 'done' })
     } catch (e) {
-      updateDecision(k, { check: 'failed', reason: e?.response?.data?.detail || e?.message })
+      // Without an answer the server may still store the correction.
+      updateDecision(k, { check: 'failed', refused: !!e?.response, reason: failureReason(e) })
     }
   }
 
@@ -332,12 +335,11 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     setDecision(k, null)
     if (decision?.status !== 'applied') return
     patchReferenceRow(selectedCheckId, k, () => decision.original)
-    if (!selectedCheckId || decision.check === 'failed') return
+    if (!selectedCheckId || decision.refused) return
     try {
       await checkAgain(k, metadataOf(decision.original))
     } catch (e) {
-      const reason = e?.response?.data?.detail || e?.message || ''
-      setRestoreError(`The cited values are back on this screen, but the server still has the correction. ${reason}`.trim())
+      setRestoreError(`The cited values are back on this screen, but the server may still have the correction. ${failureReason(e)}`.trim())
     }
   }
 
@@ -407,10 +409,17 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     downloadAsFile(acceptedText, filename, mime)
   }
 
+  const withoutResult = computeReferenceStats(references, isCheckComplete)?.withoutResult || 0
   if (categorized.length === 0) {
     return (
       <div className="rc-card">
-        {isCheckComplete ? (
+        {isCheckComplete && (withoutResult > 0 || !references?.length) ? (
+          <EmptyState title="No corrections to show">
+            {withoutResult > 0
+              ? `${countLabel(withoutResult, 'reference')} ${plural(withoutResult, 'has', 'have')} no result, so nothing can be said about ${plural(withoutResult, 'it', 'them')}. The others have no issue to correct in this citation style.`
+              : 'This check has no references.'}
+          </EmptyState>
+        ) : isCheckComplete ? (
           <EmptyState title="No corrections needed">
             No checked reference has an issue to correct in this citation style.
           </EmptyState>

@@ -222,6 +222,11 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
   const addedUnchecked = (references || []).filter(r => (
     String(r?.id ?? '').startsWith('manual-') && getEffectiveReferenceStatus(r, true) === 'unchecked'
   )).length
+  // A finished run can lack a result for a reference that timed out. It stopped
+  // early only when it was cancelled or left references waiting.
+  const stopped = runStatus !== 'completed' || !references?.length || references.some(r => (
+    !String(r?.id ?? '').startsWith('manual-') && /^(pending|checking|in_progress|queued|processing|started|cancelled)$/i.test(r?.status || '')
+  ))
   const endedEarly = !isComplete ? null
     : runStatus === 'error'
       ? `This check failed before it finished.${isPartial ? ` ${countLabel(missing, 'reference')} ${plural(missing, 'has', 'have')} no result.` : ''}`
@@ -230,7 +235,7 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
         : !isPartial ? null
           : missing <= addedUnchecked
             ? `${countLabel(missing, 'added reference')} ${plural(missing, 'has', 'have')} not been checked yet.`
-            : `This run stopped early. ${countLabel(missing, 'reference')} ${plural(missing, 'has', 'have')} no result.`
+            : `${stopped ? 'This run stopped early. ' : ''}${countLabel(missing, 'reference')} ${plural(missing, 'has', 'have')} no result.`
   // A likely hallucinated reference is also one nobody could verify, so it is in
   // both filters. Say so, because the counts then add up to more than the total.
   const alsoElsewhere = useMemo(() => Math.max(0, counts.unverified - (styleFilteredReferences || []).filter(

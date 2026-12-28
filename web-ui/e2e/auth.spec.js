@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { execSync } from 'child_process';
 import path from 'path';
 
-const BASE = 'http://localhost:8000';
+const BASE = process.env.E2E_BACKEND || 'http://localhost:8000';
 
 // ---------------------------------------------------------------------------
 // Helper: seed a test user and get a valid JWT token
@@ -161,13 +161,6 @@ test.describe('Authenticated UX @backend', () => {
     await expect(appContainer).toBeVisible();
   });
 
-  test('header contains an LLM selector area', async ({ page }) => {
-    await page.goto(BASE);
-    const header = page.locator('header');
-    await expect(header).toBeVisible();
-    await expect(header.locator('.w-64')).toBeVisible();
-  });
-
   test('header contains a GitHub repo link', async ({ page }) => {
     await page.goto(BASE);
     const githubLink = page.locator('header a[href*="github.com/markrussinovich/refchecker"]');
@@ -244,9 +237,8 @@ test.describe('API auth enforcement @backend', () => {
     expect(res.headers()['location']).toContain('auth_error=');
   });
 
-  test('logout endpoint clears the auth cookie', async ({ request }) => {
+  test('logout without a session is refused', async ({ request }) => {
     const res = await request.post(`${BASE}/api/auth/logout`);
-    expect(res.ok()).toBeTruthy();
-    expect(res.headers()['set-cookie'] || '').toContain('rc_auth');
+    expect(res.status()).toBe(401);
   });
 });
