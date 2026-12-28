@@ -69,6 +69,9 @@ optional = [
 claims = [
     "pymupdf>=1.27.2.3",  # Reads the manuscript and the cited PDFs for --check-claims
 ]
+provenance = [
+    "c2pa-python>=0.39.2",  # Validates C2PA Content Credentials (signature and signer)
+]
 litellm = [
     "litellm>=1.97.0,<1.106.0",
 ]
@@ -108,6 +111,6 @@ include = ["refchecker*", "backend*"]
 version = {attr = "refchecker.__version__.__version__"}
 
 [tool.setuptools.package-data]
-"refchecker" = ["*.txt", "*.md", "*.conf", "data/*.gz"]
+"refchecker" = ["*.txt", "*.md", "*.conf", "data/*.gz", "data/*.pem"]
 "refchecker.config" = ["*.conf"]
 "backend" = ["static/*", "static/**/*"]

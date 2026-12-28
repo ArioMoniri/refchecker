@@ -64,7 +64,7 @@ echo "▶ Installing PyInstaller and project deps…"
 "$PYTHON" -m pip install --upgrade pip
 "$PYTHON" -m pip install pyinstaller
 # Install the project itself (editable so PyInstaller can resolve backend.*, refchecker.*)
-"$PYTHON" -m pip install -e "$REPO_ROOT[webui,llm]"
+"$PYTHON" -m pip install -e "$REPO_ROOT[webui,llm,provenance]"
 
 # Embed the commit being built (refchecker/_build_info.py) for research manifests.
 "$PYTHON" "$REPO_ROOT/scripts/write_build_info.py"

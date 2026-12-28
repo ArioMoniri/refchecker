@@ -928,7 +928,7 @@ def _donut_svg(dist: Dict[str, float], score_pct: Optional[int]) -> str:
     )
 
 
-_WATERMARK_HEADING = "Watermark / provenance (advisory)"
+_WATERMARK_HEADING = "AI marks and chatbot traces (advisory)"
 
 
 def _watermark_lines(m: Dict[str, Any]) -> List[str]:

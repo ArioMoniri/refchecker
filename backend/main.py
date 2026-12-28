@@ -1354,9 +1354,14 @@ class BatchUrlsRequest(BaseModel):
     # multi_run.run_detectors (compare); empty/1 keeps the single-detector path.
     ai_detection_detectors: Optional[List[str]] = None
     # Opt-in watermark / provenance checks: a stored profile name (never a
-    # path) for the keyed SynthID-Text test, and the PDF metadata read.
+    # path) for the keyed SynthID-Text test, the PDF metadata read, the search
+    # for leftover chatbot text, and OpenAI's check of the pictures (True is
+    # the user's agreement to send them).
     watermark_profile: Optional[str] = None
     provenance_metadata: bool = False
+    chatbot_traces: bool = False
+    openai_provenance: bool = False
+    openai_provenance_api_key: Optional[str] = None
     detection_mode: str = "both"
 
 
@@ -1396,9 +1401,14 @@ class TeamMemberAdd(BaseModel):
     # multi_run.run_detectors (compare); empty/1 keeps the single-detector path.
     ai_detection_detectors: Optional[List[str]] = None
     # Opt-in watermark / provenance checks: a stored profile name (never a
-    # path) for the keyed SynthID-Text test, and the PDF metadata read.
+    # path) for the keyed SynthID-Text test, the PDF metadata read, the search
+    # for leftover chatbot text, and OpenAI's check of the pictures (True is
+    # the user's agreement to send them).
     watermark_profile: Optional[str] = None
     provenance_metadata: bool = False
+    chatbot_traces: bool = False
+    openai_provenance: bool = False
+    openai_provenance_api_key: Optional[str] = None
     detection_mode: str = "both"
 
 
@@ -2640,6 +2650,9 @@ async def start_check(
     ai_detection_detectors: Optional[List[str]] = Form(None),
     watermark_profile: Optional[str] = Form(None),
     provenance_metadata: bool = Form(False),
+    chatbot_traces: bool = Form(False),
+    openai_provenance: bool = Form(False),
+    openai_provenance_api_key: Optional[str] = Form(None),
     detection_mode: str = Form("both"),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
@@ -2686,6 +2699,9 @@ async def start_check(
         detection_mode = _form_default_value(detection_mode)
         watermark_profile = _stored_watermark_profile(_form_default_value(watermark_profile))
         provenance_metadata = bool(_form_default_value(provenance_metadata))
+        chatbot_traces = bool(_form_default_value(chatbot_traces))
+        openai_provenance = bool(_form_default_value(openai_provenance))
+        openai_provenance_api_key = _form_default_value(openai_provenance_api_key)
         semantic_scholar_api_key = await _resolve_semantic_scholar_api_key(
             _form_default_value(semantic_scholar_api_key)
         )
@@ -2903,6 +2919,8 @@ async def start_check(
                 ai_detection_service=ai_detection_service,
                 ai_detection_detectors=ai_detection_detectors,
                 watermark_profile=watermark_profile, provenance_metadata=provenance_metadata,
+                chatbot_traces=chatbot_traces, openai_provenance=openai_provenance,
+                openai_provenance_api_key=openai_provenance_api_key,
                 paperclip_api_key=paperclip_api_key,
                 detection_mode=detection_mode,
             )
@@ -2955,6 +2973,9 @@ async def run_check(
     detection_mode: str = "both",
     watermark_profile: Optional[str] = None,
     provenance_metadata: bool = False,
+    chatbot_traces: bool = False,
+    openai_provenance: bool = False,
+    openai_provenance_api_key: Optional[str] = None,
 ):
     """
     Run reference check in background and emit progress updates
@@ -3093,6 +3114,8 @@ async def run_check(
             ai_detection_service=ai_detection_service,
             ai_detection_detectors=ai_detection_detectors,
                 watermark_profile=watermark_profile, provenance_metadata=provenance_metadata,
+                chatbot_traces=chatbot_traces, openai_provenance=openai_provenance,
+                openai_provenance_api_key=openai_provenance_api_key,
             paperclip_api_key=paperclip_api_key,
             detection_mode=detection_mode,
             extra_sources=await _get_configured_extra_sources(),
@@ -5513,6 +5536,9 @@ async def start_batch_check(
                     ai_detection_detectors=getattr(request, 'ai_detection_detectors', None),
                     watermark_profile=_stored_watermark_profile(getattr(request, 'watermark_profile', None)),
                     provenance_metadata=bool(getattr(request, 'provenance_metadata', False)),
+                    chatbot_traces=bool(getattr(request, 'chatbot_traces', False)),
+                    openai_provenance=bool(getattr(request, 'openai_provenance', False)),
+                    openai_provenance_api_key=getattr(request, 'openai_provenance_api_key', None),
                     detection_mode=getattr(request, 'detection_mode', 'both'),
                     paperclip_api_key=paperclip_api_key,
                 )
@@ -5572,6 +5598,9 @@ async def start_batch_check_files(
     ai_detection_detectors: Optional[List[str]] = Form(None),
     watermark_profile: Optional[str] = Form(None),
     provenance_metadata: bool = Form(False),
+    chatbot_traces: bool = Form(False),
+    openai_provenance: bool = Form(False),
+    openai_provenance_api_key: Optional[str] = Form(None),
     detection_mode: str = Form("both"),
     current_user: UserInfo = Depends(require_user),
     http_request: Request = None,
@@ -5602,6 +5631,9 @@ async def start_batch_check_files(
         detection_mode = _form_default_value(detection_mode)
         watermark_profile = _stored_watermark_profile(_form_default_value(watermark_profile))
         provenance_metadata = bool(_form_default_value(provenance_metadata))
+        chatbot_traces = bool(_form_default_value(chatbot_traces))
+        openai_provenance = bool(_form_default_value(openai_provenance))
+        openai_provenance_api_key = _form_default_value(openai_provenance_api_key)
 
         if not files or len(files) == 0:
             raise HTTPException(status_code=400, detail="No files provided")
@@ -5795,6 +5827,8 @@ async def start_batch_check_files(
                     ai_detection_service=ai_detection_service,
                     ai_detection_detectors=ai_detection_detectors,
                 watermark_profile=watermark_profile, provenance_metadata=provenance_metadata,
+                chatbot_traces=chatbot_traces, openai_provenance=openai_provenance,
+                openai_provenance_api_key=openai_provenance_api_key,
                     paperclip_api_key=paperclip_api_key,
                     detection_mode=detection_mode,
                 )
@@ -10987,13 +11021,15 @@ async def ai_detection_model_delete(current_user: UserInfo = Depends(require_use
 async def watermark_list_providers(current_user: UserInfo = Depends(require_user)):
     """Watermark provider roster and the stored keyed-profile summaries.
 
-    Vendor providers are listed as unavailable with the reason; profile
-    summaries never include the watermarking keys.
+    ``cannot_check`` names the marks only their makers can read, with the
+    reason; profile summaries never include the watermarking keys.
     """
     from refchecker import watermark
-    from refchecker.watermark import profiles, providers
+    from refchecker.watermark import content_credentials, profiles, providers
     return {
         "providers": providers.list_providers(),
+        "cannot_check": providers.list_cannot_check(),
+        "c2pa_library": content_credentials.library_available(),
         "profiles": profiles.list_profiles(),
         "disclaimer": watermark.DISCLAIMER,
     }

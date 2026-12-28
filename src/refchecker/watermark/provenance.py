@@ -3,12 +3,11 @@
 Reports what the file says about the software that produced it: the document
 information dictionary (Producer / Creator / dates), the XMP packet
 (creator tool, IPTC digital-source type) and whether a C2PA manifest appears
-to be embedded.
+to be embedded (``content_credentials`` validates it).
 
 Everything here is strippable and forgeable. Re-saving, printing to PDF or a
-metadata editor removes or replaces it, and a C2PA manifest's signature is
-NOT validated here — its presence is reported, nothing more. Treat the output
-as context for a human reader, never as evidence of how a text was written.
+metadata editor removes or replaces it. Treat the output as context for a human
+reader, never as evidence of how a text was written.
 Author names and other personal fields are deliberately not read.
 """
 
