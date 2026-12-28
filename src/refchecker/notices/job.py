@@ -10,7 +10,7 @@ import os
 import threading
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .check import Lookups, check_notices, summary_lines
+from .check import Lookups, attach_notices, check_notices, summary_lines
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ def _reference(ref: Dict[str, Any], outcome: Any, position: int) -> Dict[str, An
     """A verified reference with the fields the web app stores for it."""
     data = outcome[2] if outcome and isinstance(outcome[2], dict) else {}
     external = data.get('externalIds') or {}
-    return {**ref, 'index': ref.get('_list_position') or position, 'original_reference': ref,
+    return {**ref, 'index': position, 'original_reference': ref,
             'verified_doi': external.get('DOI') or data.get('doi') or '',
             'arxiv_id': ref.get('arxiv_id') or external.get('ArXiv') or data.get('arxiv_id') or ''}
 
@@ -87,6 +87,7 @@ class NoticeJob:
             logger.error('notice check failed (%s)', type(exc).__name__, exc_info=True)
             self.printer(f'Notices: the lookup stopped because of an unexpected error ({type(exc).__name__}).')
             return
+        attach_notices([ref['original_reference'] for ref in references], result)
         if self.output:
             os.makedirs(os.path.dirname(os.path.abspath(self.output)), exist_ok=True)
             with open(self._path('jsonl'), 'a' if several else 'w', encoding='utf-8') as handle:

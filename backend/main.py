@@ -3442,7 +3442,11 @@ async def get_check_retractions(check_id: int, current_user: UserInfo = Depends(
         from backend import export as _export
         from refchecker import notices
         refs = _export._as_list(check.get("results")) or _export._as_list(check.get("references"))
-        return await asyncio.to_thread(notices.check_notices, refs)
+        result = await asyncio.to_thread(notices.check_notices, refs)
+        user_id = get_user_id_filter(current_user)
+        if user_id is None or check.get("user_id") == user_id:
+            await _store_notices(check_id, refs, result, user_id)
+        return result
     except HTTPException:
         raise
     except Exception as e:
@@ -7522,6 +7526,29 @@ async def _store_reference_result(
     updated["index"] = refs[idx].get("index")
     refs[idx] = updated
     await _replace_references_or_409(check_id, refs, user_id)
+
+
+@_edits_reference_list
+async def _store_notices(check_id: int, looked_up: list, result: Dict[str, Any], user_id: Optional[int]) -> None:
+    """Keep each notice outcome on its reference; the citation check shows it.
+
+    The lookup takes seconds: an entry that was removed or changed meanwhile
+    is left alone. A check that is still running stores its own list, so
+    nothing is kept for it.
+    """
+    from refchecker import notices
+    copies = [dict(ref) for ref in looked_up if isinstance(ref, dict)]
+    notices.attach_notices(copies, result)
+    by_uid = {ref["uid"]: ref for ref in copies if ref.get("uid")}
+    refs = await db.get_check_references(check_id, user_id=user_id) or []
+    changed = False
+    for ref in refs:
+        copy = by_uid.get(ref.get("uid"))
+        if copy and copy.get("retraction") and _cited_values(ref) == _cited_values(copy):
+            changed = changed or ref.get("retraction") != copy["retraction"]
+            ref["retraction"] = copy["retraction"]
+    if changed:
+        await db.replace_check_references(check_id, refs, user_id=user_id)
 
 
 class _AddReferenceRequest(BaseModel):

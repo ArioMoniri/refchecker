@@ -42,7 +42,11 @@ export default function CitationCheckLauncher({ checkId, paperTitle, onOpenCorre
           {hasClaims ? countsLine(data.run) : 'Check whether each cited work exists and supports the sentence that cites it.'}
         </p>
       </div>
-      <button ref={button} type="button" className="cc-button" onClick={() => setOpen(true)}>
+      <button ref={button} type="button" className="cc-button" onClick={() => {
+        // The references or their notices may have changed since the page was drawn.
+        state.refresh()
+        setOpen(true)
+      }}>
         {data?.active ? 'View progress' : 'Open citation check'}
       </button>
       {open && createPortal(

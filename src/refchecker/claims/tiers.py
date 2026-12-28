@@ -84,6 +84,10 @@ def _could_not_check_reason(reference: Dict[str, Any], status: str) -> str:
     return 'no_match'
 
 
+#: Outcomes of the notice check that a reader of a claim has to know (``refchecker.notices``).
+NOTICE_LABELS = {'retracted': 'Retracted', 'withdrawn': 'Withdrawn', 'concern': 'Expression of concern'}
+
+
 def existence_row(reference: Dict[str, Any], is_complete: bool = True) -> Dict[str, Any]:
     """The existing verification result of one reference, as a tier."""
     status = effective_reference_status(reference, is_complete)
@@ -105,7 +109,8 @@ def existence_row(reference: Dict[str, Any], is_complete: bool = True) -> Dict[s
         'database': reference.get('matched_database'),
         'hallucination_note': assessment.get('explanation') if status == 'hallucination' else None,
         # None means "not checked", which is not the same as "not retracted".
-        'retracted': bool(retraction.get('retracted')) if retraction and 'retracted' in retraction else None,
+        'retracted': (retraction or {}).get('retracted'),
+        'notice': NOTICE_LABELS.get((retraction or {}).get('status')),
         'corrected': corrected_reference(reference) if tier in (TIER_MINOR, TIER_MAJOR) else None,
     }
 
