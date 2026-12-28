@@ -15,6 +15,8 @@ from typing import List, Optional, Dict, Any
 from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
+from refchecker.utils.repeated_references import refresh_result_notes, without_repeat_notes
+
 from backend.reference_status import (
     NOT_CHECKED_REFERENCE_STATUSES,
     UNFINISHED_REFERENCE_STATUSES,
@@ -213,7 +215,7 @@ _get_effective_reference_status = effective_reference_status
 
 
 # Bookkeeping of one check: never part of the shared library of seen references.
-_PER_CHECK_REFERENCE_FIELDS = ("uid", "cited_before_fix")
+_PER_CHECK_REFERENCE_FIELDS = ("uid", "cited_before_fix", "repeats_reference", "retraction")
 
 
 def with_reference_uids(results: Any) -> Any:
@@ -2481,6 +2483,8 @@ class Database:
         Returns False, storing nothing, for an unknown check and for one that
         is still running: the run saves its own list and would undo the edit."""
         total = len(results)
+        # An edit can add, remove or renumber the entry a repeat points at.
+        refresh_result_notes(results)
         # The same counters as every other surface. Counting them here by hand
         # filed each unverified reference under "errors".
         buckets = _compute_reference_buckets_from_results(results, is_complete=True)
@@ -2684,7 +2688,8 @@ class Database:
         # records the verdict; the UI can filter by status to hide
         # unverified ones when desired.
         result_json = json.dumps(
-            {k: v for k, v in ref.items() if k not in _PER_CHECK_REFERENCE_FIELDS}, default=str)
+            {**{k: v for k, v in ref.items() if k not in _PER_CHECK_REFERENCE_FIELDS},
+             "reference_notes": without_repeat_notes(ref.get("reference_notes"))}, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             if lookup_incomplete(ref):

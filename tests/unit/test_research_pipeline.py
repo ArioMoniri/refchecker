@@ -495,7 +495,7 @@ def test_a_schema_5_export_is_resumed_retried_and_scored(pipeline, tmp_path):
     pipeline.fetched.clear()
     resumed = pipeline.run(['pmcid:PMC1', 'pmcid:PMC2', 'pmcid:PMC3'])
     assert pipeline.fetched == ['pmcid:PMC3'] and len(resumed.rows) == 8
-    assert sorted(row['schema_version'] for row in resumed.rows) == [5] * 7 + [6]
+    assert sorted(row['schema_version'] for row in resumed.rows) == [5] * 7 + [7]
     overall = json.load(open(resumed.export.summary_json))['overall']
     assert overall['references_all'] == 8 and overall['flagged_all'] == 1
 
@@ -503,7 +503,7 @@ def test_a_schema_5_export_is_resumed_retried_and_scored(pipeline, tmp_path):
     result = pipeline.run(['pmcid:PMC1', 'pmcid:PMC2', 'pmcid:PMC3'], retry_indeterminate=True)
     by_title = {row['ref_title']: row for row in result.rows}
     retried = by_title['A paper the throttled source might know']
-    assert retried['schema_version'] == 6 and set(_SCHEMA_6_COLUMNS[:11]) <= set(retried)
+    assert retried['schema_version'] == 7 and set(_SCHEMA_6_COLUMNS[:11]) <= set(retried)
     assert by_title['A fabricated paper nobody wrote']['schema_version'] == 5
     assert len(result.rows) == 8
 

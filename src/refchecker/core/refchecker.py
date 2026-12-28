@@ -48,6 +48,7 @@ import subprocess
 from refchecker.core.hallucination_policy import should_check_hallucination, assess_hallucination
 from refchecker.core.report_builder import ReportBuilder
 from refchecker.checkers.local_semantic_scholar import LocalNonArxivReferenceChecker
+from refchecker.utils.repeated_references import mark_repeated_references, with_repeat_note
 from refchecker.utils.text_utils import (clean_author_name, clean_title, clean_title_basic,
                        normalize_text as common_normalize_text,
                        detect_latex_bibliography_format, extract_latex_references, 
@@ -4528,18 +4529,11 @@ class ArxivReferenceChecker:
                     llm_cache_identity = llm_cache_identity_from_extractor(self.llm_extractor)
                     cache_bibliography(self.cache_dir, getattr(paper, '_input_spec', None), bibliography, llm_cache_identity)
                     
-                    if getattr(self, 'claim_check', None) is not None:
-                        # Citation numbers refer to the list before duplicates are merged.
-                        for list_position, ref in enumerate(bibliography, 1):
-                            ref['_list_position'] = list_position
+                    # Every listed entry is checked and counted; a repeat names the entry it repeats.
+                    repeated = mark_repeated_references(bibliography)
+                    if repeated and not debug_mode:
+                        print(f"   {repeated} of {len(bibliography)} entries repeat a work listed earlier (see the notes)")
 
-                    # Apply deduplication to all bibliography sources (not just LLM-extracted)
-                    if len(bibliography) > 1:  # Only deduplicate if we have multiple references
-                        original_count = len(bibliography)
-                        bibliography = self._deduplicate_bibliography_entries(bibliography)
-                        if len(bibliography) < original_count:
-                            logger.debug(f"Deduplicated {original_count} references to {len(bibliography)} unique references")
-                                        
                     # Update statistics
                     self.total_papers_processed += 1
                     self.total_references_processed += len(bibliography)
@@ -5073,7 +5067,7 @@ class ArxivReferenceChecker:
                 references = self.llm_extractor.extract_references(bibliography_text, progress_callback=progress_callback)
                 if references:
                     logger.debug(f"Parsed {len(references)} references")
-                    processed_references = self._process_llm_extracted_references(references)
+                    processed_references = self._process_llm_extracted_references(references, bibliography_text)
                     if expected_numbered_count and len(processed_references) < expected_numbered_count:
                         logger.warning(
                             "LLM extracted fewer references than numbered bibliography entries "
@@ -5081,7 +5075,7 @@ class ArxivReferenceChecker:
                         )
                         chunked_references = self._extract_numbered_references_with_llm_chunks(numbered_entries)
                         if chunked_references:
-                            chunked_processed = self._process_llm_extracted_references(chunked_references)
+                            chunked_processed = self._process_llm_extracted_references(chunked_references, bibliography_text)
                             if len(chunked_processed) >= expected_numbered_count:
                                 return chunked_processed
                             if len(chunked_processed) > len(processed_references):
@@ -5571,12 +5565,14 @@ class ArxivReferenceChecker:
         logger.debug(f"Extracted {len(references)} biblatex references using dedicated parser")
         return references
     
-    def _process_llm_extracted_references(self, references):
+    def _process_llm_extracted_references(self, references, source_text=None):
         """
         Process references extracted by LLM with simplified formatting assumptions
+
+        An entry returned twice is dropped unless *source_text* prints it twice.
         """
         # Remove duplicates from LLM-extracted references using enhanced segment-based matching
-        unique_references = self._deduplicate_references_with_segment_matching(references)
+        unique_references = self._deduplicate_references_with_segment_matching(references, source_text)
         
         logger.debug(f"Deduplicated {len(references)} references to {len(unique_references)} unique references")
         
@@ -5603,7 +5599,7 @@ class ArxivReferenceChecker:
         
         return processed_refs
     
-    def _deduplicate_references_with_segment_matching(self, references):
+    def _deduplicate_references_with_segment_matching(self, references, source_text=None):
         """
         Enhanced deduplication using segment-based matching to handle chunk boundary issues.
         
@@ -5611,7 +5607,16 @@ class ArxivReferenceChecker:
         1. Title segments match exactly (case-insensitive)
         2. Either author segments match exactly OR one author segment is a substring of the other
            (handles cases where chunking cuts through author lists)
+
+        A work the list itself prints twice (see *source_text*) stays twice.
         """
+        from refchecker.utils.repeated_references import listed_again
+
+        def printed_apart(segments, seen):
+            shorter = min(segments['title'], seen['title'], key=len)
+            kept = sum(1 for _ref, data in seen_segments if shorter and shorter in data['title'])
+            return listed_again(shorter, kept, source_text)
+
         unique_references = []
         seen_segments = []
         
@@ -5629,7 +5634,7 @@ class ArxivReferenceChecker:
             # Check if this reference is a duplicate of any previously seen reference
             is_duplicate = False
             for seen_ref, seen_segments_data in seen_segments:
-                if self._are_references_duplicates(segments, seen_segments_data):
+                if self._are_references_duplicates(segments, seen_segments_data) and not printed_apart(segments, seen_segments_data):
                     logger.debug(f"Duplicate detected: '{ref_str[:80]}...' matches '{seen_ref[:80]}...'")
                     is_duplicate = True
                     break
@@ -5699,60 +5704,6 @@ class ArxivReferenceChecker:
                 return True
         
         return False
-    
-    def _deduplicate_bibliography_entries(self, bibliography):
-        """
-        Deduplicate bibliography entries using title and author comparison.
-        
-        This works with structured reference dictionaries from BibTeX/LaTeX parsing,
-        as opposed to _deduplicate_references_with_segment_matching which works with raw text.
-        
-        Args:
-            bibliography: List of reference dictionaries with 'title', 'authors', etc.
-            
-        Returns:
-            List of unique reference dictionaries
-        """
-        if len(bibliography) <= 1:
-            return bibliography
-            
-        unique_refs = []
-        seen_titles = {}
-
-        def different_works(ref, seen):
-            """Works that share a title ('Editorial', 'Introduction') are told apart by DOI, year or first author."""
-            def values(entry):
-                authors = entry.get('authors') or []
-                first = authors[0] if isinstance(authors, list) and authors else ''
-                if isinstance(first, dict):
-                    first = first.get('name') or ''
-                doi = re.search(r'10\.\S+', str(entry.get('doi') or '').lower().rstrip('.'))
-                return (doi[0] if doi else '', str(entry.get('year') or ''),
-                        frozenset(re.findall(r'[^\W\d_]{3,}', str(first).lower())))
-            (doi_a, year_a, name_a), (doi_b, year_b, name_b) = values(ref), values(seen)
-            if doi_a and doi_b:
-                return doi_a != doi_b
-            return bool(year_a and year_b and year_a != year_b and name_a and name_b and not name_a & name_b)
-        
-        for ref in bibliography:
-            title = ref.get('title', '').strip()
-            if not title:
-                # Keep references without titles (they can't be deduplicated)
-                unique_refs.append(ref)
-                continue
-                
-            # Normalize title for comparison (case-insensitive, basic cleanup)
-            normalized_title = title.lower().strip()
-            
-            # Check if we've seen this title before (case-insensitive)
-            seen = seen_titles.setdefault(normalized_title, [])
-            if any(not different_works(ref, earlier) for earlier in seen):
-                logger.debug(f"Skipping duplicate reference: '{title}'")
-            else:
-                unique_refs.append(ref)
-                seen.append(ref)
-                
-        return unique_refs
     
     def _is_arxiv_identifier_title_mismatch(self, seg1, seg2):
         """
@@ -6714,7 +6665,7 @@ class ArxivReferenceChecker:
                             llm_references = self.llm_extractor.extract_references(bibtex_content)
                             if llm_references:
                                 # Process LLM results first to get structured references
-                                processed_llm_refs = self._process_llm_extracted_references(llm_references)
+                                processed_llm_refs = self._process_llm_extracted_references(llm_references, bibtex_content)
                                 # Then validate the processed results
                                 llm_validation = validate_parsed_references(processed_llm_refs)
                                 if llm_validation['quality_score'] > validation['quality_score']:
@@ -7095,6 +7046,7 @@ class ArxivReferenceChecker:
 
             start_time = time.time()
             errors, reference_url, verified_data = self.verify_reference(paper, reference)
+            errors = with_repeat_note(errors, reference)
 
             self._print_verified_urls(reference, verified_data, reference_url, errors)
             elapsed = time.time() - start_time
@@ -8215,7 +8167,7 @@ def main():
             cache_dir=args.cache, several=bool(args.research_export or (input_specs and len(input_specs) > 1)),
         )
         from refchecker.notices.job import group, job_from_args as notice_job_from_args
-        claim_check = group(claim_check, notice_job_from_args(args))
+        claim_check = group(notice_job_from_args(args), claim_check)
     except ValueError as e:
         print(f"Error: {e}")
         return 1

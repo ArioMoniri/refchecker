@@ -39,6 +39,7 @@ from refchecker.utils.error_utils import MERGE_FIELDS, apply_reference_updates, 
 from refchecker.utils.extraction_status import build_extraction_status
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from refchecker.utils.reference_fixups import fixup_reference_fields
+from refchecker.utils.repeated_references import mark_repeated_references, mark_result
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
@@ -4113,6 +4114,9 @@ class ProgressRefChecker:
         start_time = time.time()
         debug_log(f"[TIMING] Starting parallel check of {total_refs} references")
         
+        # Every listed entry is checked; a repeat names the entry it repeats.
+        mark_repeated_references(references)
+
         # Create tasks for all references - they will be rate-limited by the per-session semaphore
         session_limiter = create_limiter()
         if total_refs > 1:
@@ -4196,6 +4200,8 @@ class ProgressRefChecker:
                         "corrected_reference": None
                     }
                 
+                mark_result(result, references[idx])
+
                 # Store result
                 results[idx] = result
 

@@ -161,7 +161,9 @@ class LLMProvider(ABC):
             # Process chunks in parallel
             all_references = self._process_chunks_parallel(chunks)
             
-            # Remove duplicates while preserving order based on reference numbers
+            # Remove duplicates while preserving order based on reference numbers.
+            # An entry the list itself prints twice stays twice.
+            from refchecker.utils.repeated_references import listed_again
             seen_ref_nums = set()
             unique_references = []
             for ref in all_references:
@@ -185,7 +187,8 @@ class LLMProvider(ABC):
                         title_normalized = segments[1].strip().lower()
                         
                         author_title_key = (author_normalized, title_normalized)
-                        if author_title_key not in seen_ref_nums:
+                        kept = sum(1 for other in unique_references if title_normalized in other.lower())
+                        if author_title_key not in seen_ref_nums or listed_again(title_normalized, kept, bibliography_text):
                             seen_ref_nums.add(author_title_key)
                             unique_references.append(ref)
                         else:

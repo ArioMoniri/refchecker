@@ -74,6 +74,13 @@ CrossRef, DBLP, and ACL Anthology**, compares titles / authors / years / venues 
 DOIs / arXiv IDs / URLs, and tolerates formatting variation. When verification is
 inconclusive it abstains (`unverified`) rather than guess.
 
+**A work listed twice.** Every listed entry is checked and counted, in the web
+app, on the command line and in bulk runs. The later entry carries the note
+"Same work as reference N, listed again", which is not counted as a warning. Two
+entries with one title are the same work unless their DOIs, or their authors and
+years, say otherwise. The research export names the first entry in
+`repeats_ref_index`.
+
 ```bash
 # Web-parity single-paper check (reuses ProgressRefChecker)
 refchecker-webui check --paper 2406.01234

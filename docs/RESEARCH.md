@@ -519,7 +519,9 @@ A reproducible report states:
 ### `PREFIX.references.*`
 
 In CSV, list fields are joined with `; ` and `sources_failed` is written as
-`name:reason` pairs. `schema_version` is 6. Version 6 added the
+`name:reason` pairs. `schema_version` is 7. Version 7 keeps entries that repeat an earlier one
+(`repeats_ref_index`, `n_repeated_references`); before, they were dropped and
+counted in `n_duplicates_removed`. Version 6 added the
 outcomes `not_a_public_work` and `not_indexed_expected` with `outcome_reason`,
 the `title_*` repair columns, `matched_by` and the `merge_*` columns. `n_not_found`
 no longer includes those two outcomes: compare the summary's
@@ -600,7 +602,7 @@ and `n_low_confidence`, and renamed the paper status
 | `n_low_confidence` | References with `extraction_confidence` `low`. |
 | `n_with_errors` | Verified references with a metadata error. |
 | `n_flagged`, `n_flagged_academic_like` | Flag counts. |
-| `n_duplicates_removed` | Duplicate reference entries dropped before checking. |
+| `n_repeated_references` | Entries that repeat a work listed earlier. They are checked and counted; `repeats_ref_index` on the reference row names the first entry, so they can be left out of a count of works. |
 | `elapsed_seconds`, `completed_at` | Timing. |
 
 ### `PREFIX.manifest.json`
