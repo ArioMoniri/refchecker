@@ -3071,6 +3071,22 @@ async def run_check(
     provider = user_row.get("provider") if user_row else None
     email_domain = extract_email_domain(user_row.get("email")) if user_row else None
     start_monotonic = time.perf_counter()
+    # The results on the reader's screen, the latest counts, and how many results are stored.
+    accumulated_results: List[Dict[str, Any]] = []
+    latest_summary: Dict[str, Any] = {}
+    result_count = 0
+    last_save_count = 0
+
+    async def save_progress() -> None:
+        nonlocal last_save_count
+        saving = result_count
+        await db.update_check_progress(
+            check_id=check_id, results=list(accumulated_results),
+            **{key: latest_summary.get(key, 0) for key in (
+                "total_refs", "errors_count", "warnings_count", "suggestions_count", "unverified_count", "hallucination_count",
+                "refs_with_errors", "refs_with_warnings_only", "refs_with_suggestions_only", "refs_verified")})
+        last_save_count = saving
+
     try:
         # Resolve local checker database paths from environment/settings
         db_paths = await _get_configured_database_paths()
@@ -3089,18 +3105,21 @@ async def run_check(
         else:
             logger.warning(f"WebSocket not connected after 3s for session {session_id}, proceeding anyway")
 
-        # Track accumulated results for incremental saving
-        accumulated_results = []
-        result_count = 0
-        last_save_count = 0  # Track when we last saved to reduce lock contention
-
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
-            nonlocal accumulated_results, result_count, last_save_count
+            nonlocal accumulated_results, latest_summary, result_count
             if event_type == "reference_result" and data.get("index"):
                 # The uid the finished list gives this reference (see
                 # with_reference_uids), so a row keeps it from its first result.
                 data["uid"] = f"r{data['index']}"
+            # Before it is sent: the reader may stop the check on seeing it.
+            if event_type == "reference_result":
+                # A later result for the same reference replaces the earlier one.
+                accumulated_results = [
+                    r for r in accumulated_results
+                    if data.get("index") is None or r.get("index") != data["index"]
+                ] + [data]
+                result_count += 1
             # Always include check_id so the frontend can reliably route messages
             data_with_id = {**data, "check_id": check_id}
             await manager.send_message(session_id, event_type, data_with_id)
@@ -3110,36 +3129,13 @@ async def run_check(
             # them, not just the owner's session. No-op unless someone's present.
             await _broadcast_check_event_to_batch_room(check_id, event_type, data)
 
-            # Save reference results to DB as they come in
-            if event_type == "reference_result":
-                # A later result for the same reference replaces the earlier one.
-                accumulated_results = [
-                    r for r in accumulated_results
-                    if data.get("index") is None or r.get("index") != data["index"]
-                ] + [data]
-                result_count += 1
-
             # Save progress to DB every 3 references to reduce lock contention
             if event_type == "summary_update":
-                current_count = result_count
+                latest_summary = data
                 # Save every 3 references, or on first result
-                if current_count - last_save_count >= 3 or (current_count == 1 and last_save_count == 0):
+                if result_count - last_save_count >= 3 or (result_count == 1 and last_save_count == 0):
                     try:
-                        await db.update_check_progress(
-                            check_id=check_id,
-                            total_refs=data.get("total_refs", 0),
-                            errors_count=data.get("errors_count", 0),
-                            warnings_count=data.get("warnings_count", 0),
-                            suggestions_count=data.get("suggestions_count", 0),
-                            unverified_count=data.get("unverified_count", 0),
-                            hallucination_count=data.get("hallucination_count", 0),
-                            refs_with_errors=data.get("refs_with_errors", 0),
-                            refs_with_warnings_only=data.get("refs_with_warnings_only", 0),
-                            refs_with_suggestions_only=data.get("refs_with_suggestions_only", 0),
-                            refs_verified=data.get("refs_verified", 0),
-                            results=accumulated_results
-                        )
-                        last_save_count = current_count
+                        await save_progress()
                     except Exception as e:
                         logger.warning(f"Failed to save progress: {e}")
 
@@ -3310,6 +3306,12 @@ async def run_check(
 
     except asyncio.CancelledError:
         logger.info(f"Check cancelled: {session_id}")
+        if result_count > last_save_count:
+            # What the reader saw before stopping is kept.
+            try:
+                await save_progress()
+            except Exception as e:  # noqa: BLE001 - the status below matters more
+                logger.warning(f"Failed to save progress: {type(e).__name__}")
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
         await db.update_check_status(
