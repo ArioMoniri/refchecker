@@ -171,7 +171,10 @@ class ReportBuilder:
         level_rank = {'none': 0, 'low': 1, 'medium': 2, 'high': 3}
 
         for record in records:
-            key = record.get('source_paper_id') or record.get('source_url') or record.get('source_title')
+            # The id of a local file is its name without folder and extension,
+            # so 'a/paper.pdf' and 'b/paper.pdf' are told apart by the address.
+            key = (record.get('source_paper_id'), record.get('source_url')) if record.get('source_paper_id') \
+                else record.get('source_url') or record.get('source_title')
             if not key:
                 continue
 
@@ -230,17 +233,18 @@ class ReportBuilder:
     @staticmethod
     def _add_ai_checks(paper_rollups: List[Dict[str, Any]], ai_checks: List[Dict[str, Any]]) -> None:
         """Put ``ai_detection`` and ``watermark`` in the entry of their paper; one without findings gets an entry."""
-        by_id = {paper['source_paper_id']: paper for paper in paper_rollups}
+        by_id = {(paper['source_paper_id'], paper['source_url']): paper for paper in paper_rollups}
         for item in ai_checks:
-            paper = by_id.get(item['source_paper_id'])
+            key = (item['source_paper_id'], item['source_url'])
+            paper = by_id.get(key)
             if paper is None:
                 paper = {'total_records': 0, 'flagged_records': 0, 'has_flagged_records': False,
                          'extraction_status': EXTRACTION_OK_STATUS, 'max_flag_level': 'none',
                          'error_type_counts': {}, 'reason_counts': {}}
                 paper_rollups.append(paper)
-                by_id[item['source_paper_id']] = paper
-            for key, value in item.items():
-                paper[key] = value if key in ('ai_detection', 'watermark') else paper.get(key) or value
+                by_id[key] = paper
+            for name, value in item.items():
+                paper[name] = value if name in ('ai_detection', 'watermark') else paper.get(name) or value
 
     def build_structured_report_payload(
         self,

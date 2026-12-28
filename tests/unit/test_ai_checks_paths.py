@@ -136,3 +136,18 @@ def test_a_paper_known_by_its_doi_is_read_from_its_open_pdf(run, capsys, monkeyp
     assert run.web(*options) == 0
     web = json.loads(capsys.readouterr().out)
     assert web['watermark'] == single['watermark'] and single['watermark']['chatbot_traces']['items']
+
+
+def test_a_missing_score_says_what_to_do():
+    lines = ai_checks.report_lines({'ai_detection': ai_detection.make_unavailable('api_key_missing', 'api').to_dict()})
+    assert any('--ai-detection-key KEY' in line for line in lines)
+
+
+def test_files_with_the_same_name_keep_their_own_entry(run, capsys, tmp_path):
+    for folder, text in (('a', BODY * 5), ('b', 'The rates fell in every arm of the study. ' * 20)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / 'paper.txt').write_text(text + '\n\n' + LIST)
+    (tmp_path / 'list.txt').write_text('a/paper.txt\nb/paper.txt\n')
+    assert run.core('--paper-list', 'list.txt', '--no-llm', '--chatbot-traces', '--json') == 0
+    papers = {paper['source_url'].rsplit('/', 2)[-2]: paper for paper in json.loads(capsys.readouterr().out)['papers']}
+    assert {name: paper['watermark']['chatbot_traces']['status'] for name, paper in papers.items()} == {'a': 'found', 'b': 'none'}

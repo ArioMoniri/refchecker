@@ -549,7 +549,8 @@ Other:
 Longer jobs have their own options, each described in its guide: research exports, sampling and validation
 ([RESEARCH.md](docs/RESEARCH.md)), `--find-full-text` ([FULLTEXT_FINDER.md](docs/FULLTEXT_FINDER.md)), `--curate` and
 `--propose-schema` ([DATASET_CURATOR.md](docs/DATASET_CURATOR.md)), `--check-claims` and `--evaluate-claims`
-([CITATION_CHECK.md](docs/CITATION_CHECK.md)). `academic-refchecker --help` lists everything.
+([CITATION_CHECK.md](docs/CITATION_CHECK.md)). The options for AI text and AI marks are under
+[AI-Generated Text Detection](#ai-generated-text-detection) and [AI Marks & Chatbot Traces](#ai-marks--chatbot-traces). `academic-refchecker --help` lists everything.
 
 </details>
 
@@ -756,11 +757,13 @@ Beyond the default `desklib` model you can install **one or more** open-source d
 Roster informed by the **[RAID benchmark (ACL 2024)](https://github.com/liamdugan/raid)** ([leaderboard](https://raid-bench.xyz/) · [paper](https://arxiv.org/abs/2405.07940)). In **Settings → AI Detection** you install/remove each detector (real size + license shown), run any subset, compare per-detector scores + per-sentence agreement, and **checkbox-export** only the detectors you select (MD / CSV / JSON). From the CLI:
 
 ```bash
-refchecker-webui check --list-detectors            # roster: installed vs. available
-refchecker-webui check --paper ./paper.pdf \
+academic-refchecker --list-detectors            # roster: installed vs. available
+academic-refchecker --paper ./paper.pdf \
     --ai-detection local --ai-detection-consent \
-    --detectors desklib,e5-small-lora              # only INSTALLED run; rest abstain
+    --detectors desklib,e5-small-lora           # only installed ones run
 ```
+
+`refchecker-webui check` takes the same options. With `--paper-list` every paper of the list is scored.
 
 **Thresholds are honest.** A detector reports the **high** band only when it has a low-false-positive operating point: one stated on its model card, or one you measured yourself. Every other detector is **uncalibrated** — its band is capped at **medium** and it is labelled as such in the CLI, the reports and the UI. *Legacy* detectors were trained on older generators and are kept for comparison only.
 
@@ -860,18 +863,26 @@ Long documents are also scanned in 400-token windows, so a watermarked passage i
 
 ```bash
 # What can and cannot be checked, and which key profiles are stored
-refchecker-webui check --list-watermark-providers
+academic-refchecker --list-watermark-providers
 
 # Chatbot traces, Content Credentials and PDF metadata, all on this computer
-refchecker-webui check --paper ./paper.pdf --chatbot-traces --provenance-metadata
+academic-refchecker --paper ./paper.pdf --chatbot-traces --provenance-metadata
+
+# The same for every paper of a list, stored in the report
+academic-refchecker --paper-list papers.txt --chatbot-traces --report-file report.json
 
 # Also ask OpenAI about the pictures (uses OPENAI_API_KEY unless a key is given)
-refchecker-webui check --paper ./paper.pdf --openai-provenance
+academic-refchecker --paper ./paper.pdf --openai-provenance
 
 # Store a key profile, then use it by name (or pass the file path directly)
-refchecker-webui check --save-watermark-profile ./my-lab-model.json
-refchecker-webui check --paper ./paper.pdf --watermark-profile my-lab-model --json
+academic-refchecker --save-watermark-profile ./my-lab-model.json
+academic-refchecker --paper ./paper.pdf --watermark-profile my-lab-model --json
 ```
+
+`refchecker-webui check` takes the same options. In the JSON report of `academic-refchecker` the results are in the entry of the
+paper under `papers`, as `watermark` and `ai_detection`; `refchecker-webui check --json` has them at the top level. A JSONL
+report ends with one line per paper (`"record_type": "ai_checks"`), a text report has a section, and a research export keeps
+them in `PREFIX.papers.jsonl`. CSV and RIS reports hold references only.
 
 In the web UI: **Settings → AI Detection → AI marks & chatbot traces**. The result has its own panel in each check, is stored with the check, and is in the Markdown / HTML / PDF / DOCX exports (single and batch) and in the CLI `--json` output as `watermark`. Over the API, `/api/check` and the batch endpoints take `chatbot_traces`, `provenance_metadata`, `openai_provenance` with `openai_provenance_api_key`, and `watermark_profile` (the name of a profile stored on the server; in multi-user mode only admins can add or remove profiles).
 

@@ -268,6 +268,23 @@ def run_for_paper(checks: Optional[AIChecks], checker: Any, paper: Any, input_sp
 # Text of the results
 # ---------------------------------------------------------------------------
 
+#: Why there is no score, with the next step on the command line.
+_NO_SCORE = {
+    'no_body_text': 'No text of the paper was available: the input is a reference list, or no open PDF was found.',
+    'too_short': 'The text is too short to assess (under about 300 words).',
+    'technical_section': 'The text is mostly equations, code or citations.',
+    'model_not_installed': 'The detector is not installed. --list-detectors shows the detectors; --add-detector KEY installs one.',
+    'deps_not_installed': 'The local detectors need two more packages: pip install torch transformers',
+    'model_load_failed': 'The detector could not be loaded.',
+    'inference_failed': 'The detector failed on this text.',
+    'llm_not_configured': 'No usable language model: give --llm-provider and its key.',
+    'llm_call_failed': 'The language model did not answer the request.',
+    'api_key_missing': 'The detection service needs a key: --ai-detection-key KEY',
+    'api_call_failed': 'The detection service did not answer the request.',
+    'timeout': 'The detection took too long and was stopped.',
+}
+
+
 def report_lines(result: Dict[str, Any]) -> List[str]:
     """The ``watermark`` and ``ai_detection`` parts of a result as plain text, for every text report."""
     lines: List[str] = []
@@ -291,6 +308,8 @@ def report_lines(result: Dict[str, Any]) -> List[str]:
         from refchecker.ai_detection.base import abstain_note
         if abstain_note(ai):
             lines.append(f"  {abstain_note(ai)}")
+        elif ai.get("abstain_reason") in _NO_SCORE:
+            lines.append(f"  {_NO_SCORE[ai['abstain_reason']]}")
         if ai.get("calibrated") is False and str(ai.get("backend_used") or "").startswith("local"):
             capped = " — band capped at medium" if ai.get("band_capped") else ""
             lines.append(f"  UNCALIBRATED detector ({ai.get('detector_key') or 'local'}): "

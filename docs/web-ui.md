@@ -312,6 +312,7 @@ refchecker-webui check --paper ./paper.pdf --ai-detection api \
 - `--openai-provenance` [`--openai-provenance-key KEY`] — **send the PDF's pictures, never its text,** to OpenAI and report its marks. The key defaults to `OPENAI_API_KEY`.
 - `--watermark-profile NAME_OR_PATH` — test the text for a SynthID-Text watermark made with **your own keys**. None of these checks can read the text watermarks of Claude, ChatGPT or Gemini, and "none found" is not evidence of human authorship. `--list-watermark-providers` / `--save-watermark-profile FILE.json` / `--remove-watermark-profile NAME` need no paper.
 - `--llm-provider` / `--llm-model` / `--llm-endpoint` / `--llm-api-key`, and the same four for `--hallucination-...`, choose the models. Keys are better given in the environment: other users of the computer can see command lines.
+- The options for AI text and AI marks are the same in `academic-refchecker`, also for lists.
 - `--check-claims` — compare the sentences that cite a reference with the cited work; see [CITATION_CHECK.md](CITATION_CHECK.md).
 - `--export FILE` — write the report of the app's Export menu (`.html`, `.md`, `.pdf`, `.docx`, `.json` or `.bib`; repeatable). `--corrections` adds each corrected reference.
 - `--cache DIR`, `--contact-email`, `--ncbi-api-key`, `--s2-rps`, `--s2-max-attempts`, `--extra-sources` — as in `academic-refchecker`.
