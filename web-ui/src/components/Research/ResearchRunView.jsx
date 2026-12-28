@@ -32,6 +32,7 @@ const FILE_LABELS = {
   'papers.csv': 'papers.csv',
   'summary.json': 'summary.json',
   'summary.csv': 'summary.csv',
+  'journals.csv': 'journals.csv',
   'manifest.json': 'manifest.json',
   'validation_sheet.csv': 'validation sheet (CSV)',
   'validation_key.json': 'validation key',

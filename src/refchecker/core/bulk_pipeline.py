@@ -1079,6 +1079,7 @@ def _retry_indeterminate_references(
                 paper_context_from_row(old), old.get('ref_index'), reference, errors, reference_url, verified_data,
                 source_trace=trace, min_negative_sources=research_run.min_negative_sources, from_cache=was_cached,
                 count_sources=getattr(research_run, 'not_found_sources', ()),
+                find_place=_place_finder(checker, reference),
             )
             apply_locator_check(fresh, reference, _locator_checker(checker, research_run))
             entry = entry_by_reference.get(id(reference))
@@ -1302,7 +1303,7 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
 
 #: What a structured source said about a reference besides its citation string.
 _DEPOSIT_KEYS = ('pmid', 'pmcid', 'doi_source', 'deposit_source', 'crossref_doi_asserted_by',
-                 'cited_volume', 'cited_first_page')
+                 'cited_volume', 'cited_first_page', 'cited_last_page', 'cited_issue')
 
 
 def _parse_citation_string(original: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1520,9 +1521,17 @@ def _locator_checker(checker: Any, research_run: Any) -> Any:
         return existing
     from refchecker.core.locator_check import LocatorChecker
     hybrid = getattr(checker, 'non_arxiv_checker', None)
-    locator = LocatorChecker(pubmed=getattr(hybrid, 'pubmed', None), email=getattr(research_run, 'contact_email', None))
+    pubmed = getattr(hybrid, 'pubmed', None)
+    if pubmed is not None and hasattr(hybrid, '_place_checker'):
+        pubmed = hybrid._place_checker().remembering(pubmed)  # what the place check asked is not asked again
+    locator = LocatorChecker(pubmed=pubmed, email=getattr(research_run, 'contact_email', None))
     checker._locator_checker = locator
     return locator
+
+
+def _place_finder(checker: Any, reference: Dict[str, Any]) -> Any:
+    find = getattr(getattr(checker, 'non_arxiv_checker', None), 'find_cited_place', None)
+    return (lambda: find(reference)) if callable(find) else None
 
 
 def _stage_research_rows(checker: Any, job: BulkPaperJob, paper: Any, research_run: Any, verification_cache: Optional[BulkVerificationCache]) -> None:
@@ -1555,6 +1564,7 @@ def _stage_research_rows(checker: Any, job: BulkPaperJob, paper: Any, research_r
             context, index + 1, reference, errors, reference_url, verified_data,
             source_trace=trace, min_negative_sources=research_run.min_negative_sources, from_cache=was_cached,
             count_sources=getattr(research_run, 'not_found_sources', ()),
+            find_place=_place_finder(checker, reference),
         )
         apply_locator_check(row, reference, _locator_checker(checker, research_run))
         rows.append(row)
