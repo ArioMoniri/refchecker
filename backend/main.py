@@ -1116,6 +1116,8 @@ async def _ensure_allowed_endpoint(provider: Optional[str], endpoint: Optional[s
     endpoint = (endpoint or "").strip()
     if not endpoint or not is_multiuser_mode() or endpoint == resolve_endpoint(_normalize_llm_provider_name(provider)):
         return
+    if user_id is None and not get_available_providers():
+        return      # no way to sign in is set up yet: the one local user, who is an administrator
     user = await db.get_user_by_id(user_id) if user_id else None
     if user and user.get("is_admin"):
         return
@@ -2612,13 +2614,11 @@ async def _can_access_presence_room(room_id: str, user_id: int) -> bool:
     """Whether ``user_id`` may join a presence room (R26).
 
     ``batch-{id}`` rooms are gated on owner-or-team-member access to that batch.
-    Any other room id keeps the prior authenticated-only behaviour (the caller
-    has already validated the JWT)."""
-    if not room_id.startswith("batch-"):
-        return True
-    batch_id = room_id[len("batch-"):]
+    There are no other rooms. One without a gate would show the name and the
+    address of everyone in it to any account."""
+    batch_id = room_id[len("batch-"):] if room_id.startswith("batch-") else ""
     if not batch_id:
-        return True
+        return False
     try:
         team_ids = await db.get_user_team_ids(user_id)
         summary = await db.get_batch_summary_accessible(
@@ -2677,8 +2677,7 @@ async def presence_endpoint(websocket: WebSocket, room_id: str):
 
     # Gate batch rooms on accessible-batch membership (R26): a user may only
     # join a `batch-{id}` room if they own that batch or belong to the team it
-    # is shared with. Non-batch rooms (e.g. a bare check id) keep the prior
-    # authenticated-only behaviour.
+    # is shared with.
     if not await _can_access_presence_room(room_id, token_data.user_id):
         await websocket.close(code=4003, reason="Not authorized for this room")
         return
