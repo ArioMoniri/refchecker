@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
+from refchecker.core.ai_checks import report_lines, run_for_paper
 from refchecker.core.hallucination_policy import (
     apply_hallucination_verdict,
     build_hallucination_error_entry,
@@ -237,6 +238,8 @@ class BulkPaperResult:
     extraction_problems: List[str] = field(default_factory=list)
     #: Entries that repeat a work listed earlier: {'number', 'repeats', 'title'}
     repeated_references: List[Dict[str, Any]] = field(default_factory=list)
+    #: ``ai_detection`` and ``watermark`` with the paper they belong to, when those checks ran
+    ai_checks: Optional[Dict[str, Any]] = None
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -494,6 +497,11 @@ class BulkProgressReporter:
                     _safe_print('')
                     _print_bulk_reference_block(error_entry, ref_idx, result.references_processed)
 
+                if getattr(result, 'ai_checks', None):
+                    for line in report_lines(result.ai_checks):
+                        _safe_print(f'   {line}' if line else '')
+                    _safe_print('')
+
                 # ── Running totals ──
                 _safe_print(
                     f'   Totals: refs={self.total_references} '
@@ -580,6 +588,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
     config = _BulkCheckerConfig.from_checker(root_checker)
     research_run = getattr(root_checker, 'research_run', None)
     claim_check = getattr(root_checker, 'claim_check', None)
+    ai_checks = getattr(root_checker, 'ai_checks', None)
 
     # Suppress INFO and WARNING logging in bulk mode to keep output clean.
     # Only errors and paper-level progress lines are printed. A run embedded
@@ -598,6 +607,9 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
     result_map: Dict[int, BulkPaperResult] = {}
     if checkpoint_path:
         result_map = _load_checkpoint(checkpoint_path, input_specs)
+        if ai_checks is not None:
+            # A paper checked before these options were given is checked again.
+            result_map = {index: result for index, result in result_map.items() if result.ai_checks or result.fatal_error}
         if research_run is not None and research_run.retry_failed:
             from refchecker.core.research_export import is_transient_failure
             transient_only = research_run.retry_failed == 'transient'
@@ -674,6 +686,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             checker = config.create_worker_checker()
             checker.research_run = research_run
             checker.claim_check = claim_check
+            checker.ai_checks = ai_checks
             if research_run is not None:
                 research_run.register_worker(checker)
                 # Per-run NCBI contact details for the PubMed source (the web
@@ -701,6 +714,8 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
                             hallucination_pool=hallucination_pool,
                             verification_cache=verification_cache,
                         )
+                        result.ai_checks = run_for_paper(
+                            ai_checks, checker, checker.current_paper, job.input_spec, printer=lambda _line: None)
                     except Exception as exc:
                         logger.error('Unhandled exception in bulk worker for %s: %s', job.input_spec, exc)
                         _record_bulk_crash(exc, 'bulk_worker')
@@ -1048,6 +1063,7 @@ def _process_bulk_paper_job(
             paper = checker._create_local_file_paper(local_path)
 
         paper._input_spec = job.input_spec
+        checker.current_paper = paper
         paper_id = paper.get_short_id()
         title = getattr(paper, 'title', '') or paper_id or job.input_spec
         source_url = checker._get_source_paper_url(paper) if hasattr(checker, '_get_source_paper_url') else job.input_spec
@@ -1348,6 +1364,7 @@ def _process_structured_paper(
     """
     paper = structured.paper
     paper._input_spec = job.input_spec
+    checker.current_paper = paper
     paper_id = paper.get_short_id()
     title = paper.title or paper_id
     source_url = paper.canonical_url or job.input_spec
@@ -1505,6 +1522,7 @@ def _research_fallback_paper(result: BulkPaperResult, research_run: Any) -> Dict
         'paper_url': result.source_url,
         'extraction_method': (extraction_failure or {}).get('extraction_method', '') or '',
         'elapsed_seconds': round(result.elapsed_seconds, 2),
+        **{key: value for key, value in (result.ai_checks or {}).items() if key in ('ai_detection', 'watermark')},
     }
     for key, value in strata.items():
         row[f'stratum_{key}'] = value
@@ -1573,6 +1591,7 @@ def _record_bulk_extraction_failure(checker: Any, paper: Any, job: BulkPaperJob)
 
 
 def _reset_worker_state(checker: Any) -> None:
+    checker.current_paper = None
     checker.extraction_failures = []
     checker.extraction_problems = []
     checker.last_bibliography_extraction_method = None
@@ -2172,6 +2191,7 @@ def _apply_bulk_results(root_checker: Any, results: Sequence[BulkPaperResult]) -
         {'source': result.input_spec, 'problems': list(result.extraction_problems)}
         for result in results if result.extraction_problems
     ]
+    root_checker.ai_check_results = [result.ai_checks for result in results if result.ai_checks]
     root_checker.single_paper_mode = False
     root_checker.current_paper_info = None
     root_checker.fatal_error = False

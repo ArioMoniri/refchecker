@@ -102,7 +102,7 @@ def test_a_doi_uses_the_deposited_reference_list(check, capsys, monkeypatch):
 
 
 async def _no_body(self, source):
-    return ''
+    return '', None
 
 
 def test_a_doi_without_a_deposited_list_says_so_and_exits_3(check, capsys, monkeypatch):

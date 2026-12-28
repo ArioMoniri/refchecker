@@ -368,6 +368,9 @@ class ArxivReferenceChecker:
         self.last_download_error = None
         # Set by the CLI with --check-claims or --check-retractions (ClaimCheckJob, NoticeJob or both).
         self.claim_check = None
+        #: AI-text and AI-mark checks (refchecker.core.ai_checks), and one result per paper.
+        self.ai_checks = None
+        self.ai_check_results = []
         self._claim_check_results = {}
         self.semantic_scholar_api_key = semantic_scholar_api_key
         explicit_db_paths = dict(db_paths or {})
@@ -660,6 +663,7 @@ class ArxivReferenceChecker:
             'total_unverified_refs': self.total_unverified_refs,
             'papers_extraction_failed': len(getattr(self, 'extraction_failures', None) or []),
             'incomplete_extractions': list(getattr(self, 'incomplete_extractions', None) or []),
+            'ai_checks': list(getattr(self, 'ai_check_results', None) or []),
         }
 
     def _build_structured_report_records(self):
@@ -4387,6 +4391,7 @@ class ArxivReferenceChecker:
         self._references_checked = 0
         self._references_expected = 0
         self.incomplete_extractions = []
+        self.ai_check_results = []
 
         try:
             # Get papers to process
@@ -4592,6 +4597,11 @@ class ArxivReferenceChecker:
                             [(ref, self._claim_check_results.get(id(ref), (None, None, None))) for ref in bibliography],
                             self.errors,
                         )
+
+                    from refchecker.core.ai_checks import run_for_paper
+                    ai_result = run_for_paper(self.ai_checks, self, paper, getattr(paper, '_input_spec', None))
+                    if ai_result:
+                        self.ai_check_results.append(ai_result)
 
                     if not debug_mode:
                         # Separate actual errors from warnings for paper classification
@@ -7898,7 +7908,7 @@ def _main():
             "  2    --research-export only: some papers failed\n"
             "  3    no references could be read from the paper (or from any paper of a list)\n"
             "  130  stopped with Ctrl-C; what was checked is saved\n\n"
-            "Retraction, citation-order, missing-work, AI-text and watermark checks of one paper:\n"
+            "Citation-order and missing-work checks, and the web app's HTML, PDF and Word reports of one paper:\n"
             "  refchecker-webui check --help"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -8125,8 +8135,15 @@ def _main():
     add_claim_arguments(parser, evaluation=True)
     from refchecker.notices.job import add_arguments as add_notice_arguments
     add_notice_arguments(parser)
+    from refchecker.ai_detection.cli import add_arguments as add_ai_arguments, run_command as run_ai_command
+    add_ai_arguments(parser)
 
     args = parser.parse_args()
+
+    # Detector registry and watermark profiles: no paper, their own --json.
+    ai_code = run_ai_command(args)
+    if ai_code is not None:
+        return ai_code
 
     if args.json:
         if args.report_file not in (None, '-') or args.report_format not in (None, 'json'):
@@ -8371,6 +8388,14 @@ def _run_command(args, results=None):
         )
         from refchecker.notices.job import group, job_from_args as notice_job_from_args
         claim_check = group(notice_job_from_args(args), claim_check)
+        from refchecker.ai_detection.cli import prepare as prepare_ai_checks
+        from refchecker.core.ai_checks import AIChecks
+        if args.ai_detection == 'llm-judge' and not (args.llm_provider or args.hallucination_provider or args.no_llm):
+            raise ValueError('--ai-detection llm-judge needs a language model: add --llm-provider')
+        prepare_ai_checks(args)
+        ai_checks = AIChecks.from_args(args)
+        if ai_checks is not None and args.benchmark:
+            raise ValueError('The AI-text and AI-mark options cannot be used with --benchmark.')
     except ValueError as e:
         print_error(e)
         return 1
@@ -8407,6 +8432,17 @@ def _run_command(args, results=None):
             checker.set_extra_sources(args.extra_sources)
 
         checker.claim_check = claim_check
+        checker.ai_checks = ai_checks
+        if ai_checks is not None:
+            verifier = checker.report_builder.llm_verifier
+            if verifier is not None and verifier.available:  # the model of the hallucination check judges
+                ai_checks.judge = {name: getattr(verifier, name) for name in ('provider', 'api_key', 'model', 'endpoint')}
+            else:
+                ai_checks.judge = {'provider': args.llm_provider, 'api_key': api_key, 'model': args.llm_model,
+                                   'endpoint': args.llm_endpoint}
+            if args.report_format in ('csv', 'ris') and args.report_file:
+                print(f'Note: a {args.report_format.upper()} report holds references only. The AI results are printed; '
+                      'use --report-format json, jsonl or text to store them.', file=sys.stderr)
 
         if args.benchmark:
             return _run_benchmark_cli(checker, args, results)

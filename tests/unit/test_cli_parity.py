@@ -23,6 +23,7 @@ from contextlib import redirect_stdout
 import pytest
 
 from backend import cli
+from refchecker.ai_detection import cli as ai_cli
 
 
 # ---------------------------------------------------------------------------
@@ -352,11 +353,11 @@ def test_list_detectors_needs_no_paper_and_does_not_require_it():
 
 
 def test_split_detector_keys_dedups_and_lowercases():
-    assert cli._split_detector_keys("Desklib, e5-small-lora ,desklib,") == [
+    assert ai_cli.split_detector_keys("Desklib, e5-small-lora ,desklib,") == [
         "desklib", "e5-small-lora",
     ]
-    assert cli._split_detector_keys("") == []
-    assert cli._split_detector_keys(None) == []
+    assert ai_cli.split_detector_keys("") == []
+    assert ai_cli.split_detector_keys(None) == []
 
 
 def _patch_registry(monkeypatch, installed):
@@ -399,14 +400,14 @@ def _patch_registry(monkeypatch, installed):
 
 def test_resolve_selected_detectors_ok_when_installed(monkeypatch):
     _patch_registry(monkeypatch, installed={"desklib", "e5-small-lora"})
-    sel = cli._resolve_selected_detectors("desklib,e5-small-lora")
+    sel = ai_cli.resolve_selected_detectors("desklib,e5-small-lora")
     assert sel == ["desklib", "e5-small-lora"]
 
 
 def test_resolve_selected_detectors_rejects_not_installed(monkeypatch):
     _patch_registry(monkeypatch, installed={"desklib"})
     with pytest.raises(cli.DetectorSelectionError) as ei:
-        cli._resolve_selected_detectors("desklib,e5-small-lora")
+        ai_cli.resolve_selected_detectors("desklib,e5-small-lora")
     err = ei.value
     assert "not installed" in str(err)
     # the message lists installed vs available honestly
@@ -418,7 +419,7 @@ def test_resolve_selected_detectors_rejects_not_installed(monkeypatch):
 def test_resolve_selected_detectors_rejects_unknown(monkeypatch):
     _patch_registry(monkeypatch, installed={"desklib"})
     with pytest.raises(cli.DetectorSelectionError) as ei:
-        cli._resolve_selected_detectors("desklib,bogus")
+        ai_cli.resolve_selected_detectors("desklib,bogus")
     assert "unknown detector" in str(ei.value)
 
 
@@ -427,7 +428,7 @@ def test_resolve_selected_detectors_rejects_heavy_tier2(monkeypatch):
     # selecting it must be rejected, never silently run with a fabricated number.
     _patch_registry(monkeypatch, installed={"desklib"})
     with pytest.raises(cli.DetectorSelectionError):
-        cli._resolve_selected_detectors("binoculars")
+        ai_cli.resolve_selected_detectors("binoculars")
 
 
 def test_selected_detectors_wired_into_checker(monkeypatch, tmp_path):
