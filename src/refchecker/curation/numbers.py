@@ -398,7 +398,8 @@ def _joins_a_range(unit: str, rest: str, dash: str, number: str, join: str) -> b
         return True
     if re.search(r'[;,:()]|\.\s', unit):
         return False
-    if re.match(rf'\s*-?\s*{re.escape(re.sub(r"(?<=[^\W\d_]{3})s$", "", unit))}s?(?![^\W\d_])', rest):
+    stem = re.escape(re.sub(r'(?<=[^\W\d_]{3})s$', '', unit))
+    if re.match(rf'\s*-?\s*{stem}s?(?![^\W\d_])', rest):
         return True
     if not dash:
         if join == 'up to' and re.match(r'\s*(?:times|doses|occasions)\b', rest):

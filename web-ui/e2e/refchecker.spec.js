@@ -154,6 +154,11 @@ test.describe('RefChecker Web UI', () => {
   });
 
   test('should submit ArXiv ID and show processing state', async ({ page }) => {
+    // No server here: without the mock the live connection fails at some point
+    // and the page rightly shows an error instead of the running check.
+    await setupWebSocketMock(page);
+    await page.goto('/');
+
     // Mock backend response
     await page.route('**/api/check', async (route) => {
       await route.fulfill({
