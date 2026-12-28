@@ -8,6 +8,7 @@ import { useVerdictPaint } from '../../hooks/useVerdictPaint'
 import { getVerdict, verdictKey } from '../../utils/verdicts'
 import GraphLegend from '../common/GraphLegend'
 import { isHollowMark, nodePath } from '../../utils/graphMarks'
+import { cameraMs } from '../../utils/motion'
 
 // Lazy-load the heavy graph lib so the rest of the app stays light when
 // the user never opens the Graph tab.
@@ -305,7 +306,7 @@ export default function GraphView({ references, paperTitle }) {
     const timers = [250, 900].map((delay) => setTimeout(() => {
       try {
         autoFittingRef.current = true
-        fg.zoomToFit(450, 44)
+        fg.zoomToFit(cameraMs(450), 44)
         window.setTimeout(() => { autoFittingRef.current = false }, 520)
       } catch {
         autoFittingRef.current = false

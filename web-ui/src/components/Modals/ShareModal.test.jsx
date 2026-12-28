@@ -24,15 +24,6 @@ vi.mock('./ShareAnimationCanvas', () => ({
 // `lastCanvasStats()` returns the stats of the most recent canvas render.
 const lastCanvasStats = () => canvasProps[canvasProps.length - 1]?.stats
 
-// StatsSection animates HealthBadge with anime.js; resolve it synchronously.
-vi.mock('animejs', () => ({
-  default: (opts) => {
-    if (opts && typeof opts.update === 'function') opts.update()
-    if (opts && typeof opts.complete === 'function') opts.complete()
-    return { pause: vi.fn() }
-  },
-}))
-
 vi.mock('../../utils/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }))

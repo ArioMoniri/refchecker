@@ -204,9 +204,7 @@ export default function Sidebar({ mobileOpen, onMobileClose }) {
         )}
       </aside>
 
-      {mobileOpen && (
-        <div className="sidebar-backdrop fixed inset-0" onClick={onMobileClose} style={{ backgroundColor: 'var(--scrim)', zIndex: 'var(--z-drawer)' }} />
-      )}
+      <div className="sidebar-backdrop fixed inset-0" data-open={mobileOpen || undefined} onClick={onMobileClose} style={{ zIndex: 'var(--z-drawer)' }} />
       {/* `inert` keeps the off-screen drawer out of the tab order. */}
       <aside
         ref={drawerRef}

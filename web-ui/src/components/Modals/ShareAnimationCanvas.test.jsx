@@ -118,7 +118,7 @@ describe('ShareAnimationCanvas plays once then freezes (R23)', () => {
     step(1100)
     expect(rafQueue.size).toBe(1)
 
-    // Advance past the duration (5200ms): the loop must STOP — no new frame is
+    // Advance past the duration (1600ms): the loop must STOP — no new frame is
     // scheduled and the running frame is cancelled.
     const cancelledBefore = rafCancelled.length
     step(6100)
@@ -128,16 +128,6 @@ describe('ShareAnimationCanvas plays once then freezes (R23)', () => {
     // The canvas element stays in the DOM (frozen final frame), so the banner
     // never blanks.
     expect(container.querySelector('canvas')).toBeTruthy()
-  })
-
-  it('loops continuously when loop=true (never auto-freezes)', () => {
-    render(
-      <ShareAnimationCanvas loop stats={{ total: 10, verified: 5, warnings: 2, errors: 1 }} />
-    )
-    step(100)
-    step(6100) // past DUR
-    // With loop=true the frame keeps rescheduling instead of freezing.
-    expect(rafQueue.size).toBe(1)
   })
 
   it('draws the final numbers at once under reduced motion, and names them for screen readers', () => {

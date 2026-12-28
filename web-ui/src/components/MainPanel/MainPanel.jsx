@@ -29,6 +29,7 @@ import GlassSurface from '../common/GlassSurface'
 import SegmentedControl from '../common/SegmentedControl'
 import Icon from '../common/Icon'
 import lazyPanel from '../common/lazyPanel'
+import { scrollBehavior } from '../../utils/motion'
 
 const SeenReferencesView = lazyPanel(() => import('./SeenReferencesView'))
 const BatchSummaryView = lazyPanel(() => import('./BatchSummaryView'))
@@ -124,8 +125,7 @@ export default function MainPanel({ banner = null }) {
 
   // Scroll to top handler
   const scrollToTop = useCallback(() => {
-    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
-    mainRef.current?.scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' })
+    mainRef.current?.scrollTo({ top: 0, behavior: scrollBehavior() })
   }, [])
 
   // Determine what to display:

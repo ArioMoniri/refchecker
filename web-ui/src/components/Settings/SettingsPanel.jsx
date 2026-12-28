@@ -1,3 +1,5 @@
+import ProgressTrack from '../common/ProgressTrack'
+import { shareFromMessage } from '../../utils/progress'
 import { useEffect, useState } from 'react'
 import DetectorFinder from './DetectorFinder'
 import { useSettingsStore } from '../../stores/useSettingsStore'
@@ -753,9 +755,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             )}
             {(aiDetection.modelBusy || (ms && ms.state === 'downloading')) && (
               <div className="mt-2">
-                <div style={{ height: 6, borderRadius: 4, background: 'var(--color-border)', overflow: 'hidden' }}>
-                  <div className="animate-pulse" style={{ height: '100%', width: '45%', background: accent, borderRadius: 4 }} />
-                </div>
+                <ProgressTrack value={shareFromMessage(ms?.message)} label="Model download" />
                 <div className="text-xs mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted)' }}>
                   {(ms && ms.message) || 'Downloading…'}
                 </div>
@@ -785,9 +785,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 </div>
                 {(aiDetection.runtimeBusy || (rs && rs.state === 'installing')) && (
                   <div className="mt-2">
-                    <div style={{ height: 6, borderRadius: 4, background: 'var(--color-border)', overflow: 'hidden' }}>
-                      <div className="animate-pulse" style={{ height: '100%', width: '45%', background: accent, borderRadius: 4 }} />
-                    </div>
+                    <ProgressTrack label="Installing the runtime" />
                     {rs && rs.log && rs.log.length > 0 && (
                       <div className="text-xs mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted)' }}>
                         {rs.log[rs.log.length - 1]}
@@ -971,9 +969,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                       </div>
                     </div>
                     {busy && (
-                      <div className="mt-2" style={{ height: 6, borderRadius: 4, background: 'var(--color-border)', overflow: 'hidden' }}>
-                        <div className="animate-pulse" style={{ height: '100%', width: '45%', background: accent, borderRadius: 4 }} />
-                      </div>
+                      <ProgressTrack className="mt-2" label={`Working on ${d.label || d.key}`} />
                     )}
                   </li>
                 )

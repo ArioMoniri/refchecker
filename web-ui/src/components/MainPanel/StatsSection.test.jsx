@@ -86,16 +86,6 @@ vi.mock('../../utils/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }))
 
-// HealthBadge animates the score with anime.js; stub it so the badge renders
-// the final value synchronously and the tooltip counts are stable to assert.
-vi.mock('animejs', () => ({
-  default: (opts) => {
-    if (opts && typeof opts.update === 'function') opts.update()
-    if (opts && typeof opts.complete === 'function') opts.complete()
-    return { pause: vi.fn() }
-  },
-}))
-
 vi.mock('../../stores/useCheckStore', () => {
   const state = { statusFilter: [], setStatusFilter: vi.fn() }
   const useCheckStore = (selector) => selector ? selector(state) : state

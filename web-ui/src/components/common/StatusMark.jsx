@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { getVerdict, verdictKey } from '../../utils/verdicts'
 
 /*
@@ -79,6 +80,9 @@ const GLYPHS = {
 export default function StatusMark({ status, size = 16, label, decorative = false, className = '', style }) {
   const key = verdictKey(status)
   const verdict = getVerdict(key)
+  // Only a mark that turns from "checking" into a verdict is animated.
+  const [shown, setShown] = useState({ key, arrived: false })
+  if (shown.key !== key) setShown({ key, arrived: shown.key === 'checking' })
   const name = label || verdict.hint || verdict.label
   const a11y = decorative ? { 'aria-hidden': 'true' } : { role: 'img', 'aria-label': name }
   return (
@@ -95,7 +99,7 @@ export default function StatusMark({ status, size = 16, label, decorative = fals
         viewBox="0 0 24 24"
         fill="none"
         aria-hidden="true"
-        className={key === 'checking' ? 'animate-spin' : undefined}
+        className={key === 'checking' ? 'animate-spin' : shown.arrived ? 'rc-mark-settle' : undefined}
       >
         {GLYPHS[key](verdict.color)}
       </svg>

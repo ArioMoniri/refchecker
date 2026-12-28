@@ -15,6 +15,7 @@ import lazyPanel from '../common/lazyPanel'
 import StatusMark from '../common/StatusMark'
 import Button from '../common/Button'
 import PaperAuthors from './PaperAuthors'
+import { scrollBehavior } from '../../utils/motion'
 
 const ShareModal = lazyPanel(() => import('../Modals/ShareModal'), { overlay: true })
 const DocumentViewer = lazyPanel(() => import('./DocumentViewer'), { overlay: true })
@@ -212,7 +213,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
   // use-before-declare even when the call only happens inside an async closure).
   const jumpToPage = (n) => {
     const el = pageRefs.current[n]
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (el) el.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
   }
 
   // Show WHERE the query is on the page (not just which page): locate it on the
@@ -395,7 +396,6 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
       <div
         ref={scrollRef}
         className={`w-full h-full ${zoom > 1 ? 'overflow-auto' : 'overflow-y-auto'}`}
-        style={{ scrollBehavior: 'smooth' }}
         onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
       >
         {pageCount === null ? (

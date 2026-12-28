@@ -43,7 +43,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
   const [copied, setCopied] = useState(false)
 
   // Walkthrough animation control. R23: the canvas now PLAYS ONCE and FREEZES
-  // on its final frame (loop=false is its default), so it must STAY MOUNTED —
+  // on its final frame, so it must STAY MOUNTED —
   // we no longer unmount it after a timer (that blanked the top of the banner).
   // `animKey` forces a fresh canvas mount so the animation re-triggers from
   // frame zero every time the modal opens; ShareModal is conditionally rendered

@@ -4,6 +4,7 @@ import { openExternal } from '../../utils/tauriBridge'
 import { logger } from '../../utils/logger'
 import FullscreenPanel from '../common/FullscreenPanel'
 import SegmentedControl from '../common/SegmentedControl'
+import { cameraMs } from '../../utils/motion'
 
 // Obsidian-style 3D force graph (three.js engine); lazy-load so three never
 // touches the initial bundle — only paid when the user opens the Explore graph.
@@ -291,7 +292,7 @@ export default function ExploreGraphView({ references, paperTitle, paperSource, 
   // Frame the whole graph once it settles so the user never lands on an empty /
   // off-screen scene.
   const handleEngineStop = useCallback(() => {
-    fgRef.current?.zoomToFit?.(500, 80)
+    fgRef.current?.zoomToFit?.(cameraMs(500), 80)
   }, [])
 
   // PIN ON DRAG END (Obsidian behaviour). While dragging, react-force-graph

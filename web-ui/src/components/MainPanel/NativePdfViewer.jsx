@@ -5,6 +5,7 @@ import { getPaperPdf } from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { getStatusColors } from '../../utils/statusColors'
 import { usePdfFind } from '../../utils/usePdfFind'
+import { flash, scrollBehavior } from '../../utils/motion'
 
 // Vite resolves `?url` to the emitted worker asset; pdfjs needs it set once.
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
@@ -266,10 +267,8 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
   const flashSpanInDoc = useCallback((spanIndex) => {
     const el = containerRef.current?.querySelector(`[data-span="${spanIndex}"]`)
     if (!el) return false
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    const prev = el.style.boxShadow
-    el.style.boxShadow = '0 0 0 3px rgba(37,99,235,0.9)'
-    setTimeout(() => { el.style.boxShadow = prev }, 1500)
+    el.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
+    flash(el)
     return true
   }, [])
 
@@ -453,7 +452,6 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
     if (status !== 'ready' || focusSpanIndex == null) return undefined
     let raf1 = 0
     let raf2 = 0
-    let clearFlash = 0
     const center = (smooth) => {
       const root = containerRef.current
       if (!root) return null
@@ -464,7 +462,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
       const el = root.querySelector(`[data-span="${focusSpanIndex}"]`)
         || root.querySelector('[data-span]')
       if (!el) return null
-      el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' })
+      el.scrollIntoView({ behavior: smooth ? scrollBehavior() : 'auto', block: 'center' })
       return el
     }
     raf1 = requestAnimationFrame(() => {
@@ -474,15 +472,12 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
         // Second pass (smooth) lands it dead-centre + flashes it.
         const el = center(true)
         if (!el) return
-        const prev = el.style.boxShadow
-        el.style.boxShadow = '0 0 0 3px var(--color-accent)'
-        clearFlash = setTimeout(() => { el.style.boxShadow = prev }, 1500)
+        flash(el)
       })
     })
     return () => {
       cancelAnimationFrame(raf1)
       cancelAnimationFrame(raf2)
-      clearTimeout(clearFlash)
     }
   }, [status, focusSpanIndex, pages, SCALE])
 
@@ -494,7 +489,7 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
     if (status !== 'ready' || !currentMatch) return undefined
     const raf = requestAnimationFrame(() => {
       const el = containerRef.current?.querySelector(`[data-find="${findCurrent}"]`)
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      el?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
     })
     return () => cancelAnimationFrame(raf)
   }, [status, currentMatch, findCurrent])
@@ -548,7 +543,6 @@ export default function NativePdfViewer({ checkId, spans = [], focusSpanIndex = 
                   position: 'absolute', left: h.x * SCALE, top: h.y * SCALE, width: h.w * SCALE, height: h.h * SCALE,
                   background: h.fill, border: `1px solid ${h.stroke}`, borderRadius: 2,
                   cursor: clickable ? 'pointer' : 'default', mixBlendMode: 'multiply',
-                  transition: 'box-shadow 120ms ease',
                 }}
               />
             )

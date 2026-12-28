@@ -9,6 +9,7 @@ import GlassSurface from '../common/GlassSurface'
 import Icon from '../common/Icon'
 import Notice from '../common/Notice'
 import { useEscapeLayer, useFocusTrap } from '../common/layers'
+import { flash, scrollBehavior } from '../../utils/motion'
 
 /**
  * In-document highlighter. Fetches the extracted body text of a check's source
@@ -264,10 +265,8 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
     const t = setTimeout(() => {
       const el = document.getElementById(`docmark-${mi}`)
       if (!el) return
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      const prev = el.style.boxShadow
-      el.style.boxShadow = '0 0 0 3px var(--color-accent)'
-      setTimeout(() => { el.style.boxShadow = prev }, 1400)
+      el.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
+      flash(el)
     }, 120)
     return () => clearTimeout(t)
   }, [state.loading, focusSpanIndex, spanToMark])
@@ -278,7 +277,7 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
     if (!findQuery || findCount === 0) return
     const t = setTimeout(() => {
       const el = document.getElementById(`docfind-${currentMatch}`)
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      if (el) el.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
     }, 30)
     return () => clearTimeout(t)
   }, [currentMatch, findQuery, findCount])
@@ -331,7 +330,7 @@ export default function DocumentViewer({ checkId, spans = [], focusSpanIndex = n
     let idx = els.findIndex((el) => el.offsetTop > mid)
     if (idx === -1) idx = els.length - 1
     idx = dir > 0 ? Math.min(els.length - 1, idx) : Math.max(0, idx - 1)
-    els[idx]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    els[idx]?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
   }
 
   return createPortal(

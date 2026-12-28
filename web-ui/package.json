@@ -21,7 +21,6 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.0",
-    "animejs": "^3.2.2",
     "axios": "^1.20.0",
     "glisse": "1.0.2",
     "pdfjs-dist": "^4.10.38",

@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+/* Tailwind's own `transition-*` utilities use the shared motion tokens too. */
+@theme {
+  --default-transition-duration: var(--dur-1);
+  --default-transition-timing-function: var(--ease);
+}
+
 /* ════════════════════════════════════════════════════════════════════════
    Design tokens. docs/DESIGN_SYSTEM.md explains each role; the contrast of
    every text/surface pair is asserted in src/test/tokens.contrast.test.js,
@@ -69,11 +75,15 @@
   --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.06);
   --scrim: rgba(12, 18, 16, 0.42);
 
-  /* Motion: one curve, three durations */
+  /* Motion: one curve, three durations. All become 0 under reduced motion
+     (end of this file), so a rule that uses them needs no exception there.
+     utils/motion.js repeats the values for scripts. */
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --dur-1: 140ms;
-  --dur-2: 200ms;
-  --dur-3: 320ms;
+  --dur-1: 140ms;        /* hover, press, focus, small fades */
+  --dur-2: 200ms;        /* thumb, menu, chevron, progress step */
+  --dur-3: 320ms;        /* dialog, drawer */
+  --dur-signal: 1600ms;  /* the ring that shows where a jump landed */
+  --dur-turn: 1000ms;    /* one turn of a spinner; loops only while work runs */
 
   /* Layers */
   --z-toolbar: 10;
@@ -120,6 +130,7 @@
   --outline-fill-hover:         var(--color-bg-tertiary);
 
   --hover-tint: rgba(21, 26, 24, 0.05);
+  --press-tint: rgba(21, 26, 24, 0.1);
 
   /* Glass (glisse). Set only through its documented properties. The tint is
      heavy on purpose: text on it stays readable over a black or a white
@@ -185,6 +196,7 @@
   --status-error-fill-hover:    rgba(255, 138, 138, 0.22);
 
   --hover-tint: rgba(233, 238, 236, 0.07);
+  --press-tint: rgba(233, 238, 236, 0.13);
   --glass-tint: rgb(38 43 41 / 0.88);
   color-scheme: dark;
 }
@@ -257,8 +269,9 @@ button:disabled,
   }
 }
 
+/* Constant speed on purpose: an eased turn looks like stuttering work. */
 .animate-spin {
-  animation: spin 1s linear infinite;
+  animation: spin var(--dur-turn) linear infinite;
 }
 
 /* Drop zone styles */
@@ -270,11 +283,6 @@ button:disabled,
 .drop-zone.active {
   border-color: var(--color-accent);
   background-color: var(--color-info-bg);
-}
-
-/* Progress bar */
-.progress-bar {
-  background: var(--color-accent);
 }
 
 /* History item hover - uses CSS :hover for proper behavior when items shift under cursor */
@@ -322,10 +330,18 @@ button:disabled,
 .sidebar-drawer {
   transition: transform var(--dur-3) var(--ease);
 }
+/* It takes focus itself when it opens; the ring belongs on the controls in it. */
+.sidebar-drawer:focus { outline: none; }
 
+/* Always in the page, so it can fade out as well as in. */
 .sidebar-backdrop {
-  transition: opacity var(--dur-3) var(--ease);
+  display: none;
+  background: var(--scrim);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--dur-3) var(--ease), visibility var(--dur-3);
 }
+.sidebar-backdrop[data-open] { opacity: 1; visibility: visible; }
 
 /* On touch devices, always show history-item actions (no hover) */
 @media (hover: none) {
@@ -340,6 +356,7 @@ button:disabled,
 .sidebar-drawer { display: none; }
 @media (max-width: 1023px) {
   .sidebar-drawer { display: flex; }
+  .sidebar-backdrop { display: block; }
   .sidebar-desktop {
     display: none;
   }
@@ -384,24 +401,25 @@ button:disabled,
    Opt out entirely with `.no-hover-fx`. glisse controls (`lg-*`) are left out:
    they paint their lit rim as a background-image, which this would erase.
    ════════════════════════════════════════════════════════════════════════ */
-:where(
-  button,
-  select,
-  summary,
-  [role="button"],
-  [role="tab"],
-  [role="menuitem"],
-  [role="option"]
-):not(:disabled):not([aria-disabled="true"]):not(.no-hover-fx):not([class^="lg-"]):not([class*=" lg-"]):hover {
-  background-image: linear-gradient(var(--hover-tint), var(--hover-tint)) !important;
-  cursor: pointer;
+@media (hover: hover) {
+  :where(
+    button,
+    select,
+    summary,
+    [role="button"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="option"]
+  ):not(:disabled):not([aria-disabled="true"]):not(.no-hover-fx):not([class^="lg-"]):not([class*=" lg-"]):hover {
+    background-image: linear-gradient(var(--hover-tint), var(--hover-tint)) !important;
+    cursor: pointer;
+  }
 }
 
-/* Touch devices have no real hover — don't leave a tint stuck after a tap. */
-@media (hover: none) {
-  :where(button, select, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"]):hover {
-    background-image: none !important;
-  }
+/* Pressing darkens once more, on touch as well. No movement: a control that
+   shrinks under the pointer is decoration. */
+:where(button, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"]):not(:disabled):not([aria-disabled="true"]):not([class^="lg-"]):not([class*=" lg-"]):active {
+  background-image: linear-gradient(var(--press-tint), var(--press-tint)) !important;
 }
 
 /* External links: always underlined + readable color, with a clear
@@ -421,16 +439,19 @@ a[href^="mailto:"]:hover {
   text-decoration-thickness: 2px;
 }
 
-/* Reference card flash when navigated to from a citation highlight. */
-@keyframes rcRefFlash {
-  0%   { box-shadow: 0 0 0 0 transparent; }
-  20%  { box-shadow: 0 0 0 3px var(--color-accent); }
-  100% { box-shadow: 0 0 0 0 transparent; }
+/* Shows where a jump landed: a reference card or a passage. Only the colour of
+   the outline changes, inside the box, so no container can clip it. */
+@keyframes rcFlash {
+  from, to { outline-color: transparent; }
+  12%, 60% { outline-color: var(--color-accent); }
 }
-.rc-ref-flash { animation: rcRefFlash 1.6s ease-out 1; border-radius: 8px; }
-@media (prefers-reduced-motion: reduce) {
-  .rc-ref-flash { animation: none; }
+.rc-flash {
+  outline: 3px solid transparent;
+  outline-offset: -3px;
+  border-radius: 8px;
+  animation: rcFlash var(--dur-signal) var(--ease);
 }
+mark.rc-flash { outline-offset: 0; border-radius: 2px; }
 
 /* Add-to-references "document changes" preview (list-level diff chips). The
    document/PDF is never mutated — these only preview how the printed numbering
@@ -450,35 +471,6 @@ a[href^="mailto:"]:hover {
    panels) per the §1.2 overflow note. */
 .rc-control { outline: none; overflow: visible; }
 .rc-control:focus-visible { box-shadow: var(--control-focus-ring); outline: 2px solid transparent; }
-
-/* macOS-native segmented control (BUTTON_DESIGN §3.4b). The active indicator is
-   a filled segment (a moving background), NEVER an added border — a border adds
-   box height and reflows. Each tab reserves its 600-weight width via a hidden
-   bold sizer (rendered in JSX) so Summarize↔Chat never shifts. */
-.rc-segmented {
-  display: inline-flex;
-  height: var(--control-h);
-  padding: 2px;
-  gap: 2px;
-  border-radius: var(--control-radius);
-  background: var(--color-bg-tertiary);
-  box-sizing: border-box;
-}
-.rc-segment {
-  position: relative;
-  min-width: 84px;
-  border: none;
-  border-radius: 6px; /* inner radius = outer 8 − 2px padding */
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: var(--control-font);
-  cursor: pointer;
-  transition: var(--control-transition);
-}
-.rc-segment[aria-selected="true"] {
-  background: var(--color-bg-secondary);
-  color: var(--color-text-primary);
-}
 
 /* Top-bar icon buttons (GitHub, help, accounts, admin, team and user menus):
    one rounded 36×36 hit area with a themed hover fill and a keyboard focus
@@ -541,7 +533,7 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   from { opacity: 0; transform: translateX(-4px); }
   to   { opacity: 1; transform: translateX(0); }
 }
-.rc-caret-in { animation: rcCaretIn var(--dur-1) var(--ease); }
+.rc-caret-in { animation: rcCaretIn var(--dur-2) var(--ease); }
 
 /* === 2×2 action-button grid (ActionPanelGrid) ===
    The four article-tool triggers (Retractions / Gap-finder / Citation-numbering
@@ -567,26 +559,11 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   .rc-action-grid { grid-template-columns: 1fr; }
 }
 
-/* Non-reflowing grid-row expand for collapsible result bodies (gap-finder,
-   AI-likelihood): animate grid-template-rows 0fr→1fr so the fixed header stays
-   put while the list reveals. overflow:hidden lives only on the animated wrapper
-   (which has no focusable controls flush to its edge). */
-.rc-collapse {
-  display: grid;
-  grid-template-rows: 1fr;
-  transition: grid-template-rows var(--dur-2) var(--ease);
-}
-.rc-collapse.rc-collapsed { grid-template-rows: 0fr; }
-.rc-collapse > .rc-collapse-inner { overflow: hidden; min-height: 0; }
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-control,
-  .rc-segment,
-  .rc-iconbtn,
-  .rc-iconbtn-chevron { transition: none; }
-  .rc-collapse { transition: none; }
-  .rc-caret-in { animation: none; }
-}
+/* A result body under a fixed header (gap-finder). It opens at once and its
+   content fades in: animating the height would lay out the page on every frame.
+   Closed means `display: none`, so its links leave the tab order as well. */
+.rc-collapse.rc-collapsed { display: none; }
+.rc-collapse > .rc-collapse-inner { min-height: 0; animation: rcFadeIn var(--dur-2) var(--ease); }
 
 /* ════════════════════════════════════════════════════════════════════════
    Shared components (docs/DESIGN_SYSTEM.md). These rules are unlayered on
@@ -650,8 +627,10 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   border-radius: 7px;
   background: var(--color-surface);
   box-shadow: 0 0 0 1px var(--color-border), 0 1px 2px rgba(0, 0, 0, 0.08);
-  transition: transform var(--dur-2) var(--ease), width var(--dur-2) var(--ease);
 }
+/* Slides only when the choice changes. When a count grows, the thumb has to
+   stay under its label instead of trailing behind it. */
+.rc-seg-thumb[data-moving] { transition: transform var(--dur-2) var(--ease); }
 .dark .rc-seg-thumb { background: var(--color-bg-hover); }
 .rc-seg-thumb .rc-glass-layer { z-index: 0; }
 .rc-seg-item {
@@ -688,12 +667,16 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   box-shadow: var(--shadow-float), 0 0 0 1px var(--color-border);
   color: var(--color-text-primary);
   font-size: 13px; line-height: 20px;
-  transform-origin: top;
+  /* Grows out of the corner next to its button. */
+  --menu-x: right;
+  --menu-y: top;
+  transform-origin: var(--menu-x) var(--menu-y);
   animation: rcMenuIn var(--dur-2) var(--ease);
 }
-.rc-menu[data-up] { transform-origin: bottom; }
+.rc-menu[data-align="start"] { --menu-x: left; }
+.rc-menu[data-up] { --menu-y: bottom; }
 .rc-menu-body { min-height: 0; overflow-y: auto; padding: 4px; }
-@keyframes rcMenuIn { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes rcMenuIn { from { opacity: 0; transform: scale(0.97); } }
 .rc-menu-item {
   display: flex; align-items: flex-start; gap: 8px;
   width: 100%; padding: 6px 8px;
@@ -806,6 +789,10 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
 .rc-label { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--color-text-secondary); }
 
 .rc-status-mark { display: inline-flex; flex: none; vertical-align: middle; }
+/* A verdict that arrives while you watch. Marks that were there already do not move. */
+.rc-mark-settle { animation: rcSettle var(--dur-2) var(--ease); }
+@keyframes rcSettle { from { opacity: 0; transform: scale(0.7); } }
+.rc-fade-in { animation: rcFadeIn var(--dur-2) var(--ease); }
 
 .rc-notice { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); font-size: 13px; line-height: 20px; }
 .rc-notice-icon { margin-top: 2px; color: var(--color-text-secondary); }
@@ -833,16 +820,13 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
   border: 0; border-radius: 9999px; background: transparent;
   color: var(--color-text-primary);
   box-shadow: var(--shadow-float), 0 0 0 1px var(--color-border);
+  animation: rcFadeIn var(--dur-2) var(--ease);
 }
 
 .rc-skip-link { position: absolute; left: 8px; top: -48px; z-index: var(--z-tooltip); padding: 8px 12px; border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); }
 .rc-skip-link:focus { top: 8px; box-shadow: var(--shadow-float); }
 
 /* ── Preferences ── */
-@media (prefers-reduced-motion: reduce) {
-  .rc-seg-thumb, .rc-btn, .rc-seg-item, .header-iconbtn, .sidebar-drawer, .sidebar-backdrop { transition: none; }
-  .rc-dialog, .rc-menu { animation-name: rcFadeIn; animation-duration: 120ms; }
-}
 @media (forced-colors: active) {
   .rc-seg-thumb { outline: 2px solid Highlight; }
   .rc-status-mark svg { forced-color-adjust: none; }
@@ -858,9 +842,12 @@ a.header-iconbtn:hover { text-decoration: none; color: var(--color-text-secondar
 
 /* ── Lazy panels ── */
 .rc-lazy-inline { padding: 24px; min-height: 80px; }
-.rc-lazy-overlay { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--scrim); }
+/* No scrim while waiting: the panel brings its own, and two in a row flicker. */
+.rc-lazy-overlay { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.rc-lazy-overlay:has(.rc-notice) { background: var(--scrim); }
+.rc-lazy-overlay > .rc-lazy-wait { box-shadow: var(--shadow-float), 0 0 0 1px var(--color-border); }
 .rc-lazy-overlay > * { max-width: 420px; background: var(--color-surface); border-radius: var(--radius-lg); }
-.rc-lazy-wait { display: inline-flex; align-items: center; gap: 8px; padding: 12px 16px; color: var(--color-text-secondary); font-size: 13px; }
+.rc-lazy-wait { display: inline-flex; align-items: center; gap: 8px; padding: 12px 16px; color: var(--color-text-secondary); font-size: 13px; animation: rcFadeIn var(--dur-2) var(--ease) 200ms backwards; /* a fast load shows nothing */ }
 
 /* ── Shell ── */
 /* The room for the top bar is a spacer inside the scroller, not padding on it:
@@ -964,7 +951,10 @@ summary.rc-text-btn { display: list-item; width: fit-content; cursor: pointer; }
 }
 .rc-viewer-chip:has(> .rc-iconbtn) { padding: 0 4px; }
 .rc-viewer-chip-column { height: auto; padding: 4px; }
-@media (prefers-reduced-motion: reduce) { .rc-progress > span { transition: none; } }
+/* Running, but nobody knows how far: a sweep, never a bar at a made-up length. */
+.rc-progress-busy > span { width: 40%; animation: rcSweep 1400ms linear infinite; }
+@keyframes rcSweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@keyframes rcBreathe { from { opacity: 1; } to { opacity: 0.45; } }
 
 /* ── Small solid popover next to its trigger ── */
 .rc-popover {
@@ -974,6 +964,8 @@ summary.rc-text-btn { display: list-item; width: fit-content; cursor: pointer; }
   background: var(--color-surface); color: var(--color-text-primary);
   box-shadow: var(--shadow-float);
   font-size: 12px; line-height: 18px;
+  transform-origin: left top;
+  animation: rcMenuIn var(--dur-2) var(--ease);
 }
 .rc-popover-rows { margin: 8px 0 0; }
 .rc-popover-head { color: var(--color-text-secondary); }
@@ -1034,7 +1026,7 @@ summary.rc-text-btn { display: list-item; width: fit-content; cursor: pointer; }
 .rc-on-dark :is(.rc-btn, .rc-iconbtn) { color: #fff; background: rgba(255, 255, 255, 0.14); }
 .rc-on-dark :is(.rc-btn, .rc-iconbtn):hover:not(:disabled) { color: #fff; background: rgba(255, 255, 255, 0.26); }
 
-.rc-combo-list { position: fixed; z-index: var(--z-menu); overflow-y: auto; list-style: none; margin: 0; padding: 4px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); box-shadow: var(--shadow-float); }
+.rc-combo-list { position: fixed; z-index: var(--z-menu); overflow-y: auto; list-style: none; margin: 0; padding: 4px; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-surface); box-shadow: var(--shadow-float); animation: rcFadeIn var(--dur-1) var(--ease); }
 .rc-combo-list > li { border-radius: 6px; }
 .rc-tag { display: inline-block; padding: 0 5px; border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text-secondary); font-weight: 500; }
 
@@ -1055,4 +1047,17 @@ summary.rc-text-btn { display: list-item; width: fit-content; cursor: pointer; }
   .rc-glass-bar-top .rc-glass-bar-content, .rc-topbar-side { gap: 2px; }
   .rc-glass-bar-top .header-iconbtn { width: 30px; min-width: 30px; padding: 0; }
   .rc-main { scroll-padding-top: calc(var(--topbar-h) + 16px); }
+}
+
+/* ── Reduced motion ── Last in the file, so it wins without !important. */
+@media (prefers-reduced-motion: reduce) {
+  /* Every transition and entrance uses these tokens, so this stops them all. */
+  :root { --dur-1: 0ms; --dur-2: 0ms; --dur-3: 0ms; }
+  /* Panels still fade, so a new layer is noticed; nothing travels. */
+  .rc-dialog, .rc-dialog-scrim, .rc-menu, .rc-popover { animation: rcFadeIn 120ms var(--ease); }
+  /* Work in progress breathes instead of turning or sweeping. */
+  .animate-spin, .rc-progress-busy > span { animation: rcBreathe var(--dur-turn) linear infinite alternate; }
+  .rc-progress-busy > span { width: 100%; }
+  /* The landing ring stays for the same time, without fading. */
+  .rc-flash { animation: none; outline-color: var(--color-accent); }
 }

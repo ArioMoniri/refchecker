@@ -77,11 +77,41 @@ call a reference fake or fabricated. A run that stopped early says so and gets n
 - **Type**: system font, 14/20 body, 13/20 dense rows, 12 for hints. Weights 400, 500 and 600.
   Sentence case, no letter-spacing, tabular figures for counts. Serif only for the paper's own text.
 - **Shape**: controls 8px, cards 12px, dialogs 16px. Hairline borders; a shadow only on things that float.
-- **Motion**: one curve, `--ease`; 140, 200 or 320 ms. Only opacity and transform. With reduced
-  motion, movement and count-ups are off.
+- **Motion**: `--ease` and `--dur-1` to `--dur-3`. See Motion below.
 - **Layers**: `--z-toolbar`, `--z-topbar`, `--z-drawer`, `--z-dialog`, `--z-viewer`, `--z-menu`,
   `--z-tooltip`, `--z-drop`. Do not write z-index numbers.
 - **Icons**: `Icon`, one 24px grid and one 1.75 stroke. No emoji or typed symbols as icons.
+
+## Motion
+
+Motion explains a change: which item is selected, where a panel came from, that work is running,
+where a jump landed. Anything else stays still.
+
+| Token | Value | For |
+|---|---|---|
+| `--ease` | `cubic-bezier(0.22, 1, 0.36, 1)` | every change of state |
+| `--dur-1` | 140 ms | hover, press, small fades |
+| `--dur-2` | 200 ms | segmented thumb, menus, chevrons, a progress step, an arriving verdict |
+| `--dur-3` | 320 ms | dialogs and the drawer |
+| `--dur-signal` | 1600 ms | the ring around the target of a jump |
+| `--dur-turn` | 1000 ms | one turn of a spinner |
+
+- Animate opacity, transform and colour only. Sizes change at once.
+- A loop needs work that is running now: `Spinner`, the "checking" mark, and `ProgressTrack` without
+  a value. Those three run at constant speed; everything else uses `--ease`.
+- Never draw progress that was not measured. `ProgressTrack` takes a share from 0 to 1, or nothing,
+  and then it sweeps.
+- Numbers do not count up. The values on the way would be results nobody computed.
+- A mark moves only when it turns from "checking" into a verdict, not when a list is opened or filtered.
+- Things close at once; only the drawer slides out, because it goes back to where it came from.
+- Scripts use `utils/motion.js`: `scrollBehavior()`, `cameraMs()`, `flash()`, and `jumpTo()`, which
+  scrolls to a target and rings it on arrival.
+- With reduced motion the three durations become 0, so a rule that uses them needs no exception.
+  Panels keep a 120 ms fade, spinners breathe instead of turning, scrolling and graph cameras jump,
+  and the landing ring stays still for the same time. Force graphs still settle into place, because
+  that movement is the layout being computed.
+
+`src/test/motion.test.js` checks these rules on the source.
 
 ## Parts
 
@@ -95,6 +125,7 @@ call a reference fake or fabricated. A run that stopped early says so and gets n
 | A message in place | `Notice`. Never `alert` |
 | Nothing to show | `EmptyState` |
 | On/off | `Switch` |
+| How far a task is, or that it runs | `ProgressTrack` |
 | A panel that is heavy to load | `lazyPanel(() => import(...))`, with a retry when the download fails |
 | A window-filling view | `FullscreenPanel` |
 | Buttons and fields | `rc-btn` with `rc-btn-primary`, `-secondary`, `-outline`, `-ghost`, `-danger`; `rc-input`, `rc-select`, `rc-textarea` |
@@ -115,7 +146,7 @@ Taken on 28 December 2026 in headless Chromium 158 on a shared 4-core Linux mach
 | Dark, before | 16.7 ms | 18.5 ms | 7.3 ms | 208 ms |
 | Dark, now | 16.7 ms | 19.1 ms | 8.7 ms | 0.5 ms |
 
-- JavaScript for the first page: 263 kB gzip in five files; before, 384 kB in one.
+- JavaScript for the first page: 253 kB gzip in five files; before, 384 kB in one.
 - Streaming 300 results: no task over 50 ms; cumulative layout shift 0.014, the same as before.
 - No glass filter is active while nothing moves.
 

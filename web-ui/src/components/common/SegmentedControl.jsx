@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import GlassSurface from './GlassSurface'
+import { DURATION } from '../../utils/motion'
 
-// A little longer than the slide itself (--dur-3).
-const THUMB_TRAVEL_MS = 360
+// A little longer than the slide itself (--dur-2).
+const THUMB_TRAVEL_MS = DURATION.move + 40
 
 /**
  * One choice out of a few, under a glass thumb that slides to the selection.
@@ -28,15 +29,15 @@ export default function SegmentedControl({
 }) {
   const track = useRef(null)
   const [thumb, setThumb] = useState(null)
-  const [moving, setMoving] = useState(false)
-  const settled = useRef(value)
+  // Derived while rendering, so the thumb is already marked as moving when its
+  // new position is measured; an effect would come too late for the transition.
+  const [settled, setSettled] = useState(value)
+  const moving = settled !== value
   useEffect(() => {
-    if (settled.current === value) return undefined
-    settled.current = value
-    setMoving(true)
-    const timer = setTimeout(() => setMoving(false), THUMB_TRAVEL_MS)
+    if (!moving) return undefined
+    const timer = setTimeout(() => setSettled(value), THUMB_TRAVEL_MS)
     return () => clearTimeout(timer)
-  }, [value])
+  }, [moving, value])
 
   // Measured, not computed: labels differ in width and change with the counts.
   useLayoutEffect(() => {
@@ -87,6 +88,7 @@ export default function SegmentedControl({
         <span
           className="rc-seg-thumb"
           aria-hidden="true"
+          data-moving={moving || undefined}
           style={{ width: thumb.width, transform: `translateX(${thumb.x}px)` }}
         >
           <GlassSurface kind="control" moving={moving} />

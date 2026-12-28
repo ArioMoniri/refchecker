@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useRef } from 'react'
+import { prefersReducedMotion } from '../../utils/motion'
 
 /**
  * An in-modal animated walkthrough of the check results, drawn live on a
@@ -6,12 +7,11 @@ import { forwardRef, useEffect, useRef } from 'react'
  * share dialog and alongside an article's stats. Pure canvas +
  * requestAnimationFrame, no MediaRecorder/captureStream.
  *
- * R23: PLAY ONCE, THEN FREEZE. By default (`loop=false`) the animation runs a
+ * R23: PLAY ONCE, THEN FREEZE. The animation runs a
  * single pass — the progress `t` is CLAMPED to `min(1, …)` (no modulo) and the
  * rAF loop is cancelled once `t === 1`, holding the final fully-drawn frame so
  * the top of the share banner never blanks. Re-mounting the component (via a
- * `key` change on open) replays it once, then holds again. Pass `loop` to keep
- * the old continuous-loop behaviour.
+ * `key` change on open) replays it once, then holds again.
  *
  * Counts are NOT recomputed here — they are read verbatim from the `stats`
  * prop, which every call site derives from the SAME authoritative summary the
@@ -27,7 +27,7 @@ const C = {
 }
 const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2)
 
-const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, stats = {}, aiBand, aiScore, height = 248, loop = false }, fwdRef) {
+const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, stats = {}, aiBand, aiScore, height = 248 }, fwdRef) {
   const ref = useRef(null)
   const rafRef = useRef(0)
   const startRef = useRef(0)
@@ -51,8 +51,8 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
     canvas.width = Math.round(W * dpr)
     canvas.height = Math.round(H * dpr)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    const DUR = 2400
-    const still = !!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+    const DUR = 1600
+    const still = prefersReducedMotion()
 
     // ---- Layout — every element is placed relative to a fixed padding and the
     // real canvas height, so nothing overlaps or clips regardless of `height`.
@@ -98,11 +98,10 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
 
     const frame = (now) => {
       if (!startRef.current) startRef.current = now
-      // R23: clamp to a single pass (no modulo). When `loop` is set keep the
-      // old continuous behaviour; otherwise `t` saturates at 1 and we freeze.
+      // R23: clamp to a single pass : `t` saturates at 1 and we freeze.
       const elapsed = (now - startRef.current) / DUR
       // Reduced motion: draw the finished picture, with no counting numbers.
-      const t = still ? 1 : loop ? (elapsed % 1) : Math.min(1, elapsed)
+      const t = still ? 1 : Math.min(1, elapsed)
       ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H)
 
       // Brand mark
@@ -128,7 +127,11 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
 
       // Verified gauge
       const s2 = ease(Math.max(0, Math.min(1, (t - 0.2) / 0.3)))
-      gauge(gaugeCx, gaugeCy, gaugeR, verFrac * s2, C.verified, `${Math.round(verFrac * 100 * s2)}%`, 'verified')
+      // The ring fills; the number is the final one from the start, because the
+      // values in between were never results.
+      ctx.globalAlpha = s2
+      gauge(gaugeCx, gaugeCy, gaugeR, verFrac * s2, C.verified, `${Math.round(verFrac * 100)}%`, 'verified')
+      ctx.globalAlpha = 1
 
       // Count chips: references / warnings / errors — straight from `stats`.
       const s3 = Math.max(0, Math.min(1, (t - 0.4) / 0.3))
@@ -159,7 +162,7 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
       }
       // R23: once a single pass has completed, hold the final frame and STOP
       // the rAF loop — the canvas stays mounted so the banner never blanks.
-      if (still || (!loop && t >= 1)) {
+      if (still || t >= 1) {
         cancelAnimationFrame(rafRef.current)
         rafRef.current = 0
         return
@@ -168,7 +171,7 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
     }
     rafRef.current = requestAnimationFrame(frame)
     return () => { cancelAnimationFrame(rafRef.current); startRef.current = 0 }
-  }, [title, stats, aiBand, aiScore, height, loop])
+  }, [title, stats, aiBand, aiScore, height])
 
   return (
     <canvas

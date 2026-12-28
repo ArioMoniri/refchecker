@@ -134,6 +134,7 @@ export default function GlassMenu({
           role={role}
           aria-label={label}
           className={`rc-menu ${className}`.trim()}
+          data-align={align}
           data-up={place?.up ? '' : undefined}
           onKeyDown={onPanelKeyDown}
           style={place

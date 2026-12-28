@@ -38,6 +38,7 @@ import { getVerdict } from '../../utils/verdicts'
 import { consolidateCacheWarnings } from '../../utils/referenceWarnings'
 import { googleScholarProfileUrl } from '../../utils/authorLinks'
 import { isEventInside } from '../../utils/clickOutside'
+import { jumpTo } from '../../utils/motion'
 
 // Click handler that routes link clicks through Tauri's shell plugin when
 // running inside the desktop app. Belt-and-braces alongside the global
@@ -208,13 +209,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
       if (String(e?.detail?.refId) !== myId) return
       const el = cardRef.current
       if (!el) return
-      const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
-      el.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' })
-      // Rows off screen are laid out at an estimated height, so the first
-      // scroll can land short. Correct it once those rows have been measured.
-      setTimeout(() => { if (el.isConnected) el.scrollIntoView({ block: 'center' }) }, calm ? 60 : 600)
-      el.classList.add('rc-ref-flash')
-      setTimeout(() => { try { el.classList.remove('rc-ref-flash') } catch { /* unmounted */ } }, 1700)
+      jumpTo(el)
     }
     window.addEventListener('refchecker:focus-reference', onFocus)
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)

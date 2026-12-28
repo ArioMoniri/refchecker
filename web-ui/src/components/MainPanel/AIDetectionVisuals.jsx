@@ -275,7 +275,7 @@ function PageRow({ p, onViewSentence, canViewSentence }) {
         <span className="inline-flex items-center" style={{ width: 12, color: 'var(--color-text-muted)' }}>
           {sentences.length > 0 && (
             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"
-              style={{ transform: open ? 'none' : 'rotate(-90deg)', transition: 'transform 150ms ease' }}><polyline points="6 9 12 15 18 9" /></svg>
+              style={{ transform: open ? 'none' : 'rotate(-90deg)', transition: 'transform var(--dur-2) var(--ease)' }}><polyline points="6 9 12 15 18 9" /></svg>
           )}
         </span>
         <span className="text-xs tabular-nums" style={{ color: 'var(--color-text-muted)', minWidth: 44 }}>Page {p.page}</span>
@@ -414,7 +414,7 @@ export default function AIDetectionVisuals({
             style={{ color: 'var(--color-text-secondary)' }}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
-              style={{ transform: showSentences ? 'none' : 'rotate(-90deg)', transition: 'transform 160ms ease' }}>
+              style={{ transform: showSentences ? 'none' : 'rotate(-90deg)', transition: 'transform var(--dur-2) var(--ease)' }}>
               <polyline points="6 9 12 15 18 9" />
             </svg>
             Top AI / Human sentences

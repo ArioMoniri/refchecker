@@ -1,11 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import anime from 'animejs'
+import { useMemo } from 'react'
 import { filterIssuesForStyle } from '../../utils/formatters'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { buildReferenceSummary } from '../../utils/referenceStatus'
-
-const prefersReducedMotion = () =>
-  typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /**
  * Minimal "Citation health" chip. Live — recomputes on every edit because
@@ -75,24 +71,6 @@ export default function HealthBadge({ references }) {
   const stats = useMemo(() => computeScore(references, activeFormat), [references, activeFormat])
   const color = colorFor(stats.score)
 
-  // anime.js count-up: the score ticks from its previous value to the new one
-  // when references change (e.g. after "apply all fixes"). Reduced-motion users
-  // see the final number immediately. Snapshot kept in a ref to avoid re-anim
-  // on unrelated re-renders.
-  const [shown, setShown] = useState(stats.score)
-  const prev = useRef(stats.score)
-  useEffect(() => {
-    const target = stats.score
-    if (target == null) { setShown(null); prev.current = null; return undefined }
-    if (prefersReducedMotion() || prev.current == null) { setShown(target); prev.current = target; return undefined }
-    const obj = { v: prev.current }
-    const anim = anime({
-      targets: obj, v: target, duration: 650, easing: 'easeOutCubic', round: 1,
-      update: () => setShown(Math.round(obj.v)),
-      complete: () => { prev.current = target },
-    })
-    return () => anim.pause()
-  }, [stats.score])
   const tooltip = stats.total === 0
     ? 'No references checked yet'
     : `${stats.verified || 0} verified · ${stats.warnings || 0} warning${stats.warnings === 1 ? '' : 's'} · ${stats.errors || 0} error${stats.errors === 1 ? '' : 's'}${stats.halluc ? ` · ${stats.halluc} likely hallucinated` : ''} · ${stats.total} total`
@@ -107,7 +85,9 @@ export default function HealthBadge({ references }) {
     >
       <span>Citation health</span>
       {/* No em dash for "none": it could read as a value. */}
-      <span style={{ color, fontWeight: 500 }}>{shown == null ? 'not available' : `${shown}%`}</span>
+      {/* The new value fades in. It does not count up: the numbers on the way
+          there would be scores nobody computed. */}
+      <span key={stats.score} className="rc-fade-in" style={{ color, fontWeight: 500 }}>{stats.score == null ? 'not available' : `${stats.score}%`}</span>
     </span>
   )
 }

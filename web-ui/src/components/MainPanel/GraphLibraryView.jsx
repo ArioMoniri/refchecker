@@ -8,6 +8,7 @@ import { useVerdictPaint } from '../../hooks/useVerdictPaint'
 import { VERDICTS, getVerdict, verdictKey } from '../../utils/verdicts'
 import GraphLegend from '../common/GraphLegend'
 import { isHollowMark, nodePath } from '../../utils/graphMarks'
+import { cameraMs } from '../../utils/motion'
 
 // 3D force graph is heavy (three.js); lazy-load so it never touches the
 // initial bundle — only paid when the user opens the library graph.
@@ -241,7 +242,7 @@ export default function GraphLibraryView({ onClose }) {
     if (fg && typeof n.x === 'number') {
       const d = 110
       const r = 1 + d / Math.max(1, Math.hypot(n.x, n.y, n.z || 0))
-      try { fg.cameraPosition({ x: n.x * r, y: n.y * r, z: (n.z || 0) * r }, n, 1000) } catch { /* no-op */ }
+      try { fg.cameraPosition({ x: n.x * r, y: n.y * r, z: (n.z || 0) * r }, n, cameraMs(600)) } catch { /* no-op */ }
     }
   }
   const clearFocus = () => { setHl({ id: null, nodes: new Set(), links: new Set() }); setSelected(null) }
@@ -263,7 +264,7 @@ export default function GraphLibraryView({ onClose }) {
   // Auto-frame the whole graph once it settles so the user never lands on an
   // empty / off-screen scene (Explore parity).
   const handleEngineStop = useCallback(() => {
-    fgRef.current?.zoomToFit?.(500, 80)
+    fgRef.current?.zoomToFit?.(cameraMs(500), 80)
   }, [])
 
   // Pin on drag end (Obsidian behaviour): while dragging react-force-graph
@@ -391,10 +392,6 @@ export default function GraphLibraryView({ onClose }) {
               linkColor={(l) => hl.links.has(l) ? 'rgba(16,163,127,0.95)' : (hl.id ? 'rgba(140,144,170,0.05)' : 'rgba(140,144,170,0.22)')}
               linkWidth={(l) => hl.links.has(l) ? 2.4 : Math.min(1.6, (l.weight || 1) * 0.5)}
               linkOpacity={1}
-              linkDirectionalParticles={(l) => hl.links.has(l) ? 4 : 0}
-              linkDirectionalParticleWidth={2}
-              linkDirectionalParticleSpeed={0.006}
-              linkDirectionalParticleColor={() => 'rgba(16,163,127,0.95)'}
               enableNodeDrag
               onNodeDragEnd={handleNodeDragEnd}
               onNodeClick={focusNode}

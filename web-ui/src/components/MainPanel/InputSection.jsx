@@ -545,7 +545,7 @@ export default function InputSection() {
               aria-label="URL or ArXiv ID"
               placeholder="Enter ArXiv ID (e.g., 2401.12345) or URL"
               disabled={isChecking}
-              className="rc-input flex-1"
+              className="rc-input flex-none lg:flex-1"
               style={{ height: 44, fontSize: 14 }}
             />
             {submitButton}

@@ -1,6 +1,6 @@
 # Button & Action-Area Redesign Spec (v2)
 
-> **Partly superseded by [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).** Colours, radii of cards, icons, weights,
+> **Partly superseded by [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).** Colours, radii of cards, icons, weights, motion,
 > segmented controls (§3.4b), menus and dialogs are described there. Still valid here: the control
 > heights, the rule that a control never changes size with its state, `LabelSizer`, the split button
 > and the action grid. Line numbers below refer to the code at the time of writing.
