@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 import threading
+import time
 
 import pytest
 
@@ -127,7 +128,7 @@ def test_repeated_references_are_counted_and_checked_once(cli, capsys, tmp_path)
 
 
 @pytest.mark.parametrize('extra', [[], ['--disable-parallel']])
-def test_ctrl_c_saves_what_was_checked(cli, capsys, tmp_path, monkeypatch, extra):
+def test_ctrl_c_saves_what_was_checked(cli, capsys, tmp_path, monkeypatch, request, extra):
     stopped = threading.Event()
     checked = ArxivReferenceChecker.verify_reference
 
@@ -141,11 +142,51 @@ def test_ctrl_c_saves_what_was_checked(cli, capsys, tmp_path, monkeypatch, extra
 
     monkeypatch.setattr(ArxivReferenceChecker, 'verify_reference', verify)
     if not extra:
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        request.addfinalizer(lambda: signal.signal(signal.SIGINT, previous))
         threading.Thread(target=lambda: (stopped.wait(20), os.kill(os.getpid(), signal.SIGINT)), daemon=True).start()
     assert cli('--paper', 'refs.bib', '--no-llm', '--max-workers', '1', '--report-file', 'r.json', *extra) == 130
     summary = json.loads((tmp_path / 'r.json').read_text())['summary']
     assert summary['interrupted'] is True and summary['total_references_processed'] == 3
     assert 'INTERRUPTED' in capsys.readouterr().out
+
+
+def test_ctrl_c_in_a_list_run_keeps_the_finished_papers_and_resumes(cli, capsys, tmp_path, monkeypatch, request):
+    (tmp_path / 'slow.bib').write_text(BIB.replace('Synthetic', 'Slow synthetic'))
+    (tmp_path / 'papers.txt').write_text('refs.bib\nslow.bib\n')
+    checked, release = ArxivReferenceChecker.verify_reference, threading.Event()
+    stopped = threading.Event()
+    request.addfinalizer(release.set)
+
+    def verify(self, source_paper, reference):
+        if reference['title'].startswith('Slow') and not release.is_set():
+            stopped.set()
+            release.wait(20)
+        return checked(self, source_paper, reference)
+
+    monkeypatch.setattr(ArxivReferenceChecker, 'verify_reference', verify)
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    request.addfinalizer(lambda: signal.signal(signal.SIGINT, previous))
+    argv = ('--paper-list', 'papers.txt', '--no-llm', '--max-workers', '1', '--report-file', 'r.json')
+
+    def interrupt():
+        stopped.wait(20)
+        deadline = time.monotonic() + 20
+        while not (tmp_path / 'r.checkpoint.jsonl').exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=interrupt, daemon=True).start()
+    assert cli(*argv) == 130
+    out = capsys.readouterr().out
+    assert out.count('SUMMARY') == 1 and 'Interrupted after 1 of 2 papers. Run the same command again' in out
+    summary = json.loads((tmp_path / 'r.json').read_text())['summary']
+    assert summary['interrupted'] is True and summary['total_references_processed'] == 6
+    release.set()
+    assert cli(*argv) == 0
+    assert 'Resuming: 1/2' in capsys.readouterr().out
+    summary = json.loads((tmp_path / 'r.json').read_text())['summary']
+    assert 'interrupted' not in summary and summary['total_references_processed'] == 12
 
 
 def test_version_and_help_print_no_banner(cli, capsys):

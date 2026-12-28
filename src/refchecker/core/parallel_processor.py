@@ -133,9 +133,10 @@ class ParallelReferenceProcessor:
         for worker in workers:
             worker.start()
         try:
-            for worker in workers:
-                worker.join()
-            printer_thread.join()
+            # In short steps: Ctrl-C cannot interrupt an untimed join on Windows.
+            for thread in (*workers, printer_thread):
+                while thread.is_alive():
+                    thread.join(timeout=0.5)
         except KeyboardInterrupt:
             self._stop_workers()
             printer_thread.join(timeout=10)

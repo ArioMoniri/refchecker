@@ -19,6 +19,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 # and a temporary REFCHECKER_CRASH_DIR.
 os.environ.setdefault("REFCHECKER_NO_CRASH_REPORTS", "1")
 
+# The backend opens its database when it is imported. Without this the suite
+# would read and write the history and cache of whoever runs it.
+if "REFCHECKER_DATA_DIR" not in os.environ:
+    _data_dir = tempfile.TemporaryDirectory(prefix="refchecker-tests-")
+    os.environ["REFCHECKER_DATA_DIR"] = _data_dir.name
+
 
 def pytest_addoption(parser):
     """Register opt-in flags for live network and LLM test paths."""

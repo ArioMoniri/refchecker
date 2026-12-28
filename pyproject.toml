@@ -97,8 +97,8 @@ Repository = "https://github.com/markrussinovich/refchecker"
 "Bug Tracker" = "https://github.com/markrussinovich/refchecker/issues"
 
 [project.scripts]
-academic-refchecker = "refchecker.core.refchecker:main"
-refchecker-webui = "backend.cli:main"
+academic-refchecker = "refchecker.core.refchecker:run"
+refchecker-webui = "backend.cli:run"
 
 [tool.setuptools.packages.find]
 where = ["src", "."]

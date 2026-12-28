@@ -6,12 +6,15 @@ some papers of a research run failed.
 """
 
 import argparse
+import atexit
+import contextlib
 import os
+import shutil
 import sys
 import tempfile
-from typing import Any, Callable, IO, Optional
+from typing import Any, Callable, IO, List, NoReturn, Optional
 
-from refchecker.utils.extraction_status import EXIT_CODE_ERROR
+from refchecker.utils.extraction_status import EXIT_CODE_ERROR, EXIT_CODE_INTERRUPTED
 
 
 class CliParser(argparse.ArgumentParser):
@@ -68,32 +71,60 @@ def output_path_error(path: Optional[str]) -> Optional[str]:
     return None
 
 
-def write_file_atomically(path: str, write: Callable[[IO], None], **open_options: Any) -> None:
+def write_file_atomically(path: str, write: Callable[[IO], None], *, binary: bool = False,
+                          **open_options: Any) -> None:
     """Call *write* on a temporary file and move it to *path* when it is complete.
 
     A failed or interrupted write leaves an earlier file as it was.
     """
+    mode = 'wb' if binary else 'w'
+    if not binary:
+        open_options.setdefault('encoding', 'utf-8')
     target = os.path.realpath(path)
     if os.path.exists(target) and not os.path.isfile(target):  # a device or a pipe, e.g. /dev/stdout
-        with open(path, 'w', encoding='utf-8', **open_options) as handle:
+        with open(path, mode, **open_options) as handle:
             write(handle)
         return
     handle_id, temporary = tempfile.mkstemp(prefix='.refchecker-', suffix='.tmp', dir=os.path.dirname(target))
     try:
-        with os.fdopen(handle_id, 'w', encoding='utf-8', **open_options) as handle:
+        with os.fdopen(handle_id, mode, **open_options) as handle:
             write(handle)
         if os.path.exists(target):
-            mode = os.stat(target).st_mode & 0o777
+            permissions = os.stat(target).st_mode & 0o777
         else:
             umask = os.umask(0)
             os.umask(umask)
-            mode = 0o666 & ~umask
-        os.chmod(temporary, mode)
+            permissions = 0o666 & ~umask
+        os.chmod(temporary, permissions)
         os.replace(temporary, target)
     except BaseException:
         if os.path.exists(temporary):
             os.unlink(temporary)
         raise
+
+
+_temporary_folders: List[str] = []
+
+
+def _remove_temporary_folders() -> None:
+    while _temporary_folders:
+        shutil.rmtree(_temporary_folders.pop(), ignore_errors=True)
+
+
+def leave(exit_code: Optional[int]) -> NoReturn:
+    """End the program with *exit_code*.
+
+    After Ctrl-C the interpreter would first wait for every open request and go
+    on checking queued references for up to minutes. The results are written
+    by then, so the program ends at once.
+    """
+    if exit_code == EXIT_CODE_INTERRUPTED:
+        _remove_temporary_folders()
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(OSError, ValueError):
+                stream.flush()
+        os._exit(exit_code)
+    sys.exit(exit_code)
 
 
 def save_stdin_document(data: Optional[bytes] = None) -> str:
@@ -102,9 +133,7 @@ def save_stdin_document(data: Optional[bytes] = None) -> str:
     The type is read from the content: PDF, BibTeX, LaTeX, else a plain list of
     references. The caller's run deletes nothing: the folder is removed at exit.
     """
-    import atexit
     import re
-    import shutil
 
     if data is None:
         data = sys.stdin.buffer.read()
@@ -123,7 +152,8 @@ def save_stdin_document(data: Optional[bytes] = None) -> str:
         else:
             extension = '.txt'
     folder = tempfile.mkdtemp(prefix='refchecker-stdin-')
-    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    _temporary_folders.append(folder)
+    atexit.register(_remove_temporary_folders)
     path = os.path.join(folder, f'stdin{extension}')
     with open(path, 'wb') as handle:
         handle.write(data)

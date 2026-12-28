@@ -32,7 +32,15 @@ from backend.auth import is_multiuser_mode
 from backend.database import get_data_dir
 from backend.reference_status import classify_verification_result, split_errors_and_warnings
 
-from refchecker.core.corpus import _contact_email as contact_email, client_identity
+from refchecker.core.bulk_pipeline import fetch_structured_references
+from refchecker.core.corpus import (
+    STRUCTURED_SPEC_TYPES,
+    SourceUnavailable,
+    _contact_email as contact_email,
+    client_identity,
+    detect_spec_type,
+)
+from refchecker.utils.text_files import read_text_file
 from refchecker.core.not_found_kind import NOTHING_SEARCHED_KINDS
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
@@ -43,7 +51,7 @@ from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
-from refchecker.core.refchecker import ArxivReferenceChecker
+from refchecker.core.refchecker import ArxivReferenceChecker, is_pdf_file
 from refchecker.core.hallucination_policy import (
     apply_hallucination_verdict,
     build_hallucination_error_entry,
@@ -1939,6 +1947,7 @@ class ProgressRefChecker:
             arxiv_source_references = None
             extraction_method = None  # 'bbl', 'bib', 'pdf', 'llm', 'cache', or None
             bibliography_source_kind = None
+            extraction_failure = None  # why there are no references, when the source said so
 
             def set_extraction_method(method: Optional[str]) -> None:
                 nonlocal extraction_method, bibliography_source_kind
@@ -2014,7 +2023,37 @@ class ProgressRefChecker:
                     'arxiv.org' not in paper_source.lower()
                 )
                 
-                if is_direct_pdf_url:
+                # A DOI, PMID, PMCID or OpenAlex id (also inside a publisher
+                # address) names a deposited reference list: the same lookup as
+                # the CLI and bulk runs, and no language model is needed.
+                spec_type, identifier = detect_spec_type(paper_source, allow_local=False)
+                is_page_url = paper_source.lower().startswith(('http://', 'https://'))
+                if spec_type in STRUCTURED_SPEC_TYPES:
+                    await self.emit_progress("extracting", {
+                        "message": f"Looking up the reference list of {identifier}…"
+                    })
+                    try:
+                        structured = await asyncio.to_thread(
+                            fetch_structured_references, _make_cli_checker(self.llm), spec_type, identifier)
+                        arxiv_source_references = [_normalize_reference_fields(r) for r in structured.references]
+                        set_extraction_method(
+                            'crossref' if structured.extraction_method.startswith('crossref')
+                            else structured.extraction_method)
+                        if structured.paper.title:
+                            paper_title = structured.paper.title
+                            await update_title_if_needed(paper_title)
+                    except SourceUnavailable as exc:
+                        if not is_page_url:
+                            raise ValueError(f"The reference list could not be looked up now: {exc}") from exc
+                        logger.info("Structured lookup of %s failed: %s", identifier, exc)
+                    except LookupError as exc:
+                        logger.info("No structured references for %s: %s", identifier, exc)
+                        extraction_failure = str(exc)
+                        set_extraction_method('structured source')
+
+                if arxiv_source_references or (spec_type in STRUCTURED_SPEC_TYPES and not is_page_url):
+                    pass
+                elif is_direct_pdf_url:
                     # Check bibliography cache first — avoids PDF download
                     # entirely when references are already cached.
                     cached_bib = cached_bibliography(self.cache_dir, paper_source, bibliography_cache_identity)
@@ -2092,119 +2131,9 @@ class ProgressRefChecker:
                     # into the arXiv branch below, the lookup 404'd, and
                     # the check completed silently with 0 refs.
                     #
-                    # v0.7.54 (per ML review): try Crossref by DOI FIRST.
-                    # Most journal URLs either ARE a doi.org link or
-                    # contain a `10.xxxx/` pattern. Crossref's
-                    # /works/{doi} returns the structured `reference`
-                    # array — zero LLM tokens, deterministic, accurate.
-                    # Fall through to HTML+LLM only when Crossref has no
-                    # data. Single biggest cost-saver on bulk batches.
-                    # v0.7.55 (per ML review): tightened regex. The old
-                    # pattern `10\.\d{4,9}/[\w.\-;()/:%]+` greedily ate
-                    # `;jsessionid=...`, query strings, fragment anchors,
-                    # and trailing punctuation. New version stops at
-                    # whitespace/?/#/&/ then trims trailing punct.
-                    import re as _re_doi
-                    doi_match = _re_doi.search(
-                        r"10\.\d{4,9}/[^\s?#&]+",
-                        paper_source,
-                    )
-                    extracted_doi = doi_match.group(0).rstrip(".,;)]}'\"") if doi_match else None
-                    # Additional defence: split off semicolon-prefixed
-                    # session tags (jsessionid, sessionId, sid) inside
-                    # the path portion before the genuine DOI slash.
-                    if extracted_doi and ";" in extracted_doi:
-                        # Find the first ';' AFTER the required `/`; cut.
-                        slash_idx = extracted_doi.find("/")
-                        if slash_idx > 0:
-                            semi_idx = extracted_doi.find(";", slash_idx)
-                            if semi_idx > 0:
-                                extracted_doi = extracted_doi[:semi_idx]
-                    crossref_refs = None
-                    if extracted_doi:
-                        try:
-                            await self.emit_progress("extracting", {
-                                "message": f"Fetching references from Crossref for DOI {extracted_doi}…"
-                            })
-                            import requests as _req_cr
-                            cr_resp = await asyncio.to_thread(
-                                _req_cr.get,
-                                f"https://api.crossref.org/works/{extracted_doi}",
-                                **{
-                                    "headers": {"User-Agent": client_identity()},
-                                    "timeout": 15,
-                                },
-                            )
-                            if cr_resp.status_code == 200:
-                                cr_json = cr_resp.json() or {}
-                                msg = cr_json.get("message", {}) or {}
-                                cr_refs = msg.get("reference") or []
-                                if cr_refs:
-                                    # Re-shape Crossref refs into the
-                                    # checker's standard dict format.
-                                    crossref_refs = []
-                                    for entry in cr_refs:
-                                        if not isinstance(entry, dict):
-                                            continue
-                                        # Crossref returns either:
-                                        # - structured fields (DOI, year,
-                                        #   author, article-title, journal-title)
-                                        # - OR unstructured text only
-                                        title = (
-                                            entry.get("article-title")
-                                            or entry.get("series-title")
-                                            or entry.get("volume-title")
-                                            or entry.get("unstructured")
-                                            or ""
-                                        )
-                                        year = entry.get("year")
-                                        try:
-                                            year_int = int(year) if year else None
-                                        except Exception:
-                                            year_int = None
-                                        # v0.7.55 (per ML review): Crossref's
-                                        # `author` in a reference entry is a
-                                        # single string like "Smith, J." for
-                                        # the FIRST author only. Splitting
-                                        # on comma fragmented the surname
-                                        # from the initial and produced two
-                                        # fake authors. Keep the whole
-                                        # string as one entry.
-                                        authors_str = entry.get("author") or ""
-                                        if isinstance(authors_str, str) and authors_str.strip():
-                                            authors_list = [authors_str.strip()]
-                                        else:
-                                            authors_list = []
-                                        venue = (
-                                            entry.get("journal-title")
-                                            or entry.get("series-title")
-                                            or ""
-                                        )
-                                        crossref_refs.append(_normalize_reference_fields({
-                                            "title": title,
-                                            "authors": authors_list,
-                                            "year": year_int,
-                                            "venue": venue,
-                                            "doi": entry.get("DOI"),
-                                            "raw_text": entry.get("unstructured") or "",
-                                        }))
-                                    # Also pull the paper title from
-                                    # Crossref while we're here.
-                                    cr_title_arr = msg.get("title") or []
-                                    if cr_title_arr and cr_title_arr[0]:
-                                        paper_title = cr_title_arr[0]
-                                        await update_title_if_needed(paper_title)
-                                    arxiv_source_references = crossref_refs
-                                    set_extraction_method('crossref')
-                                    paper_text = ""  # bypass LLM
-                                    logger.info(
-                                        "Crossref returned %d references for %s — skipping LLM extraction",
-                                        len(crossref_refs), extracted_doi,
-                                    )
-                        except Exception as _cr_err:
-                            logger.debug("Crossref lookup failed for %s: %s", extracted_doi, _cr_err)
-                    # Only fetch HTML if Crossref didn't give us refs.
-                    if not crossref_refs:
+                    # The page is only read when the structured lookup above
+                    # gave no reference list.
+                    if not arxiv_source_references:
                         await self.emit_progress("extracting", {
                             "message": f"Fetching {paper_source[:80]}…"
                         })
@@ -2304,7 +2233,7 @@ class ProgressRefChecker:
                     
                     paper = await asyncio.to_thread(fetch_arxiv)
                     if not paper:
-                        raise ValueError(f"ArXiv paper not found: {arxiv_id}")
+                        raise ValueError(f"Could not find a paper with the arXiv ID {arxiv_id}")
                     paper_title = paper.title
                     await update_title_if_needed(paper_title)
 
@@ -2378,6 +2307,8 @@ class ProgressRefChecker:
 
                 # Handle uploaded file - run PDF processing in thread
                 if paper_source.lower().endswith('.pdf'):
+                    if not is_pdf_file(paper_source):
+                        raise ValueError("The file is not a PDF, whatever its name says.")
                     pdf_processor = PDFProcessor()
                     pdf_path_for_fallback = paper_source
                     paper_text = await asyncio.to_thread(self._extract_pdf_text_scoped, paper_source)
@@ -2391,12 +2322,16 @@ class ProgressRefChecker:
                             logger.info(f"Extracted title from PDF: {paper_title}")
                     except Exception as e:
                         logger.warning(f"Could not extract title from PDF: {e}")
-                elif paper_source.lower().endswith(('.tex', '.txt', '.bib')):
-                    def read_file():
-                        with open(paper_source, 'r', encoding='utf-8') as f:
-                            return f.read()
-                    paper_text = await asyncio.to_thread(read_file)
-                    
+                elif paper_source.lower().endswith(('.tex', '.bbl', '.txt', '.bib')):
+                    paper_text = await asyncio.to_thread(read_text_file, paper_source)
+
+                    if paper_source.lower().endswith(('.tex', '.bbl')):
+                        refs = await asyncio.to_thread(
+                            ArxivReferenceChecker.references_from_latex, paper_text, paper_source)
+                        if refs:
+                            arxiv_source_references = [_normalize_reference_fields(r) for r in refs]
+                            set_extraction_method('bbl' if paper_source.lower().endswith('.bbl') else 'latex')
+
                     # For .bib files, extract references directly using BibTeX parser
                     if paper_source.lower().endswith('.bib'):
                         logger.info("Processing uploaded .bib file as BibTeX")
@@ -2423,10 +2358,7 @@ class ProgressRefChecker:
                 })
                 # paper_source is now a file path - read the actual text content
                 if os.path.exists(paper_source):
-                    def read_text_file():
-                        with open(paper_source, 'r', encoding='utf-8') as f:
-                            return f.read()
-                    paper_text = await asyncio.to_thread(read_text_file)
+                    paper_text = await asyncio.to_thread(read_text_file, paper_source)
                 else:
                     # Fallback: paper_source is the actual text (legacy behavior)
                     paper_text = paper_source
@@ -2495,7 +2427,7 @@ class ProgressRefChecker:
                     references = arxiv_source_references
                     logger.info(f"Using {len(references)} references from ArXiv source files (method: {extraction_method})")
                 else:
-                    references = await self._extract_references(paper_text)
+                    references = [] if extraction_failure and not paper_text else await self._extract_references(paper_text)
                     if not references and pdf_path_for_fallback:
                         fallback_refs, fallback_method = await maybe_extract_grobid_references(
                             pdf_path_for_fallback,
@@ -2533,7 +2465,11 @@ class ProgressRefChecker:
             # URL/DOI check (references via Crossref) otherwise has no body, so
             # the "▶ Context" expandable silently disappeared when AI detection
             # was off. The fetch is cached, so the cost is paid once.
-            if not (paper_text or "").strip():
+            if source_type in ("file", "text") and bibliography_source_kind in ("bib", "bbl"):
+                # A bibliography file is no manuscript: its entries would come
+                # back as the sentences that cite them.
+                paper_text = ""
+            elif not (paper_text or "").strip():
                 fetched_body = await self._fetch_body_text_for_ai_detection(paper_source)
                 if fetched_body:
                     paper_text = fetched_body
@@ -2605,7 +2541,9 @@ class ProgressRefChecker:
                     detail_msg = "AI-text detection only — reference checking was skipped for this run."
                 else:
                     detail_msg = "No references could be extracted from this paper."
-                    if not self.llm and extraction_method in ('pdf', 'file', 'text'):
+                    if extraction_failure:
+                        detail_msg = extraction_failure
+                    elif not self.llm and extraction_method in ('pdf', 'file', 'text'):
                         detail_msg += " No LLM is configured — set one up in Settings → LLM provider to enable LLM-assisted extraction."
                     elif not paper_text or len(paper_text or "") < 200:
                         detail_msg += " The file's text content looks empty or too short."
@@ -2622,6 +2560,7 @@ class ProgressRefChecker:
                 else:
                     extraction_status = build_extraction_status(
                         0,
+                        reason=extraction_failure,
                         extraction_method=extraction_method,
                         llm_available=bool(self.llm),
                     )
@@ -2734,7 +2673,7 @@ class ProgressRefChecker:
             # Deterministic / structural extraction stages all bucket as
             # "regex" for the Summary chip. The LLM bucket is reserved for
             # paths that actually invoke the LLM extractor.
-            _regex_methods = {"bbl", "bib", "regex", "grobid", "text", "pdf", "file"}
+            _regex_methods = {"bbl", "bib", "latex", "regex", "grobid", "text", "pdf", "file"}
             if extraction_method == "llm":
                 regex_count = 0
                 llm_count = total_refs

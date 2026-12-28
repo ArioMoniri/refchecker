@@ -64,7 +64,7 @@ from refchecker.utils.url_utils import (
 )
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.cli_support import (
-    CliParser, ResultStream, output_path_error, positive_int, print_error, save_stdin_document, write_file_atomically,
+    CliParser, ResultStream, leave, output_path_error, positive_int, print_error, save_stdin_document, write_file_atomically,
 )
 from refchecker.utils.config_validator import ConfigValidator
 from refchecker.utils.text_files import read_text_file
@@ -210,6 +210,12 @@ def setup_logging(debug_mode=False, level=None, console_level=None):
 logger = setup_logging(debug_mode=False)
 
 
+def is_pdf_file(path):
+    """Whether the file starts like a PDF. The header may follow up to 1024 bytes of other data."""
+    with open(path, 'rb') as handle:
+        return b'%PDF-' in handle.read(1024)
+
+
 def resolve_input_spec(input_spec):
     """Resolve a CLI input spec into either a paper id or a local/URL document path."""
     spec = input_spec.strip()
@@ -247,6 +253,8 @@ def resolve_input_spec(input_spec):
     if os.path.exists(expanded_spec):
         if not expanded_spec.lower().endswith(SUPPORTED_FILE_EXTENSIONS):
             raise ValueError(f"Unsupported file type: {spec}. Supported formats: {supported}")
+        if expanded_spec.lower().endswith('.pdf') and not is_pdf_file(expanded_spec):
+            raise ValueError(f"{spec} is not a PDF file, whatever its name says")
         return None, expanded_spec
 
     paper_id = normalize_arxiv_id(spec)
@@ -1468,6 +1476,17 @@ class ArxivReferenceChecker:
         except Exception as e:
             self.last_download_error = str(e)
             return None
+
+    @staticmethod
+    def references_from_latex(text, file_path=None):
+        """References of a .tex or .bbl document read by the LaTeX parser; empty when it holds no known format."""
+        latex_format = detect_latex_bibliography_format(text) if text else {'is_latex': False}
+        if not latex_format['is_latex']:
+            return []
+        logger.info(f"Detected LaTeX bibliography format: {latex_format['format_type']}")
+        references = extract_latex_references(text, file_path)
+        logger.info(f"Extracted {len(references)} references using LaTeX parser")
+        return references
 
     def extract_text_from_latex(self, latex_file_path):
         """
@@ -4395,6 +4414,7 @@ class ArxivReferenceChecker:
             if len(raw_input_specs) > 1 or getattr(self, 'research_run', None) is not None:
                 from refchecker.core.bulk_pipeline import run_bulk_paper_check
 
+                self._bulk_run = True
                 run_bulk_paper_check(self, raw_input_specs, debug_mode=debug_mode)
                 return None
 
@@ -4626,6 +4646,8 @@ class ArxivReferenceChecker:
                 time.sleep(0.5)
             
         except KeyboardInterrupt:
+            if getattr(self, '_bulk_run', False):
+                raise  # the bulk runner has reported what it finished
             # Keep what was checked: the summary and the output files below cover it.
             self.interrupted = True
         except Exception as e:
@@ -6790,16 +6812,10 @@ class ArxivReferenceChecker:
             # Extract text from LaTeX file
             text = self.extract_text_from_latex(paper.file_path)
             
-            # Try programmatic LaTeX extraction first
-            latex_format = detect_latex_bibliography_format(text)
-            if latex_format['is_latex']:
-                logger.info(f"Detected LaTeX bibliography format: {latex_format['format_type']}")
-                latex_references = extract_latex_references(text, paper.file_path)
-                
-                if latex_references:
-                    logger.info(f"Extracted {len(latex_references)} references using LaTeX parser")
-                    self.last_bibliography_extraction_method = 'latex'
-                    return latex_references
+            latex_references = self.references_from_latex(text, paper.file_path)
+            if latex_references:
+                self.last_bibliography_extraction_method = 'latex'
+                return latex_references
         
         # Check if this is a BibTeX file
         elif hasattr(paper, 'is_bibtex') and paper.is_bibtex:
@@ -8413,5 +8429,10 @@ def _run_command(args, results=None):
         return EXIT_CODE_ERROR
 
 
+def run():
+    """Entry point of the ``academic-refchecker`` command."""
+    leave(main())
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    run()

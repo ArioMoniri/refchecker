@@ -29,7 +29,16 @@ import os
 import json
 import asyncio
 import argparse
+import contextlib
+import logging
 from pathlib import Path
+
+from refchecker.utils.extraction_status import (
+    EXIT_CODE_ERROR, EXIT_CODE_EXTRACTION_FAILED, EXIT_CODE_INTERRUPTED, EXIT_CODE_OK, EXTRACTION_FAILED_STATUS,
+)
+from refchecker.utils.cli_support import (
+    CliParser, leave, output_path_error, positive_float, positive_int, print_error, save_stdin_document, write_file_atomically,
+)
 
 
 # ----------------------------------------------------------------------------
@@ -53,13 +62,31 @@ def _print_update_notice():
 # Web UI server (historical behaviour)
 # ----------------------------------------------------------------------------
 
+def _add_version(parser):
+    from refchecker.__version__ import __version__
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+
+
+def _env_number(name, default):
+    """An integer from the environment; a value that is not a number is reported and ignored."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        print(f"Note: ignoring {name}={value!r}, which is not a number.", file=sys.stderr)
+        return default
+
+
 def build_serve_parser(subparsers=None):
     """Build the ``serve`` argument parser (standalone or as a subparser)."""
     kwargs = dict(
         description="Start the RefChecker Web UI / API server",
     )
     if subparsers is None:
-        parser = argparse.ArgumentParser(**kwargs)
+        parser = CliParser(prog="refchecker-webui", **kwargs)
+        _add_version(parser)
     else:
         parser = subparsers.add_parser("serve", help="Start the Web UI / API server", **kwargs)
     parser.add_argument(
@@ -70,7 +97,7 @@ def build_serve_parser(subparsers=None):
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.environ.get("PORT", "8000")),
+        default=_env_number("PORT", 8000),
         help="Port to listen on (default: PORT env var or 8000)",
     )
     parser.add_argument(
@@ -81,7 +108,7 @@ def build_serve_parser(subparsers=None):
     parser.add_argument(
         "--limit-max-requests",
         type=int,
-        default=int(os.environ.get("UVICORN_LIMIT_MAX_REQUESTS", "0")),
+        default=_env_number("UVICORN_LIMIT_MAX_REQUESTS", 0),
         help="Recycle worker after this many requests (0 = no limit, default: UVICORN_LIMIT_MAX_REQUESTS env var or 0)",
     )
     parser.add_argument(
@@ -117,12 +144,14 @@ def _apply_db_env(args):
 def run_serve(args):
     """Start the uvicorn server (the historical ``refchecker-webui`` behaviour)."""
     _apply_db_env(args)
+    if not 0 < args.port < 65536:
+        print_error(f"--port {args.port} is not a port number (1 to 65535)")
+        return 1
 
     try:
         import uvicorn
     except ImportError:
-        print("Error: uvicorn is not installed.")
-        print("Install it with: pip install 'academic-refchecker[webui]'")
+        print_error("uvicorn is not installed. Install it with: pip install 'academic-refchecker[webui]'")
         return 1
 
     # Check if static frontend is bundled
@@ -155,6 +184,10 @@ def run_serve(args):
 
 class ConsentRequiredError(Exception):
     """Raised when an opt-in feature is requested without its explicit consent."""
+
+
+class CheckOptionError(Exception):
+    """The options cannot be used together or lack something; nothing was checked."""
 
 
 class DetectorSelectionError(Exception):
@@ -193,8 +226,14 @@ structured output:
   --json prints a single JSON document to stdout with keys:
     paper_title, paper_source, source_type, summary, references,
     and (when the corresponding flag is set) citation_order, retractions,
-    suggestions, ai_detection, citation_check. Progress logging goes to stderr so stdout
-    stays machine-readable.
+    suggestions, ai_detection, citation_check. When the check could not run it
+    holds error and exit_code. Everything else goes to stderr.
+
+exit codes:
+  0    finished (findings do not change the exit code)
+  1    wrong options, missing file or key, or an output file that could not be written
+  3    the paper could not be read, or no references were found in it
+  130  stopped with Ctrl-C; the references checked so far are reported
 
 web/desktop-only features (NOT available from the CLI):
   Native in-app PDF viewers + in-PDF citation hyperlinks, the seen-library /
@@ -246,7 +285,7 @@ def build_check_parser(subparsers=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     if subparsers is None:
-        parser = argparse.ArgumentParser(prog="refchecker-webui check", **kwargs)
+        parser = CliParser(prog="refchecker-webui check", **kwargs)
     else:
         parser = subparsers.add_parser(
             "check",
@@ -264,9 +303,10 @@ def build_check_parser(subparsers=None):
         required=False,
         default=None,
         help=(
-            "Paper to check: an arXiv id / URL, or a local file path "
-            "(PDF, LaTeX .tex, BibTeX .bib, or a text file of references). "
-            "Required unless --list-detectors is given."
+            "Paper to check: an arXiv id or URL, a DOI, PMID or PMCID, the address of an "
+            "article page or PDF, or a local file (.pdf, .tex, .bbl, .bib, or .txt with "
+            "references). '-' reads the document from standard input. For several papers "
+            "use academic-refchecker --paper-list."
         ),
     )
 
@@ -294,6 +334,15 @@ def build_check_parser(subparsers=None):
     parser.add_argument("--semantic-scholar-api-key", default=None,
                         help="Semantic Scholar API key (optional; raises rate limits). "
                              "Also read from SEMANTIC_SCHOLAR_API_KEY.")
+    parser.add_argument("--s2-rps", type=positive_float, default=None,
+                        help="Semantic Scholar requests per second (default: 1 with a key)")
+    parser.add_argument("--s2-max-attempts", type=positive_int, default=None,
+                        help="Attempts per Semantic Scholar request before it is given up")
+    parser.add_argument("--contact-email", type=str, default=None,
+                        help="Contact address sent to OpenAlex, Crossref, NCBI and Unpaywall "
+                             "(or set REFCHECKER_CONTACT_EMAIL). Nothing is sent without it")
+    parser.add_argument("--ncbi-api-key", type=str, default=None,
+                        help="NCBI key for PubMed and PubMed Central (or set NCBI_API_KEY)")
 
     # --- local databases ---------------------------------------------------
     parser.add_argument("--database-dir", type=str,
@@ -425,6 +474,12 @@ def build_check_parser(subparsers=None):
     # --- output ------------------------------------------------------------
     parser.add_argument("--json", action="store_true",
                         help="Emit the full result as a single JSON document on stdout")
+    parser.add_argument("--export", action="append", default=None, metavar="FILE",
+                        help="Also write the report the web app exports. The extension selects the format: "
+                             ".html, .md, .pdf, .docx or .json; .bib writes the reference list "
+                             "with the corrections applied. Repeatable")
+    parser.add_argument("--corrections", action="store_true",
+                        help="With --export: show each corrected reference next to the cited one")
     parser.add_argument("--debug", action="store_true",
                         help="Verbose progress logging on stderr")
     parser.add_argument("--check-update", action="store_true",
@@ -435,6 +490,21 @@ def build_check_parser(subparsers=None):
 
     parser.set_defaults(_handler=run_check)
     return parser
+
+
+def _input_error(paper):
+    """Why ``--paper`` cannot be checked, or None. Local files and identifiers are told apart by the shared core."""
+    from refchecker.core import corpus
+    from refchecker.core.refchecker import resolve_input_spec
+    kind, value = corpus.detect_spec_type(paper)
+    if kind in (corpus.SPEC_DIRECTORY, corpus.SPEC_GLOB):
+        return f"{paper} is more than one paper; use academic-refchecker --paper {paper}"
+    if kind in (corpus.SPEC_FILE, corpus.SPEC_UNKNOWN):
+        try:
+            resolve_input_spec(paper)
+        except ValueError as exc:
+            return str(exc)
+    return None
 
 
 def _infer_source_type(paper: str):
@@ -808,12 +878,24 @@ def _build_checker(args):
     db_paths = _resolve_db_paths(args)
     db_path = (db_paths or {}).get("s2") if db_paths else None
 
-    # Progress goes to stderr so stdout stays JSON-clean.
+    # Progress goes to stderr so stdout stays JSON-clean. The finished
+    # references are kept so Ctrl-C can still report them.
+    args._finished = finished = {}
+    show_steps = sys.stderr.isatty()
+
     async def progress_callback(event_type, data):
+        data = data if isinstance(data, dict) else {}
+        if event_type == "reference_result" and data.get("index"):
+            finished[data["index"]] = data
+        elif event_type == "references_extracted":
+            args._expected = data.get("total_refs")
+        message = data.get("message") or ""
         if args.debug:
-            msg = data.get("message") if isinstance(data, dict) else ""
-            sys.stderr.write(f"[{event_type}] {msg or ''}\n")
-            sys.stderr.flush()
+            print(f"[{event_type}] {message}", file=sys.stderr, flush=True)
+        elif event_type == "error":
+            args._reported = message
+        elif show_steps and event_type in ("extracting", "progress") and message:
+            print(message, file=sys.stderr, flush=True)
 
     ai_enabled = args.ai_detection is not None
     detection_mode = "both" if ai_enabled else "references"
@@ -845,7 +927,7 @@ def _build_checker(args):
             login_interactive("local")
             hallucination_api_key = get_access_token("local")
 
-    return ProgressRefChecker(
+    checker = ProgressRefChecker(
         llm_provider=args.llm_provider,
         llm_model=args.llm_model,
         api_key=extraction_api_key,
@@ -877,10 +959,25 @@ def _build_checker(args):
         enrich_enabled=(not args.no_enrich),
         extra_sources=args.extra_sources,
     )
+    if not args.no_llm and getattr(checker, "llm", True) is None:
+        print(f"Note: no usable {args.llm_provider} API key, so the references are read without a language model. "
+              "Set the provider's key (or --llm-api-key), or pass --no-llm to hide this note.", file=sys.stderr)
+    if args.check_hallucinations and not getattr(checker.hallucination_verifier, "available", False):
+        raise CheckOptionError("--check-hallucinations needs an API key for "
+                               f"{args.hallucination_provider or args.llm_provider} "
+                               "(--hallucination-api-key, --llm-api-key or its environment variable)")
+    return checker
 
 
 def _references_of(result):
     return result.get("references") or []
+
+
+def _paper_title(result, source_type, paper_source, args):
+    title = result.get("paper_title")
+    if source_type == "file" and title in (None, "", "Unknown Paper"):
+        return "Standard input" if getattr(args, "_from_stdin", False) else Path(paper_source).name
+    return title
 
 
 async def _analyze_paper(args):
@@ -925,13 +1022,16 @@ async def _analyze_paper(args):
     refs = _references_of(result)
 
     output = {
-        "paper_title": result.get("paper_title"),
+        "paper_title": _paper_title(result, source_type, paper_source, args),
         "paper_source": result.get("paper_source") or paper_source,
         "source_type": source_type,
         "extraction_method": result.get("extraction_method"),
         "summary": result.get("summary", {}),
         "references": refs,
     }
+    for key in ("extraction_status", "extraction_failure_reason"):
+        if result.get(key):
+            output[key] = result[key]
     if "ai_detection" in result:
         output["ai_detection"] = result.get("ai_detection")
     if "watermark" in result:
@@ -947,8 +1047,8 @@ async def _analyze_paper(args):
                     from backend.refchecker_wrapper import _extract_pdf_text_cli_style
                     paper_text = _extract_pdf_text_cli_style(paper_source, None)
                 else:
-                    with open(paper_source, "r", encoding="utf-8", errors="replace") as fh:
-                        paper_text = fh.read()
+                    from refchecker.utils.text_files import read_text_file
+                    paper_text = read_text_file(paper_source)
             except Exception:
                 paper_text = ""
         output["citation_order"] = inline_citation_report(paper_text or "", refs)
@@ -998,9 +1098,38 @@ def _run_claim_check(job, args, output):
         job.close()
 
 
+_STATUS_LINES = (
+    ("hallucination", "Likely hallucinated"), ("error", "Errors"), ("warning", "Warnings"), ("unverified", "Unverified"),
+)
+
+
+def _print_flagged_references(output):
+    """What to look at, most serious first, each reference once under its status."""
+    from backend.reference_status import effective_reference_status
+    by_status = {}
+    for ref in output.get("references") or []:
+        by_status.setdefault(effective_reference_status(ref), []).append(ref)
+    for status, heading in _STATUS_LINES:
+        refs = by_status.get(status) or []
+        if not refs:
+            continue
+        print(f"\n{heading}")
+        for ref in refs:
+            print(f"  [{ref.get('index')}] {ref.get('title') or ref.get('cited_url') or 'Untitled reference'}")
+            findings = [*(ref.get("errors") or []), *(ref.get("warnings") or [])]
+            if status == "hallucination":
+                findings.insert(0, {"error_details": (ref.get("hallucination_assessment") or {}).get("explanation")})
+            for finding in findings:
+                detail = finding.get("error_details") or finding.get("warning_details") or ""
+                for number, line in enumerate(str(detail).strip().splitlines()):
+                    print(f"      {'- ' if number == 0 else '  '}{line.strip()}")
+
+
 def _print_human_report(output):
     """Print a concise human-readable report to stdout."""
     s = output.get("summary", {}) or {}
+    if output.get("interrupted"):
+        print("INTERRUPTED: this report covers only the references checked so far.\n")
     title = output.get("paper_title") or "(unknown title)"
     print(f"Paper: {title}")
     print(f"Source: {output.get('paper_source')} [{output.get('source_type')}]")
@@ -1014,6 +1143,7 @@ def _print_human_report(output):
     print(f"  Unverified:   {s.get('unverified_count', 0)}")
     if s.get("hallucination_count") is not None:
         print(f"  Hallucinations: {s.get('hallucination_count', 0)}")
+    _print_flagged_references(output)
 
     co = output.get("citation_order")
     if co is not None:
@@ -1183,41 +1313,148 @@ def run_check(args):
             as_json=bool(getattr(args, "json", False)),
         )
 
-    if not getattr(args, "paper", None):
-        print("Error: --paper is required (or use --list-detectors / --list-models).", file=sys.stderr)
-        return 1
-
+    problem = _prepare_check(args)
+    if problem:
+        return _failed(args, problem, EXIT_CODE_ERROR)
     _print_update_notice()
 
     from refchecker.claims.runner import ClaimCheckError
+    exit_code = EXIT_CODE_OK
     try:
-        claim_check = _claim_check_job(args)
-        output = asyncio.run(_analyze_paper(args))
-        if claim_check is not None:
-            _run_claim_check(claim_check, args, output)
-    except ConsentRequiredError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except (DetectorSelectionError, ClaimCheckError) as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except KeyboardInterrupt:
-        print("\nInterrupted.", file=sys.stderr)
-        return 130
+        # Anything a library prints belongs on stderr: stdout holds the result only.
+        with contextlib.redirect_stdout(sys.stderr):
+            claim_check = _claim_check_job(args)
+            try:
+                output = asyncio.run(_analyze_paper(args))
+                if claim_check is not None and _references_of(output):
+                    _run_claim_check(claim_check, args, output)
+            except KeyboardInterrupt:
+                output = _partial_output(args)
+                exit_code = EXIT_CODE_INTERRUPTED
+        if output is None:
+            return _failed(args, "interrupted before any reference was checked", EXIT_CODE_INTERRUPTED)
+        if output.get("extraction_status") == EXTRACTION_FAILED_STATUS:
+            exit_code = EXIT_CODE_EXTRACTION_FAILED
+        exports = [(path, _render_export(args, output, path)) for path in args.export or []]
+    except (ConsentRequiredError, CheckOptionError, DetectorSelectionError, ClaimCheckError) as e:
+        return _failed(args, e, EXIT_CODE_ERROR)
+    except (ValueError, OSError) as e:
+        # The paper itself could not be fetched or read: the same exit code as academic-refchecker.
+        return _failed(args, getattr(args, "_reported", None) or e, EXIT_CODE_EXTRACTION_FAILED)
     except Exception as e:  # noqa: BLE001
-        print(f"Error during check: {e}", file=sys.stderr)
         # Same shared crash report + one-line notice as academic-refchecker.
         from refchecker.utils.crash_report import print_crash_notice, record_crash
-        from refchecker.utils.extraction_status import EXIT_CODE_ERROR
         print_crash_notice(record_crash(e, source="cli"))
-        return EXIT_CODE_ERROR
+        return _failed(args, f"the check stopped: {e}", EXIT_CODE_ERROR)
 
     if args.json:
         json.dump(output, sys.stdout, indent=2, default=str, ensure_ascii=False)
         sys.stdout.write("\n")
     else:
         _print_human_report(output)
-    return 0
+    if exit_code == EXIT_CODE_EXTRACTION_FAILED:
+        print_error(output.get("extraction_failure_reason") or "no references could be read from the paper")
+    for path, content in exports:
+        try:
+            write_file_atomically(path, lambda handle, data=content: handle.write(data),
+                                  binary=isinstance(content, bytes))
+        except OSError as e:
+            print_error(f"could not write {path}: {e.strerror or e}")
+            return EXIT_CODE_ERROR
+        print(f"Written: {path}", file=sys.stderr)
+    if exit_code == EXIT_CODE_INTERRUPTED:
+        print("Interrupted.", file=sys.stderr)
+    return exit_code
+
+
+_EXPORT_FORMATS = {".html": "html", ".htm": "html", ".md": "md", ".pdf": "pdf", ".docx": "docx",
+                   ".json": "json", ".bib": "bibtex"}
+
+
+def _prepare_check(args):
+    """Validate the options and set up logging. Returns an error message, or None."""
+    from refchecker.core.refchecker import setup_logging
+    setup_logging(console_level=logging.INFO if args.debug else logging.ERROR)
+    if not args.debug:
+        # The check reports its own failure once, in plain words.
+        logging.getLogger("backend.refchecker_wrapper").setLevel(logging.CRITICAL)
+    if not args.paper:
+        return "nothing to check: give --paper (refchecker-webui check --help shows examples)"
+    if args.no_llm and (args.hallucination_provider or args.check_hallucinations):
+        if not args.hallucination_provider:
+            return "--check-hallucinations with --no-llm needs --hallucination-provider"
+    if args.corrections and not args.export:
+        return "--corrections has no effect without --export"
+    for path in args.export or []:
+        if os.path.splitext(path)[1].lower() not in _EXPORT_FORMATS:
+            return f"--export {path}: the name must end in {', '.join(_EXPORT_FORMATS)}"
+        problem = output_path_error(path)
+        if problem:
+            return problem
+    if args.paper == "-":
+        try:
+            args.paper = save_stdin_document()
+        except (OSError, ValueError) as e:
+            return str(e)
+        args._from_stdin = True
+    for option, variable in (("contact_email", "REFCHECKER_CONTACT_EMAIL"), ("ncbi_api_key", "NCBI_API_KEY"),
+                             ("s2_rps", "REFCHECKER_S2_RPS"), ("s2_max_attempts", "REFCHECKER_S2_MAX_ATTEMPTS")):
+        if getattr(args, option):
+            os.environ[variable] = str(getattr(args, option))
+    return _input_error(args.paper)
+
+
+def _failed(args, message, exit_code):
+    """Report a run without a result on stderr and, with --json, as the JSON document."""
+    print_error(message)
+    if args.json:
+        json.dump({"error": str(message), "exit_code": exit_code}, sys.stdout, indent=2, ensure_ascii=False)
+        sys.stdout.write("\n")
+    return exit_code
+
+
+def _partial_output(args):
+    """The result of an interrupted check: the references that were finished, or None."""
+    from backend.reference_status import effective_reference_status
+    finished = getattr(args, "_finished", None) or {}
+    references = [finished[index] for index in sorted(finished)
+                  if effective_reference_status(finished[index]) not in ("pending", "checking", "unchecked")]
+    if not references:
+        return None
+    statuses = [effective_reference_status(ref) for ref in references]
+    source_type, paper_source = _infer_source_type(args.paper)
+    return {
+        "paper_title": _paper_title({}, source_type, paper_source, args),
+        "paper_source": paper_source,
+        "source_type": source_type,
+        "interrupted": True,
+        "summary": {
+            "total_refs": getattr(args, "_expected", None) or len(references),
+            "processed_refs": len(references),
+            "errors_count": sum(len(ref.get("errors") or []) for ref in references),
+            "warnings_count": sum(len(ref.get("warnings") or []) for ref in references),
+            "suggestions_count": sum(len(ref.get("suggestions") or []) for ref in references),
+            "unverified_count": statuses.count("unverified"),
+            "hallucination_count": statuses.count("hallucination"),
+            "verified_count": statuses.count("verified") + statuses.count("suggestion"),
+        },
+        "references": references,
+    }
+
+
+def _render_export(args, output, path):
+    """The content of one ``--export`` file, from the web app's own export code."""
+    from backend import export
+    form = _EXPORT_FORMATS[os.path.splitext(path)[1].lower()]
+    if form == "json":
+        return json.dumps(output, indent=2, default=str, ensure_ascii=False) + "\n"
+    if form == "bibtex":
+        rows = export.serialize_reference_list(_references_of(output), form)
+        return "\n\n".join(row["formatted"] for row in rows) + "\n"
+    try:
+        return export.render_export(output, form, corrections=args.corrections)[0]
+    except export.PdfEngineUnavailableError as e:
+        raise CheckOptionError(str(e)) from e
 
 
 # ----------------------------------------------------------------------------
@@ -1225,11 +1462,12 @@ def run_check(args):
 # ----------------------------------------------------------------------------
 
 def build_parser():
-    parser = argparse.ArgumentParser(
+    parser = CliParser(
         prog="refchecker-webui",
         description="RefChecker backend: serve the Web UI/API, or check a paper from the CLI.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    _add_version(parser)
     subparsers = parser.add_subparsers(dest="command")
     build_serve_parser(subparsers)
     build_check_parser(subparsers)
@@ -1247,8 +1485,13 @@ def parse_args(argv=None):
         argv = sys.argv[1:]
     known_subcommands = {"serve", "check"}
     first_positional = next((a for a in argv if not a.startswith("-")), None)
-    wants_help = "-h" in argv or "--help" in argv
+    wants_help = "-h" in argv or "--help" in argv or "--version" in argv
 
+    if argv and argv[0] == "check":
+        # On its own, so an unknown option points to the help of ``check``.
+        args = build_check_parser().parse_args(argv[1:])
+        args.command = "check"
+        return args
     if first_positional in known_subcommands or wants_help:
         parser = build_parser()
         args = parser.parse_args(argv)
@@ -1282,10 +1525,13 @@ def main():
     except Exception:  # noqa: BLE001
         pass
     handler = getattr(args, "_handler", run_serve)
-    rc = handler(args)
-    if rc:
-        sys.exit(rc)
+    return handler(args) or 0
+
+
+def run():
+    """Entry point of the ``refchecker-webui`` command."""
+    leave(main())
 
 
 if __name__ == "__main__":
-    main()
+    run()

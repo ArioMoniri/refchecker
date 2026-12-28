@@ -28,7 +28,7 @@ from refchecker.core.hallucination_policy import (
 from refchecker.utils.arxiv_utils import get_bibtex_content
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
 from refchecker.utils.error_utils import is_note
-from refchecker.utils.extraction_status import is_extraction_failure_record
+from refchecker.utils.extraction_status import describe_extraction_failure, is_extraction_failure_record
 from refchecker.utils.text_files import read_text_file
 from refchecker.utils.text_utils import (
     detect_latex_bibliography_format,
@@ -845,7 +845,10 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         interrupted = False
         try:
             while completed < remaining:
-                result, pending_halluc = result_queue.get()
+                try:  # in short steps: Ctrl-C cannot interrupt an untimed get on Windows
+                    result, pending_halluc = result_queue.get(timeout=0.5)
+                except Empty:
+                    continue
                 if result is None:
                     completed += 1
                     continue
@@ -1306,6 +1309,20 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
         checker.last_bibliography_extraction_method = 'structured source'
         _record_bulk_extraction_failure(checker, None, job)
     return None
+
+
+def fetch_structured_references(checker: Any, spec_type: str, identifier: str) -> Any:
+    """The deposited reference list of one DOI, PMID, PMCID or OpenAlex work, ready to check.
+
+    Raises ``LookupError`` when no source holds a list and
+    ``corpus.SourceUnavailable`` when the sources could not be asked.
+    """
+    from refchecker.core import corpus
+
+    result = corpus.fetch_structured_paper(spec_type, identifier, sources=corpus.DEFAULT_STRUCTURED_SOURCES)
+    result.references = _parse_unstructured_references(
+        checker, list(result.references), BulkLLMExtractionBatcher(enabled=False))
+    return result
 
 
 #: What a structured source said about a reference besides its citation string.
@@ -1891,9 +1908,7 @@ def parse_references_bulk(checker: Any, bibliography_text: str, extraction_batch
 
     _set_reference_extraction_fatal(
         checker,
-        'Reference extraction failed: deterministic parsing produced zero references and '
-        f'no LLM extractor is configured (bibliography_text_chars={len(bibliography_text)}). '
-        'Configure an LLM extractor or use GROBID fallback for PDF inputs.',
+        describe_extraction_failure(extraction_method='text'),
     )
     return []
 
@@ -2485,7 +2500,7 @@ def _print_bulk_final_summary(checker: Any) -> None:
     payload = checker._build_structured_report_payload()
     flagged_count = payload['summary'].get('flagged_records', 0)
     _safe_print(f"\n" + '=' * 60)
-    _safe_print('FINAL SUMMARY')
+    _safe_print('SUMMARY OF AN INTERRUPTED RUN' if getattr(checker, 'interrupted', False) else 'FINAL SUMMARY')
     _safe_print('=' * 60)
     _safe_print(f'📄 Total papers processed: {checker.total_papers_processed}')
     _safe_print(f'Total references processed: {checker.total_references_processed}')
