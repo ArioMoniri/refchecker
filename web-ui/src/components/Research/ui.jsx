@@ -49,7 +49,7 @@ export function Checkbox({ id, label, hint, checked, onChange, disabled }) {
 export function SectionTitle({ children, action }) {
   return (
     <div className="flex items-center justify-between gap-2">
-      <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text-primary)' }}>
+      <h3 className="rc-section-title">
         {children}
       </h3>
       {action}
@@ -60,8 +60,7 @@ export function SectionTitle({ children, action }) {
 export function Card({ children, className = '' }) {
   return (
     <div
-      className={`rounded-xl p-4 space-y-3 ${className}`}
-      style={{ backgroundColor: 'var(--color-bg-primary)', border: '1px solid var(--color-border)' }}
+      className={`rc-card p-4 space-y-3 ${className}`}
     >
       {children}
     </div>
@@ -72,12 +71,12 @@ export function Stat({ label, value, sub, tone }) {
   return (
     <div
       className="rounded-lg px-3 py-2"
-      style={{ backgroundColor: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+      style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
     >
       <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
         {label}
       </div>
-      <div className="text-lg font-semibold" style={{ color: tone || 'var(--color-text-primary)' }}>
+      <div className="text-lg font-medium tabular-nums" style={{ color: tone || 'var(--color-text-primary)' }}>
         {value}
       </div>
       {sub && (
@@ -90,9 +89,9 @@ export function Stat({ label, value, sub, tone }) {
 }
 
 const STATUS_TONES = {
-  running: 'var(--color-accent)',
-  queued: 'var(--color-accent)',
-  completed: 'var(--color-success)',
+  running: 'var(--color-text-primary)',
+  queued: 'var(--color-text-primary)',
+  completed: 'var(--color-text-primary)',
   cancelled: 'var(--color-warning)',
   interrupted: 'var(--color-warning)',
   failed: 'var(--color-error)',
@@ -103,8 +102,8 @@ export function StatusBadge({ status }) {
   const tone = STATUS_TONES[status] || 'var(--color-text-muted)'
   return (
     <span
-      className="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full whitespace-nowrap"
-      style={{ color: tone, border: `1px solid ${tone}` }}
+      className="inline-flex items-center text-xs font-medium whitespace-nowrap"
+      style={{ color: tone }}
     >
       {STATUS_LABELS[status] || status || 'Unknown'}
     </span>
@@ -115,21 +114,14 @@ export function ProgressBar({ completed = 0, total = 0, label }) {
   const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0
   return (
     <div className="space-y-1">
-      <div className="flex justify-between text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+      <div className="flex justify-between text-xs tabular-nums" style={{ color: 'var(--color-text-secondary)' }}>
         <span>{label}</span>
         <span>
           {formatCount(completed)} / {formatCount(total)} ({pct}%)
         </span>
       </div>
-      <div
-        className="h-2 rounded-full overflow-hidden"
-        style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={total || 0}
-        aria-valuenow={completed}
-      >
-        <div className="h-full transition-all" style={{ width: `${pct}%`, backgroundColor: 'var(--color-accent)' }} />
+      <div className="rc-progress" role="progressbar" aria-label={label || 'Progress'} aria-valuemin={0} aria-valuemax={total || 0} aria-valuenow={completed}>
+        <span style={{ transform: `scaleX(${pct / 100})` }} />
       </div>
     </div>
   )

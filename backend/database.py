@@ -15,6 +15,12 @@ from typing import List, Optional, Dict, Any
 from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
+from backend.reference_status import (
+    FINAL_REFERENCE_STATUSES,
+    NOT_CHECKED_REFERENCE_STATUSES,
+    UNFINISHED_REFERENCE_STATUSES,
+)
+
 # Module logger. Several call sites in this file (Seen-Refs backstop,
 # fernet decrypt warnings, etc.) reference `logger` directly; without
 # this definition any check that hits those paths crashes with
@@ -197,7 +203,9 @@ def get_logs_dir() -> Path:
     return log_dir
 
 
-_FINAL_REFERENCE_STATUSES = {"error", "warning", "suggestion", "unverified", "verified", "hallucination"}
+def _base_reference_status(ref: Dict[str, Any]) -> str:
+    status = str(ref.get("status") or "").strip().lower()
+    return "hallucination" if status == "hallucinated" else status
 
 
 def _normalize_for_metadata_comparison(value: Any) -> str:
@@ -264,7 +272,7 @@ def _llm_found_metadata_matches_citation(ref: Dict[str, Any]) -> bool:
 
 
 def _get_effective_reference_status(ref: Dict[str, Any], is_complete: bool) -> str:
-    base_status = str(ref.get("status") or "").strip().lower()
+    base_status = _base_reference_status(ref)
     llm_match = _llm_found_metadata_matches_citation(ref)
 
     if ref.get("hallucination_check_pending") and not ref.get("hallucination_assessment"):
@@ -286,15 +294,17 @@ def _get_effective_reference_status(ref: Dict[str, Any], is_complete: bool) -> s
         return "error"
     if warnings:
         return "warning"
+    if base_status in UNFINISHED_REFERENCE_STATUSES:
+        return "unchecked" if is_complete else ("pending" if base_status == "pending" else "checking")
+    if base_status in NOT_CHECKED_REFERENCE_STATUSES:
+        return "unchecked"
+    if base_status not in FINAL_REFERENCE_STATUSES:
+        return "pending" if not base_status and not is_complete else "unknown"
     if suggestions:
         return "suggestion"
     if base_status in {"error", "warning", "suggestion"}:
         return "verified"
-    if base_status in _FINAL_REFERENCE_STATUSES:
-        return base_status
-    if base_status in {"pending", "checking", "in_progress", "queued", "processing", "started"}:
-        return "unchecked" if is_complete else ("pending" if base_status == "pending" else "checking")
-    return "verified"
+    return base_status
 
 
 def _compute_reference_buckets_from_results(
@@ -330,8 +340,12 @@ def _compute_reference_buckets_from_results(
     latest_results_by_index: Dict[Any, Dict[str, Any]] = {}
 
     for fallback_index, ref in enumerate(results):
-        status = str(ref.get("status") or "").strip().lower()
-        if not status or status in {"pending", "checking", "in_progress", "queued", "processing", "started"}:
+        status = _base_reference_status(ref)
+        if (
+            not status
+            or status in UNFINISHED_REFERENCE_STATUSES
+            or status in NOT_CHECKED_REFERENCE_STATUSES
+        ):
             continue
         ref_index = ref.get("index")
         if ref_index is None:
@@ -2530,23 +2544,19 @@ class Database:
         recomputing the rolled-up counters in lockstep so the history
         sidebar / Seen Refs tab don't drift from the actual results."""
         total = len(results)
-        refs_with_errors = sum(1 for r in results if (r.get("errors") or []))
-        refs_with_warnings_only = sum(1 for r in results if not (r.get("errors") or []) and (r.get("warnings") or []))
-        refs_with_suggestions_only = sum(1 for r in results if not (r.get("errors") or []) and not (r.get("warnings") or []) and (r.get("suggestions") or []))
-        refs_verified = sum(1 for r in results if (r.get("status") == "verified"))
-        errors_count = sum(len(r.get("errors") or []) for r in results)
-        warnings_count = sum(len(r.get("warnings") or []) for r in results)
-        suggestions_count = sum(len(r.get("suggestions") or []) for r in results)
-        unverified_count = sum(1 for r in results if r.get("status") == "unverified")
-        hallucination_count = sum(1 for r in results if r.get("status") == "hallucinated" or (r.get("hallucination_assessment") or {}).get("verdict", "").upper() == "LIKELY")
+        # The same counters as every other surface. Counting them here by hand
+        # filed each unverified reference under "errors".
+        buckets = _compute_reference_buckets_from_results(results, is_complete=True)
 
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             params = [
                 json.dumps(results, default=str),
-                total, errors_count, warnings_count, suggestions_count, unverified_count,
-                refs_with_errors, refs_with_warnings_only, refs_with_suggestions_only,
-                refs_verified, hallucination_count,
+                total, buckets["errors_count"], buckets["warnings_count"],
+                buckets["suggestions_count"], buckets["unverified_count"],
+                buckets["refs_with_errors"], buckets["refs_with_warnings_only"],
+                buckets["refs_with_suggestions_only"],
+                buckets["refs_verified"], buckets["hallucination_count"],
                 check_id,
             ]
             if user_id is None:

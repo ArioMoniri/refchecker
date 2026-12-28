@@ -133,7 +133,7 @@ describe('GapFinder — R17 dedup/validity guard', () => {
 
     // The "already in list" label shows and no Add affordance is offered.
     expect(screen.getByText(/already in list/i)).toBeInTheDocument()
-    expect(screen.queryByText('+ Add to references')).toBeNull()
+    expect(screen.queryByText('Add to references')).toBeNull()
   })
 
   it('hides the Add control for a suggestion with no title and no resolvable DOI (validity guard)', async () => {
@@ -143,7 +143,7 @@ describe('GapFinder — R17 dedup/validity guard', () => {
     render(<GapFinder checkId={CHECK_ID} references={refsWithDoi} />)
     fireEvent.click(screen.getByRole('button'))
     await screen.findByText(/can.t add/i)
-    expect(screen.queryByText('+ Add to references')).toBeNull()
+    expect(screen.queryByText('Add to references')).toBeNull()
   })
 
   it('surfaces "already in list" with the existing index when the backend rejects with 409', async () => {
@@ -163,7 +163,7 @@ describe('GapFinder — R17 dedup/validity guard', () => {
 
     // Open the preview, then confirm the add — which 409s. The Confirm-add
     // label is wrapped by LabelSizer (multiple spans), so target the button.
-    fireEvent.click(screen.getByText('+ Add to references'))
+    fireEvent.click(screen.getByText('Add to references'))
     const confirm = await screen.findByRole('button', { name: /confirm add/i })
     fireEvent.click(confirm)
 
@@ -240,7 +240,7 @@ describe('GapFinder — R18 commit renumber + download new list', () => {
     fireEvent.click(screen.getByRole('button'))
     await screen.findByText('A co-cited work')
 
-    fireEvent.click(screen.getByText('+ Add to references'))
+    fireEvent.click(screen.getByText('Add to references'))
     const confirm = await screen.findByRole('button', { name: /confirm add/i })
     fireEvent.click(confirm)
 
@@ -262,7 +262,7 @@ describe('GapFinder — R18 commit renumber + download new list', () => {
     render(<GapFinder checkId={CHECK_ID} references={refsWithDoi} />)
     fireEvent.click(screen.getByRole('button'))
     await screen.findByText('Author-year paper')
-    fireEvent.click(screen.getByText('+ Add to references'))
+    fireEvent.click(screen.getByText('Add to references'))
     const confirm = await screen.findByRole('button', { name: /confirm add/i })
     fireEvent.click(confirm)
 
@@ -295,10 +295,10 @@ describe('GapFinder — R18 commit renumber + download new list', () => {
     // No download button before any add.
     expect(screen.queryByText('Download new reference list')).toBeNull()
 
-    fireEvent.click(screen.getByText('+ Add to references'))
+    fireEvent.click(screen.getByText('Add to references'))
     const confirm = await screen.findByRole('button', { name: /confirm add/i })
     fireEvent.click(confirm)
-    await screen.findByText(/✓ Added/i)
+    await screen.findByText(/^Added/)
 
     // The download affordance now appears; clicking it pulls the renumbered list.
     const dlBtn = await screen.findByText('Download new reference list')

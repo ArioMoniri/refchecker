@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useRef } from 'react'
+import { prefersReducedMotion } from '../../utils/motion'
 
 /**
  * An in-modal animated walkthrough of the check results, drawn live on a
@@ -6,12 +7,11 @@ import { forwardRef, useEffect, useRef } from 'react'
  * share dialog and alongside an article's stats. Pure canvas +
  * requestAnimationFrame, no MediaRecorder/captureStream.
  *
- * R23: PLAY ONCE, THEN FREEZE. By default (`loop=false`) the animation runs a
+ * R23: PLAY ONCE, THEN FREEZE. The animation runs a
  * single pass — the progress `t` is CLAMPED to `min(1, …)` (no modulo) and the
  * rAF loop is cancelled once `t === 1`, holding the final fully-drawn frame so
  * the top of the share banner never blanks. Re-mounting the component (via a
- * `key` change on open) replays it once, then holds again. Pass `loop` to keep
- * the old continuous-loop behaviour.
+ * `key` change on open) replays it once, then holds again.
  *
  * Counts are NOT recomputed here — they are read verbatim from the `stats`
  * prop, which every call site derives from the SAME authoritative summary the
@@ -19,13 +19,16 @@ import { forwardRef, useEffect, useRef } from 'react'
  * animation always match the numbers in the summary bar.
  */
 const C = {
-  bg: '#0f1117', fg: '#f3f4f6', muted: '#9aa0ad',
-  verified: '#22c55e', warning: '#f59e0b', error: '#ef4444', accent: '#10a37f',
-  ai: '#ef4444', mixed: '#f59e0b', human: '#22c55e',
+  // A picture, not interface: always the dark palette of index.css, so a
+  // saved frame looks the same in either theme.
+  bg: '#141716', fg: '#e9eeec', muted: '#97a29d',
+  verified: '#3cc9a0', warning: '#f2b84b', error: '#ff8a8a', accent: '#3cc9a0',
+  hallucination: '#ff9e5e',
+  ai: '#ff8a8a', mixed: '#f2b84b', human: '#e9eeec',
 }
 const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2)
 
-const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, stats = {}, aiBand, aiScore, height = 248, loop = false }, fwdRef) {
+const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, stats = {}, aiBand, aiScore, height = 248 }, fwdRef) {
   const ref = useRef(null)
   const rafRef = useRef(0)
   const startRef = useRef(0)
@@ -49,7 +52,8 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
     canvas.width = Math.round(W * dpr)
     canvas.height = Math.round(H * dpr)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    const DUR = 5200
+    const DUR = 1600
+    const still = prefersReducedMotion()
 
     // ---- Layout — every element is placed relative to a fixed padding and the
     // real canvas height, so nothing overlaps or clips regardless of `height`.
@@ -73,6 +77,7 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
     const chipLblX = chipsX + 42
     const chipGap = Math.min(34, (bandBottom - bandTop) / 3)
     const chipsTop = bandMidY - chipGap   // three rows centred on the gauge
+    const chipCol = 168                   // the second column of counts
 
     const total = Math.max(0, stats.total || 0)
     const verified = stats.verified || 0
@@ -88,22 +93,22 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
       ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.stroke()
       ctx.lineCap = 'butt'
       ctx.fillStyle = C.fg; ctx.textAlign = 'center'
-      ctx.font = `700 ${Math.round(r * 0.46)}px -apple-system,Segoe UI,Roboto,sans-serif`
+      ctx.font = `600 ${Math.round(r * 0.46)}px -apple-system,Segoe UI,Roboto,sans-serif`
       ctx.fillText(label, cx, cy + 5)
       if (sub) { ctx.fillStyle = C.muted; ctx.font = '11px -apple-system,Segoe UI,Roboto,sans-serif'; ctx.fillText(sub, cx, cy + r * 0.42 + 12) }
     }
 
     const frame = (now) => {
       if (!startRef.current) startRef.current = now
-      // R23: clamp to a single pass (no modulo). When `loop` is set keep the
-      // old continuous behaviour; otherwise `t` saturates at 1 and we freeze.
+      // R23: clamp to a single pass : `t` saturates at 1 and we freeze.
       const elapsed = (now - startRef.current) / DUR
-      const t = loop ? (elapsed % 1) : Math.min(1, elapsed)
+      // Reduced motion: draw the finished picture, with no counting numbers.
+      const t = still ? 1 : Math.min(1, elapsed)
       ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H)
 
       // Brand mark
       ctx.fillStyle = C.accent; ctx.textAlign = 'left'
-      ctx.font = '700 17px -apple-system,Segoe UI,Roboto,sans-serif'
+      ctx.font = '600 17px -apple-system,Segoe UI,Roboto,sans-serif'
       ctx.fillText('RefChecker', PAD, headerY)
 
       // Document title (clipped to the canvas width so it never overruns)
@@ -111,29 +116,44 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
       ctx.save()
       ctx.beginPath(); ctx.rect(PAD, titleY - 22, W - PAD * 2, 30); ctx.clip()
       ctx.fillStyle = C.fg; ctx.globalAlpha = s1
-      ctx.font = '700 22px -apple-system,Segoe UI,Roboto,sans-serif'
-      ctx.fillText((title || 'Reference report').slice(0, 52), PAD, titleY - (1 - s1) * 10)
+      ctx.font = '600 22px -apple-system,Segoe UI,Roboto,sans-serif'
+      let heading = title || 'Reference report'
+      const fits = (text) => !ctx.measureText || ctx.measureText(text).width <= W - PAD * 2
+      if (!fits(heading)) {
+        while (heading.length > 1 && !fits(`${heading}…`)) heading = heading.slice(0, -1)
+        heading = `${heading.trimEnd()}…`
+      }
+      ctx.fillText(heading, PAD, titleY - (1 - s1) * 10)
       ctx.restore()
       ctx.globalAlpha = 1
 
       // Verified gauge
       const s2 = ease(Math.max(0, Math.min(1, (t - 0.2) / 0.3)))
-      gauge(gaugeCx, gaugeCy, gaugeR, verFrac * s2, C.verified, `${Math.round(verFrac * 100 * s2)}%`, 'verified')
+      // The ring fills; the number is the final one from the start, because the
+      // values in between were never results.
+      ctx.globalAlpha = s2
+      gauge(gaugeCx, gaugeCy, gaugeR, verFrac * s2, C.verified, `${Math.round(verFrac * 100)}%`, 'verified')
+      ctx.globalAlpha = 1
 
-      // Count chips: references / warnings / errors — straight from `stats`.
+      // Count chips — straight from `stats`.
       const s3 = Math.max(0, Math.min(1, (t - 0.4) / 0.3))
       const chips = [
         [total, 'references', C.fg],
         [stats.warnings || 0, 'warnings', C.warning],
         [stats.errors || 0, 'errors', C.error],
+        [stats.unverified || 0, 'unverified', C.fg],
+        [stats.hallucinated || 0, 'likely hallucinated', C.hallucination],
+        // Only when there are some: a finished run has a result for each.
+        ...(stats.withoutResult ? [[stats.withoutResult, 'without a result', C.muted]] : []),
       ]
       chips.forEach((c, i) => {
-        const a = Math.max(0, Math.min(1, (s3 * 3) - i)); ctx.globalAlpha = a
-        const y = chipsTop + i * chipGap
-        ctx.fillStyle = c[2]; ctx.font = '700 22px -apple-system,Segoe UI,Roboto,sans-serif'; ctx.textAlign = 'left'
-        ctx.fillText(String(c[0]), chipNumX, y)
+        const a = Math.max(0, Math.min(1, (s3 * chips.length) - i)); ctx.globalAlpha = a
+        const y = chipsTop + (i % 3) * chipGap
+        const dx = Math.floor(i / 3) * chipCol
+        ctx.fillStyle = c[2]; ctx.font = '600 22px -apple-system,Segoe UI,Roboto,sans-serif'; ctx.textAlign = 'left'
+        ctx.fillText(String(c[0]), chipNumX + dx, y)
         ctx.fillStyle = C.muted; ctx.font = '14px -apple-system,Segoe UI,Roboto,sans-serif'
-        ctx.fillText(c[1], chipLblX, y - 1)
+        ctx.fillText(c[1], chipLblX + dx, y - 1)
         ctx.globalAlpha = 1
       })
 
@@ -143,13 +163,13 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
         const yAi = H - PAD - 6
         ctx.fillStyle = C.muted; ctx.textAlign = 'left'; ctx.font = '13px -apple-system,Segoe UI,Roboto,sans-serif'
         ctx.fillText('AI-text likelihood', PAD, yAi)
-        ctx.fillStyle = bandColor; ctx.font = '700 15px -apple-system,Segoe UI,Roboto,sans-serif'
-        ctx.fillText(`${aiBand.toUpperCase()}${aiPct != null ? ` · ${aiPct}` : ''}`, PAD + 132, yAi)
+        ctx.fillStyle = bandColor; ctx.font = '600 15px -apple-system,Segoe UI,Roboto,sans-serif'
+        ctx.fillText(`${aiBand.charAt(0).toUpperCase()}${aiBand.slice(1)}${aiPct != null ? ` · ${aiPct}` : ''}`, PAD + 132, yAi)
         ctx.globalAlpha = 1
       }
       // R23: once a single pass has completed, hold the final frame and STOP
       // the rAF loop — the canvas stays mounted so the banner never blanks.
-      if (!loop && t >= 1) {
+      if (still || t >= 1) {
         cancelAnimationFrame(rafRef.current)
         rafRef.current = 0
         return
@@ -158,11 +178,13 @@ const ShareAnimationCanvas = forwardRef(function ShareAnimationCanvas({ title, s
     }
     rafRef.current = requestAnimationFrame(frame)
     return () => { cancelAnimationFrame(rafRef.current); startRef.current = 0 }
-  }, [title, stats, aiBand, aiScore, height, loop])
+  }, [title, stats, aiBand, aiScore, height])
 
   return (
     <canvas
       ref={setCanvas}
+      role="img"
+      aria-label={`${stats.verified || 0} of ${stats.total || 0} references verified, ${stats.warnings || 0} with warnings, ${stats.errors || 0} with errors, ${stats.unverified || 0} unverified, ${stats.hallucinated || 0} likely hallucinated${stats.withoutResult ? `, ${stats.withoutResult} without a result` : ''}`}
       width={560}
       height={height}
       style={{ width: '100%', borderRadius: 10, border: '1px solid var(--color-border)', display: 'block' }}

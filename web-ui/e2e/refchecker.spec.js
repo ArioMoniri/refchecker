@@ -176,7 +176,7 @@ test.describe('RefChecker Web UI', () => {
     await submitButton.click();
 
     // Should show cancel button (indicating checking state)
-    await expect(page.getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
   });
 
   test('isolates concurrent sessions, history clicks, and per-paper references', async ({ page }) => {
@@ -316,7 +316,7 @@ test.describe('RefChecker Web UI', () => {
     await expect(page.getByText('Summary')).toBeVisible();
     
     // Find the summary section container and measure its height
-    const summarySection = page.locator('.rounded-lg.border.p-3').first();
+    const summarySection = page.locator('.rc-summary').first();
     await expect(summarySection).toBeVisible();
     
     const initialBoundingBox = await summarySection.boundingBox();

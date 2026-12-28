@@ -7,7 +7,7 @@ function Metric({ label, metric }) {
   return (
     <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
       <span>{label}: </span>
-      <span className="font-semibold" style={{ color: 'var(--color-text-primary)' }}>
+      <span className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
         {formatPercent(value)}
       </span>
       {value !== null && value !== undefined && (
@@ -19,7 +19,7 @@ function Metric({ label, metric }) {
 
 function ConfusionMatrix({ rule }) {
   const cell = (value, tone) => (
-    <td className="text-center py-1 px-2 font-semibold" style={{ color: tone || 'var(--color-text-primary)' }}>
+    <td className="text-center py-1 px-2 font-medium" style={{ color: tone || 'var(--color-text-primary)' }}>
       {formatCount(value)}
     </td>
   )

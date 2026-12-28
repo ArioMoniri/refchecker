@@ -162,36 +162,15 @@ describe('ArticleAssistant — segmented tabs + Send stability (R33/R52)', () =>
     configState.getSelectedChatConfig = vi.fn(() => ({ id: 1 }))
   })
 
-  it('renders Summarize|Chat as a non-reflowing macOS segmented control with a hidden bold sizer', () => {
-    open()
-    const tabs = screen.getAllByRole('tab')
-    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false'])
-    // Each tab carries a hidden 600-weight sizer that reserves the active width
-    // so switching weight (active↔inactive) can never shift either tab (§3.4b).
-    tabs.forEach((tab) => {
-      const sizer = tab.querySelector('span[aria-hidden="true"]')
-      expect(sizer).toBeTruthy()
-      expect(sizer.style.fontWeight).toBe('600')
-      expect(sizer.style.visibility).toBe('hidden')
-      // The active indicator is a background fill on the segment, NOT an added
-      // border (a border would add box height and reflow).
-      expect(tab.className).toContain('rc-segment')
-      expect(tab.style.border).toBe('')
-    })
-  })
-
-  it('switching Summarize↔Chat moves the fill via aria-selected only — no geometry change', () => {
+  it('switches Summarize and Chat with the shared segmented tabs', () => {
     open()
     const [summarize, chat] = screen.getAllByRole('tab')
-    // The visible label weight is the only thing that changes; the reserved
-    // (hidden) width is identical on both tabs regardless of which is active.
+    expect([summarize, chat].map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+
     fireEvent.click(chat)
-    expect(chat.getAttribute('aria-selected')).toBe('true')
-    expect(summarize.getAttribute('aria-selected')).toBe('false')
-    // Both tabs still expose their hidden bold sizer (width still reserved).
-    screen.getAllByRole('tab').forEach((t) => {
-      expect(t.querySelector('span[aria-hidden="true"]').style.fontWeight).toBe('600')
-    })
+    expect([summarize, chat].map((t) => t.getAttribute('aria-selected'))).toEqual(['false', 'true'])
+    // The label weight does not change with the state, so no tab can reflow.
+    expect(summarize.style.fontWeight).toBe(chat.style.fontWeight)
   })
 
   it('Send is a fixed-minWidth primary pill that does not resize across enabled/disabled', () => {

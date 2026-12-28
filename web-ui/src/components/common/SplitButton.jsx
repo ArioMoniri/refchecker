@@ -8,9 +8,8 @@ import IconButton from './IconButton'
  * Resolving "identical at rest" vs. the always-reserved caret (§3.2 option A):
  * the caret/divider only EXIST after the first result. Pre-result the group is a
  * lone pill, visually identical to the sibling action pills. When `caret` turns
- * true the caret fades+slides in (opacity 0→1, translateX(-4px)→0) over 120ms,
- * and the main segment's right corners flatten 8px→0 over the same 120ms, so the
- * main segment's LEFT edge never moves. The caret is explicitly exempt from the
+ * true the caret fades and slides out of the main segment (.rc-caret-in), whose
+ * right corners go square at once; its LEFT edge never moves. The caret is explicitly exempt from the
  * "identical at rest" criterion because at rest it does not exist.
  *
  * @param {React.ReactNode} main      a <Button size="pill"> element (the main segment)
@@ -40,7 +39,7 @@ export default function SplitButton({
       <span style={{ display: 'inline-flex', alignItems: 'stretch', width: fullWidth ? '100%' : undefined }}>
         {/* The main segment. When the caret exists, flatten its right corners and
             drop its right border so exactly one 1px divider shows; the caret keeps
-            its left border. The transition makes that corner flatten smoothly. */}
+            its left border. */}
         <span
           style={{
             display: 'inline-flex',
@@ -49,7 +48,6 @@ export default function SplitButton({
             borderRadius: caret
               ? 'var(--control-radius) 0 0 var(--control-radius)'
               : 'var(--control-radius)',
-            transition: 'border-radius 120ms ease',
           }}
         >
           {main}
@@ -72,7 +70,7 @@ export default function SplitButton({
             }}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="6 9 12 15 18 9" />
             </svg>
           </IconButton>

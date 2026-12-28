@@ -49,7 +49,7 @@ vi.mock('../../stores/useStyleStore', () => ({ useStyleStore: mkStore(styleState
 import CorrectionsView from './CorrectionsView'
 
 // One flagged reference so `categorized` is non-empty and the toolbar (which
-// hosts the "+ Add reference" toggle) renders instead of the empty state.
+// hosts the "Add reference" toggle) renders instead of the empty state.
 const FLAGGED_REFS = [{
   id: 'ref-1', index: 0, title: 'A Flagged Reference', status: 'error',
   errors: [{ error_type: 'doi', error_details: 'DOI mismatch' }],
@@ -65,8 +65,8 @@ beforeEach(() => {
 afterEach(() => { alertSpy.mockRestore() })
 
 const openAddForm = async () => {
-  // The "+ Add reference" toggle button reveals the manual-add form.
-  fireEvent.click(screen.getByRole('button', { name: /\+ add reference/i }))
+  // The "Add reference" toggle button reveals the manual-add form.
+  fireEvent.click(screen.getByRole('button', { name: 'Add reference' }))
   return screen.findByPlaceholderText('Title')
 }
 
@@ -104,7 +104,7 @@ describe('CorrectionsView — references without a correction', () => {
 })
 
 describe('CorrectionsView — R17 add-form 409 duplicate surfacing', () => {
-  it('alerts "already reference [N]" when the backend rejects the manual add with 409', async () => {
+  it('shows "already reference [N]" when the backend rejects the manual add with 409', async () => {
     const err = new Error('Request failed with status code 409')
     err.response = { status: 409, data: { duplicate: true, existing_index: 4, message: 'Already reference [4] in this check.' } }
     addReferenceToCheck.mockRejectedValue(err)
@@ -114,13 +114,14 @@ describe('CorrectionsView — R17 add-form 409 duplicate surfacing', () => {
     fireEvent.change(titleInput, { target: { value: 'Attention Is All You Need' } })
     fireEvent.click(screen.getByText('Save reference'))
 
-    await waitFor(() => expect(alertSpy).toHaveBeenCalled())
-    expect(alertSpy.mock.calls[0][0]).toMatch(/already reference \[4\]/i)
-    // The friendly duplicate message wins over a generic "Add failed".
-    expect(alertSpy.mock.calls[0][0]).not.toMatch(/add failed/i)
+    // Shown in the page, next to the list, not in a browser alert.
+    expect(await screen.findByRole('status')).toHaveTextContent(/already reference \[4\]/i)
+    // The friendly duplicate message wins over the generic failure.
+    expect(screen.queryByText(/couldn't add the reference/i)).toBeNull()
+    expect(alertSpy).not.toHaveBeenCalled()
   })
 
-  it('a successful add does not alert (no false duplicate path)', async () => {
+  it('a successful add shows no message (no false duplicate path)', async () => {
     addReferenceToCheck.mockResolvedValue({ data: { reference: { id: 'manual-1' }, inserted_index: 2 } })
 
     render(<CorrectionsView references={FLAGGED_REFS} isCheckComplete={true} />)
@@ -130,5 +131,19 @@ describe('CorrectionsView — R17 add-form 409 duplicate surfacing', () => {
 
     await waitFor(() => expect(addReferenceToCheck).toHaveBeenCalled())
     expect(alertSpy).not.toHaveBeenCalled()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('says what failed and why when the server refuses', async () => {
+    const err = new Error('Request failed')
+    err.response = { status: 500, data: { detail: 'The database is locked.' } }
+    addReferenceToCheck.mockRejectedValue(err)
+
+    render(<CorrectionsView references={FLAGGED_REFS} isCheckComplete={true} />)
+    fireEvent.change(await openAddForm(), { target: { value: 'Example work' } })
+    fireEvent.click(screen.getByText('Save reference'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't add the reference. The database is locked.")
   })
 })

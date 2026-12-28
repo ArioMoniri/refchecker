@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import StatsSection from './StatsSection'
 import HealthBadge from './HealthBadge'
 import { useCheckStore } from '../../stores/useCheckStore'
+import { useStyleStore } from '../../stores/useStyleStore'
 import { downloadAsFile } from '../../utils/formatters'
 
 vi.mock('../../utils/formatters', async () => ({
@@ -86,16 +87,6 @@ vi.mock('../../utils/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }))
 
-// HealthBadge animates the score with anime.js; stub it so the badge renders
-// the final value synchronously and the tooltip counts are stable to assert.
-vi.mock('animejs', () => ({
-  default: (opts) => {
-    if (opts && typeof opts.update === 'function') opts.update()
-    if (opts && typeof opts.complete === 'function') opts.complete()
-    return { pause: vi.fn() }
-  },
-}))
-
 vi.mock('../../stores/useCheckStore', () => {
   const state = { statusFilter: [], setStatusFilter: vi.fn() }
   const useCheckStore = (selector) => selector ? selector(state) : state
@@ -170,21 +161,36 @@ describe('StatsSection warning count excludes refs that also have errors', () =>
     // The error badge should show 3 (refs with errors)
     // The warning badge should show 2 (refs with warnings ONLY, not 4)
     // The verified badge should show 1
-    const badges = screen.getAllByRole('button')
-    // Verified, Errors, Warnings badges (+ Export button)
-    // Find the text content of all badge-like buttons
-    const badgeTexts = badges.map(b => b.textContent.trim())
-
-    // Verified=1, Errors=3, Warnings=2
-    expect(badgeTexts).toContain('1')
-    expect(badgeTexts).toContain('3')
-    expect(badgeTexts).toContain('2')
+    // Each toggle carries its count and its verdict, so read both together.
+    expect(screen.getByRole('button', { name: '1 Verified' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '3 Errors' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '2 Warnings' })).toBeTruthy()
     // Warnings should NOT show 4 (inclusive would count refs with both errors+warnings)
-    expect(badgeTexts).not.toContain('4')
+    expect(screen.queryByRole('button', { name: /^4 / })).toBeNull()
   })
 })
 
 // R16 (F2): the Citation-health badge and the Summary chips must agree —
+describe('citation health and unfinished runs', () => {
+  const refs = [{ index: 1, title: 'A', status: 'verified' }, { index: 2, title: 'B', status: 'pending' }]
+  const show = (stats, isComplete) => render(
+    <StatsSection stats={stats} isComplete={isComplete} references={refs} healthBadge={<span>Citation health</span>} />,
+  )
+
+  it('gives no score while running or after a run that stopped early', () => {
+    const { rerender } = show({ total_refs: 2, processed_refs: 1 }, false)
+    expect(screen.queryByText('Citation health')).toBeNull()
+    rerender(<StatsSection stats={{ total_refs: 2, processed_refs: 1 }} isComplete references={refs} healthBadge={<span>Citation health</span>} />)
+    expect(screen.queryByText('Citation health')).toBeNull()
+    expect(screen.getByText(/This run stopped early/)).toBeInTheDocument()
+  })
+
+  it('gives the score once every reference has a result', () => {
+    show({ total_refs: 2, processed_refs: 2 }, true)
+    expect(screen.getByText('Citation health')).toBeInTheDocument()
+  })
+})
+
 // HealthBadge.computeScore must bucket refs warnings-ONLY (a ref with both an
 // error and a warning is an error ref, not also a warning ref), exactly like
 // the StatsSection chips. Before the fix the badge tooltip read 4 warnings
@@ -616,5 +622,85 @@ describe('StatsSection does NOT render the walkthrough video inline', () => {
     )
     expect(screen.queryByTestId('stats-video')).toBeNull()
     expect(animationProps.length).toBe(0)
+  })
+})
+
+describe('StatsSection keeps verdicts honest', () => {
+  it('shows each count once, with a mark, a word and a hedge for hallucination', () => {
+    const references = [
+      makeRef('verified'),
+      makeRef('unverified', { errors: [{ error_type: 'unverified' }] }),
+      makeRef('hallucination', { hallucination_assessment: { verdict: 'LIKELY' } }),
+    ]
+    render(<StatsSection stats={{ total_refs: 3, processed_refs: 3 }} isComplete references={references} />)
+
+    expect(screen.getByRole('button', { name: '1 Likely hallucinated' })).toHaveTextContent('Likely hallucinated')
+    expect(screen.getByRole('button', { name: '1 Unverified' })).toBeTruthy()
+    expect(screen.getByText('of 3')).toBeTruthy()
+    const marks = screen.getByRole('group', { name: /filter references/i }).querySelectorAll('[data-status]')
+    expect(new Set([...marks].map(m => m.dataset.status)).size).toBe(marks.length)
+  })
+
+  it('says so next to the totals when a run stopped early', () => {
+    render(
+      <StatsSection
+        stats={{ total_refs: 24, processed_refs: 10 }}
+        isComplete
+        references={[makeRef('verified'), makeRef('pending')]}
+      />
+    )
+    expect(screen.getByText('10/24 checked')).toBeTruthy()
+    expect(screen.getByText(/stopped early/)).toBeTruthy()
+  })
+
+  it('explains that Zotero always gets corrected metadata, as visible text', () => {
+    render(<StatsSection stats={{ total_refs: 1, processed_refs: 1 }} isComplete references={[makeRef('verified')]} />)
+    fireEvent.click(screen.getByTitle('Export results'))
+    expect(screen.getByText(/Always sends the corrected metadata/)).toBeTruthy()
+    expect(screen.getByText('Original bibliography (as cited)')).toBeTruthy()
+    expect(screen.getByText('Corrected bibliography (verifier-fixed)')).toBeTruthy()
+  })
+})
+
+describe('StatsSection leaves nothing out', () => {
+  const hallucinated = {
+    title: 'Example study', status: 'hallucination', errors: [{ error_type: 'unverified' }], hallucination_assessment: { verdict: 'LIKELY' },
+  }
+
+  it('says when a reference is in two counts', () => {
+    render(<StatsSection isComplete stats={{ total_refs: 3, processed_refs: 3 }}
+      references={[{ status: 'verified' }, { status: 'unverified' }, hallucinated]} />)
+    expect(screen.getByRole('button', { name: '2 Unverified' })).toBeInTheDocument()
+    expect(screen.getByText(/Unverified includes 1 reference also counted under another verdict/)).toBeInTheDocument()
+  })
+
+  it('names the references without a verdict in the bar', () => {
+    render(<StatsSection isComplete runStatus="cancelled" stats={{ total_refs: 4, processed_refs: 1 }}
+      references={[{ status: 'verified' }, { status: 'pending' }, { status: 'cancelled' }, { status: 'odd' }]} />)
+    expect(screen.getByRole('img', { name: 'Share of 4 references by verdict: Verified 1, Not checked 2, Unknown 1' })).toBeInTheDocument()
+  })
+
+  it('counts the differences the citation style allows, in words', () => {
+    useStyleStore.setState({ format: 'vancouver' })
+    render(<StatsSection isComplete stats={{ total_refs: 1, processed_refs: 1 }} references={[{
+      status: 'warning', venue: 'J Example Stud',
+      warnings: [{ error_type: 'venue', error_details: 'Venue mismatch', cited_value: 'J Example Stud', actual_value: 'Journal of Example Studies' }],
+    }]} />)
+    expect(screen.getByText(/1 difference allowed by the citation style \(Vancouver\) is not counted/)).toBeInTheDocument()
+    useStyleStore.setState({ format: 'plaintext' })
+  })
+
+  it('does not call a finished run stopped because a reference was added to it', () => {
+    render(<StatsSection isComplete runStatus="completed" stats={{ total_refs: 2, processed_refs: 1 }}
+      references={[{ status: 'verified' }, { id: 'manual-1', status: 'pending' }]} />)
+    expect(screen.getByText('1 added reference has not been checked yet.')).toBeInTheDocument()
+    expect(screen.queryByText(/stopped early/)).toBeNull()
+  })
+
+  it('scores only the references that have a result', () => {
+    render(<HealthBadge references={[{ status: 'verified' }, { status: 'timeout' }, { status: 'odd' }]} />)
+    expect(screen.getByRole('img', { name: /Citation health 100%.*1 total · 2 without a result, not scored/ })).toBeInTheDocument()
+    render(<HealthBadge references={[{ status: 'odd' }]} />)
+    expect(screen.getByRole('img', { name: 'Citation health: not available' })).toBeInTheDocument()
   })
 })

@@ -1,5 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { isEventInside } from '../../utils/clickOutside'
+import Icon from './Icon'
 
 const MAX_VISIBLE = 200
 
@@ -30,6 +32,10 @@ function normalizeEntries(entries) {
  * in the list, so a model released after this build is never blocked. The
  * list only offers suggestions, taken from the provider's live model list
  * (or the curated fallback when that lookup fails), and the badge says which.
+ * `defaultModel` is the id the server uses when the box is left empty.
+ *
+ * The list is portalled to <body> so a scrolling dialog cannot cut it off, and
+ * solid because it holds text to compare.
  */
 export default function ModelCombobox({
   id,
@@ -42,11 +48,15 @@ export default function ModelCombobox({
   error = null,
   note = null,
   onRefresh,
+  defaultModel = null,
   placeholder = '',
   disabled = false,
 }) {
   const listId = useId()
   const rootRef = useRef(null)
+  const inputRef = useRef(null)
+  const listRef = useRef(null)
+  const [place, setPlace] = useState(null)
   const [open, setOpen] = useState(false)
   const [filtering, setFiltering] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
@@ -67,11 +77,42 @@ export default function ModelCombobox({
   useEffect(() => {
     if (!open) return undefined
     const onPointerDown = (event) => {
-      if (rootRef.current && !isEventInside(event, rootRef.current)) setOpen(false)
+      if (rootRef.current && !isEventInside(event, rootRef.current)
+        && !(listRef.current && isEventInside(event, listRef.current))) setOpen(false)
     }
     document.addEventListener('mousedown', onPointerDown)
     return () => document.removeEventListener('mousedown', onPointerDown)
   }, [open])
+
+  useLayoutEffect(() => {
+    if (!open) return undefined
+    const compute = () => {
+      const box = inputRef.current?.getBoundingClientRect()
+      if (!box) return
+      const below = window.innerHeight - box.bottom - 12
+      const above = box.top - 12
+      const up = below < 200 && above > below
+      setPlace({
+        left: box.left,
+        width: box.width,
+        maxHeight: Math.min(320, Math.max(120, up ? above : below)),
+        ...(up ? { bottom: window.innerHeight - box.top + 4 } : { top: box.bottom + 4 }),
+      })
+    }
+    compute()
+    window.addEventListener('resize', compute)
+    window.addEventListener('scroll', compute, true)
+    return () => {
+      window.removeEventListener('resize', compute)
+      window.removeEventListener('scroll', compute, true)
+    }
+  }, [open])
+
+  const moveTo = (index) => {
+    setActiveIndex(index)
+    // Only for keys: scrolling under a resting mouse would change the highlight.
+    requestAnimationFrame(() => document.getElementById(`${listId}-${index}`)?.scrollIntoView?.({ block: 'nearest' }))
+  }
 
   const choose = (modelId) => {
     onChange(modelId)
@@ -96,7 +137,11 @@ export default function ModelCombobox({
       }
       if (visible.length === 0) return
       const step = event.key === 'ArrowDown' ? 1 : -1
-      setActiveIndex(prev => (prev + step + visible.length) % visible.length)
+      moveTo(activeIndex < 0 && step < 0 ? visible.length - 1 : (activeIndex + step + visible.length) % visible.length)
+    } else if ((event.key === 'Home' || event.key === 'End') && open && activeIndex >= 0) {
+      // Without a highlighted option these keep moving the text cursor.
+      event.preventDefault()
+      moveTo(event.key === 'Home' ? 0 : visible.length - 1)
     } else if (event.key === 'Enter') {
       // Only intercept Enter when a suggestion is highlighted; otherwise the
       // typed id stands and the surrounding form submits as usual.
@@ -114,9 +159,9 @@ export default function ModelCombobox({
   const badge = loading
     ? { label: 'Loading…', color: 'var(--color-text-muted)' }
     : source === 'live'
-      ? { label: 'Live list', color: 'var(--color-success, #22c55e)' }
+      ? { label: 'Live list', color: 'var(--color-text-secondary)' }
       : source === 'fallback'
-        ? { label: 'Fallback list', color: 'var(--color-warning, #f59e0b)' }
+        ? { label: 'Fallback list', color: 'var(--color-warning)' }
         : null
 
   const status = loading
@@ -132,6 +177,7 @@ export default function ModelCombobox({
       <div className="flex gap-2">
         <div className="relative flex-1 min-w-0">
           <input
+            ref={inputRef}
             type="text"
             id={id}
             name={name}
@@ -149,24 +195,16 @@ export default function ModelCombobox({
             onClick={() => setOpen(true)}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
-            className="w-full px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
-            style={{
-              backgroundColor: 'var(--color-bg-secondary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-            }}
+            className="rc-input"
           />
-          {open && (
+          {open && createPortal(
             <ul
+              ref={listRef}
               id={listId}
               role="listbox"
               aria-label="Available models"
-              className="absolute z-20 left-0 right-0 mt-1 rounded-lg border shadow-lg overflow-y-auto"
-              style={{
-                maxHeight: '15rem',
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: 'var(--color-border)',
-              }}
+              className="rc-combo-list"
+              style={place || { visibility: 'hidden' }}
             >
               {isCustom && visible.length === 0 && (
                 <li
@@ -177,6 +215,8 @@ export default function ModelCombobox({
                 </li>
               )}
               {visible.map((item, index) => {
+                const isDefault = item.id === defaultModel
+                const detailsId = `${listId}-${index}-details`
                 const details = [item.created, formatContext(item.context_window)].filter(Boolean).join(' · ')
                 const showName = item.display_name && item.display_name !== item.id
                 return (
@@ -186,30 +226,30 @@ export default function ModelCombobox({
                     role="option"
                     aria-label={item.id}
                     aria-selected={item.id === typed}
+                    aria-describedby={showName || details || isDefault ? detailsId : undefined}
                     // mousedown, not click: the choice must land before the input blurs.
                     onMouseDown={(event) => { event.preventDefault(); choose(item.id) }}
                     onMouseEnter={() => setActiveIndex(index)}
-                    className="px-3 py-2 cursor-pointer flex items-baseline justify-between gap-3"
+                    className="px-3 py-2 cursor-pointer flex items-center justify-between gap-3"
                     style={{
-                      backgroundColor: index === activeIndex ? 'var(--color-bg-secondary)' : 'transparent',
+                      backgroundColor: index === activeIndex ? 'var(--color-bg-tertiary)' : 'transparent',
                       color: 'var(--color-text-primary)',
                     }}
                   >
                     <span className="min-w-0">
-                      <span className="block text-sm truncate" style={{ fontWeight: item.id === typed ? 600 : 400 }}>
+                      <span className="block text-[13px] truncate" style={{ fontWeight: item.id === typed ? 500 : 400 }}>
                         {item.id}
                       </span>
-                      {showName && (
-                        <span className="block text-xs truncate" style={{ color: 'var(--color-text-muted)' }}>
-                          {item.display_name}
+                      {(showName || details || isDefault) && (
+                        <span id={detailsId} className="block text-xs truncate" style={{ color: 'var(--color-text-muted)' }}>
+                          {isDefault && <span className="rc-tag mr-1.5">Default</span>}
+                          {showName && <span>{item.display_name}</span>}
+                          {showName && details && ' · '}
+                          {details && <span>{details}</span>}
                         </span>
                       )}
                     </span>
-                    {details && (
-                      <span className="flex-none text-xs" style={{ color: 'var(--color-text-muted)' }}>
-                        {details}
-                      </span>
-                    )}
+                    {item.id === typed && <Icon name="check" size={14} />}
                   </li>
                 )
               })}
@@ -220,10 +260,11 @@ export default function ModelCombobox({
               )}
               {matches.length > visible.length && (
                 <li className="px-3 py-2 text-xs" style={{ color: 'var(--color-text-muted)' }}>
-                  {matches.length - visible.length} more — keep typing to narrow the list.
+                  {matches.length - visible.length} more. Keep typing to narrow the list.
                 </li>
               )}
-            </ul>
+            </ul>,
+            document.body,
           )}
         </div>
         {onRefresh && (
@@ -231,13 +272,7 @@ export default function ModelCombobox({
             type="button"
             onClick={onRefresh}
             disabled={loading || disabled}
-            className="flex-none px-3 py-2 rounded-lg text-sm font-medium border text-center"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-              opacity: loading ? 0.6 : 1,
-            }}
+            className="rc-btn rc-btn-form rc-btn-outline rc-control flex-none"
             title="Ask the provider for its current model list, using the API key and endpoint of this configuration."
           >
             {loading ? 'Loading…' : 'Refresh'}
@@ -260,7 +295,7 @@ export default function ModelCombobox({
         <p className="mt-1 text-xs" style={{ color: 'var(--color-text-muted)' }}>{note}</p>
       )}
       {error && (
-        <p className="mt-1 text-xs" style={{ color: 'var(--color-error, #ef4444)', wordBreak: 'break-word' }}>
+        <p className="mt-1 text-xs" style={{ color: 'var(--color-error)', wordBreak: 'break-word' }}>
           Live lookup failed: {error}
         </p>
       )}

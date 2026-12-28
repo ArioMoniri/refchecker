@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useActionGrid } from './ActionPanelGrid'
 
-const GRID_ID = 'assistant'
 import { getArticleSummary, postArticleChat, postReferenceFulltext } from '../../utils/api'
 import { useConfigStore } from '../../stores/useConfigStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
@@ -10,34 +9,12 @@ import Button from '../common/Button'
 import IconButton from '../common/IconButton'
 import LabelSizer from '../common/LabelSizer'
 import Markdown from '../common/Markdown'
+import Icon from '../common/Icon'
+import SegmentedControl from '../common/SegmentedControl'
 
-const CHAT_ICON = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
-)
-const CLOSE_ICON = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
-)
-
-// macOS-native segmented tab with the MANDATED hidden-bold sizer
-// (BUTTON_DESIGN §3.4b): a hidden 600-weight copy reserves the active width so
-// switching Summarize↔Chat (which changes the weight) can never reflow a tab.
-function SegmentedTab({ label, active, onClick }) {
-  return (
-    <button type="button" role="tab" aria-selected={active} onClick={onClick}
-      className="rc-segment rc-control">
-      <span aria-hidden="true"
-        style={{ fontWeight: 600, visibility: 'hidden', display: 'block', height: 0, overflow: 'hidden', padding: '0 10px' }}>
-        {label}
-      </span>
-      <span style={{
-        fontWeight: active ? 600 : 500, position: 'absolute', inset: 0,
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-      }}>
-        {label}
-      </span>
-    </button>
-  )
-}
+const GRID_ID = 'assistant'
+const CHAT_ICON = <Icon name="chat" size={14} />
+const CLOSE_ICON = <Icon name="close" size={14} />
 
 /**
  * Grounded Chat-with-PDF + Summarize (EPIC-D). Two tabs:
@@ -110,9 +87,8 @@ function NoModelEmptyState({ verb }) {
       No Chat &amp; Summarize model is configured yet, so there’s nothing to {verb} with.
       {' '}
       <button type="button" onClick={() => openSettings('LLM')}
-        className="underline font-medium"
-        style={{ color: 'var(--color-accent)' }}>
-        Configure a Chat &amp; Summarize model in Settings →
+        className="rc-text-btn">
+        Configure a Chat &amp; Summarize model in Settings
       </button>
     </div>
   )
@@ -124,7 +100,7 @@ function SourceBadge({ source }) {
   const color = source === 'pdf' ? 'var(--color-success)'
     : isAbstract ? 'var(--color-warning)' : 'var(--color-text-muted)'
   return (
-    <span className="inline-flex items-center text-xs font-semibold"
+    <span className="inline-flex items-center text-xs font-medium"
       style={{
         color, background: 'var(--color-bg-tertiary)', border: `1px solid ${color}`,
         borderRadius: 'var(--control-radius)', padding: '0 var(--control-pad-x-sm)',
@@ -402,15 +378,10 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
   )
 
   const panel = (
-    <div className="rounded-lg p-3 text-sm" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
-          {/* macOS-native segmented control — active state is a filled segment
-              (a moving background), never an added border, so Summarize↔Chat
-              never reflows (BUTTON_DESIGN §3.4b). */}
-          <div className="flex items-center gap-2 mb-3" role="tablist">
-            <div className="rc-segmented">
-              <SegmentedTab label="Summarize" active={tab === 'summarize'} onClick={() => setTab('summarize')} />
-              <SegmentedTab label="Chat" active={tab === 'chat'} onClick={() => setTab('chat')} />
-            </div>
+    <div className="rc-card p-3 text-sm">
+          <div className="flex items-center gap-2 mb-3">
+            <SegmentedControl semantics="tabs" size="sm" aria-label="Assistant" value={tab} onValueChange={setTab}
+              items={[{ value: 'summarize', label: 'Summarize' }, { value: 'chat', label: 'Chat' }]} />
             <IconButton onClick={closePanel} title="Close" aria-label="Close assistant" className="ml-auto"
               style={{ color: 'var(--color-text-muted)' }}>
               {CLOSE_ICON}
@@ -441,7 +412,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
               {summary && !summaryNone && (
                 <div>
                   <div className="flex items-center gap-2 mb-1.5">
-                    <span style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>Summary</span>
+                    <span style={{ fontWeight: 500, color: 'var(--color-text-primary)' }}>Summary</span>
                     {!isRefMode && <SourceBadge source={summary.source} />}
                   </div>
                   {!isRefMode && <SourceBanner source={summary.source} />}
@@ -470,11 +441,11 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
                 {messages.map((m, i) => (
                   <div key={i} className="text-sm rounded-md px-2.5 py-1.5"
                     style={{
-                      background: m.role === 'user' ? 'var(--color-bg-tertiary)' : 'var(--color-bg-primary)',
+                      background: m.role === 'user' ? 'var(--color-bg-tertiary)' : 'transparent',
                       color: 'var(--color-text-primary)',
                       border: '1px solid var(--color-border)',
                     }}>
-                    <span style={{ fontWeight: 700, color: 'var(--color-text-secondary)' }}>
+                    <span style={{ fontWeight: 500, color: 'var(--color-text-secondary)' }}>
                       {m.role === 'user' ? 'You' : (isRefMode ? 'Reference' : 'Article')}:
                     </span>{' '}
                     {m.role === 'user'
@@ -533,5 +504,5 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
   }
 
   // Legacy / reference-card layout (unchanged): pill OR the expanded panel.
-  return <div>{!isOpen ? triggerPill : panel}</div>
+  return <div data-open={isOpen || undefined}>{!isOpen ? triggerPill : panel}</div>
 }

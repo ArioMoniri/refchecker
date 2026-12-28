@@ -48,8 +48,8 @@ export const useAuthStore = create((set, _get) => {
       if (callbackError) {
         logger.warn('AuthStore', `OAuth error: ${callbackError}`)
         window.history.replaceState({}, '', window.location.pathname)
-        set({ isLoading: false, error: `Login failed: ${callbackError}` })
-        return
+        // Go on loading: without the providers there is no sign-in page to show it on.
+        set({ error: `Login failed: ${callbackError}` })
       }
 
       try {

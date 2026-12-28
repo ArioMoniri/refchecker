@@ -27,6 +27,12 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from .reference_status import (
+    FINAL_REFERENCE_STATUSES,
+    NOT_CHECKED_REFERENCE_STATUSES,
+    UNFINISHED_REFERENCE_STATUSES,
+)
+
 # Status / band colours are the RefChecker app's REAL design tokens
 # (web-ui/src/index.css). Keeping these identical to the live UI means a shared
 # report is recognisably the same product, not a generic look-alike. The full
@@ -43,6 +49,8 @@ _STATUS_COLOR = {
     "unverified": "#8e8ea0",
     "hallucinated": "#dc6b1d",
     "suggestion": "#8b5cf6",
+    "unchecked": "#8e8ea0",
+    "unknown": "#8e8ea0",
 }
 _BAND_COLOR = {"high": "#ef4146", "medium": "#f59e0b", "low": "#10a37f"}
 _SEG = {"AI": "#ef4146", "Mixed": "#f59e0b", "Human": "#10a37f"}
@@ -57,6 +65,8 @@ _STATUS_EMOJI = {
     "unverified": "⚪",
     "hallucinated": "🟠",
     "suggestion": "🟣",
+    "unchecked": "⚪",
+    "unknown": "⚪",
 }
 _STATUS_LABEL = {
     "verified": "Verified",
@@ -65,6 +75,8 @@ _STATUS_LABEL = {
     "unverified": "Unverified",
     "hallucinated": "Likely hallucinated",
     "suggestion": "Suggestion",
+    "unchecked": "Not checked",
+    "unknown": "Unknown",
 }
 # Geometric status markers that render CLEANLY in the PyMuPDF (fitz.Story) PDF
 # pipeline — the colour-emoji glyphs above are mapped to garbled fallback
@@ -78,6 +90,8 @@ _STATUS_MARK = {
     "unverified": "○",
     "hallucinated": "◆",
     "suggestion": "●",
+    "unchecked": "–",
+    "unknown": "?",
 }
 
 # Sections a caller may include/exclude (the export "checkboxes").
@@ -699,11 +713,14 @@ def _effective_status(ref: Dict[str, Any]) -> str:
     Summary bar uses (web-ui/src/utils/referenceStatus.js getEffectiveReferenceStatus):
     hallucination > error > warning > suggestion > verified, with the
     false-hallucination LLM-match override and suggestion-only handling. Reports
-    are export snapshots of completed checks, so transient pending/checking
-    states collapse to their finalized value. Returns one of
-    verified | error | warning | suggestion | unverified | hallucinated.
+    are export snapshots of finished checks, so a reference still pending or
+    checking was never checked. Returns one of verified | error | warning |
+    suggestion | unverified | hallucinated | unchecked | unknown. The last two
+    mean "no result" and never count as verified.
     """
-    base = (ref.get("status") or "").strip().lower()
+    base = str(ref.get("status") or "").strip().lower()
+    if base == "hallucinated":
+        base = "hallucination"
     llm_match = _llm_found_matches_citation(ref)
 
     # False-hallucination override: clearly-matching LLM metadata wins.
@@ -727,18 +744,15 @@ def _effective_status(ref: Dict[str, Any]) -> str:
         return "error"
     if has_warnings:
         return "warning"
+    if base in UNFINISHED_REFERENCE_STATUSES or base in NOT_CHECKED_REFERENCE_STATUSES:
+        return "unchecked"
+    if base not in FINAL_REFERENCE_STATUSES:
+        return "unknown"
     if has_suggestions:
         return "suggestion"
-
-    if base in ("error", "warning", "suggestion"):
-        # Backend labelled it but no concrete issues survive -> verified.
-        return "verified"
     if base == "unverified":
         return "unverified"
-    if base in _STATUS_COLOR:  # verified / hallucinated / unverified
-        return base
-    # pending / checking / queued / unknown on a completed report -> verified
-    # (the check is done; an item with no surviving issue is clean).
+    # Verified, or the backend labelled it but no concrete issue survives.
     return "verified"
 
 
@@ -781,6 +795,7 @@ def _coerce_canonical_summary(summary: Any) -> Optional[Dict[str, int]]:
     hallucinated = _int(refs.get("hallucinated"))
     suggestion = _int(refs.get("suggestions"))
     not_public = _int(refs.get("notPublic"))
+    no_result = _int(refs.get("withoutResult"))
     total = _int(summary.get("totalRefs"),
                  verified + warning + error + unverified + hallucinated + suggestion)
     return {
@@ -791,6 +806,7 @@ def _coerce_canonical_summary(summary: Any) -> Optional[Dict[str, int]]:
         "hallucinated": hallucinated,
         "suggestion": suggestion,
         "not_public": not_public,  # within "unverified"
+        "no_result": min(no_result, total),
         "total": total,
     }
 
@@ -892,6 +908,7 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
             "unverified": canonical["unverified"],
             "hallucinated": canonical["hallucinated"],
             "suggestion": canonical["suggestion"],
+            "no_result": canonical["no_result"],
         }
     else:
         total_refs = len(refs)
@@ -899,9 +916,14 @@ def _model(check: Dict[str, Any], *, corrections: bool, sections: Optional[Set[s
         health_warn = refs_warn
         health_halluc = counts["hallucinated"]
         stats = {"total": total_refs, "warning_major": warning_major,
-                 "orphans": len(orphans), **counts, "verified": verified_display}
+                 "orphans": len(orphans), **counts, "verified": verified_display,
+                 "no_result": counts.get("unchecked", 0) + counts.get("unknown", 0)}
     headline, severity = _verdict(stats, ai)
-    health = compute_health(total_refs - not_public, verified_display, health_err, health_warn, health_halluc)
+    if stats["no_result"]:
+        headline += f" {stats['no_result']} of {stats['total']} have no result."
+    # References without a result, and works that are not public, are left out.
+    health = compute_health(total_refs - stats["no_result"] - not_public, verified_display,
+                            health_err, health_warn, health_halluc)
     return {
         "title": title, "ts": ts, "ai": ai, "watermark": watermark, "rows": rows, "stats": stats,
         "sections": sections, "corrections": corrections,

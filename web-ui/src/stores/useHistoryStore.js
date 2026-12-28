@@ -2,6 +2,10 @@ import { create } from 'zustand'
 import { logger } from '../utils/logger'
 import * as api from '../utils/api'
 import { useCheckStore } from './useCheckStore'
+import { refRequestId } from '../utils/referenceIdentity'
+import { computeReferenceStats } from '../utils/referenceStatus'
+
+const countWithResult = (refs) => computeReferenceStats(refs, true)?.totalProcessed || 0
 
 const DETAIL_CACHE_TTL_MS = 30 * 1000
 
@@ -51,25 +55,30 @@ export const useHistoryStore = create((set, get) => ({
 
           const verifiedCount = Math.max((detail.total_refs || 0) - (detail.errors_count || 0) - (detail.warnings_count || 0) - (detail.suggestions_count || 0) - (detail.unverified_count || 0), 0)
 
+          // A run stopped early may have saved nothing. Keep the references it
+          // had listed; without a result they read "Not checked".
+          const saved = Array.isArray(detail.results) ? detail.results : []
+          const kept = saved.length > 0 || detail.status === 'completed' ? saved : checkState.references
+          const totalRefs = Math.max(detail.total_refs || 0, kept.length)
+          const processedRefs = detail.processed_refs
+            ?? (detail.status === 'completed' ? totalRefs : countWithResult(kept))
+
           useCheckStore.setState({
             status: detail.status || 'completed',
-            statusMessage: detail.status === 'completed' ? 'Check completed' : `Status: ${detail.status || ''}`,
+            statusMessage: { cancelled: 'Check cancelled', error: 'Check failed' }[detail.status] || 'Check completed',
             currentCheckId: detail.id,
             paperTitle: detail.paper_title,
             paperSource: detail.paper_source,
-            references: Array.isArray(detail.results)
-              ? detail.results.map((ref, index) => ({
-                  ...ref,
-                  index,
-                  status: ref.status || 'checked',
-                  errors: ref.errors || [],
-                  warnings: ref.warnings || [],
-                  authoritative_urls: ref.authoritative_urls || [],
-                }))
-              : [],
+            references: kept.map((ref, index) => ({
+              ...ref,
+              index,
+              errors: ref.errors || [],
+              warnings: ref.warnings || [],
+              authoritative_urls: ref.authoritative_urls || [],
+            })),
             stats: {
-              total_refs: detail.total_refs || 0,
-              processed_refs: detail.total_refs || 0,
+              total_refs: totalRefs,
+              processed_refs: processedRefs,
               verified_count: verifiedCount,
               errors_count: detail.errors_count || 0,
               warnings_count: detail.warnings_count || 0,
@@ -78,7 +87,7 @@ export const useHistoryStore = create((set, get) => ({
               hallucination_count: detail.hallucination_count || 0,
               refs_with_issues: detail.refs_with_issues || 0,
               refs_verified: detail.refs_verified || verifiedCount,
-              progress_percent: 100,
+              progress_percent: totalRefs > 0 ? Math.min((processedRefs / totalRefs) * 100, 100) : 0,
             },
             aiDetection: detail.ai_detection || null,
             watermark: detail.watermark || null,
@@ -471,8 +480,13 @@ export const useHistoryStore = create((set, get) => ({
       return
     }
 
+    // Refreshing the check that is on screen: leave it there until the new data
+    // arrives. Swapping in the loading state would empty the list and send the
+    // reader back to the top of the page.
+    const refreshInPlace = force && stateSnapshot.selectedCheckId === id && !!stateSnapshot.selectedCheck
+
     // Show whatever local data we have immediately to reduce perceived selection latency.
-    if (existingHistoryItem) {
+    if (existingHistoryItem && !refreshInPlace) {
       const hasLocalResults = Array.isArray(existingHistoryItem.results) && existingHistoryItem.results.length > 0
       set({
         selectedCheckId: id,
@@ -493,7 +507,7 @@ export const useHistoryStore = create((set, get) => ({
     }
 
     // Set selectedCheckId immediately so UI can react
-    set({ selectedCheckId: id, isLoadingDetail: true, error: null })
+    if (!refreshInPlace) set({ selectedCheckId: id, isLoadingDetail: true, error: null })
     try {
       logger.info('HistoryStore', `Loading check details for ${id}`)
       const response = await api.getCheckDetail(id)
@@ -554,9 +568,10 @@ export const useHistoryStore = create((set, get) => ({
             }
         
         return {
-          selectedCheck: mergedSelectedCheck,
-          isLoadingDetail: false,
-          selectedCheckId: id,
+          // The reader may have opened another check while this one loaded.
+          ...(state.selectedCheckId === id
+            ? { selectedCheck: mergedSelectedCheck, isLoadingDetail: false }
+            : {}),
           detailCache: {
             ...state.detailCache,
             [id]: { check: mergedSelectedCheck, fetchedAt: Date.now() },
@@ -699,112 +714,33 @@ export const useHistoryStore = create((set, get) => ({
     get().selectBatch(batchId)
   },
 
-  /**
-   * Optimistically mark a reference as "verified" in the currently
-   * selected check, merging the verifier's `corrected_reference` into
-   * the stored metadata and clearing the existing errors/warnings.
-   * Used by Apply Fix so the health-badge moves immediately, before
-   * the slower /verify roundtrip lands. The /verify call afterwards
-   * is the authoritative update; this just keeps the UI snappy.
-   */
-  optimisticApplyCorrection: (refId) => {
-    const { selectedCheck } = get()
-    if (!selectedCheck || !Array.isArray(selectedCheck.results)) return
-    const idStr = String(refId)
-    const findHit = (r, i) => (
-      String(r.id ?? '') === idStr ||
-      String(r.index ?? '') === idStr ||
-      String(i) === idStr
-    )
-    const nextResults = selectedCheck.results.map((r, i) => {
-      if (!findHit(r, i)) return r
-      const corrected = r.corrected_reference || {}
-      const merged = { ...r }
-      // Snapshot the pre-correction state ONCE so optimisticRevertCorrection /
-      // revertAllOptimisticCorrections can roll the badge back when the user
-      // clicks Restore / Reset on a history-viewed check (the badge reads
-      // selectedCheck.results for those, so without this the chip stays frozen).
-      if (!merged._pre_correction) {
-        merged._pre_correction = {
-          status: r.status, errors: r.errors || [], warnings: r.warnings || [],
-          title: r.title, authors: r.authors, year: r.year,
-          venue: r.venue, doi: r.doi, arxiv_id: r.arxiv_id,
-        }
-      }
-      for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-        if (corrected[k] !== undefined && corrected[k] !== null && corrected[k] !== '') {
-          merged[k] = corrected[k]
-        }
-      }
-      merged.status = 'verified'
-      merged.errors = []
-      merged.warnings = []
-      return merged
+  // Replace one row of one check, found by the id the server knows it by. The
+  // check need not be the one on screen: an answer can arrive after the reader
+  // opened another, where the same id is a different reference. The history
+  // entry holds its own copy, which a later visit would show.
+  patchReference: (checkId, refId, update) => {
+    set(state => {
+      const patch = (check) => (check?.id === checkId && Array.isArray(check.results)
+        ? {
+            ...check,
+            results: check.results.map((r, i) => (
+              refRequestId(r, i) === String(refId) ? { ...update(r), index: r.index, server_ref_id: r.server_ref_id } : r
+            )),
+          }
+        : check)
+      const { [checkId]: _stale, ...detailCache } = state.detailCache
+      return { selectedCheck: patch(state.selectedCheck), history: state.history.map(patch), detailCache }
     })
-    set({ selectedCheck: { ...selectedCheck, results: nextResults } })
-  },
-
-  // Roll one optimistic correction back to its pre-correction snapshot so the
-  // HealthBadge / list react instantly on Restore for a history-viewed check.
-  optimisticRevertCorrection: (refId) => {
-    const { selectedCheck } = get()
-    if (!selectedCheck || !Array.isArray(selectedCheck.results)) return
-    const idStr = String(refId)
-    let touched = false
-    const nextResults = selectedCheck.results.map((r, i) => {
-      const hit = String(r.id ?? '') === idStr || String(r.index ?? '') === idStr || String(i) === idStr
-      if (!hit || !r?._pre_correction) return r
-      touched = true
-      const snap = r._pre_correction
-      const restored = { ...r }
-      for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-        if (snap[k] !== undefined) restored[k] = snap[k]
-      }
-      restored.status = snap.status
-      restored.errors = snap.errors || []
-      restored.warnings = snap.warnings || []
-      delete restored._pre_correction
-      return restored
-    })
-    if (touched) set({ selectedCheck: { ...selectedCheck, results: nextResults } })
-  },
-
-  // Revert EVERY optimistic correction (bulk Reset) so the badge returns to the
-  // pre-apply state for a history-viewed check.
-  revertAllOptimisticCorrections: () => {
-    const { selectedCheck } = get()
-    if (!selectedCheck || !Array.isArray(selectedCheck.results)) return
-    let touched = false
-    const nextResults = selectedCheck.results.map((r) => {
-      if (!r?._pre_correction) return r
-      touched = true
-      const snap = r._pre_correction
-      const restored = { ...r }
-      for (const k of ['title', 'authors', 'year', 'venue', 'doi', 'arxiv_id']) {
-        if (snap[k] !== undefined) restored[k] = snap[k]
-      }
-      restored.status = snap.status
-      restored.errors = snap.errors || []
-      restored.warnings = snap.warnings || []
-      delete restored._pre_correction
-      return restored
-    })
-    if (touched) set({ selectedCheck: { ...selectedCheck, results: nextResults } })
   },
 
   // Optimistically drop a reference from the historical-view results so the
   // HealthBadge / list move the instant the user clicks Remove (displayRefs
   // reads selectedCheck.results for non-current checks). reloadCheck() reconciles
   // with the server afterwards.
-  optimisticRemoveReference: (refId) => {
+  optimisticRemoveReference: (checkId, refId) => {
     const { selectedCheck } = get()
-    if (!selectedCheck || !Array.isArray(selectedCheck.results)) return
-    const idStr = String(refId)
-    const next = selectedCheck.results.filter((r, i) => !(
-      String(r?.id ?? '') === idStr ||
-      String(r?.index ?? '') === idStr ||
-      String(i) === idStr
-    ))
+    if (selectedCheck?.id !== checkId || !Array.isArray(selectedCheck.results)) return
+    const next = selectedCheck.results.filter((r, i) => refRequestId(r, i) !== String(refId))
     if (next.length !== selectedCheck.results.length) {
       set({ selectedCheck: { ...selectedCheck, results: next } })
     }

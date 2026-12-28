@@ -1,17 +1,18 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useAuthStore } from '../../stores/useAuthStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
 import { getTeams, createTeam, getTeamMembers, addTeamMember, removeTeamMember, leaveTeam, getTeamActivity, getTeamChecks } from '../../utils/api'
 import { logger } from '../../utils/logger'
-import { isEventInside } from '../../utils/clickOutside'
+import GlassMenu, { MenuLabel } from '../common/GlassMenu'
+import Icon from '../common/Icon'
 
 /**
  * Team switcher / menu in the header (issue #66). Lists the teams the current
  * user owns or belongs to, shows the selected team's members, and lets the
  * owner create a team or add a member by email.
  *
- * Only rendered when auth is enabled (teams require real OAuth users); mirrors
- * UserMenu's outside-click-close pattern and uses theme CSS vars.
+ * Only rendered when auth is enabled (teams require real OAuth users); it
+ * opens on the same glass popover as the other header menus.
  */
 export default function TeamMenu() {
   const { user, authRequired } = useAuthStore()
@@ -26,13 +27,6 @@ export default function TeamMenu() {
   const [memberEmail, setMemberEmail] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const menuRef = useRef(null)
-
-  useEffect(() => {
-    const onDown = (e) => { if (menuRef.current && !isEventInside(e, menuRef.current)) setOpen(false) }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [])
 
   const loadTeams = useCallback(async () => {
     try {
@@ -175,40 +169,27 @@ export default function TeamMenu() {
   }
 
   return (
-    <div className="relative" ref={menuRef}>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="header-iconbtn no-hover-fx"
-        aria-label="Teams"
-        title="Teams"
-      >
-        <svg className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a4 4 0 00-3-3.87M9 20H4v-2a4 4 0 013-3.87m6-1.13a4 4 0 10-4-4 4 4 0 004 4zm6 0a3 3 0 10-2.5-1.34M5 12.66A3 3 0 117 7" />
-        </svg>
-      </button>
-
-      {open && (
-        <div
-          className="absolute right-0 mt-2 w-72 rounded-xl shadow-lg z-50 py-1"
-          style={{ backgroundColor: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-        >
-          <div className="px-3 py-1.5 text-xs font-semibold" style={{ color: 'var(--color-text-muted)' }}>
-            Teams
-          </div>
+    <GlassMenu
+      role="dialog"
+      label="Teams"
+      width={288}
+      open={open}
+      onOpenChange={setOpen}
+      trigger={(props) => (
+        <button type="button" className="header-iconbtn no-hover-fx" aria-label="Teams" title="Teams" {...props}>
+          <Icon name="users" size={18} />
+        </button>
+      )}
+    >
+          <MenuLabel>Teams</MenuLabel>
 
           {/* Team switcher */}
           {teams.length > 0 ? (
-            <div className="px-3 pb-2">
+            <div className="px-2 pb-2">
               <select
                 value={selectedId ?? ''}
                 onChange={(e) => setSelectedId(Number(e.target.value))}
-                className="w-full text-sm rounded-md px-2 py-1.5"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  color: 'var(--color-text-primary)',
-                  border: '1px solid var(--color-border)',
-                }}
+                className="rc-select" aria-label="Team"
               >
                 {teams.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -218,15 +199,15 @@ export default function TeamMenu() {
               </select>
             </div>
           ) : (
-            <p className="px-3 pb-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+            <p className="px-2 pb-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
               You are not in any team yet.
             </p>
           )}
 
           {/* Members of the selected team */}
           {selectedTeam && (
-            <div className="px-3 pb-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
-              <p className="text-xs font-semibold mt-2 mb-1" style={{ color: 'var(--color-text-muted)' }}>
+            <div className="px-2 pb-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
+              <p className="text-xs font-medium mt-2 mb-1" style={{ color: 'var(--color-text-secondary)' }}>
                 Members
               </p>
               <ul className="max-h-40 overflow-y-auto space-y-1">
@@ -241,7 +222,7 @@ export default function TeamMenu() {
                         onClick={() => handleRemoveMember(m.user_id)}
                         disabled={busy}
                         className="text-xs flex-none disabled:opacity-50 hover:opacity-80"
-                        style={{ color: 'var(--color-error, #ef4444)' }}
+                        style={{ color: 'var(--color-error)' }}
                         aria-label={`Remove ${m.name || m.email || `user ${m.user_id}`}`}
                         title="Remove member"
                       >
@@ -259,7 +240,7 @@ export default function TeamMenu() {
                   onClick={handleLeave}
                   disabled={busy}
                   className="text-xs mt-2 disabled:opacity-50 hover:opacity-80"
-                  style={{ color: 'var(--color-error, #ef4444)' }}
+                  style={{ color: 'var(--color-error)' }}
                   title="Leave this team"
                 >
                   Leave team
@@ -274,20 +255,14 @@ export default function TeamMenu() {
                     value={memberEmail}
                     onChange={(e) => setMemberEmail(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter') handleAddMember() }}
-                    placeholder="member@email.com"
-                    className="flex-1 text-sm rounded-md px-2 py-1.5 min-w-0"
-                    style={{
-                      backgroundColor: 'var(--color-bg-primary)',
-                      color: 'var(--color-text-primary)',
-                      border: '1px solid var(--color-border)',
-                    }}
+                    placeholder="Member email" aria-label="Member email"
+                    className="rc-input flex-1 min-w-0"
                   />
                   <button
                     type="button"
                     onClick={handleAddMember}
                     disabled={busy || !memberEmail.trim()}
-                    className="text-sm rounded-md px-2.5 py-1.5 flex-none disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: '#fff' }}
+                    className="rc-btn rc-btn-form rc-btn-primary rc-control flex-none"
                   >
                     Add
                   </button>
@@ -296,7 +271,7 @@ export default function TeamMenu() {
 
               {/* Activity log — who created the team, added/removed which member, who left. */}
               <div className="mt-2 pt-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
-                <p className="text-xs font-semibold mb-1" style={{ color: 'var(--color-text-muted)' }}>Activity</p>
+                <p className="text-xs font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>Activity</p>
                 {activity.length === 0 ? (
                   <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>No activity yet.</p>
                 ) : (
@@ -304,7 +279,7 @@ export default function TeamMenu() {
                     {activity.map((a) => (
                       <li key={a.id} className="text-xs flex items-baseline justify-between gap-2">
                         <span className="truncate min-w-0" style={{ color: 'var(--color-text-secondary)' }}>{activityText(a)}</span>
-                        <span className="flex-none whitespace-nowrap" style={{ color: 'var(--color-text-muted)' }}>{fmtWhen(a.created_at)}</span>
+                        <span className="flex-none whitespace-nowrap" style={{ color: 'var(--color-text-secondary)' }}>{fmtWhen(a.created_at)}</span>
                       </li>
                     ))}
                   </ul>
@@ -313,7 +288,7 @@ export default function TeamMenu() {
 
               {/* Shared checks — checks any member shared with this team (R26). */}
               <div className="mt-2 pt-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
-                <p className="text-xs font-semibold mb-1" style={{ color: 'var(--color-text-muted)' }}>Shared checks</p>
+                <p className="text-xs font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>Shared checks</p>
                 {teamChecks.length === 0 ? (
                   <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>No checks shared with this team yet.</p>
                 ) : (
@@ -338,8 +313,8 @@ export default function TeamMenu() {
           )}
 
           {/* Create a new team */}
-          <div className="px-3 py-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
-            <p className="text-xs font-semibold mb-1" style={{ color: 'var(--color-text-muted)' }}>
+          <div className="px-2 py-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
+            <p className="text-xs font-medium mb-1" style={{ color: 'var(--color-text-secondary)' }}>
               Create a team
             </p>
             <div className="flex gap-1">
@@ -348,20 +323,14 @@ export default function TeamMenu() {
                 value={newTeamName}
                 onChange={(e) => setNewTeamName(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') handleCreate() }}
-                placeholder="Team name"
-                className="flex-1 text-sm rounded-md px-2 py-1.5 min-w-0"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  color: 'var(--color-text-primary)',
-                  border: '1px solid var(--color-border)',
-                }}
+                placeholder="Team name" aria-label="Team name"
+                className="rc-input flex-1 min-w-0"
               />
               <button
                 type="button"
                 onClick={handleCreate}
                 disabled={busy || !newTeamName.trim()}
-                className="text-sm rounded-md px-2.5 py-1.5 flex-none disabled:opacity-50"
-                style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: '#fff' }}
+                className="rc-btn rc-btn-form rc-btn-primary rc-control flex-none"
               >
                 Create
               </button>
@@ -369,10 +338,8 @@ export default function TeamMenu() {
           </div>
 
           {error && (
-            <p className="px-3 pb-2 text-xs" style={{ color: 'var(--color-error, #ef4444)' }}>{error}</p>
+            <p role="alert" className="px-2 pb-2 text-xs" style={{ color: 'var(--color-error)' }}>{error}</p>
           )}
-        </div>
-      )}
-    </div>
+    </GlassMenu>
   )
 }

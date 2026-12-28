@@ -2,18 +2,19 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { fetchReferenceLibraryGraph } from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
+import FullscreenPanel from '../common/FullscreenPanel'
+import SegmentedControl from '../common/SegmentedControl'
+import { useVerdictPaint } from '../../hooks/useVerdictPaint'
+import { VERDICTS, getVerdict, verdictKey } from '../../utils/verdicts'
+import GraphLegend from '../common/GraphLegend'
+import { isHollowMark, nodePath } from '../../utils/graphMarks'
+import { cameraMs } from '../../utils/motion'
 
 // 3D force graph is heavy (three.js); lazy-load so it never touches the
 // initial bundle — only paid when the user opens the library graph.
 const ForceGraph3D = lazy(() => import('react-force-graph-3d'))
 
-const STATUS_COLOR = {
-  verified: '#22c55e',
-  warning: '#f59e0b',
-  error: '#ef4444',
-  unverified: '#94a3b8',
-  hallucinated: '#a855f7',
-}
+const LEGEND = ['verified', 'warning', 'error', 'unverified', 'hallucination']
 const STATUS_ORDER = { verified: 0, warning: 1, error: 2, hallucinated: 3, unverified: 4 }
 const _linkEnd = (v) => (v && typeof v === 'object' ? v.id : v)
 
@@ -65,7 +66,7 @@ function RadialChordGraph({ data, width, height, onNodeClick }) {
           const active = focus && (l.s === focus || l.t === focus)
           return (
             <path key={i} d={chord(a, b)} fill="none" pointerEvents="none"
-              stroke={active ? 'var(--color-accent, #3b82f6)' : 'rgba(140,140,160,0.18)'}
+              stroke={active ? 'var(--color-accent)' : 'rgba(140,140,160,0.18)'}
               strokeWidth={active ? 1.7 : Math.min(1.5, l.weight * 0.5)}
               opacity={focus && !active ? 0.05 : 1} />
           )
@@ -80,17 +81,17 @@ function RadialChordGraph({ data, width, height, onNodeClick }) {
           const dim = focus && focus !== node.id && !connected
           const isPinned = pinned === node.id
           return (
-            <circle key={node.id} cx={p.x} cy={p.y} r={isPinned ? r + 1.5 : r}
-              fill={STATUS_COLOR[node.status] || STATUS_COLOR.unverified}
+            <path key={node.id} data-node={verdictKey(node.status)} d={nodePath(node.status, p.x, p.y, isPinned ? r + 1.5 : r)}
+              fill={isHollowMark(node.status) ? 'var(--color-bg-primary)' : getVerdict(node.status).color}
               opacity={dim ? 0.2 : 1}
-              stroke={focus === node.id ? 'var(--color-text-primary)' : 'rgba(0,0,0,0.25)'}
-              strokeWidth={focus === node.id ? 1.8 : 0.5}
+              stroke={focus === node.id ? 'var(--color-text-primary)' : getVerdict(node.status).color}
+              strokeWidth={focus === node.id ? 2 : 1.5}
               style={{ cursor: 'pointer' }}
               onMouseEnter={() => setHover(node.id)}
               onMouseLeave={() => setHover((hh) => (hh === node.id ? null : hh))}
               onClick={(e) => { e.stopPropagation(); setPinned((pp) => (pp === node.id ? null : node.id)); onNodeClick(node) }}>
-              <title>{`${node.label}${node.year ? ` (${node.year})` : ''} — seen ${node.times_seen}×`}</title>
-            </circle>
+              <title>{`${node.label}${node.year ? ` (${node.year})` : ''} — seen ${node.times_seen}×, ${getVerdict(node.status).label}`}</title>
+            </path>
           )
         })}
       </g>
@@ -122,11 +123,11 @@ function RadialChordGraph({ data, width, height, onNodeClick }) {
             <div xmlns="http://www.w3.org/1999/xhtml" style={{
               padding: '8px 10px', borderRadius: 8, fontSize: 12, lineHeight: 1.4,
               background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)',
-              color: 'var(--color-text-primary)', boxShadow: '0 4px 14px rgba(0,0,0,0.35)' }}>
-              <div style={{ fontWeight: 600, marginBottom: 2, display: '-webkit-box',
+              color: 'var(--color-text-primary)', boxShadow: 'var(--shadow-float)' }}>
+              <div style={{ fontWeight: 500, marginBottom: 2, display: '-webkit-box',
                 WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{nd.label}</div>
               <div style={{ color: 'var(--color-text-muted)', fontSize: 11 }}>
-                {(nd.venue || '—')}{nd.year ? ` · ${nd.year}` : ''} · seen {nd.times_seen}× · {nd.status}
+                {(nd.venue || 'No venue on record')}{nd.year ? ` · ${nd.year}` : ''} · seen {nd.times_seen}× · {getVerdict(nd.status).label}
               </div>
               {identHref && (
                 <div style={{ fontSize: 11, marginTop: 2,
@@ -165,6 +166,7 @@ function RadialChordGraph({ data, width, height, onNodeClick }) {
 export default function GraphLibraryView({ onClose }) {
   const containerRef = useRef(null)
   const fgRef = useRef(null)
+  const paint = useVerdictPaint()
   const [dims, setDims] = useState({ w: 800, h: 600 })
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -193,7 +195,7 @@ export default function GraphLibraryView({ onClose }) {
         if (cancelled) return
         const d = res?.data || { nodes: [], links: [], meta: {} }
         setData({
-          nodes: (d.nodes || []).map((n) => ({ ...n, color: STATUS_COLOR[n.status] || STATUS_COLOR.unverified })),
+          nodes: d.nodes || [],
           links: d.links || [],
           meta: d.meta || {},
         })
@@ -206,13 +208,6 @@ export default function GraphLibraryView({ onClose }) {
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [minSeen, edgeStrategy])
-
-  // Esc closes.
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
 
   const graphData = useMemo(() => data || { nodes: [], links: [] }, [data])
   const nodeVal = (n) => Math.sqrt(Math.max(1, n.times_seen || 1)) * 2 + 2
@@ -247,7 +242,7 @@ export default function GraphLibraryView({ onClose }) {
     if (fg && typeof n.x === 'number') {
       const d = 110
       const r = 1 + d / Math.max(1, Math.hypot(n.x, n.y, n.z || 0))
-      try { fg.cameraPosition({ x: n.x * r, y: n.y * r, z: (n.z || 0) * r }, n, 1000) } catch { /* no-op */ }
+      try { fg.cameraPosition({ x: n.x * r, y: n.y * r, z: (n.z || 0) * r }, n, cameraMs(600)) } catch { /* no-op */ }
     }
   }
   const clearFocus = () => { setHl({ id: null, nodes: new Set(), links: new Set() }); setSelected(null) }
@@ -269,7 +264,7 @@ export default function GraphLibraryView({ onClose }) {
   // Auto-frame the whole graph once it settles so the user never lands on an
   // empty / off-screen scene (Explore parity).
   const handleEngineStop = useCallback(() => {
-    fgRef.current?.zoomToFit?.(500, 80)
+    fgRef.current?.zoomToFit?.(cameraMs(500), 80)
   }, [])
 
   // Pin on drag end (Obsidian behaviour): while dragging react-force-graph
@@ -312,25 +307,15 @@ export default function GraphLibraryView({ onClose }) {
   const meta = data?.meta || {}
 
   return (
-    <div className="fixed inset-0 z-50" style={{ background: 'var(--color-bg-primary)' }}>
-      {/* Top bar */}
-      <div
-        className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-3 px-4 py-2"
-        style={{ background: 'var(--color-bg-secondary)', borderBottom: '1px solid var(--color-border)' }}
-      >
+    <FullscreenPanel
+      label="Seen references graph"
+      onClose={onClose}
+      toolbar={(
+        <>
         <div className="flex items-center gap-3">
-          <strong style={{ color: 'var(--color-text-primary)' }}>Seen References — {viewMode === 'radial' ? 'radial graph' : '3D graph'}</strong>
-          <div className="inline-flex rounded-md overflow-hidden" style={{ border: '1px solid var(--color-border)' }}>
-            {['3d', 'radial'].map((mode) => (
-              <button key={mode} type="button" onClick={() => setViewMode(mode)}
-                className="px-2.5 py-1 text-xs"
-                style={viewMode === mode
-                  ? { background: 'var(--color-accent)', color: '#fff' }
-                  : { background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)' }}>
-                {mode === '3d' ? '3D' : 'Radial'}
-              </button>
-            ))}
-          </div>
+          <h2 className="rc-section-title">Seen references, {viewMode === 'radial' ? 'radial graph' : '3D graph'}</h2>
+          <SegmentedControl size="sm" aria-label="Graph type" value={viewMode} onValueChange={setViewMode}
+            items={[{ value: '3d', label: '3D' }, { value: 'radial', label: 'Radial' }]} />
           {data && (
             <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
               {meta.shown_refs} of {meta.total_refs} refs · {meta.total_edges} links
@@ -339,39 +324,39 @@ export default function GraphLibraryView({ onClose }) {
           )}
         </div>
         <div className="flex items-center gap-2 text-xs">
-          <label style={{ color: 'var(--color-text-muted)' }}>Edges</label>
+          <label htmlFor="graph-edges" className="rc-label">Edges</label>
           <select
+            id="graph-edges"
             value={edgeStrategy}
             onChange={(e) => setEdgeStrategy(e.target.value)}
-            className="px-2 py-1 rounded-md"
-            style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+            className="rc-select rc-select-sm"
           >
             <option value="shared-authors">Shared authors</option>
             <option value="shared-venue">Shared venue</option>
             <option value="both">Both</option>
           </select>
-          <label style={{ color: 'var(--color-text-muted)' }} title="Only show references seen at least N times">Min seen</label>
+          <label htmlFor="graph-min-seen" className="rc-label" title="Only show references seen at least N times">Min seen</label>
           <select
+            id="graph-min-seen"
             value={minSeen}
             onChange={(e) => setMinSeen(Number(e.target.value))}
-            className="px-2 py-1 rounded-md"
-            style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+            className="rc-select rc-select-sm"
           >
             {[1, 2, 3, 5].map((n) => <option key={n} value={n}>{n}+</option>)}
           </select>
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1 rounded-md"
-            style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+            className="rc-btn rc-btn-form rc-btn-outline rc-control"
           >
             Close
           </button>
         </div>
-      </div>
-
+        </>
+      )}
+    >
       {/* Graph canvas */}
-      <div ref={containerRef} className="absolute inset-0" style={{ paddingTop: 44 }}>
+      <div ref={containerRef} className="absolute inset-0" style={{ paddingTop: 52 }}>
         {loading && (
           <div className="w-full h-full flex items-center justify-center text-sm" style={{ color: 'var(--color-text-muted)' }}>
             Building graph…
@@ -387,7 +372,7 @@ export default function GraphLibraryView({ onClose }) {
         )}
         {!loading && !error && graphData.nodes.length > 0 && viewMode === 'radial' && (
           <div className="w-full h-full flex items-center justify-center">
-            <RadialChordGraph data={graphData} width={dims.w} height={dims.h - 44} onNodeClick={setSelected} />
+            <RadialChordGraph data={graphData} width={dims.w} height={dims.h - 52} onNodeClick={setSelected} />
           </div>
         )}
         {!loading && !error && graphData.nodes.length > 0 && viewMode === '3d' && (
@@ -395,22 +380,18 @@ export default function GraphLibraryView({ onClose }) {
             <ForceGraph3D
               ref={fgRef}
               width={dims.w}
-              height={dims.h - 44}
+              height={dims.h - 52}
               graphData={graphData}
               backgroundColor="rgba(0,0,0,0)"
               nodeId="id"
               nodeVal={nodeVal}
-              nodeColor={(n) => (!hl.id || hl.nodes.has(n.id)) ? n.color : 'rgba(120,124,150,0.16)'}
-              nodeLabel={(n) => `${n.label}${n.year ? ` (${n.year})` : ''} — seen ${n.times_seen}×`}
+              nodeColor={(n) => (!hl.id || hl.nodes.has(n.id)) ? paint[verdictKey(n.status)] : 'rgba(120,124,150,0.16)'}
+              nodeLabel={(n) => `${n.label}${n.year ? ` (${n.year})` : ''} — seen ${n.times_seen}×, ${getVerdict(n.status).label}`}
               nodeOpacity={0.95}
               nodeResolution={16}
-              linkColor={(l) => hl.links.has(l) ? 'rgba(96,165,250,0.95)' : (hl.id ? 'rgba(140,144,170,0.05)' : 'rgba(140,144,170,0.22)')}
+              linkColor={(l) => hl.links.has(l) ? 'rgba(16,163,127,0.95)' : (hl.id ? 'rgba(140,144,170,0.05)' : 'rgba(140,144,170,0.22)')}
               linkWidth={(l) => hl.links.has(l) ? 2.4 : Math.min(1.6, (l.weight || 1) * 0.5)}
               linkOpacity={1}
-              linkDirectionalParticles={(l) => hl.links.has(l) ? 4 : 0}
-              linkDirectionalParticleWidth={2}
-              linkDirectionalParticleSpeed={0.006}
-              linkDirectionalParticleColor={() => 'rgba(147,197,253,0.95)'}
               enableNodeDrag
               onNodeDragEnd={handleNodeDragEnd}
               onNodeClick={focusNode}
@@ -426,11 +407,11 @@ export default function GraphLibraryView({ onClose }) {
         {selected && (
           <div
             className="absolute bottom-4 left-4 z-20 p-3 rounded-lg text-xs"
-            style={{ maxWidth: 360, background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)' }}
+            style={{ maxWidth: 360, background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)' }}
           >
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>{selected.label}</div>
+            <div style={{ fontWeight: 500, marginBottom: 4 }}>{selected.label}</div>
             <div style={{ color: 'var(--color-text-muted)' }}>
-              {selected.venue || '—'}{selected.year ? ` · ${selected.year}` : ''} · seen {selected.times_seen}× · {selected.status}
+              {selected.venue || 'No venue on record'}{selected.year ? ` · ${selected.year}` : ''} · seen {selected.times_seen}× · {getVerdict(selected.status).label}
             </div>
             {(() => {
               // Real-data gated: only when the node actually carries a DOI / arXiv id.
@@ -460,24 +441,24 @@ export default function GraphLibraryView({ onClose }) {
             {hl.id && viewMode === '3d' && (
               <div className="mt-1" style={{ color: 'var(--color-text-muted)' }}>Spotlighting common links · click empty space to reset</div>
             )}
-            <button type="button" onClick={clearFocus} className="mt-1.5 underline" style={{ color: 'var(--color-accent)' }}>dismiss</button>
+            <button type="button" onClick={clearFocus} className="rc-text-btn mt-1.5">Dismiss</button>
           </div>
         )}
 
         {/* Legend */}
         <div
-          className="absolute bottom-4 right-4 z-20 p-2 rounded-lg text-[11px] flex flex-col gap-1"
+          className="absolute bottom-4 right-4 z-20 p-2 rounded-lg text-xs flex flex-col gap-1"
           style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}
         >
-          {Object.entries(STATUS_COLOR).map(([k, c]) => (
+          {viewMode === 'radial' ? <GraphLegend /> : LEGEND.map((k) => (
             <div key={k} className="flex items-center gap-1.5">
-              <span style={{ width: 9, height: 9, borderRadius: 9, background: c, display: 'inline-block' }} />
-              <span>{k}</span>
+              <span style={{ width: 9, height: 9, borderRadius: 9, background: VERDICTS[k].color, display: 'inline-block' }} />
+              <span>{VERDICTS[k].label}</span>
             </div>
           ))}
-          <div className="mt-1" style={{ borderTop: '1px solid var(--color-border)', paddingTop: 3 }}>node size = times seen</div>
+          <div className="mt-1" style={{ borderTop: '1px solid var(--color-border)', paddingTop: 3 }}>Node size: times seen</div>
         </div>
       </div>
-    </div>
+    </FullscreenPanel>
   )
 }

@@ -7,6 +7,10 @@ import { useStyleStore } from '../../stores/useStyleStore'
 import { buildReferenceSummary } from '../../utils/referenceStatus'
 import { filterIssuesForStyle } from '../../utils/formatters'
 import { downloadBlob } from '../../utils/download'
+import GlassDialog from '../common/GlassDialog'
+import Icon from '../common/Icon'
+import Notice from '../common/Notice'
+import SegmentedControl from '../common/SegmentedControl'
 
 const safeName = (t) => (t || 'refchecker-report').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80).replace(/^-+|-+$/g, '') || 'refchecker-report'
 
@@ -39,7 +43,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
   const [copied, setCopied] = useState(false)
 
   // Walkthrough animation control. R23: the canvas now PLAYS ONCE and FREEZES
-  // on its final frame (loop=false is its default), so it must STAY MOUNTED —
+  // on its final frame, so it must STAY MOUNTED —
   // we no longer unmount it after a timer (that blanked the top of the banner).
   // `animKey` forces a fresh canvas mount so the animation re-triggers from
   // frame zero every time the modal opens; ShareModal is conditionally rendered
@@ -68,8 +72,10 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
   // off-by-one (30/8/82% badge vs 29/9/80% export).
   const styleFormat = useStyleStore((s) => s.format)
   const summary = useMemo(() => {
-    const rawRefs = selectedCheck?.references || checkStore.references || []
-    const ai = selectedCheck?.ai_detection || checkStore.aiDetection || null
+    const rawRefs = selectedCheck?.references || selectedCheck?.results || checkStore.references || []
+    // The live store may hold another check than the one being shared.
+    const isLive = !selectedCheck || selectedCheck.id === undefined || selectedCheck.id === checkStore.currentCheckId
+    const ai = selectedCheck?.ai_detection || (isLive ? checkStore.aiDetection : null) || null
     // The share dialog only opens on a finished check, so treat it as complete
     // (respect an explicit status if one is present on the selected check).
     const rawStatus = (selectedCheck?.status || '').toLowerCase()
@@ -87,7 +93,8 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
     const aggregate = selectedCheck || checkStore.stats || {}
     const s = buildReferenceSummary({ stats: aggregate, references: refs, isComplete })
     const stats = {
-      total: s.processedRefs || refs.length,
+      // All of them, with those that have no result named as such.
+      total: s.totalRefs,
       verified: s.references.verified,
       warnings: s.references.warnings,
       // Mirror the StatsSection results bar EXACTLY: its "errors" chip is
@@ -96,13 +103,16 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
       // errors while the bar showed 7 (the user-reported "video doesn't match
       // the results"). The share video must equal what the bar displays.
       errors: s.references.errors,
+      unverified: s.references.unverified,
+      hallucinated: s.references.hallucinated,
+      withoutResult: Math.max(s.references.withoutResult, s.totalRefs - s.processedRefs),
     }
     const aiOn = isBatch || (!!ai && ai.band !== 'unavailable' && ai.band !== 'inconclusive')
     // `canonical` is the full style-aware buildReferenceSummary result handed to
     // the export so the file shows the SAME counts + citation-health % the user
     // sees in the badge / report card.
     return { refs, ai, stats, aiOn, canonical: s }
-  }, [selectedCheck, checkStore.references, checkStore.aiDetection, checkStore.stats, isBatch, styleFormat])
+  }, [selectedCheck, checkStore.references, checkStore.aiDetection, checkStore.stats, checkStore.currentCheckId, isBatch, styleFormat])
 
   // Section include/exclude checkboxes (the export "what to include" controls).
   const [sections, setSections] = useState({ summary: true, ai: true, issues: true, references: true })
@@ -191,32 +201,18 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
     setCopied(true); setTimeout(() => setCopied(false), 1500)
   }
 
-  const pill = (active) => ({
-    background: active ? 'var(--color-accent)' : 'var(--color-bg-secondary)',
-    color: active ? '#fff' : 'var(--color-text-primary)',
-    borderColor: active ? 'var(--color-accent)' : 'var(--color-border)',
-  })
-
   return (
-    <div className="fixed inset-0 z-[1100] flex items-center justify-center p-4"
-      style={{ background: 'rgba(0,0,0,0.5)' }} onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()}
-        className="w-full rounded-xl overflow-hidden"
-        style={{ maxWidth: 580, maxHeight: '92vh', overflowY: 'auto', background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', boxShadow: '0 20px 60px rgba(0,0,0,0.4)' }}>
-        {/* Header */}
-        <div className="px-5 pt-5 pb-4 text-center relative" style={{ borderBottom: '1px solid var(--color-border)' }}>
-          <button type="button" onClick={onClose} className="absolute top-3 right-3 p-1" style={{ color: 'var(--color-text-muted)' }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
-          </button>
-          <h2 className="text-lg font-bold" style={{ color: 'var(--color-text-primary)' }}>{isBatch ? 'Share this batch' : 'Share this document'}</h2>
-          <p className="text-sm mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
-            {isBatch
-              ? 'Export one report: an overview of every paper, then each paper in detail.'
-              : 'Export a self-contained report, or publish a link anyone can view.'}
-          </p>
-        </div>
-
-        <div className="px-5 py-4 space-y-4">
+    <GlassDialog
+      open
+      onOpenChange={(next) => { if (!next) onClose() }}
+      closeOnBackdropClick
+      title={isBatch ? 'Share this batch' : 'Share this document'}
+      description={isBatch
+        ? 'Export one report: an overview of every paper, then each paper in detail.'
+        : 'Export a self-contained report, or publish a link anyone can view.'}
+      footer={<button type="button" onClick={onClose} className="rc-btn rc-btn-form rc-btn-secondary rc-control">Done</button>}
+    >
+        <div className="space-y-5">
           {/* Walkthrough video — the animated summary for THIS check, shown in
               the download banner (auto-generated per check, reflects its real
               per-article numbers — identical to the Summary bar). No record /
@@ -232,22 +228,20 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
               stats={summary.stats}
               aiBand={summary.ai?.band}
               aiScore={summary.ai?.overall_score}
-              height={248}
+              height={200}
             />
           )}
 
           {/* Format selector */}
           <div>
             <div className="text-xs font-medium mb-2" style={{ color: 'var(--color-text-secondary)' }}>Format</div>
-            <div className="grid grid-cols-4 gap-2">
-              {FORMATS.map((f) => (
-                <button key={f.id} type="button" onClick={() => setFmt(f.id)} title={f.hint}
-                  className="px-2 py-2 rounded-md text-sm font-medium border text-center transition-colors"
-                  style={pill(fmt === f.id)}>
-                  {f.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              fill
+              aria-label="Format"
+              value={fmt}
+              onValueChange={setFmt}
+              items={FORMATS.map((f) => ({ value: f.id, label: f.label, title: f.hint }))}
+            />
           </div>
 
           {/* Section include/exclude */}
@@ -255,7 +249,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
             <div className="text-xs font-medium mb-2" style={{ color: 'var(--color-text-secondary)' }}>Include sections</div>
             <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
               {SECTION_DEFS.map((s) => (
-                <label key={s.id} className="flex items-center gap-2 text-sm"
+                <label key={s.id} className="flex items-center gap-2 text-[13px]"
                   style={{ color: s.disabled ? 'var(--color-text-muted)' : 'var(--color-text-primary)', opacity: s.disabled ? 0.5 : 1 }}>
                   <input type="checkbox" disabled={s.disabled}
                     checked={!s.disabled && sections[s.id]}
@@ -265,7 +259,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
                 </label>
               ))}
             </div>
-            <label className="flex items-center gap-2 text-sm mt-2.5 pt-2.5" style={{ color: 'var(--color-text-primary)', borderTop: '1px solid var(--color-border)' }}>
+            <label className="flex items-center gap-2 text-[13px] mt-2.5 pt-2.5" style={{ color: 'var(--color-text-primary)', borderTop: '1px solid var(--color-border)' }}>
               <input type="checkbox" checked={corrections} onChange={(e) => setCorrections(e.target.checked)} />
               Include suggested corrections
               <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>(verified-source fixes)</span>
@@ -281,25 +275,22 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
           {/* Export actions */}
           <div className="flex gap-2 flex-wrap">
             <button type="button" onClick={handleDownload} disabled={busy === 'download' || includeList.length === 0}
-              className="px-3 py-2 rounded-md text-sm font-medium inline-flex items-center gap-1.5"
-              style={{ background: 'var(--color-accent)', color: '#fff', border: 'none', opacity: (busy === 'download' || includeList.length === 0) ? 0.6 : 1 }}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
+              className="rc-btn rc-btn-form rc-btn-primary rc-control">
+              <Icon name="download" size={14} />
               {busy === 'download' ? 'Preparing…' : `Download ${FORMATS.find((f) => f.id === fmt)?.label}`}
             </button>
             {!isBatch && (
               <button type="button" onClick={handleQuickLink} disabled={busy === 'quicklink'}
-                className="px-3 py-2 rounded-md text-sm inline-flex items-center gap-1.5 border"
-                style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)', borderColor: 'var(--color-border)', opacity: busy === 'quicklink' ? 0.6 : 1 }}
+                className="rc-btn rc-btn-form rc-btn-outline rc-control"
                 title="Get an instant anonymous link — no domain or token needed (ephemeral, public)">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
+                <Icon name="external" size={14} />
                 {busy === 'quicklink' ? 'Creating link…' : 'Quick link'}
               </button>
             )}
             {!isBatch && (
               <button type="button" onClick={() => setPublishOpen((v) => !v)}
-                className="px-3 py-2 rounded-md text-sm inline-flex items-center gap-1.5 border"
-                style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)', borderColor: 'var(--color-border)' }}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="2" y1="12" x2="22" y2="12" /><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /></svg>
+                className="rc-btn rc-btn-form rc-btn-outline rc-control">
+                <Icon name="upload" size={14} />
                 Publish to web
               </button>
             )}
@@ -307,7 +298,7 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
 
           {/* Publish panel */}
           {!isBatch && publishOpen && (
-            <div className="rounded-lg p-3 space-y-2" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+            <div className="rc-card p-3 space-y-2">
               <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
                 Publishes the HTML to a GitHub Gist and returns a viewable link. Needs a personal access token with <code>gist</code> scope (stored locally, used only for this request).
               </div>
@@ -315,17 +306,16 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
                 type="password"
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
+                aria-label="GitHub token"
                 placeholder="GitHub token (gist scope)"
-                className="w-full px-2 py-1.5 rounded-md text-sm outline-none"
-                style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+                className="rc-input"
               />
               <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
                 <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
                 Public gist (anyone can find it) — otherwise unlisted
               </label>
               <button type="button" onClick={handlePublish} disabled={!token || busy === 'publish'}
-                className="px-3 py-1.5 rounded-md text-sm font-medium"
-                style={{ background: 'var(--color-accent)', color: '#fff', border: 'none', opacity: (!token || busy === 'publish') ? 0.6 : 1 }}>
+                className="rc-btn rc-btn-form rc-btn-primary rc-control">
                 {busy === 'publish' ? 'Publishing…' : 'Publish & get link'}
               </button>
             </div>
@@ -335,24 +325,16 @@ export default function ShareModal({ checkId, batchId, title, onClose }) {
           {shareNote && <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>{shareNote}</div>}
           {shareUrl && (
             <div className="flex items-center gap-2">
-              <input readOnly value={shareUrl}
-                className="flex-1 px-2 py-1.5 rounded-md text-sm outline-none"
-                style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }} />
-              <button type="button" onClick={copy} className="px-2 py-1.5 rounded-md text-sm border"
-                style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}>
+              <input readOnly aria-label="Share link" value={shareUrl}
+                className="rc-input flex-1" />
+              <button type="button" onClick={copy} className="rc-btn rc-btn-form rc-btn-outline rc-control">
                 {copied ? 'Copied' : 'Copy'}
               </button>
             </div>
           )}
 
-          {error && <div className="text-sm" style={{ color: 'var(--color-error)' }}>{error}</div>}
+          {error && <Notice tone="error">{error}</Notice>}
         </div>
-
-        <div className="px-5 py-3 flex justify-end" style={{ borderTop: '1px solid var(--color-border)' }}>
-          <button type="button" onClick={onClose} className="px-4 py-1.5 rounded-md text-sm font-medium"
-            style={{ background: 'var(--color-text-primary)', color: 'var(--color-bg-primary)' }}>Done</button>
-        </div>
-      </div>
-    </div>
+    </GlassDialog>
   )
 }

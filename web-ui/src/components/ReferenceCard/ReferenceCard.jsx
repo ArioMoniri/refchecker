@@ -7,6 +7,7 @@ import {
   exportReferenceAsPlainText,
   exportReferenceAsBibtex,
   exportReferenceAsStyle,
+  CITATION_STYLES,
   CITATION_STYLE_DEFAULTS,
   copyToClipboard,
   displayReferenceValue,
@@ -15,7 +16,6 @@ import {
 import {
   getEffectiveReferenceStatus,
   hasTitle,
-  KIND_LABELS,
   llmFoundMetadataMatchesCitation,
   NO_TITLE,
 } from '../../utils/referenceStatus'
@@ -32,12 +32,18 @@ import {
 } from '../../utils/venueAbbreviations'
 import ReferenceEnrichmentStrip from './ReferenceEnrichmentStrip'
 import AdditionalInfoBar from './AdditionalInfoBar'
+import VerdictBlock from './VerdictBlock'
 import ReferenceKindBadge from './ReferenceKindBadge'
-import ReferenceNotes, { LabelledRow } from './ReferenceNotes'
+import ReferenceNotes from './ReferenceNotes'
 import ArticleAssistant from '../MainPanel/ArticleAssistant'
+import GlassMenu, { MenuItem, MenuLabel } from '../common/GlassMenu'
+import Icon from '../common/Icon'
+import StatusMark from '../common/StatusMark'
+import { getVerdict } from '../../utils/verdicts'
 import { consolidateCacheWarnings } from '../../utils/referenceWarnings'
 import { googleScholarProfileUrl } from '../../utils/authorLinks'
 import { isEventInside } from '../../utils/clickOutside'
+import { jumpTo } from '../../utils/motion'
 
 // Click handler that routes link clicks through Tauri's shell plugin when
 // running inside the desktop app. Belt-and-braces alongside the global
@@ -50,8 +56,6 @@ const handleExternalClick = (url) => (e) => {
   e.preventDefault()
   openExternal(url)
 }
-
-const urlPattern = /https?:\/\/[^\s]+/g
 
 // R04: client-side wall-clock cap on the hallucination "checking" state.
 // If a ref stays pending longer than this (~180s) the FE reverts it to its
@@ -99,184 +103,10 @@ function findCitationMarkerRange(sentence, marker) {
   return { start: candidates[0].start, end: candidates[0].end }
 }
 
-// Parse error_details to extract cited/actual values and format on separate lines
-// Handles new format: "Title mismatch:\n       cited:  value\n       actual: value"
-const parseErrorDetails = (details) => {
-  if (!details) return null
-
-  // Split by newlines to handle multiline format
-  const lines = details.split('\n')
-
-  if (lines.length >= 3) {
-    // New three-line format: prefix on first line, cited on second, actual on third
-    const prefix = lines[0].replace(/:$/, '').trim() // Remove trailing colon
-
-    // Extract value after "cited:" (with any amount of whitespace)
-    const citedLine = lines[1]
-    const citedMatch = citedLine.match(/cited:\s*(.*)/)
-    const cited = citedMatch ? citedMatch[1].trim() : null
-
-    // Extract value after "actual:" (with any amount of whitespace)
-    const actualLine = lines[2]
-    const actualMatch = actualLine.match(/actual:\s*(.*)/)
-    const actual = actualMatch ? actualMatch[1].trim() : null
-
-    return { prefix, cited, actual, isMultiline: true }
-  }
-
-  // Legacy format: "prefix cited: 'value' actual: 'value'" on one line (with quotes)
-  const citedMatch = details.match(/cited:\s*'([^']*)'/)
-  const actualMatch = details.match(/actual:\s*'([^']*)'/)
-
-  // Get the prefix (everything before "cited:" if it exists)
-  let prefix = details
-  const citedIndex = details.indexOf('cited:')
-  if (citedIndex > 0) {
-    prefix = details.substring(0, citedIndex).trim()
-  } else if (citedIndex === 0) {
-    prefix = null
-  }
-
-  return {
-    prefix,
-    cited: citedMatch ? citedMatch[1] : null,
-    actual: actualMatch ? actualMatch[1] : null,
-    isMultiline: false
-  }
-}
-
-// Render text with clickable URLs, preserving surrounding text
-const renderTextWithLinks = (text) => {
-  if (!text) return null
-
-  const parts = []
-  let lastIndex = 0
-  let match
-
-  while ((match = urlPattern.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index))
-    }
-    const url = match[0]
-    parts.push({ type: 'link', url })
-    lastIndex = match.index + url.length
-  }
-
-  if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex))
-  }
-
-  return parts.map((part, idx) => {
-    if (typeof part === 'string') {
-      return <span key={`txt-${idx}`}>{part}</span>
-    }
-    return (
-      <a
-        key={`url-${idx}`}
-        href={part.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="hover:underline"
-        style={{ color: 'var(--color-link)' }}
-      >
-        {part.url}
-      </a>
-    )
-  })
-}
-
-// Render long text collapsed to 3 visible rows with a chevron toggle to the left
-const COLLAPSE_LINES = 3
-const LINE_HEIGHT_EM = 1.4
-
-function CollapsibleText({ text }) {
-  const [expanded, setExpanded] = useState(false)
-  const [needsCollapse, setNeedsCollapse] = useState(false)
-  const contentRef = useRef(null)
-  const collapsedMaxHeight = `${COLLAPSE_LINES * LINE_HEIGHT_EM}em`
-
-  useEffect(() => {
-    if (contentRef.current) {
-      const el = contentRef.current
-      const lineH = parseFloat(getComputedStyle(el).lineHeight) || (parseFloat(getComputedStyle(el).fontSize) * LINE_HEIGHT_EM)
-      setNeedsCollapse(el.scrollHeight > lineH * COLLAPSE_LINES + 2)
-    }
-  }, [text])
-
-  if (!text) return null
-
-  return (
-    <div style={{ position: 'relative', minWidth: 0 }}>
-      {needsCollapse && (
-        <button
-          onClick={() => setExpanded(e => !e)}
-          title={expanded ? 'Collapse' : 'Expand'}
-          onMouseEnter={e => {
-            e.currentTarget.style.background = 'var(--color-bg-hover, #3a3a3a)'
-            e.currentTarget.style.borderColor = 'var(--color-text-secondary, #aaa)'
-            e.currentTarget.style.color = 'var(--color-text-primary, #eee)'
-          }}
-          onMouseLeave={e => {
-            e.currentTarget.style.background = 'var(--color-bg-secondary, #2a2a2a)'
-            e.currentTarget.style.borderColor = 'var(--color-border, #555)'
-            e.currentTarget.style.color = 'var(--color-text-secondary, #aaa)'
-          }}
-          style={{
-            position: 'absolute',
-            left: '-28px',
-            top: `calc(${COLLAPSE_LINES} * ${LINE_HEIGHT_EM}em - 22px)`,
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: '20px',
-            height: '20px',
-            border: '1px solid var(--color-border, #555)',
-            borderRadius: '4px',
-            background: 'var(--color-bg-secondary, #2a2a2a)',
-            color: 'var(--color-text-secondary, #aaa)',
-            cursor: 'pointer',
-            padding: 0,
-            fontSize: '12px',
-            lineHeight: 1,
-            zIndex: 1,
-            transition: 'background 0.15s ease, border-color 0.15s ease, color 0.15s ease',
-          }}
-        >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 12 12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            style={{
-              transform: expanded ? 'rotate(180deg)' : 'none',
-              transition: 'transform 0.15s ease',
-            }}
-          >
-            <polyline points="2,4 6,8 10,4" />
-          </svg>
-        </button>
-      )}
-      <span
-        ref={contentRef}
-        style={{
-          display: 'block',
-          lineHeight: `${LINE_HEIGHT_EM}em`,
-          maxHeight: (!expanded && needsCollapse) ? collapsedMaxHeight : 'none',
-          overflow: 'hidden',
-        }}
-      >
-        {renderTextWithLinks(text)}
-      </span>
-    </div>
-  )
-}
-
 /**
- * Individual reference card matching CLI output format
+ * One reference: what was cited, the verdict and its reasons, then where it was
+ * found. The verdict word, every issue, the reason and the sources are always
+ * visible; only the original text, excerpts and abstracts open on demand.
  */
 const ReferenceCard = memo(function ReferenceCard({ reference, index, displayIndex, totalRefs: _totalRefs, isCheckComplete = false }) {
   // Always use the original index for consistent numbering, even when filtered
@@ -305,7 +135,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const isHallucinationPending = !reference.hallucination_assessment && (
     reference.hallucination_check_pending ||
     (getEffectiveReferenceStatus(reference, isCheckComplete) === 'checking'
-      && reference.errors?.some(e => e.error_type === 'unverified'))
+      && reference.errors?.some(e => e?.error_type === 'unverified'))
   )
   useEffect(() => {
     if (!isHallucinationPending) {
@@ -329,14 +159,11 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     : reference
   const statusIsComplete = isCheckComplete || (hallucinationTimedOut && isHallucinationPending)
   const status = getEffectiveReferenceStatus(statusReference, statusIsComplete)
-  // The kind of a "not found". A likely-hallucinated verdict takes its place.
-  // Another icon (a warning) does not change that a work is not public.
+
   const kind = status === 'unverified' || (reference.unverified_kind === 'not_a_public_work' && status !== 'hallucination')
     ? reference.unverified_kind : null
-  const unverifiedDetails = reference.errors?.find(e => e.error_type === 'unverified')?.error_details
-  const sourcesFailed = /checker failures:|All available checkers failed/.test(unverifiedDetails || '')
-  const noTitleRead = !hasTitle(reference)
-    && !reference.cited_url && Boolean(originalReference?.raw_text)
+  const unverifiedDetails = reference.errors?.find(e => e?.error_type === 'unverified')?.error_details
+  const noTitleRead = !hasTitle(reference) && !reference.cited_url && Boolean(originalReference?.raw_text)
 
   // Subscribe to the shared citation-style store so the card re-renders
   // when the user changes the style picker on the References tab.
@@ -392,36 +219,17 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
       if (String(e?.detail?.refId) !== myId) return
       const el = cardRef.current
       if (!el) return
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      el.classList.add('rc-ref-flash')
-      setTimeout(() => { try { el.classList.remove('rc-ref-flash') } catch { /* unmounted */ } }, 1700)
+      jumpTo(el)
     }
     window.addEventListener('refchecker:focus-reference', onFocus)
     return () => window.removeEventListener('refchecker:focus-reference', onFocus)
   }, [reference.id, numberToShow])
-
-  // Export menu state
-  const [showExportMenu, setShowExportMenu] = useState(false)
-  const exportMenuRef = useRef(null)
 
   // v0.7.67: per-card collapse state for the citation-context list.
   // Collapsed by default so cards stay compact even when a ref is cited
   // multiple times; expands inline on click. Persists nothing — every
   // tab switch or re-render starts collapsed again.
   const [contextOpen, setContextOpen] = useState(false)
-
-  // Close export menu on outside click
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (exportMenuRef.current && !isEventInside(event, exportMenuRef.current)) {
-        setShowExportMenu(false)
-      }
-    }
-    if (showExportMenu) {
-      document.addEventListener('mousedown', handleClickOutside)
-    }
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [showExportMenu])
 
   // Handle export for this single reference
   const handleExport = async (format) => {
@@ -440,167 +248,6 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
         content = exportReferenceAsMarkdown(reference)
     }
     await copyToClipboard(content)
-    setShowExportMenu(false)
-  }
-
-  const getStatusColor = () => {
-    switch (status) {
-      case 'verified': return 'var(--color-success)'
-      case 'warning': return 'var(--color-warning)'
-      case 'error': return 'var(--color-error)'
-      case 'suggestion': return 'var(--color-suggestion)'
-      case 'hallucination': return 'var(--color-hallucination)'
-      case 'unverified': return 'var(--color-text-muted)'
-      case 'unchecked': return 'var(--color-text-muted)'
-      case 'checking': return 'var(--color-accent)'
-      case 'pending': return 'var(--color-text-muted)'
-      default: return 'var(--color-text-muted)'
-    }
-  }
-
-  const renderStatusIndicator = () => {
-    const commonSize = 'w-7 h-7'
-
-    if (status === 'checking') {
-      return (
-        <span
-          className="flex-shrink-0 inline-block"
-          title="Checking..."
-        >
-          <svg
-            className={`${commonSize} animate-spin`}
-            viewBox="0 0 24 24"
-            fill="none"
-            style={{ color: getStatusColor() }}
-          >
-            <circle
-              className="opacity-25"
-              cx="12"
-              cy="12"
-              r="10"
-              stroke="currentColor"
-              strokeWidth="3"
-            />
-            <path
-              className="opacity-75"
-              fill="currentColor"
-              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-            />
-          </svg>
-        </span>
-      )
-    }
-
-    if (status === 'pending') {
-      return (
-        <span
-          className="flex-shrink-0 inline-block"
-          title="Waiting in queue"
-        >
-          <svg
-            className={commonSize}
-            viewBox="0 0 24 24"
-            fill="none"
-          >
-            <circle cx="12" cy="12" r="10" fill="var(--color-bg-tertiary)" stroke={getStatusColor()} strokeWidth="2" />
-            <path d="M12 7v5l3 2" stroke={getStatusColor()} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </span>
-      )
-    }
-
-    if (status === 'error') {
-      return (
-        <span
-          className="flex-shrink-0 inline-block"
-          title="Error"
-        >
-          <svg
-            className={commonSize}
-            viewBox="0 0 24 24"
-            fill="none"
-          >
-            <circle cx="12" cy="12" r="10" fill="var(--color-error)" />
-            <path d="M12 7v6" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-            <circle cx="12" cy="15.5" r="1.2" fill="#fff" />
-          </svg>
-        </span>
-      )
-    }
-
-    if (status === 'verified') {
-      return (
-        <span className="flex-shrink-0 inline-block" title="Verified">
-          <svg className={commonSize} viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="10" fill="var(--color-success)" />
-            <path d="M8.5 12.5l2.5 2.5 4.5-5" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </span>
-      )
-    }
-
-    if (status === 'warning') {
-      return (
-        <span className="flex-shrink-0 inline-block" title="Warning">
-          <svg className={commonSize} viewBox="0 0 24 24" fill="none">
-            <path d="M12 2L2 20h20L12 2z" fill="var(--color-warning)" />
-            <path d="M12 9v4" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-            <circle cx="12" cy="15.5" r="1" fill="#fff" />
-          </svg>
-        </span>
-      )
-    }
-
-    if (status === 'suggestion') {
-      return (
-        <span className="flex-shrink-0 inline-block" title="Suggestion">
-          <svg className={commonSize} viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="10" fill="var(--color-suggestion)" />
-            <path d="M12 7v4m0 0l-2-2m2 2l2-2" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            <circle cx="12" cy="15.5" r="1.2" fill="#fff" />
-          </svg>
-        </span>
-      )
-    }
-
-    if (status === 'unchecked') {
-      return (
-        <span className="flex-shrink-0 inline-block" title="Not checked (check cancelled or timed out)">
-          <svg className={commonSize} viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />
-            <path d="M8 12h8" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-          </svg>
-        </span>
-      )
-    }
-
-    if (status === 'hallucination') {
-      return (
-        <span className="flex-shrink-0 inline-block" title="Likely hallucinated">
-          <svg className={commonSize} viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="10" fill="var(--color-hallucination)" />
-            <path d="M12 4v10M10 6l2-2 2 2" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            <circle cx="12" cy="17.5" r="1.2" fill="#fff" />
-          </svg>
-        </span>
-      )
-    }
-
-    // unverified/default
-    return (
-      <span
-        className="flex-shrink-0 inline-block"
-        title="Unverified"
-        role="img"
-        aria-label={KIND_LABELS[kind] ? `Unverified, ${KIND_LABELS[kind].toLowerCase()}` : 'Unverified'}
-      >
-        <svg className={commonSize} viewBox="0 0 24 24" fill="none">
-          <circle cx="12" cy="12" r="10" fill="var(--color-text-muted)" />
-          <path d="M10.75 9.5c.1-1.1.95-2 2.2-2 1.21 0 2.2.89 2.2 1.99 0 .86-.56 1.6-1.4 1.83-.55.15-.95.63-.95 1.2v.23" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" />
-          <circle cx="12" cy="16" r="1" fill="#fff" />
-        </svg>
-      </span>
-    )
   }
 
   // Format URL type for display
@@ -617,16 +264,6 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     }
   }
 
-  const formatWarningType = (type) => {
-    switch (type) {
-      case 'author': return 'Author'
-      case 'year': return 'Year'
-      case 'venue': return 'Venue'
-      case 'title': return 'Title'
-      default: return type?.charAt(0).toUpperCase() + type?.slice(1) || 'Unknown'
-    }
-  }
-
   const hasLlmVerifiedUrl = foundMetadataMatchesCitation || reference.authoritative_urls?.some(urlObj => urlObj.type === 'llm_verified')
 
   const matchedDatabase = hasLlmVerifiedUrl
@@ -634,7 +271,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     : reference.from_fuzzy_cache
       ? `Cache (fuzzy${reference.fuzzy_match_score ? ` · score ${reference.fuzzy_match_score}` : ''})`
       : reference.matched_database || (
-        reference.status === 'verified' && reference.cited_url && !reference.authoritative_urls?.length
+        status === 'verified' && reference.cited_url && !reference.authoritative_urls?.length
           ? 'Web page'
           : null
       )
@@ -647,7 +284,7 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
     )
     : reference.authoritative_urls?.length
       ? reference.authoritative_urls
-    : reference.status === 'verified' && reference.cited_url
+    : status === 'verified' && reference.cited_url
       ? [{ type: 'verified_url', url: reference.cited_url }]
       : []
 
@@ -699,194 +336,108 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
   const displayVenue = displayReferenceValue(reference.venue)
   const displayYear = displayReferenceValue(reference.year)
 
+  const plainLayout = activeFormat === 'plaintext' || !activeFormat
+  // The cited link is shown once: with the verified link when they are the same.
+  const citedUrlIsVerified = displayUrls.some(urlObj => urlObj.url === reference.cited_url)
+  const showsCitedUrl = plainLayout && !!reference.cited_url
+  const verdict = getVerdict(status)
+  const hasContext = reference.citation_contexts?.length > 0 || !!reference.citation_context
+  const hasPaperSection = hasContext || (selectedCheckId > 0 && !!(originalText || reference.title))
+  const inlineUses = reference.citation_count || reference.citation_contexts?.length || 0
+  const litCount = reference.enrichment?.cited_by_count
+
   return (
-    <div
+    <article
       ref={cardRef}
-      className="py-4 border-b font-mono text-sm"
-      style={{ borderColor: 'var(--color-border)', contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+      className={`rc-ref ${verdict.flagged ? 'rc-ref-flagged' : ''}`}
+      data-status={status}
+      style={{ '--verdict': verdict.color }}
     >
-      {/* Reference with status column on left */}
-      <div className="flex items-start gap-3 pl-4 pr-8">
-        {/* Status indicator column - fixed width */}
-        <div className="flex-shrink-0 w-8 flex justify-center pt-0.5">
-          {renderStatusIndicator()}
+      <StatusMark status={status} size={18} decorative className="rc-ref-mark" />
+      <span className="rc-ref-number">{(numberToShow ?? 0) + 1}.</span>
+
+      <div className="rc-ref-body">
+        <div className="flex items-start gap-3">
+          <h4 className="rc-ref-title">{noTitleRead ? NO_TITLE : (reference.title || reference.cited_url || 'Unknown Title')}</h4>
+          <span className="rc-ref-verdict" style={{ color: verdict.color }} title={verdict.hint}>{verdict.label}</span>
+          <GlassMenu
+            label="Copy corrected reference"
+            trigger={(props) => (
+              <button type="button" className="rc-iconbtn rc-iconbtn-sm rc-control" title="Copy corrected reference" aria-label="Copy corrected reference" {...props}>
+                <Icon name="copy" size={14} />
+              </button>
+            )}
+          >
+            {(close) => (
+              <>
+                <MenuLabel>Copy corrected reference as</MenuLabel>
+                <MenuItem onClick={() => { close(); handleExport('markdown') }}>Markdown</MenuItem>
+                <MenuItem onClick={() => { close(); handleExport('plaintext') }}>Plain Text</MenuItem>
+                <MenuItem onClick={() => { close(); handleExport('bibtex') }}>BibTeX</MenuItem>
+              </>
+            )}
+          </GlassMenu>
         </div>
 
-        {/* Reference number */}
-        <span
-          className="flex-shrink-0 w-8 text-right"
-          style={{ color: 'var(--color-text-secondary)' }}
-        >
-          {(numberToShow ?? 0) + 1}.
-        </span>
-
-        {/* Reference content */}
-        <div className="flex-1 min-w-0">
-          {/* Title row with export button */}
-          <div className="flex items-start justify-between gap-2">
+        {/* When a non-default citation style is picked, render the reference
+            once in that style and hide the duplicated structured rows below.
+            With Plain text (ACM) selected we fall through to the structured
+            authors / venue / year / cited-url layout. */}
+        {(() => {
+          const stylePicked = activeFormat && activeFormat !== 'plaintext'
+          if (!stylePicked) return null
+          const styleDefaults = CITATION_STYLE_DEFAULTS[activeFormat] || {}
+          const effectiveOpts = { ...styleDefaults, ...(activeStyleOptions || {}) }
+          let rendered
+          try { rendered = exportReferenceAsStyle(reference, activeFormat, index, effectiveOpts) } catch { return null }
+          if (!rendered) return null
+          // In styled mode the structured VenueLine isn't rendered, so surface
+          // the journal/venue details on hover of the preview block (user
+          // request: "journal info on hover").
+          const _v = reference.venue
+          const _full = _v ? (reference.enrichment?.venue || fullNameFor(_v)) : null
+          const _acr = _v ? acronymFor(_full || _v) : null
+          const _vLower = String(_v || '').toLowerCase()
+          const venueTitle = _v ? [
+            `Journal / venue: ${_v}`,
+            ...(_full && String(_full).toLowerCase() !== _vLower ? [`Full name: ${_full}`] : []),
+            ...(_acr && String(_acr).toLowerCase() !== _vLower ? [`NLM abbreviation: ${_acr}`] : []),
+          ].join('\n') : undefined
+          return (
             <div
-              className="font-bold flex-1"
-              style={{ color: 'var(--color-text-primary)' }}
+              className="mt-1 text-[13px]"
+              title={venueTitle}
+              style={{
+                color: 'var(--color-text-secondary)',
+                fontFamily: activeFormat === 'bibtex' || activeFormat === 'bibitem' ? 'var(--font-mono)' : undefined,
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+              }}
             >
-              {noTitleRead ? NO_TITLE : (reference.title || reference.cited_url || 'Unknown Title')}
+              {rendered}
             </div>
+          )
+        })()}
 
-            {/* Export button */}
-            <div className="relative flex-shrink-0" ref={exportMenuRef}>
-              <button
-                onClick={() => setShowExportMenu(!showExportMenu)}
-                className="p-1 rounded opacity-40 hover:opacity-100 transition-opacity cursor-pointer"
-                style={{ color: 'var(--color-text-secondary)' }}
-                title="Copy corrected reference"
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                </svg>
-              </button>
-
-              {/* Export dropdown menu */}
-              {showExportMenu && (
-                <div
-                  className="absolute right-0 top-full mt-1 py-1 rounded-md shadow-lg z-50 min-w-[140px]"
-                  style={{ backgroundColor: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
-                >
-                  <button
-                    onClick={() => handleExport('markdown')}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer flex items-center gap-2"
-                    style={{ color: 'var(--color-text-primary)' }}
-                  >
-                    <span>📝</span> Markdown
-                  </button>
-                  <button
-                    onClick={() => handleExport('plaintext')}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer flex items-center gap-2"
-                    style={{ color: 'var(--color-text-primary)' }}
-                  >
-                    <span>📄</span> Plain Text
-                  </button>
-                  <button
-                    onClick={() => handleExport('bibtex')}
-                    className="w-full px-3 py-1.5 text-left text-xs hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer flex items-center gap-2"
-                    style={{ color: 'var(--color-text-primary)' }}
-                  >
-                    <span>📚</span> BibTeX
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Citation-signal pill — always on its own line below the title.
-              R37: co-locates the two distinct citation signals.
-               - "Used N× in this paper": how many times THIS paper cites
-                 the reference inline (local, from the body text).
-               - "· N citations": how many times the reference is cited
-                 across the LITERATURE (from enrichment.cited_by_count).
-              The literature count is real-data gated — it only renders when
-              a real count resolved, so nothing is fabricated. */}
-          {(reference.is_inline_cited || (reference.citation_contexts?.length > 0)) && (() => {
-            const inlineUses = reference.citation_count || reference.citation_contexts?.length || 0
-            const litCount = reference.enrichment?.cited_by_count
-            const hasLitCount = typeof litCount === 'number'
-            return (
-              <div className="mt-1">
-                <span
-                  title={`Used ${inlineUses || 1}× in this paper — mentioned inline in this paper's body text`}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium"
-                  style={{ color: 'var(--color-accent, #3b82f6)', background: 'rgba(59,130,246,0.14)' }}
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-1.1 14.2l-3.6-3.6 1.4-1.4 2.2 2.2 4.9-4.9 1.4 1.4-6.3 6.3z" />
-                  </svg>
-                  Used {inlineUses > 0 ? inlineUses : 1}× in this paper
-                  {hasLitCount && (
-                    <span
-                      title="Times cited across the literature (OpenAlex/S2)"
-                      style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}
-                    >
-                      {' · '}{countLabel(litCount, 'citation')}
-                    </span>
-                  )}
-                </span>
-              </div>
-            )
-          })()}
-
-          <ReferenceKindBadge kind={kind} />
-
-          {originalText && (
-            <details className="mt-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-              <summary className="cursor-pointer">Original reference (as extracted)</summary>
-              <div className="mt-1 whitespace-pre-wrap break-words">{originalText}</div>
-            </details>
-          )}
-          {/* When a non-default citation style is picked, render the
-              reference once in that style and hide the duplicated
-              structured rows below. With Plain text (ACM) selected
-              we fall through to the structured authors / venue / year
-              / cited-url layout which is the original behaviour. */}
-          {(() => {
-            const stylePicked = activeFormat && activeFormat !== 'plaintext'
-            if (!stylePicked) return null
-            const styleDefaults = CITATION_STYLE_DEFAULTS[activeFormat] || {}
-            const effectiveOpts = { ...styleDefaults, ...(activeStyleOptions || {}) }
-            let rendered
-            try { rendered = exportReferenceAsStyle(reference, activeFormat, index, effectiveOpts) } catch { return null }
-            if (!rendered) return null
-            // In styled mode the structured VenueLine isn't rendered, so surface
-            // the journal/venue details on hover of the preview block (user
-            // request: "journal info on hover").
-            const _v = reference.venue
-            const _full = _v ? (reference.enrichment?.venue || fullNameFor(_v)) : null
-            const _acr = _v ? acronymFor(_full || _v) : null
-            const _vLower = String(_v || '').toLowerCase()
-            const venueTitle = _v ? [
-              `Journal / venue: ${_v}`,
-              ...(_full && String(_full).toLowerCase() !== _vLower ? [`Full name: ${_full}`] : []),
-              ...(_acr && String(_acr).toLowerCase() !== _vLower ? [`NLM abbreviation: ${_acr}`] : []),
-            ].join('\n') : undefined
-            return (
-              <div
-                className="mt-1 mb-1 px-2 py-1 rounded text-xs"
-                title={venueTitle}
-                style={{
-                  background: 'var(--color-bg-tertiary)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-primary)',
-                  fontFamily: activeFormat === 'bibtex' || activeFormat === 'bibitem' ? 'ui-monospace, monospace' : undefined,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                }}
-              >
-                {rendered}
-              </div>
-            )
-          })()}
-
-          {/* Structured rows — only shown when the style picker is on Plain
-              text (ACM). With APA / IEEE / BibTeX / etc. picked, the
-              styled preview block above already contains all this. */}
-          {(activeFormat === 'plaintext' || !activeFormat) && (
-            <div className="mt-1 space-y-1">
-              {/* Authors — per-name hover surfaces ORCID + OpenAlex
-                  profile links when the enrichment payload has them.
-                  Falls back to a plain comma-joined string when no
-                  enrichment is available (extractor-only refs). */}
-              {normalizeAuthors(reference.authors).length > 0 && (
-                <AuthorsLine
-                  authors={reference.authors}
-                  enrichedAuthors={reference.enrichment?.authors}
-                  paperTitle={reference.title}
-                  paperYear={reference.year}
-                />
-              )}
-
-              {/* Venue — hover surfaces the journal/conference page on
-                  OpenAlex when we have a source_id from enrichment.
-                  Inline parenthetical shows the OTHER form (full name
-                  if user cited acronym, or NLM acronym if user cited
-                  full name AND the active style accepts abbrevs).
-                  Re-evaluates when style changes. */}
+        {plainLayout && (
+          <div className="rc-ref-meta">
+            {/* Authors — per-name hover surfaces ORCID + OpenAlex profile links
+                when the enrichment payload has them. Falls back to a plain
+                comma-joined string when there is none (extractor-only refs). */}
+            {normalizeAuthors(reference.authors).length > 0 && (
+              <AuthorsLine
+                authors={reference.authors}
+                enrichedAuthors={reference.enrichment?.authors}
+                paperTitle={reference.title}
+                paperYear={reference.year}
+              />
+            )}
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              {/* Venue — hover surfaces the journal/conference page on OpenAlex
+                  when we have a source_id from enrichment. The parenthetical
+                  shows the OTHER form (full name if the citation used the
+                  acronym, or the NLM acronym if it used the full name AND the
+                  active style accepts abbreviations). */}
               {displayVenue && displayVenue !== 0 && displayVenue !== '0' && (
                 <VenueLine
                   venue={displayVenue}
@@ -895,132 +446,107 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                   activeStyle={activeFormat}
                 />
               )}
-
-              {/* Year — with accessed date if it differs from the
-                  published year (web-style references like "Accessed
-                  2024-03-12; published 2018"). */}
+              {/* Year — with accessed date if it differs from the published
+                  year (web-style references like "Accessed 2024-03-12;
+                  published 2018"). */}
               {displayYear && displayYear !== 0 && displayYear !== '0' && (
-                <div
-                  style={{ color: 'var(--color-text-secondary)' }}
-                >
+                <span className="tabular-nums">
                   {displayYear}
                   {reference.accessed_date && String(reference.accessed_date).slice(0, 4) !== String(displayYear) && (
                     <span style={{ color: 'var(--color-text-muted)' }}>
                       {' '}· accessed {reference.accessed_date}
                     </span>
                   )}
-                </div>
-              )}
-
-              {/* Cited URL */}
-              {reference.cited_url && (
-                <div>
-                  <a
-                    href={reference.cited_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:underline mobile-break-url"
-                    style={{ color: 'var(--color-link)' }}
-                  >
-                    {reference.cited_url}
-                  </a>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Per-reference Chat & Summarize — placed in the reference area,
-              above the Verification section. Grounded on THIS reference (its
-              title / identifiers / abstract / claim) rather than the host
-              paper. Reuses the grounded chat backend via the shared
-              ArticleAssistant in reference mode; it self-omits when there's no
-              real reference text to ground on (no fabrication) and honestly
-              states when it can only use the abstract/title.
-
-              Gated on `activeCheckId` (the live selected check, falling back to
-              the ref's own last_seen_check_id) rather than ONLY
-              last_seen_check_id — the latter is unset for the current article's
-              freshly-checked refs, which wrongly hid the button. */}
-          {activeCheckId > 0 && (
-            <div className="mt-3">
-              <ArticleAssistant
-                checkId={activeCheckId}
-                reference={reference}
-                label="Chat about this reference"
-              />
-            </div>
-          )}
-
-          {(reference.citation_contexts?.length > 0 || reference.citation_context ||
-            (selectedCheckId > 0 && (originalText || reference.title))) && (
-            <section aria-label="In this paper">
-              <div className="my-3 flex items-center gap-3">
-                <span className="text-xs uppercase tracking-wide font-medium" style={{ color: 'var(--color-text-primary)' }}>
-                  In this paper
                 </span>
-                <div className="flex-1 border-t" style={{ borderColor: 'var(--color-border)' }} />
-              </div>
-
-              {!(reference.citation_contexts?.length > 0 || reference.citation_context) && (
-                <div className="mb-2 text-sm" style={{ color: 'var(--color-warning)' }}>
-                  <span className="font-bold">Context warning:</span>{' '}
-                  No citation context was located. This may be an uncited reference or a text-extraction limitation.
-                </div>
               )}
+            </div>
+          </div>
+        )}
 
-              {/* Citation context — the actual passage(s) in the paper body
-                  where this reference is cited. v0.7.67: collapsed by
-                  default behind a `▶ Context (N×)` toggle, then renders one
-                  SEPARATE box per occurrence (up to 3) with the citation
-                  marker highlighted so the user can spot misattributions at
-                  a glance. Falls back to the legacy single-string
-                  `citation_context` field when the backend hasn't populated
-                  the new array yet. */}
-              {(reference.citation_contexts?.length > 0 || reference.citation_context) && (
-                <div className="flex mb-1" style={{ minWidth: 0 }}>
-                  <span
-                    className="flex-shrink-0"
-                    style={{ color: 'var(--color-text-secondary)', width: '120px' }}
-                  >
-                    {/* Toggle row — header label + arrow indicator. Whole
-                        row is the click target so users can hit either the
-                        arrow OR the label. Mimics the native <details>
-                        affordance without relying on browser styling. */}
-                    <button
-                      type="button"
-                      onClick={() => setContextOpen((v) => !v)}
-                      aria-expanded={contextOpen}
-                      title={contextOpen ? 'Hide citation contexts' : 'Show citation contexts'}
-                      className="hover:opacity-70 transition-opacity"
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        padding: 0,
-                        margin: 0,
-                        cursor: 'pointer',
-                        color: 'var(--color-text-secondary)',
-                        font: 'inherit',
-                        textAlign: 'left',
-                        width: '100%',
-                      }}
-                    >
-                      <span style={{ display: 'inline-block', width: '0.9em' }}>
-                        {contextOpen ? '▼' : '▶'}
+        <ReferenceKindBadge kind={kind} />
+        <VerdictBlock
+          title={noTitleRead ? 'no title found in this citation' : reference.title}
+          kind={kind}
+          kindReason={reference.unverified_reason}
+          onOpenLink={handleExternalClick}
+          assessment={reference.hallucination_assessment?.verdict === 'LIKELY' && !foundMetadataMatchesCitation
+            ? reference.hallucination_assessment : null}
+          unverifiedReason={status === 'unverified'
+            ? (unverifiedDetails || 'Paper not found by any checker')
+            : null}
+          errors={displayErrors}
+          warnings={displayWarnings}
+          suggestions={reference.suggestions || []}
+          hiddenByStyle={foundMetadataMatchesCitation ? [] : reference.style_hidden}
+          styleName={CITATION_STYLES.find(s => s.id === (activeFormat || 'plaintext'))?.label}
+          // The pending note shows when the backend set hallucination_check_pending
+          // or the ref is unverified during an active check. R04: once the
+          // wall-clock cap elapses it becomes a "timed out" note instead of an
+          // eternal spinner; the card already fell back to its base status.
+          pendingNote={!isHallucinationPending ? null
+            : hallucinationTimedOut ? 'Hallucination check timed out.'
+              : reference.hallucination_check_pending ? 'Checking for hallucination with LLM...'
+                : 'Awaiting LLM hallucination check...'}
+        />
+
+        <ReferenceNotes notes={reference.reference_notes} CollapsibleText={({ text }) => <span>{text}</span>} />
+
+        <div className="rc-facts">
+          {showsCitedUrl && !citedUrlIsVerified && (
+            <div className="rc-fact">
+              <span className="rc-fact-label">Cited URL:</span>
+              <a href={reference.cited_url} target="_blank" rel="noopener noreferrer" className="rc-fact-value mobile-break-url">
+                {reference.cited_url}
+              </a>
+            </div>
+          )}
+
+          {(hasPaperSection || inlineUses > 0 || reference.is_inline_cited) && (
+            <section aria-label="In this paper" className="rc-fact-group">
+              <span className="rc-fact-heading">In this paper</span>
+              <div className="rc-fact-items">
+                {/* R37: the two citation signals side by side. "Used N×" is how
+                    often THIS paper cites the reference inline; "N citations"
+                    is the count across the literature, shown only when a real
+                    one resolved. */}
+                {(reference.is_inline_cited || reference.citation_contexts?.length > 0) && (
+                  <span title={`Used ${inlineUses || 1}× in this paper — mentioned inline in this paper's body text`}>
+                    Used {inlineUses > 0 ? inlineUses : 1}× in this paper
+                    {typeof litCount === 'number' && (
+                      <span title="Times cited across the literature (OpenAlex/S2)" style={{ color: 'var(--color-text-muted)' }}>
+                        {' · '}{countLabel(litCount, 'citation')}
                       </span>
-                      {' '}
-                      {reference.citation_count > 1
-                        ? `Context (${reference.citation_count}×)`
-                        : 'Context'}
-                    </button>
+                    )}
                   </span>
-                  <div
-                    style={{
-                      flex: '1 1 auto',
-                      minWidth: 0,
-                      overflowWrap: 'anywhere',
-                    }}
+                )}
+                {/* About text extraction, not a verdict on the reference, so it
+                    has no warning colour. */}
+                {hasPaperSection && !hasContext && (
+                  <span style={{ color: 'var(--color-text-muted)' }}>
+                    <span>Context warning:</span>{' '}
+                    No citation context was located. This may be an uncited reference or a text-extraction limitation.
+                  </span>
+                )}
+                {/* The passage(s) in the paper body where this reference is
+                    cited: closed by default, then one box per occurrence (up
+                    to 3) with the marker highlighted, so a misattribution can
+                    be spotted. Falls back to the legacy `citation_context`
+                    string when there is no array. */}
+                {hasContext && (
+                  <button
+                    type="button"
+                    onClick={() => setContextOpen((v) => !v)}
+                    aria-expanded={contextOpen}
+                    title={contextOpen ? 'Hide citation contexts' : 'Show citation contexts'}
+                    className="rc-text-btn"
                   >
-                    {contextOpen && (
+                    {reference.citation_count > 1 ? `Context (${reference.citation_count}×)` : 'Context'}
+                    <Icon name={contextOpen ? 'chevron-up' : 'chevron-down'} size={14} />
+                  </button>
+                )}
+                {contextOpen && (
+                  <div className="w-full my-1">
+                    {
                       reference.citation_contexts?.length > 0 ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                           {reference.citation_contexts.slice(0, 3).map((ctx, i) => {
@@ -1039,12 +565,9 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                                 key={i}
                                 style={{
                                   color: 'var(--color-text-primary)',
-                                  background: 'var(--color-bg-secondary)',
-                                  border: '1px solid var(--color-border, #d4d4d8)',
-                                  borderLeft: '3px solid var(--color-accent, #3b82f6)',
-                                  borderRadius: 6,
-                                  padding: '8px 10px',
-                                  boxShadow: '0 1px 0 rgba(0,0,0,0.03)',
+                                  background: 'var(--color-bg-tertiary)',
+                                  borderRadius: 8,
+                                  padding: '8px 12px',
                                 }}
                                 title="Sentence around the citation marker in the source paper"
                               >
@@ -1055,24 +578,13 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                                     gap: 6,
                                     marginBottom: 5,
                                     color: 'var(--color-text-muted)',
-                                    fontSize: '0.72rem',
-                                    fontStyle: 'normal',
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.04em',
+                                    fontSize: 12,
                                   }}
                                 >
                                   <span>Excerpt {i + 1}</span>
                                   {marker && (
                                     <span
-                                      style={{
-                                        color: 'var(--color-accent, #3b82f6)',
-                                        background: 'var(--color-bg-tertiary)',
-                                        border: '1px solid var(--color-border, #d4d4d8)',
-                                        borderRadius: 999,
-                                        padding: '0 6px',
-                                        textTransform: 'none',
-                                        letterSpacing: 0,
-                                      }}
+                                      style={{ color: 'var(--color-text-primary)' }}
                                     >
                                       {marker}
                                     </span>
@@ -1081,19 +593,12 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                                     type="button"
                                     onClick={(e) => { e.stopPropagation(); viewContextInDoc(ctx, i) }}
                                     title="Open this passage in the document and highlight it"
-                                    className="hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
-                                    style={{
-                                      marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4,
-                                      background: 'none', border: '1px solid var(--color-border, #d4d4d8)',
-                                      borderRadius: 999, padding: '1px 8px', cursor: 'pointer',
-                                      color: 'var(--color-accent, #3b82f6)', textTransform: 'none', letterSpacing: 0,
-                                    }}
+                                    className="rc-text-btn ml-auto"
                                   >
-                                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3h7v7" /><path d="M10 14L21 3" /><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" /></svg>
                                     View in document
                                   </button>
                                 </div>
-                                <div style={{ fontStyle: 'italic', lineHeight: 1.55 }}>
+                                <div style={{ lineHeight: 1.55 }}>
                                   {ctx.before && (
                                     <span style={{ color: 'var(--color-text-muted)' }}>
                                       {ctx.before}{' '}
@@ -1105,9 +610,8 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                                   {markerRange && (
                                     <span
                                       style={{
-                                        fontStyle: 'normal',
-                                        fontWeight: 700,
-                                        color: 'var(--color-accent, #3b82f6)',
+                                        fontWeight: 600,
+                                        color: 'var(--color-accent)',
                                       }}
                                     >
                                       {markerText}
@@ -1126,355 +630,105 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
                         </div>
                       ) : (
                         <span
-                          style={{ color: 'var(--color-text)', fontStyle: 'italic' }}
+                          style={{ color: 'var(--color-text-primary)'}}
                           title="Sentence around the citation marker in the source paper"
                         >
                           {reference.citation_context}
                         </span>
                       )
-                    )}
+                    }
                   </div>
-                </div>
-              )}
-
-              {selectedCheckId > 0 && (originalText || reference.title) && (
-                <div>
-                  <button
-                    onClick={viewBibliographyEntry}
-                    className="mt-2 text-xs cursor-pointer underline"
-                    style={{ color: 'var(--color-accent)' }}
-                  >
+                )}
+                {selectedCheckId > 0 && (originalText || reference.title) && (
+                  <button type="button" onClick={viewBibliographyEntry} className="rc-text-btn">
                     View bibliography entry in paper
                   </button>
-                </div>
-              )}
+                )}
+              </div>
             </section>
           )}
 
-          {/* Divider before verification results */}
-          {(displayUrls.length > 0 ||
-            displayErrors.length > 0 ||
-            displayWarnings.length > 0 ||
-            reference.reference_notes?.length > 0 ||
-            reference.status === 'unverified') && (
-            <div className="my-3 flex items-center gap-3">
-              <span className="text-xs uppercase tracking-wide font-medium" style={{ color: 'var(--color-text-primary)' }}>
-                Verification
-              </span>
-              <div className="flex-1 border-t" style={{ borderColor: 'var(--color-border)' }} />
-            </div>
-          )}
-
-          {matchedDatabase && (
-            <div className="flex mb-1">
-              <span
-                className="flex-shrink-0"
-                style={{ color: 'var(--color-text-secondary)', width: '120px' }}
-              >
-                Matched DB:
-              </span>
-              <span style={{ color: 'var(--color-text)' }}>
-                {matchedDatabase}
-              </span>
-            </div>
-          )}
-
-          {/* Authoritative URLs - deduplicate arxiv URLs (prefer abs over pdf) */}
-          {(() => {
-            const urls = displayUrls
-            // Group by type and deduplicate arxiv
-            const seenTypes = new Set()
-            const filteredUrls = urls.filter(urlObj => {
-              // For arxiv, only show abs URL (skip pdf if we already have abs)
-              if (urlObj.type === 'arxiv') {
-                if (seenTypes.has('arxiv')) return false
-                // Prefer abs URL over pdf
-                const hasAbsUrl = urls.some(u => u.type === 'arxiv' && u.url?.includes('/abs/'))
-                if (hasAbsUrl && urlObj.url?.includes('/pdf/')) return false
-                seenTypes.add('arxiv')
-                return true
-              }
-              // For other types, show all
-              return true
-            })
-
-            return filteredUrls.map((urlObj, i) => (
-              <div
-                key={i}
-                className="flex mb-1"
-                style={{ minWidth: 0 }}
-              >
-                <span
-                  className="flex-shrink-0"
-                  style={{ color: 'var(--color-text-secondary)', width: '120px' }}
-                >
-                  {formatUrlType(urlObj.type)}:
-                </span>
-                <a
-                  href={urlObj.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={handleExternalClick(urlObj.url)}
-                  className="hover:underline"
-                  style={{
-                    color: 'var(--color-link)',
-                    overflowWrap: 'anywhere',
-                    wordBreak: 'break-all',
-                    minWidth: 0,
-                    flex: '1 1 auto',
-                  }}
-                >
-                  {urlObj.url}
-                </a>
-              </div>
-            ))
-          })()}
-
-          {/* Display-ready enrichment from OpenAlex / Crossref / S2 —
-              cited-by count, refs count, OA, external IDs, FoS chips,
-              per-author ORCID popover. Renders nothing when no
-              enrichment data is available. */}
-          <ReferenceEnrichmentStrip enrichment={reference.enrichment} />
-          {/* Additional Info: abstract / claim / preprint / full text + Add to Library */}
-          <AdditionalInfoBar reference={reference} checkId={activeCheckId} />
-
-          {/* Unverified message */}
-          {reference.status === 'unverified' && (
-            <div
-              className="flex items-start gap-2"
-              style={{ color: 'var(--color-text-secondary)', wordBreak: 'break-word' }}
-            >
-              <span className="pt-0.5 inline-block flex-shrink-0" aria-hidden="true">
-                <svg
-                  className="w-4 h-4"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                >
-                  <circle cx="12" cy="12" r="10" />
-                  <text x="12" y="16" textAnchor="middle" fill="#fff" fontSize="14" fontWeight="bold">?</text>
-                </svg>
-              </span>
-              {kind && reference.unverified_reason ? (
-                <div>
-                  <div>{reference.unverified_reason}</div>
-                  {kind === 'not_indexed_expected' && unverifiedDetails && (
-                    <div>Sources: {renderTextWithLinks(unverifiedDetails)}</div>
-                  )}
-                </div>
-              ) : <div>
-                <div>Could not verify: {noTitleRead ? 'no title found in this citation' : (reference.title || 'Unknown')}</div>
-                {reference.errors?.find(e => e.error_type === 'unverified') && (
-                  <div>
-                    Subreason: {renderTextWithLinks(unverifiedDetails || 'Paper not found by any checker')}
+          {(matchedDatabase || displayUrls.length > 0) && (
+            <div className="rc-fact-group">
+              <span className="rc-fact-heading">Verification</span>
+              <div className="rc-fact-items">
+                {matchedDatabase && (
+                  <div className="rc-fact">
+                    <span className="rc-fact-label">Matched DB:</span>
+                    <span>{matchedDatabase}</span>
                   </div>
                 )}
-                {sourcesFailed && (
-                  <div>Some sources did not answer, so this result is incomplete. Check the reference again later.</div>
-                )}
-              </div>}
-            </div>
-          )}
+                {/* Authoritative URLs - deduplicate arxiv URLs (prefer abs over pdf) */}
+                {(() => {
+                  const urls = displayUrls
+                  // Group by type and deduplicate arxiv
+                  const seenTypes = new Set()
+                  const filteredUrls = urls.filter(urlObj => {
+                    // For arxiv, only show abs URL (skip pdf if we already have abs)
+                    if (urlObj.type === 'arxiv') {
+                      if (seenTypes.has('arxiv')) return false
+                      // Prefer abs URL over pdf
+                      const hasAbsUrl = urls.some(u => u.type === 'arxiv' && u.url?.includes('/abs/'))
+                      if (hasAbsUrl && urlObj.url?.includes('/pdf/')) return false
+                      seenTypes.add('arxiv')
+                      return true
+                    }
+                    // For other types, show all
+                    return true
+                  })
 
-          <ReferenceNotes notes={reference.reference_notes} CollapsibleText={CollapsibleText} />
-
-          {/* Hallucination assessment */}
-          {reference.hallucination_assessment?.verdict === 'LIKELY' && !foundMetadataMatchesCitation && (
-            <div className="flex items-start gap-2 text-xs mt-1" style={{ color: 'var(--color-hallucination)' }}>
-              <span className="flex-shrink-0 mt-0.5">🚩</span>
-              <div>
-                <div className="font-medium">Likely hallucinated</div>
-                {reference.hallucination_assessment.explanation && (
-                  <div>
-                    {reference.hallucination_assessment.explanation}
-                  </div>
-                )}
-                {reference.hallucination_assessment.link && (
-                  <div className="mt-0.5">
-                    <a href={reference.hallucination_assessment.link} target="_blank" rel="noopener noreferrer" className="underline" style={{ color: 'var(--color-hallucination)' }}>
-                      {reference.hallucination_assessment.link}
-                    </a>
-                  </div>
-                )}
+                  return filteredUrls.map((urlObj, i) => (
+                    <div key={i} className="rc-fact">
+                      <span className="rc-fact-label">
+                        {formatUrlType(urlObj.type)}{urlObj.url === reference.cited_url && showsCitedUrl ? ' (as cited)' : ''}:
+                      </span>
+                      <a
+                        href={urlObj.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={handleExternalClick(urlObj.url)}
+                        className="rc-fact-value"
+                      >
+                        {urlObj.url}
+                      </a>
+                    </div>
+                  ))
+                })()}
               </div>
             </div>
           )}
 
-          {/* Hallucination check pending indicator — shows when:
-              1. Backend explicitly set hallucination_check_pending, OR
-              2. Ref is unverified during an active check (LLM check hasn't started yet)
-              R04: suppressed once the FE wall-clock cap (HALLUCINATION_PENDING_TIMEOUT_MS)
-              elapses — see the "check timed out" note below. */}
-          {isHallucinationPending && !hallucinationTimedOut && (
-            <div className="flex items-center gap-2 text-xs mt-1" style={{ color: 'var(--color-text-muted)' }}>
-              <span>{reference.hallucination_check_pending ? 'Checking for hallucination with LLM...' : 'Awaiting LLM hallucination check...'}</span>
-            </div>
+          {originalText && (
+            <details>
+              <summary className="rc-text-btn">Original reference (as extracted)</summary>
+              <div className="mt-1 whitespace-pre-wrap break-words" style={{ color: 'var(--color-text-secondary)' }}>{originalText}</div>
+            </details>
           )}
+        </div>
 
-          {/* R04 FE safety net: the hallucination check never reported back
-              within the budget. Show a non-blocking note instead of an
-              eternal spinner; the card already fell back to its base status. */}
-          {isHallucinationPending && hallucinationTimedOut && (
-            <div className="flex items-center gap-2 text-xs mt-1" style={{ color: 'var(--color-text-muted)' }}>
-              <span>Hallucination check timed out.</span>
-            </div>
-          )}
+        {/* Display-ready enrichment from OpenAlex / Crossref / S2. Renders
+            nothing when no enrichment data is available. */}
+        <ReferenceEnrichmentStrip enrichment={reference.enrichment} />
+        <div className="rc-ref-extras">
+        {/* Additional Info: abstract / claim / preprint / full text + library */}
+        <AdditionalInfoBar reference={reference} status={status} checkId={activeCheckId} />
 
-          {/* Warnings */}
-          {displayWarnings.map((warning, i) => {
-            // Warnings reach us under two field-name conventions: the verifier's
-            // native {error_type, error_details} and the recheck/core variant
-            // {warning_type, warning_details}. The suppression filter above reads
-            // BOTH, so a warning carrying only the warning_* names slips through
-            // here and — if we only read error_* — renders as a meaningless
-            // "Unknown mismatch" that hides its real text. Normalize both.
-            const wType = warning.error_type || warning.warning_type
-            const wDetails = warning.error_details || warning.warning_details
-            if (wType === 'possible_deposit_merge') {
-              return (
-                <div key={`warning-${i}`} className="flex items-start gap-2" style={{ color: 'var(--color-text-primary)', wordBreak: 'break-word' }}>
-                  <span aria-hidden="true">⚠️</span>
-                  <div className="min-w-0">
-                    <div><span className="font-bold">Warning:</span> {wDetails}</div>
-                    <LabelledRow label="DOI record:" url={warning.doi_url} onOpen={handleExternalClick}>{warning.doi_title}</LabelledRow>
-                    <LabelledRow label="Title match:" url={warning.title_match_url} onOpen={handleExternalClick}>{warning.title_match_title}</LabelledRow>
-                  </div>
-                </div>
-              )
-            }
-            const parsedDetails = parseErrorDetails(wDetails)
-            const hasParsedCitedActual = parsedDetails?.cited || parsedDetails?.actual
-
-            // Extract version annotation from the type if present
-            const extractVersionAnnotation = (type) => {
-              if (!type) return null
-              const match = type.match(/\(v\d+\s+vs\s+v\d+\s+update\)/i)
-              return match ? match[0] : null
-            }
-
-            const versionAnnotation = extractVersionAnnotation(wType)
-
-            // Use prefix from details and append version annotation if present
-            const baseText = (hasParsedCitedActual && typeof parsedDetails?.prefix === 'string')
-              ? parsedDetails.prefix.replace(/:$/, '')
-              : (wDetails || (wType ? `${formatWarningType(wType)} mismatch` : 'Mismatch'))
-
-            const warningText = versionAnnotation && baseText && !baseText.includes(versionAnnotation)
-              ? `${baseText} ${versionAnnotation}`
-              : (baseText || '')
-
-            return (
-              <div
-                key={`warning-${i}`}
-                style={{ color: 'var(--color-warning)', wordBreak: 'break-word' }}
-              >
-                <div className="flex items-start gap-2">
-                  <span>⚠️</span>
-                  <span><span className="font-bold">Warning:</span> {warningText}</span>
-                </div>
-                {/* Show parsed cited/actual on separate lines, or use direct fields */}
-                {(parsedDetails?.cited || warning.cited_value) && (
-                  <div className="flex ml-6">
-                    <span className="flex-shrink-0" style={{ width: '70px' }}><span className="font-bold">cited:</span></span>
-                    <CollapsibleText text={parsedDetails?.cited || warning.cited_value} />
-                  </div>
-                )}
-                {(parsedDetails?.actual || warning.actual_value) && (
-                  <div className="flex ml-6">
-                    <span className="flex-shrink-0" style={{ width: '70px' }}><span className="font-bold">actual:</span></span>
-                    <CollapsibleText text={parsedDetails?.actual || warning.actual_value} />
-                  </div>
-                )}
-              </div>
-            )
-          })}
-
-          {/* Errors (non-unverified) */}
-          {displayErrors.map((error, i) => {
-            const parsedDetails = parseErrorDetails(error.error_details)
-            const hasParsedCitedActual = parsedDetails?.cited || parsedDetails?.actual
-
-            // Extract version annotation from error_type if present (e.g., "title (v3 vs v1 update)" -> "(v3 vs v1 update)")
-            const extractVersionAnnotation = (type) => {
-              if (!type) return null
-              const match = type.match(/\(v\d+\s+vs\s+v\d+\s+update\)/i)
-              return match ? match[0] : null
-            }
-
-            const versionAnnotation = extractVersionAnnotation(error.error_type)
-
-            // Use prefix from error_details and append version annotation if present
-            const baseText = (hasParsedCitedActual && typeof parsedDetails?.prefix === 'string')
-              ? parsedDetails.prefix
-              : (error.error_details || error.error_type)
-
-            const errorText = versionAnnotation && baseText && !baseText.includes(versionAnnotation)
-              ? `${baseText} ${versionAnnotation}`
-              : (baseText || '')
-            return (
-              <div
-                key={`error-${i}`}
-                style={{ color: 'var(--color-error)', wordBreak: 'break-word' }}
-              >
-                <div className="flex items-start gap-2">
-                  <span className="pt-0.5 inline-block flex-shrink-0">
-                    <svg
-                      className="w-4 h-4"
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                    >
-                      <circle cx="12" cy="12" r="10" />
-                      <path d="M12 7v6" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-                      <circle cx="12" cy="15.5" r="1.2" fill="#fff" />
-                    </svg>
-                  </span>
-                  <span>
-                    <span className="font-bold">Error:</span> {hasParsedCitedActual ? errorText : renderTextWithLinks(errorText)}
-                  </span>
-                </div>
-                {/* Show parsed cited/actual on separate lines, or use direct fields */}
-                {(parsedDetails?.cited || error.cited_value) && (
-                  <div className="flex ml-6">
-                    <span className="flex-shrink-0" style={{ width: '70px' }}><span className="font-bold">cited:</span></span>
-                    <CollapsibleText text={parsedDetails?.cited || error.cited_value} />
-                  </div>
-                )}
-                {(parsedDetails?.actual || error.actual_value) && (
-                  <div className="flex ml-6">
-                    <span className="flex-shrink-0" style={{ width: '70px' }}><span className="font-bold">actual:</span></span>
-                    <CollapsibleText text={parsedDetails?.actual || error.actual_value} />
-                  </div>
-                )}
-              </div>
-            )
-          })}
-
-          {/* Information messages (e.g., missing arXiv URL) - rendered as suggestions */}
-          {reference.suggestions?.map((suggestion, i) => (
-            <div
-              key={`suggestion-${i}`}
-              style={{ color: 'var(--color-suggestion)', wordBreak: 'break-word' }}
-            >
-              <div className="flex items-start gap-2">
-                <span className="pt-0.5 inline-block flex-shrink-0">
-                  <svg
-                    className="w-4 h-4"
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                  >
-                    <circle cx="12" cy="12" r="10" />
-                    <path d="M12 7v4m0 0l-2-2m2 2l2-2" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                    <circle cx="12" cy="15.5" r="1.2" fill="#fff" />
-                  </svg>
-                </span>
-                <span><span className="font-bold">Suggestion:</span> {renderTextWithLinks(suggestion.suggestion_details || suggestion)}</span>
-              </div>
-            </div>
-          ))}
-
-
+        {/* Per-reference Chat & Summarize, grounded on THIS reference (its
+            title / identifiers / abstract / claim) rather than the host paper.
+            Gated on `activeCheckId` (the live selected check, falling back to
+            the ref's own last_seen_check_id) rather than ONLY
+            last_seen_check_id — the latter is unset for the current article's
+            freshly-checked refs, which wrongly hid the button. */}
+        {activeCheckId > 0 && (
+          <ArticleAssistant
+            checkId={activeCheckId}
+            reference={reference}
+            label="Chat about this reference"
+          />
+        )}
         </div>
       </div>
-    </div>
+    </article>
   )
 }, (prevProps, nextProps) => {
   // Custom comparator: skip re-render if reference data hasn't changed
@@ -1732,28 +986,28 @@ export function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear })
           beyond two rows (measured above) — short lists never get a button. */}
       {needsExpand && !expanded && (
         <button type="button" onClick={() => setExpanded(true)}
-          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: 12 }}
           title="Show the rest of this author list">
           {' '}show more
         </button>
       )}
       {needsExpand && expanded && (
         <button type="button" onClick={() => setExpanded(false)}
-          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}>show less</button>
+          className="ml-1 underline hover:opacity-70 transition-opacity" style={{ color: 'var(--color-accent)', fontSize: 12 }}>show less</button>
       )}
       {/* Opt-in swap to the matched record's full author list. Kept explicit
           (and labelled) so the card never silently shows corrected data in
           place of what the paper actually cited. */}
       {showingResolved ? (
         <>
-          <span className="ml-1" style={{ color: 'var(--color-text-muted)', fontSize: '0.85em' }}>
+          <span className="ml-1" style={{ color: 'var(--color-text-muted)', fontSize: 12 }}>
             (from matched record)
           </span>
           {!citedEmpty && (
             <button type="button"
               onClick={() => { setShowResolved(false); setExpanded(false) }}
               className="ml-1 underline hover:opacity-70 transition-opacity"
-              style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+              style={{ color: 'var(--color-accent)', fontSize: 12 }}
               title="Show the authors exactly as they were cited in the paper">
               show as cited
             </button>
@@ -1763,7 +1017,7 @@ export function AuthorsLine({ authors, enrichedAuthors, paperTitle, paperYear })
         <button type="button"
           onClick={() => { setShowResolved(true); setExpanded(false) }}
           className="ml-1 underline hover:opacity-70 transition-opacity"
-          style={{ color: 'var(--color-accent)', fontSize: '0.85em' }}
+          style={{ color: 'var(--color-accent)', fontSize: 12 }}
           title="Show the full author list resolved from the matched record">
           {canExpandEnriched
             ? `show all ${enrichedNames.length} author${enrichedNames.length === 1 ? '' : 's'}`
@@ -1806,15 +1060,6 @@ function _authorInitials(name) {
   const last = parts.length > 1 ? (parts[parts.length - 1][0] || '') : ''
   return (first + last).toUpperCase() || '?'
 }
-// Deterministic avatar colour from the name (stable across renders, no PRNG).
-function _authorColor(name) {
-  const palette = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#dc2626', '#0891b2', '#4f46e5', '#16a34a', '#db2777']
-  let h = 0
-  const s = String(name || '')
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0
-  return palette[h % palette.length]
-}
-
 // Small, recognizable inline-SVG marks for the author-profile links in the
 // hover popover. These are clean simple glyphs/monograms (not pixel-perfect
 // brand logos) sized to sit inline with the link text. Each is real-data gated
@@ -1825,7 +1070,7 @@ function ProfileLinkIcon({ icon }) {
   if (icon === 'semanticscholar') {
     // Semantic Scholar — the open-book "S" mark, simplified to a clean monogram.
     return (
-      <svg {...common} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <svg {...common} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
         <path d="M16 7.5c-1.2-1.3-2.8-2-4.5-2C8.5 5.5 7 7 7 9c0 4.5 9 2.5 9 6.5 0 2-1.8 3-4 3-1.8 0-3.4-.8-4.5-2" />
       </svg>
     )
@@ -1848,7 +1093,7 @@ function ProfileLinkIcon({ icon }) {
   }
   // OpenAlex — a simple ring/node glyph (matches its open-graph branding).
   return (
-    <svg {...common} fill="none" stroke="currentColor" strokeWidth="2">
+    <svg {...common} fill="none" stroke="currentColor" strokeWidth="1.75">
       <circle cx="12" cy="12" r="7" />
       <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
     </svg>
@@ -2127,7 +1372,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
           title={open ? undefined : (!e ? tooltipFallback : 'Hover for author details; click to open profile')}
           style={{
             color: 'var(--color-text-secondary)',
-            textDecorationColor: 'var(--color-link, #3b82f6)',
+            textDecorationColor: 'var(--color-link)',
             textDecorationStyle: 'dotted',
             textUnderlineOffset: '3px',
             textDecorationLine: 'underline',
@@ -2147,7 +1392,6 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
       {open && e && (() => {
         const dispName = e.name || name
         const initials = _authorInitials(dispName)
-        const avatarBg = _authorColor(dispName)
         // R10: prefer a corroborated found profile's affiliations/metrics when
         // present (effectiveProfile), falling back to the enrichment record.
         const ep = effectiveProfile
@@ -2160,7 +1404,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
         const chip = (label, val, title) => (
           <span title={title} className="inline-flex flex-col items-center px-2.5 py-1 rounded-lg"
             style={{ background: 'var(--color-bg-tertiary)', minWidth: 56 }}>
-            <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--color-text-primary)' }}>{val}</span>
+            <span style={{ fontWeight: 500, fontSize: 13, color: 'var(--color-text-primary)' }}>{val}</span>
             <span style={{ fontSize: 10, color: 'var(--color-text-muted)' }}>{label}</span>
           </span>
         )
@@ -2182,7 +1426,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             // anchor's real getBoundingClientRect) so an ancestor reference
             // card's overflow:hidden/auto can never clip the card, even when
             // it opens upward right at a card's top edge.
-            position: 'fixed', left: placement.left, zIndex: 1000,
+            position: 'fixed', left: placement.left, zIndex: 'var(--z-tooltip)',
             ...(placement.dir === 'up'
               ? { bottom: placement.bottom ?? 8 }
               : { top: placement.top ?? 8 }),
@@ -2199,10 +1443,10 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
             // Column layout so the footer can sit at the bottom edge rather
             // than floating mid-card above the reserved space.
             display: 'flex', flexDirection: 'column', overflow: 'hidden',
-            background: 'var(--color-bg-primary)',
+            background: 'var(--color-surface)',
             border: '1px solid var(--color-border)',
             color: 'var(--color-text-primary)',
-            boxShadow: '0 12px 40px rgba(0,0,0,0.28)',
+            boxShadow: 'var(--shadow-float)',
             whiteSpace: 'normal',
           }}
           onMouseEnter={onEnter}
@@ -2215,17 +1459,16 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
           {/* Header: avatar + name + affiliation. */}
           <div className="flex items-start gap-2.5 px-3 pt-3 pb-2.5">
             <span className="flex-shrink-0 inline-flex items-center justify-center rounded-full"
-              style={{ width: 36, height: 36, background: avatarBg, color: '#fff', fontWeight: 700, fontSize: 13 }}>
+              style={{ width: 36, height: 36, background: 'var(--color-bg-tertiary)', color: 'var(--color-text-secondary)', fontWeight: 500, fontSize: 13 }}>
               {initials}
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-start gap-2">
-                <div style={{ fontWeight: 600, lineHeight: 1.25, flex: 1, minWidth: 0 }}>{dispName}</div>
+                <div style={{ fontWeight: 500, lineHeight: 1.25, flex: 1, minWidth: 0 }}>{dispName}</div>
                   <button type="button" onClick={closeCard} aria-label="Close author card"
                     title="Close"
-                    className="hover:bg-black/10 dark:hover:bg-white/10 transition-colors rounded"
-                    style={{ flexShrink: 0, lineHeight: 1, fontSize: 16, padding: '0 2px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)' }}>
-                    ×
+                    className="rc-iconbtn rc-iconbtn-sm rc-control">
+                    <Icon name="close" size={14} />
                   </button>
               </div>
               {affs.length > 0 && (
@@ -2242,13 +1485,13 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
               {ep?.available && (ep.hIndex != null || ep.i10Index != null || ep.citationCount != null) && (
                 <div style={{ color: 'var(--color-text-secondary)', fontSize: 11, marginTop: 2 }}>
                   {ep.hIndex != null && (
-                    <span title={`h-index${_metricSourceLabel(ep.metricsSource)}`}>h-index <span style={{ fontWeight: 700 }}>{fmt(ep.hIndex)}</span></span>
+                    <span title={`h-index${_metricSourceLabel(ep.metricsSource)}`}>h-index <span style={{ fontWeight: 500 }}>{fmt(ep.hIndex)}</span></span>
                   )}
                   {ep.hIndex != null && ep.i10Index != null && (
                     <span style={{ color: 'var(--color-text-muted)' }}> · </span>
                   )}
                   {ep.i10Index != null && (
-                    <span title={`i10-index${_metricSourceLabel(ep.i10Source)} — publications with at least 10 citations`}>i10 <span style={{ fontWeight: 700 }}>{fmt(ep.i10Index)}</span></span>
+                    <span title={`i10-index${_metricSourceLabel(ep.i10Source)} — publications with at least 10 citations`}>i10 <span style={{ fontWeight: 500 }}>{fmt(ep.i10Index)}</span></span>
                   )}
                   {(ep.hIndex != null || ep.i10Index != null) && ep.citationCount != null && (
                     <span style={{ color: 'var(--color-text-muted)' }}> · </span>
@@ -2327,7 +1570,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
           {/* The complete recent-work list stays accessible in the scrollable card. */}
           {ep?.available && Array.isArray(ep.papers) && ep.papers.length > 0 && (
             <div className="px-3 pb-2.5">
-              <div style={{ color: 'var(--color-text-muted)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 4 }}>
+              <div style={{ color: 'var(--color-text-muted)', fontSize: 10, marginBottom: 4 }}>
                 Recent work{ep.papers.length > 1 ? ` (${ep.papers.length})` : ''}
               </div>
               <div className="space-y-1.5">
@@ -2349,7 +1592,7 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
           {/* Footer: profile links */}
           {(profileLinks.length > 0 || (ep?.available && ep.homepage)) && (
             <div className="flex items-center gap-2 flex-wrap px-3 py-2"
-              style={{ borderTop: '1px solid var(--color-border)', background: 'var(--color-bg-secondary)', flexShrink: 0 }}>
+              style={{ borderTop: '1px solid var(--color-border)', flexShrink: 0 }}>
               {ep?.available && ep.homepage && (
                 <a href={ep.homepage} target="_blank" rel="noopener noreferrer"
                   onClick={(ev) => { if (isTauri()) { ev.preventDefault(); openExternal(ep.homepage) } }}
@@ -2376,29 +1619,11 @@ function AuthorChip({ name, e, href, onClickHref, tooltipFallback, paperTitle, p
   )
 }
 
-function ProfileRow({ label, value, href }) {
-  return (
-    <div className="flex items-baseline gap-2 leading-snug">
-      <span style={{ color: 'var(--color-text-muted)', minWidth: 64 }}>{label}:</span>
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        onClick={(ev) => {
-          if (!isTauri()) return
-          if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return
-          ev.preventDefault()
-          openExternal(href)
-        }}
-        style={{
-          color: 'var(--color-link, #3b82f6)',
-          wordBreak: 'break-all',
-        }}
-      >
-        {value}
-      </a>
-    </div>
-  )
+const venuePopover = {
+  position: 'fixed', zIndex: 'var(--z-tooltip)', width: 'max-content', maxWidth: 360, maxHeight: '60vh', overflowY: 'auto',
+  padding: '12px', borderRadius: 'var(--radius-lg)', whiteSpace: 'normal',
+  background: 'var(--color-surface)', border: '1px solid var(--color-border)',
+  color: 'var(--color-text-primary)', boxShadow: 'var(--shadow-float)',
 }
 
 /**
@@ -2412,6 +1637,8 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
   const [vpOpen, setVpOpen] = useState(false)
   const [vp, setVp] = useState(null)
   const vpEnter = useRef(null)
+  const vpAnchor = useRef(null)
+  const [vpPlace, setVpPlace] = useState({ left: 0, top: 0 })
   const vpLeave = useRef(null)
   const loadVenue = () => {
     if (vp) return
@@ -2425,6 +1652,16 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
     if (!vpOpen) {
       vpEnter.current = setTimeout(() => {
         vpEnter.current = null
+        const rect = vpAnchor.current?.getBoundingClientRect()
+        if (rect) {
+          // Portalled below: cards use content-visibility, which clips
+          // anything that hangs outside them.
+          const below = window.innerHeight - rect.bottom
+          setVpPlace({
+            left: Math.max(12, Math.min(rect.left, window.innerWidth - 372)),
+            ...(below < 220 && rect.top > below ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
+          })
+        }
         setVpOpen(true)
         loadVenue()
       }, 280)
@@ -2502,7 +1739,7 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
     openExternal(href)
   }
   return (
-    <div onMouseEnter={vpOnEnter} onMouseLeave={vpOnLeave} title={nativeTitle}
+    <div ref={vpAnchor} onMouseEnter={vpOnEnter} onMouseLeave={vpOnLeave} title={nativeTitle}
       style={{ color: 'var(--color-text-secondary)', position: 'relative', display: 'inline-block' }}>
       {href ? (
         <a
@@ -2512,7 +1749,7 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
           onClick={handle}
           style={{
             color: 'var(--color-text-secondary)',
-            textDecorationColor: 'var(--color-link, #3b82f6)',
+            textDecorationColor: 'var(--color-link)',
             textDecorationStyle: 'dotted',
             textUnderlineOffset: '3px',
             textDecorationLine: 'underline',
@@ -2528,16 +1765,16 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
           ({supplemental})
         </span>
       )}
-      {vpOpen && vp && vp.available && (
-        <div role="tooltip" className="rounded-xl text-xs"
-          style={{ position: 'absolute', top: '100%', left: 0, marginTop: 6, zIndex: 60, minWidth: 260, maxWidth: 360, maxHeight: '60vh', overflowY: 'auto', background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)', boxShadow: '0 12px 40px rgba(0,0,0,0.28)', padding: '10px 12px', whiteSpace: 'normal' }}>
-          <div style={{ fontWeight: 700, marginBottom: 3 }}>{vp.display_name}</div>
+      {vpOpen && vp && vp.available && createPortal(
+        <div role="tooltip" className="text-xs"
+          style={{ ...venuePopover, ...vpPlace }}>
+          <div style={{ fontWeight: 500, marginBottom: 3 }}>{vp.display_name}</div>
           {vp.publisher && <div style={{ color: 'var(--color-text-muted)' }}>Publisher: {vp.publisher}</div>}
           {(vp.issn_l || (vp.issn || []).length > 0) && <div style={{ color: 'var(--color-text-muted)' }}>ISSN: {vp.issn_l || (vp.issn || []).join(', ')}</div>}
           {(vp.is_in_doaj || vp.is_oa || typeof vp.apc_usd === 'number') && (
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              {vp.is_in_doaj && <span style={{ padding: '1px 7px', borderRadius: 9999, background: 'rgba(16,163,127,0.14)', color: 'var(--color-success)' }}>DOAJ</span>}
-              {vp.is_oa && <span style={{ padding: '1px 7px', borderRadius: 9999, background: 'rgba(16,163,127,0.14)', color: 'var(--color-success)' }}>Open access</span>}
+              {vp.is_in_doaj && <span style={{ color: 'var(--color-text-secondary)' }}>DOAJ</span>}
+              {vp.is_oa && <span style={{ color: 'var(--color-text-secondary)' }}>Open access</span>}
               {typeof vp.apc_usd === 'number' && <span style={{ color: 'var(--color-text-muted)' }}>APC ${vp.apc_usd.toLocaleString()}</span>}
             </div>
           )}
@@ -2545,26 +1782,28 @@ function VenueLine({ venue, fullVenue, venueOpenalexId, activeStyle }) {
             {vp.author_guidelines_url && (
               <a href={vp.author_guidelines_url} target="_blank" rel="noopener noreferrer"
                 onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(vp.author_guidelines_url) } }}
-                style={{ color: 'var(--color-accent)' }}>Author guidelines ↗</a>
+                style={{ color: 'var(--color-accent)' }}>Author guidelines <Icon name="external" size={12} className="inline" /></a>
             )}
             {vp.homepage_url && (
               <a href={vp.homepage_url} target="_blank" rel="noopener noreferrer"
                 onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(vp.homepage_url) } }}
-                style={{ color: 'var(--color-accent)' }}>Journal homepage ↗</a>
+                style={{ color: 'var(--color-accent)' }}>Journal homepage <Icon name="external" size={12} className="inline" /></a>
             )}
           </div>
           {!vp.author_guidelines_url && (
-            <div className="mt-1" style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+            <div className="mt-1" style={{ color: 'var(--color-text-muted)' }}>
               No author-guidelines link on record — use the homepage / publisher site.
             </div>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
-      {vpOpen && vp && vp.available === false && (
-        <div role="tooltip"
-          style={{ position: 'absolute', top: '100%', left: 0, marginTop: 6, zIndex: 60, maxWidth: 280, background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)', color: 'var(--color-text-muted)', boxShadow: '0 8px 24px rgba(0,0,0,0.22)', padding: '8px 10px', borderRadius: 10, fontSize: 11 }}>
+      {vpOpen && vp && vp.available === false && createPortal(
+        <div role="tooltip" className="text-xs"
+          style={{ ...venuePopover, ...vpPlace, color: 'var(--color-text-secondary)' }}>
           No additional journal metadata found for this venue.
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   )

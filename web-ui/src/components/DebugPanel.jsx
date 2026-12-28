@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { useDebugStore } from '../stores/useDebugStore'
 import { useAuthStore } from '../stores/useAuthStore'
 import { clearCache, clearDatabase } from '../utils/api'
+import Icon from './common/Icon'
+import Notice from './common/Notice'
+import { useConfirm } from './common/useConfirm'
 
 /**
  * Debug log panel that shows real-time logs.
@@ -11,12 +14,14 @@ export default function DebugPanel() {
   const { user, multiuser } = useAuthStore()
   const { logs, isEnabled, isVisible, filter, toggleEnabled, toggleVisible, setFilter, clearLogs } = useDebugStore()
   const [clearing, setClearing] = useState(null)
+  const [notice, setNotice] = useState(null)
+  const [confirm, confirmDialog] = useConfirm()
   const logsEndRef = useRef(null)
 
   // Auto-scroll to bottom when new logs arrive
   useEffect(() => {
     if (isVisible && logsEndRef.current) {
-      logsEndRef.current.scrollIntoView({ behavior: 'smooth' })
+      logsEndRef.current.scrollIntoView({ block: 'nearest' })
     }
   }, [logs, isVisible])
 
@@ -30,224 +35,129 @@ export default function DebugPanel() {
     return log.level.toLowerCase() === filter
   })
 
-  const getLevelColor = (level) => {
-    switch (level) {
-      case 'ERROR': return '#ef4444'
-      case 'WARN': return '#f59e0b'
-      case 'INFO': return '#3b82f6'
-      case 'DEBUG': return '#6b7280'
-      default: return '#9ca3af'
-    }
-  }
-
-  const getLevelBg = (level) => {
-    switch (level) {
-      case 'ERROR': return 'rgba(239, 68, 68, 0.1)'
-      case 'WARN': return 'rgba(245, 158, 11, 0.1)'
-      case 'INFO': return 'rgba(59, 130, 246, 0.1)'
-      default: return 'transparent'
-    }
+  const levelColor = {
+    ERROR: 'var(--color-error)',
+    WARN: 'var(--color-warning)',
+    INFO: 'var(--color-text-primary)',
   }
 
   const handleClearCache = async () => {
-    if (!confirm('Clear all cached verification results?')) return
+    const ok = await confirm({
+      title: 'Clear the verification cache?',
+      description: 'Every saved lookup is removed. Your check history is kept.',
+      actionLabel: 'Clear cache',
+      destructive: true,
+    })
+    if (!ok) return
     setClearing('cache')
+    setNotice(null)
     try {
       await clearCache()
+      setNotice({ tone: 'success', text: 'The verification cache is empty.' })
     } catch (err) {
-      alert('Failed to clear cache: ' + (err.response?.data?.detail || err.message))
+      setNotice({ tone: 'error', text: `Couldn't clear the cache. ${err.response?.data?.detail || err.message}` })
     } finally {
       setClearing(null)
     }
   }
 
   const handleClearDatabase = async () => {
-    if (!confirm('Clear all data (cache + history)? This cannot be undone.')) return
+    const ok = await confirm({
+      title: 'Clear all data?',
+      description: "This removes the cache and your check history. This can't be undone.",
+      actionLabel: 'Clear data',
+      destructive: true,
+    })
+    if (!ok) return
     setClearing('database')
+    setNotice(null)
     try {
-      const response = await clearDatabase()
-      alert(response.data.message)
+      await clearDatabase()
       // Reload to refresh history panel
       window.location.reload()
     } catch (err) {
-      alert('Failed to clear database: ' + (err.response?.data?.detail || err.message))
+      setNotice({ tone: 'error', text: `Couldn't clear the data. ${err.response?.data?.detail || err.message}` })
     } finally {
       setClearing(null)
     }
   }
 
-  // Debug toggle button (always visible)
-  const toggleButton = (
-    <button
-      onClick={toggleVisible}
-      className="fixed bottom-4 right-4 z-50 p-2 rounded-full shadow-lg transition-all"
-      style={{
-        backgroundColor: isEnabled ? (isVisible ? '#3b82f6' : '#1f2937') : '#374151',
-        color: isEnabled ? 'white' : '#9ca3af',
-      }}
-      title={isVisible ? 'Hide Debug Panel' : 'Show Debug Panel'}
-    >
-      <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-      </svg>
-    </button>
-  )
-
   if (!isVisible) {
-    return toggleButton
+    // The help menu opens this panel. While logging is on, a small button stays
+    // on screen so the log is one click away.
+    if (!isEnabled) return null
+    return (
+      <button
+        type="button"
+        onClick={toggleVisible}
+        className="fixed z-[20] rc-btn rc-btn-outline rc-control"
+        style={{ bottom: 24, right: 80, height: 40 }}
+        title="Show debug panel"
+      >
+        <Icon name="code" /> Debug
+      </button>
+    )
   }
 
   return (
-    <>
-      {toggleButton}
-      <div
-        className="fixed bottom-16 right-4 z-40 w-[600px] max-w-[90vw] rounded-lg shadow-xl border overflow-hidden"
-        style={{
-          backgroundColor: '#1f2937',
-          borderColor: '#374151',
-          maxHeight: '50vh',
-        }}
-      >
-        {/* Header */}
-        <div 
-          className="flex items-center justify-between px-4 py-2 border-b"
-          style={{ borderColor: '#374151', backgroundColor: '#111827' }}
-        >
-          <div className="flex items-center gap-3">
-            <span className="text-white font-medium text-sm">Debug Logs</span>
-            <span 
-              className="text-xs px-2 py-0.5 rounded"
-              style={{ backgroundColor: '#374151', color: '#9ca3af' }}
-            >
-              {filteredLogs.length} entries
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            {/* Clear Cache button */}
-            <button
-              onClick={handleClearCache}
-              disabled={clearing !== null}
-              className="text-xs px-2 py-1 rounded"
-              style={{ backgroundColor: '#374151', color: '#9ca3af' }}
-              title="Clear verification cache"
-            >
-              {clearing === 'cache' ? '...' : 'Clear Cache'}
-            </button>
-
-            {/* Clear All button */}
-            <button
-              onClick={handleClearDatabase}
-              disabled={clearing !== null}
-              className="text-xs px-2 py-1 rounded"
-              style={{ backgroundColor: '#7f1d1d', color: '#fca5a5' }}
-              title="Clear all data (cache + history)"
-            >
-              {clearing === 'database' ? '...' : 'Clear All'}
-            </button>
-
-            <div className="w-px h-4 bg-gray-600" />
-
-            {/* Filter dropdown */}
-            <select
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              className="text-xs px-2 py-1 rounded border-0"
-              style={{ backgroundColor: '#374151', color: '#e5e7eb' }}
-            >
-              <option value="all">All</option>
-              <option value="error">Errors</option>
-              <option value="warn">Warnings</option>
-              <option value="info">Info</option>
-              <option value="debug">Debug</option>
-            </select>
-            
-            {/* Enable/Disable toggle */}
-            <button
-              onClick={toggleEnabled}
-              className="text-xs px-2 py-1 rounded"
-              style={{
-                backgroundColor: isEnabled ? '#059669' : '#374151',
-                color: isEnabled ? 'white' : '#9ca3af',
-              }}
-            >
-              {isEnabled ? 'ON' : 'OFF'}
-            </button>
-
-            {/* Clear logs button */}
-            <button
-              onClick={clearLogs}
-              className="text-xs px-2 py-1 rounded"
-              style={{ backgroundColor: '#374151', color: '#9ca3af' }}
-            >
-              Clear Logs
-            </button>
-
-            {/* Close button */}
-            <button
-              onClick={toggleVisible}
-              className="text-gray-400 hover:text-white"
-            >
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
+    <section
+      aria-label="Debug log"
+      className="fixed bottom-4 right-4 w-[640px] max-w-[90vw] rc-card overflow-hidden flex flex-col"
+      style={{ maxHeight: '50vh', zIndex: 'var(--z-drawer)', boxShadow: 'var(--shadow-float)' }}
+    >
+      {confirmDialog}
+      <div className="flex items-center justify-between flex-wrap gap-2 px-3 py-2 border-b">
+        <div className="flex items-baseline gap-2">
+          <h2 className="rc-section-title">Debug log</h2>
+          <span className="rc-hint tabular-nums">{filteredLogs.length} {filteredLogs.length === 1 ? 'entry' : 'entries'}</span>
         </div>
-
-        {/* Logs */}
-        <div 
-          className="overflow-y-auto font-mono text-xs"
-          style={{ maxHeight: 'calc(50vh - 44px)' }}
-        >
-          {!isEnabled ? (
-            <div className="p-4 text-center text-gray-500">
-              Debug logging is disabled. Click "ON" to enable.
-            </div>
-          ) : filteredLogs.length === 0 ? (
-            <div className="p-4 text-center text-gray-500">
-              No logs yet. Start a check to see logs.
-            </div>
-          ) : (
-            filteredLogs.map(log => (
-              <div
-                key={log.id}
-                className="px-3 py-1.5 border-b hover:bg-gray-800"
-                style={{ 
-                  borderColor: '#374151',
-                  backgroundColor: getLevelBg(log.level),
-                }}
-              >
-                <div className="flex items-start gap-2">
-                  <span className="text-gray-500 shrink-0">
-                    {log.timestamp.split('T')[1].split('.')[0]}
-                  </span>
-                  <span 
-                    className="font-bold shrink-0 w-12"
-                    style={{ color: getLevelColor(log.level) }}
-                  >
-                    {log.level}
-                  </span>
-                  <span className="text-purple-400 shrink-0">
-                    [{log.component}]
-                  </span>
-                  <span className="text-gray-200 break-all">
-                    {log.message}
-                  </span>
-                </div>
-                {log.data && (
-                  <pre 
-                    className="mt-1 ml-24 text-gray-400 whitespace-pre-wrap break-all"
-                    style={{ fontSize: '10px' }}
-                  >
-                    {log.data}
-                  </pre>
-                )}
-              </div>
-            ))
-          )}
-          <div ref={logsEndRef} />
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select value={filter} onChange={(e) => setFilter(e.target.value)} className="rc-select rc-select-sm" aria-label="Log level">
+            <option value="all">All levels</option>
+            <option value="error">Errors</option>
+            <option value="warn">Warnings</option>
+            <option value="info">Info</option>
+            <option value="debug">Debug</option>
+          </select>
+          <button type="button" onClick={toggleEnabled} aria-pressed={isEnabled} className="rc-btn rc-btn-outline rc-control">
+            {isEnabled ? 'Stop logging' : 'Start logging'}
+          </button>
+          <button type="button" onClick={clearLogs} className="rc-btn rc-btn-ghost rc-control">Clear log</button>
+          <button type="button" onClick={handleClearCache} disabled={clearing !== null} className="rc-btn rc-btn-ghost rc-control" title="Clear verification cache">
+            {clearing === 'cache' ? 'Clearing' : 'Clear cache'}
+          </button>
+          <button type="button" onClick={handleClearDatabase} disabled={clearing !== null} className="rc-btn rc-btn-danger rc-control" title="Clear all data (cache + history)">
+            {clearing === 'database' ? 'Clearing' : 'Clear all data'}
+          </button>
+          <button type="button" onClick={toggleVisible} className="rc-iconbtn rc-control" aria-label="Close debug panel" title="Close debug panel">
+            <Icon name="close" />
+          </button>
         </div>
       </div>
-    </>
+      {notice && <Notice tone={notice.tone} className="m-2" onDismiss={() => setNotice(null)}>{notice.text}</Notice>}
+
+      <div className="overflow-y-auto font-mono text-xs min-h-0">
+        {!isEnabled && filteredLogs.length === 0 ? (
+          <p className="p-4 rc-hint">Logging is off. Start logging, then repeat the step you want to record.</p>
+        ) : filteredLogs.length === 0 ? (
+          <p className="p-4 rc-hint">No entries yet.</p>
+        ) : (
+          filteredLogs.map(log => (
+            <div key={log.id} className="px-3 py-1 border-b">
+              <div className="flex items-start gap-2">
+                <span className="shrink-0" style={{ color: 'var(--color-text-muted)' }}>{log.timestamp.split('T')[1].split('.')[0]}</span>
+                <span className="shrink-0 w-12" style={{ color: levelColor[log.level] || 'var(--color-text-muted)' }}>{log.level}</span>
+                <span className="shrink-0" style={{ color: 'var(--color-text-secondary)' }}>{log.component}</span>
+                <span className="break-all">{log.message}</span>
+              </div>
+              {log.data && (
+                <pre className="mt-1 ml-24 whitespace-pre-wrap break-all" style={{ color: 'var(--color-text-secondary)', fontSize: 11 }}>{log.data}</pre>
+              )}
+            </div>
+          ))
+        )}
+        <div ref={logsEndRef} />
+      </div>
+    </section>
   )
 }

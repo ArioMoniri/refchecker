@@ -24,15 +24,6 @@ vi.mock('./ShareAnimationCanvas', () => ({
 // `lastCanvasStats()` returns the stats of the most recent canvas render.
 const lastCanvasStats = () => canvasProps[canvasProps.length - 1]?.stats
 
-// StatsSection animates HealthBadge with anime.js; resolve it synchronously.
-vi.mock('animejs', () => ({
-  default: (opts) => {
-    if (opts && typeof opts.update === 'function') opts.update()
-    if (opts && typeof opts.complete === 'function') opts.complete()
-    return { pause: vi.fn() }
-  },
-}))
-
 vi.mock('../../utils/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }))
@@ -195,7 +186,9 @@ describe('ShareModal video counts equal the StatsSection results bar (R45 / Bug-
     expect(shareStats.verified).toBe(chips.verified) // 1
     expect(shareStats.warnings).toBe(chips.warnings) // 2
     expect(shareStats.errors).toBe(chips.errors)     // 3 (hallucinated NOT folded in)
-    expect(shareStats).toEqual({ total: 7, verified: 1, warnings: 2, errors: 3 })
+    expect(shareStats).toEqual({
+      total: 7, verified: 1, warnings: 2, errors: 3, unverified: 0, hallucinated: 1, withoutResult: 0,
+    })
   })
 
   it('stays equal to the bar when the citation style changes', () => {

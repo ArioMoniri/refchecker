@@ -8,14 +8,21 @@ import { logger } from '../../utils/logger'
 import { countLabel } from '../../utils/formatters'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import { VerticalZoomControls, FindBar } from '../common/ViewerControls'
+import GlassSurface from '../common/GlassSurface'
+import Icon, { Spinner } from '../common/Icon'
+import { useFocusTrap } from '../common/layers'
+import lazyPanel from '../common/lazyPanel'
+import StatusMark from '../common/StatusMark'
 import Button from '../common/Button'
-import ShareModal from '../Modals/ShareModal'
-import DocumentViewer from './DocumentViewer'
 import PaperAuthors from './PaperAuthors'
+import { scrollBehavior } from '../../utils/motion'
+
+const ShareModal = lazyPanel(() => import('../Modals/ShareModal'), { overlay: true })
+const DocumentViewer = lazyPanel(() => import('./DocumentViewer'), { overlay: true })
 
 // API base URL for thumbnails - use empty string to use relative URLs via Vite proxy
 const API_BASE = ''
-const extractionValueStyle = { color: 'var(--color-text-secondary)', fontWeight: 600 }
+const extractionValueStyle = { color: 'var(--color-text-secondary)' }
 
 /**
  * Multi-page scrollable preview overlay.
@@ -100,6 +107,8 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
   const findInputRef = useRef(null)
   const scrollRef = useRef(null)
   const pageRefs = useRef([])
+  const overlayRef = useRef(null)
+  useFocusTrap(overlayRef, !pageImageFailed)
 
   const ZOOM_MIN = 0.5, ZOOM_MAX = 3, ZOOM_STEP = 0.25
   const zoomIn = () => setZoom(z => Math.min(ZOOM_MAX, +(z + ZOOM_STEP).toFixed(2)))
@@ -204,7 +213,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
   // use-before-declare even when the call only happens inside an async closure).
   const jumpToPage = (n) => {
     const el = pageRefs.current[n]
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (el) el.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
   }
 
   // Show WHERE the query is on the page (not just which page): locate it on the
@@ -294,61 +303,56 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
 
   return (
     <div
-      className="fixed inset-0 z-50"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.9)' }}
+      ref={overlayRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Paper preview"
+      tabIndex={-1}
+      className="fixed inset-0"
+      style={{ backgroundColor: 'rgba(0, 0, 0, 0.9)', zIndex: 'var(--z-viewer)' }}
       onClick={onClose}
     >
-      {/* Close button */}
-      <button
-        type="button"
-        onClick={onClose}
-        className="absolute top-4 right-4 w-10 h-10 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-20"
-        title="Close (Esc)"
-      >
-        <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-        </svg>
+      {/* Chrome over the page image: glass, with its own solid fallback. */}
+      <button type="button" onClick={onClose} className="rc-viewer-chip rc-control" style={{ top: 16, right: 16, width: 36, padding: 0 }} title="Close (Esc)" aria-label="Close">
+        <GlassSurface kind="bar" />
+        <Icon name="close" size={18} />
       </button>
 
       {/* Page indicator + navigation (only when multi-page) */}
       {multiPage && (
-        <div
-          className="absolute top-4 left-4 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full text-sm text-white"
-          style={{ background: 'rgba(255,255,255,0.12)' }}
-          onClick={(e) => e.stopPropagation()}
-        >
+        <div className="rc-viewer-chip" style={{ top: 16, left: 16 }} onClick={(e) => e.stopPropagation()}>
+          <GlassSurface kind="bar" />
           <button
             type="button"
             onClick={() => jumpToPage(Math.max(activePage - 1, 0))}
             disabled={activePage <= 0}
-            className="w-7 h-7 rounded-full hover:bg-white/15 disabled:opacity-30 flex items-center justify-center"
+            className="rc-iconbtn rc-control"
             title="Previous page"
+            aria-label="Previous page"
           >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-            </svg>
+            <Icon name="chevron-left" />
           </button>
-          <span>Page {activePage + 1} / {pageCount}</span>
+          <span className="tabular-nums">Page {activePage + 1} / {pageCount}</span>
           <button
             type="button"
             onClick={() => jumpToPage(Math.min(activePage + 1, pageCount - 1))}
             disabled={activePage >= pageCount - 1}
-            className="w-7 h-7 rounded-full hover:bg-white/15 disabled:opacity-30 flex items-center justify-center"
+            className="rc-iconbtn rc-control"
             title="Next page"
+            aria-label="Next page"
           >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-            </svg>
+            <Icon name="chevron-right" />
           </button>
         </div>
       )}
 
       {/* Zoom controls — vertical, on the right edge (out of the way). */}
       <div
-        className="absolute right-4 top-1/2 z-20 flex flex-col gap-2 p-1.5 rounded-xl"
-        style={{ transform: 'translateY(-50%)', background: 'rgba(255,255,255,0.10)' }}
+        className="rc-viewer-chip rc-viewer-chip-column"
+        style={{ right: 16, top: '50%', transform: 'translateY(-50%)' }}
         onClick={(e) => e.stopPropagation()}
       >
+        <GlassSurface kind="bar" />
         <VerticalZoomControls
           zoom={zoom}
           onZoomIn={zoomIn}
@@ -356,7 +360,6 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
           onReset={() => setZoom(1)}
           min={ZOOM_MIN}
           max={ZOOM_MAX}
-          dark
         />
       </div>
 
@@ -379,11 +382,12 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
         <button
           type="button"
           onClick={(e) => { e.stopPropagation(); openFind() }}
-          className="absolute top-4 right-20 z-20 px-2.5 py-1 rounded-full text-xs text-white flex items-center gap-1.5"
-          style={{ background: 'rgba(255,255,255,0.12)' }}
+          className="rc-viewer-chip rc-control"
+          style={{ top: 16, right: 64 }}
           title="Find in document (⌘F / Ctrl+F)"
         >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
+          <GlassSurface kind="bar" />
+          <Icon name="search" size={14} />
           Find
         </button>
       )}
@@ -392,7 +396,6 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
       <div
         ref={scrollRef}
         className={`w-full h-full ${zoom > 1 ? 'overflow-auto' : 'overflow-y-auto'}`}
-        style={{ scrollBehavior: 'smooth' }}
         onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
       >
         {pageCount === null ? (
@@ -423,7 +426,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
                     setPageImageFailed(true)
                   }}
                   style={{ display: 'block', width: '100%', height: 'auto' }}
-                  className="rounded-lg shadow-2xl bg-white"
+                  className="bg-white"
                 />
                 {/* Native-page AI highlight overlay (normalized rects -> %). */}
                 {(highlights[i] || []).flatMap((hl) =>
@@ -449,7 +452,7 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
                           padding: '6px 8px', borderRadius: 6, width: 240, lineHeight: 1.4,
                           pointerEvents: 'none', boxShadow: '0 6px 20px rgba(0,0,0,0.4)',
                         }}>
-                          <strong style={{ color: '#fca5a5' }}>AI-likelihood: {hl.band || 'flagged'}</strong>
+                          <strong style={{ fontWeight: 500 }}>AI-likelihood: {hl.band || 'flagged'}</strong>
                           {typeof hl.score === 'number' ? ` · ${Math.round(hl.score * 100)}` : ''}
                           {hl.reason ? <div style={{ color: '#cbd5e1', marginTop: 2 }}>{hl.reason}</div> : null}
                         </div>
@@ -480,7 +483,6 @@ function ThumbnailOverlay({ checkId, previewUrl, thumbnailUrl, aiDetection, init
               src={previewUrl || thumbnailUrl}
               alt="Paper preview"
               style={imgStyle}
-              className="rounded-lg shadow-2xl"
               onError={(e) => {
                 if (previewUrl && thumbnailUrl && e.target.getAttribute('src') !== thumbnailUrl) {
                   e.target.src = thumbnailUrl
@@ -655,7 +657,7 @@ function renderSourceMethodLine({
     const label = `${labelPrefix} .${lowerKind} file`
     return (
       <p 
-        className="text-sm"
+        className="text-[13px]"
         style={{ color: 'var(--color-text-muted)' }}
       >
         Extraction:{' '}
@@ -680,7 +682,7 @@ function renderSourceMethodLine({
   if (lowerKind === 'pdf') {
     return (
       <p 
-        className="text-sm"
+        className="text-[13px]"
         style={{ color: 'var(--color-text-muted)' }}
       >
         Extraction: <span style={extractionValueStyle}>PDF extraction</span>
@@ -691,7 +693,7 @@ function renderSourceMethodLine({
   if (lowerKind === 'grobid') {
     return (
       <p 
-        className="text-sm"
+        className="text-[13px]"
         style={{ color: 'var(--color-text-muted)' }}
       >
         Extraction: <span style={extractionValueStyle}>GROBID fallback</span>
@@ -702,7 +704,7 @@ function renderSourceMethodLine({
   if (lowerKind === 'llm') {
     return (
       <p 
-        className="text-sm"
+        className="text-[13px]"
         style={{ color: 'var(--color-text-muted)' }}
       >
         Extraction: <span style={extractionValueStyle}>LLM extraction</span>
@@ -713,7 +715,7 @@ function renderSourceMethodLine({
   if (lowerKind === 'text' && checkId) {
     return (
       <p 
-        className="text-sm"
+        className="text-[13px]"
         style={{ color: 'var(--color-text-muted)' }}
       >
         Extraction:{' '}
@@ -734,7 +736,7 @@ function renderSourceMethodLine({
   if (lowerKind === 'cache' && displaySource) {
     return (
       <p 
-        className="text-sm"
+        className="text-[13px]"
         style={{ color: 'var(--color-text-muted)' }}
       >
         Extraction: <span style={extractionValueStyle}>Cached bibliography</span>
@@ -744,6 +746,9 @@ function renderSourceMethodLine({
 
   return null
 }
+
+// What a screen reader hears when a check ends; the visible line has the detail.
+const FINISHED_NEWS = { completed: 'The check has finished', cancelled: 'The check was stopped', error: 'The check failed' }
 
 /**
  * Status section showing check progress - treats all checks as peers
@@ -842,7 +847,8 @@ export default function StatusSection() {
     // 100% ("28/23 · 122%"). REAL DATA ONLY — no fabricated references.
     {
       const rawTotal = selectedCheck.total_refs || 0
-      const rawProcessed = selectedCheck.processed_refs || 0
+      const rawProcessed = selectedCheck.processed_refs
+        ?? (selectedCheck.status === 'completed' ? rawTotal : 0)
       displayTotalRefs = Math.max(rawTotal, rawProcessed)
       displayProcessedRefs = Math.min(rawProcessed, displayTotalRefs)
     }
@@ -869,9 +875,13 @@ export default function StatusSection() {
         displayMessage = 'Extracting references...'
       }
     } else if (displayStatus === 'completed') {
-      displayMessage = `Completed • ${countLabel(displayTotalRefs, 'reference')} checked`
+      displayMessage = displayProcessedRefs < displayTotalRefs
+        ? `${displayProcessedRefs} of ${countLabel(displayTotalRefs, 'reference')} checked`
+        : `Completed • ${countLabel(displayTotalRefs, 'reference')} checked`
     } else if (displayStatus === 'cancelled') {
-      displayMessage = 'Check cancelled'
+      displayMessage = displayProcessedRefs > 0 && displayProcessedRefs < displayTotalRefs
+        ? `Check cancelled. ${displayProcessedRefs} of ${countLabel(displayTotalRefs, 'reference')} were checked; the rest have no result.`
+        : 'Check cancelled'
     } else if (displayStatus === 'error') {
       displayMessage = 'Check failed'
     }
@@ -997,10 +1007,10 @@ export default function StatusSection() {
     if (!selectedCheckId || selectedCheckId === -1) return null
     
     const thumbnailStyle = {
-      width: '112px',
-      height: '150px',
+      width: '72px',
+      height: '96px',
       flexShrink: 0,
-      borderRadius: '4px',
+      borderRadius: 'var(--radius-sm)',
       overflow: 'hidden',
       backgroundColor: 'var(--color-bg-tertiary)',
       display: 'flex',
@@ -1009,12 +1019,13 @@ export default function StatusSection() {
       border: '1px solid var(--color-border)',
     }
     
-    const iconStyle = {
-      width: '24px',
-      height: '24px',
-      color: 'var(--color-text-muted)',
-    }
-    
+    const noPreview = (label) => (
+      <span className="flex flex-col items-center gap-1 text-xs" style={{ color: 'var(--color-text-muted)' }}>
+        <Icon name={label === 'URL' ? 'external' : 'file'} size={18} />
+        {label}
+      </span>
+    )
+
     // Build the link URL based on source type
     let linkUrl = null
     if (thumbnailInfo?.type === 'arxiv' && thumbnailInfo?.pdfUrl) {
@@ -1043,41 +1054,12 @@ export default function StatusSection() {
             objectFit: 'cover',
             objectPosition: 'top',
             opacity: thumbnailLoading ? 0 : 1,
-            transition: 'opacity 0.18s ease',
+            transition: 'opacity var(--dur-1) var(--ease)',
           }}
           onError={() => { setThumbnailError(true); setThumbnailLoading(false) }}
           onLoad={() => setThumbnailLoading(false)}
         />
       )
-      const loadingElement = (
-        <div
-          className="relative w-full h-full flex flex-col items-center justify-center overflow-hidden"
-          style={{ background: 'var(--color-bg-tertiary)' }}
-          aria-label="Retrieving paper thumbnail"
-        >
-          <div
-            className="absolute inset-x-4 top-5 space-y-2 opacity-60"
-            aria-hidden="true"
-          >
-            <div className="h-2 rounded animate-pulse" style={{ background: 'var(--color-text-muted)' }} />
-            <div className="h-2 w-4/5 rounded animate-pulse" style={{ background: 'var(--color-text-muted)', animationDelay: '120ms' }} />
-            <div className="h-2 w-2/3 rounded animate-pulse" style={{ background: 'var(--color-text-muted)', animationDelay: '240ms' }} />
-          </div>
-          <div
-            className="w-9 h-9 rounded-full flex items-center justify-center"
-            style={{ background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)' }}
-          >
-            <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24" style={{ color: 'var(--color-accent, #3b82f6)' }}>
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-            </svg>
-          </div>
-          <div className="mt-2 text-[10px]" style={{ color: 'var(--color-text-muted)' }}>
-            Retrieving preview
-          </div>
-        </div>
-      )
-      
       // Always use button to show overlay on click
       return (
         <button
@@ -1090,18 +1072,18 @@ export default function StatusSection() {
           style={{
             ...thumbnailStyle,
             cursor: 'pointer',
-            transition: 'border-color 0.2s, box-shadow 0.2s',
             padding: 0,
             background: 'none',
             position: 'relative',
           }}
-          className="hover:border-blue-400 hover:shadow-md"
+          className="rc-control"
+          aria-label="Open paper preview"
         >
           {imgElement}
           {thumbnailLoading && (
-            <div style={{ position: 'absolute', inset: 0 }}>
-              {loadingElement}
-            </div>
+            <span className="absolute inset-0 flex items-center justify-center" style={{ color: 'var(--color-text-muted)' }} role="status" aria-label="Retrieving paper thumbnail">
+              <Spinner size={16} />
+            </span>
           )}
         </button>
       )
@@ -1121,34 +1103,16 @@ export default function StatusSection() {
             textDecoration: 'none',
             cursor: 'pointer',
           }}
-          className="hover:border-blue-400"
+         
         >
-          <div style={{ textAlign: 'center' }}>
-            <svg style={iconStyle} viewBox="0 0 24 24" fill="currentColor">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z"/>
-              <polyline points="14 2 14 8 20 8" fill="none" stroke="currentColor" strokeWidth="1.5"/>
-              <line x1="16" y1="13" x2="8" y2="13" stroke="white" strokeWidth="1.5"/>
-              <line x1="16" y1="17" x2="8" y2="17" stroke="white" strokeWidth="1.5"/>
-            </svg>
-            <div style={{ fontSize: '8px', marginTop: '2px', color: 'var(--color-text-muted)' }}>
-              arXiv
-            </div>
-          </div>
+          {noPreview('arXiv')}
         </a>
       )
     }
     
     if (thumbnailInfo?.type === 'pdf') {
       const content = (
-        <div style={{ textAlign: 'center' }}>
-          <svg style={iconStyle} viewBox="0 0 24 24" fill="currentColor">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z"/>
-            <polyline points="14 2 14 8 20 8" fill="none" stroke="currentColor" strokeWidth="1.5"/>
-          </svg>
-          <div style={{ fontSize: '8px', marginTop: '2px', color: 'var(--color-text-muted)' }}>
-            PDF
-          </div>
-        </div>
+        noPreview('PDF')
       )
       
       if (linkUrl) {
@@ -1164,7 +1128,7 @@ export default function StatusSection() {
               textDecoration: 'none',
               cursor: 'pointer',
             }}
-            className="hover:border-blue-400"
+           
           >
             {content}
           </a>
@@ -1176,17 +1140,7 @@ export default function StatusSection() {
     if (thumbnailInfo?.type === 'text') {
       const textLinkUrl = selectedCheckId ? `${API_BASE}/api/text/${selectedCheckId}` : null
       const content = (
-        <div style={{ textAlign: 'center' }}>
-          <svg style={iconStyle} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z"/>
-            <path d="M14 2v6h6"/>
-            <line x1="16" y1="13" x2="8" y2="13"/>
-            <line x1="16" y1="17" x2="8" y2="17"/>
-          </svg>
-          <div style={{ fontSize: '8px', marginTop: '2px', color: 'var(--color-text-muted)' }}>
-            Text
-          </div>
-        </div>
+        noPreview('Text')
       )
       
       if (textLinkUrl) {
@@ -1202,7 +1156,7 @@ export default function StatusSection() {
               textDecoration: 'none',
               cursor: 'pointer',
             }}
-            className="hover:border-blue-400"
+           
           >
             {content}
           </a>
@@ -1214,15 +1168,7 @@ export default function StatusSection() {
     if (thumbnailInfo?.type === 'file') {
       const fileLinkUrl = selectedCheckId ? `${API_BASE}/api/file/${selectedCheckId}` : null
       const content = (
-        <div style={{ textAlign: 'center' }}>
-          <svg style={iconStyle} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z"/>
-            <path d="M14 2v6h6"/>
-          </svg>
-          <div style={{ fontSize: '8px', marginTop: '2px', color: 'var(--color-text-muted)' }}>
-            File
-          </div>
-        </div>
+        noPreview('File')
       )
       
       if (fileLinkUrl) {
@@ -1238,7 +1184,7 @@ export default function StatusSection() {
               textDecoration: 'none',
               cursor: 'pointer',
             }}
-            className="hover:border-blue-400"
+           
           >
             {content}
           </a>
@@ -1260,18 +1206,9 @@ export default function StatusSection() {
             textDecoration: 'none',
             cursor: 'pointer',
           }}
-          className="hover:border-blue-400"
+         
         >
-          <div style={{ textAlign: 'center' }}>
-            <svg style={iconStyle} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <circle cx="12" cy="12" r="10"/>
-              <line x1="2" y1="12" x2="22" y2="12"/>
-              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-            </svg>
-            <div style={{ fontSize: '8px', marginTop: '2px', color: 'var(--color-text-muted)' }}>
-              URL
-            </div>
-          </div>
+          {noPreview('URL')}
         </a>
       )
     }
@@ -1282,32 +1219,8 @@ export default function StatusSection() {
   // Show loading state when switching to a check
   if (isViewingCheck && isLoadingDetail) {
     return (
-      <div 
-        className="rounded-lg border p-4"
-        style={{
-          backgroundColor: 'var(--color-bg-secondary)',
-          borderColor: 'var(--color-border)',
-        }}
-      >
-        <div className="flex items-center gap-3">
-          <div 
-            className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 animate-pulse"
-            style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
-          >
-            <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24" style={{ color: 'var(--color-text-muted)' }}>
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-            </svg>
-          </div>
-          <div className="flex-1 min-w-0">
-            <h3 
-              className="font-medium"
-              style={{ color: 'var(--color-text-primary)' }}
-            >
-              Loading check details...
-            </h3>
-          </div>
-        </div>
+      <div className="rc-card p-4 flex items-center gap-2" role="status" style={{ color: 'var(--color-text-secondary)' }}>
+        <Spinner /> Loading check details...
       </div>
     )
   }
@@ -1317,119 +1230,44 @@ export default function StatusSection() {
     return null
   }
 
-  // Status icon based on state
-  const getStatusIcon = () => {
-    if (isInProgress) {
-      return (
-        <svg 
-          className="w-6 h-6 animate-spin" 
-          fill="none" 
-          viewBox="0 0 24 24"
-          style={{ color: 'var(--color-accent)' }}
-        >
-          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
-          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-        </svg>
-      )
-    }
-    if (isCompleted) {
-      return (
-        <svg 
-          className="w-6 h-6" 
-          fill="none" 
-          viewBox="0 0 24 24" 
-          stroke="currentColor"
-          style={{ color: 'var(--color-success)' }}
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-        </svg>
-      )
-    }
-    if (isCancelled) {
-      return (
-        <svg 
-          className="w-6 h-6" 
-          viewBox="0 0 24 24" 
-          fill="none"
-          stroke="currentColor"
-          style={{ color: 'var(--color-warning)' }}
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-        </svg>
-      )
-    }
-    if (isError) {
-      return (
-        <svg 
-          className="w-6 h-6" 
-          viewBox="0 0 24 24" 
-          fill="none"
-          stroke="currentColor"
-          style={{ color: 'var(--color-error)' }}
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-      )
-    }
-    return null
-  }
-
-  const getStatusBgColor = () => {
-    if (isInProgress) return 'var(--color-info-bg)'
-    if (isCompleted) return 'var(--color-success-bg)'
-    if (isCancelled) return 'var(--color-warning-bg)'
-    if (isError) return 'var(--color-error-bg)'
-    return 'var(--color-bg-tertiary)'
-  }
+  // The mark describes the RUN, not the references: a finished run is not a
+  // pass, so it gets a plain tick instead of the "verified" mark.
+  const runIcon = isInProgress ? <Spinner size={18} />
+    : isCompleted ? <Icon name="check" size={18} />
+      : isCancelled ? <StatusMark status="warning" size={18} label="Cancelled" />
+        : isError ? <StatusMark status="error" size={18} label="Failed" />
+          : null
 
   // Can cancel if this check is in progress AND we have a session_id for it
   const canCancel = isInProgress && viewedCheckSessionId
 
   return (
-    <div 
-      className="rounded-lg border p-4"
-      style={{
-        backgroundColor: 'var(--color-bg-secondary)',
-        borderColor: 'var(--color-border)',
-      }}
-    >
-        <div className="flex items-start gap-3">
-        <div 
-          className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
-          style={{ backgroundColor: getStatusBgColor() }}
-        >
-          {getStatusIcon()}
-        </div>
-        {/* Thumbnail */}
+    <section className="rc-card p-4" aria-label="Paper">
+      <div className="flex items-start gap-4">
+        {/* One polite announcement at the start, each quarter and the end. */}
+        <span className="sr-only" aria-live="polite">
+          {isInProgress ? `Check in progress, ${Math.floor(displayProgress / 25) * 25} percent done` : FINISHED_NEWS[displayStatus] || ''}
+        </span>
         {renderThumbnail()}
         <div className="flex-1 min-w-0">
           {/* Title row: title on the left, Share pinned to the far right of the
               outline (to the right of the thumbnail/title), per request. */}
-          <div className="flex items-start justify-between gap-3">
+          <div className="rc-paper-head flex items-start justify-between gap-3">
             {displayTitle && (
-              <h3
-                className="font-medium"
-                style={{
-                  color: 'var(--color-text-primary)',
-                  wordBreak: 'break-word',
-                  overflowWrap: 'anywhere',
-                }}
-              >
+              <h2 className="rc-paper-title">
                 {displayTitle}
-              </h3>
+              </h2>
             )}
             {isViewingCheck && displayStatus === 'completed' && (
               <button
                 type="button"
                 onClick={() => setShowShare(true)}
-                className="flex-shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold shadow-sm transition-all hover:brightness-110 active:scale-[0.98]"
-                style={{ background: 'var(--color-accent)', color: '#fff', border: 'none' }}
+                onPointerEnter={ShareModal.preload}
+                onFocus={ShareModal.preload}
+                className="rc-btn rc-btn-form rc-btn-outline rc-control flex-shrink-0"
                 title="Share or export these results — HTML, PDF, Markdown or Word; or a public link"
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
-                  <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
-                </svg>
+                <Icon name="share" size={14} />
                 Share results
               </button>
             )}
@@ -1442,7 +1280,7 @@ export default function StatusSection() {
           {/* Hide source info for pasted text since it shows the file path or text content */}
           {sourceInfo && thumbnailInfo?.type !== 'text' && (
             <p 
-              className="text-sm"
+              className="text-[13px]"
               style={{ 
                 color: 'var(--color-text-muted)',
                 wordBreak: 'break-all',
@@ -1481,7 +1319,7 @@ export default function StatusSection() {
             if (displaySourceType === 'text' && selectedCheckId) {
               return (
                 <p 
-                  className="text-sm"
+                  className="text-[13px]"
                   style={{ color: 'var(--color-text-muted)' }}
                 >
                   Extraction:{' '}
@@ -1502,7 +1340,7 @@ export default function StatusSection() {
             if (displaySourceType === 'file' && selectedCheckId) {
               return (
                 <p 
-                  className="text-sm"
+                  className="text-[13px]"
                   style={{ color: 'var(--color-text-muted)' }}
                 >
                   Extraction:{' '}
@@ -1525,39 +1363,35 @@ export default function StatusSection() {
 
           {displayLlmLabel && (
             <p 
-              className="text-sm"
+              className="text-[13px]"
               style={{ color: 'var(--color-text-muted)' }}
             >
               Extraction Model:{' '}
-              <span style={{ color: 'var(--color-text-secondary)', fontWeight: 600 }}>
+              <span style={{ color: 'var(--color-text-secondary)' }}>
                 {displayLlmLabel}
               </span>
             </p>
           )}
           {displayHallucinationLabel && (
             <p
-              className="text-sm"
+              className="text-[13px]"
               style={{ color: 'var(--color-text-muted)' }}
             >
               Hallucination Model:{' '}
-              <span style={{ color: 'var(--color-text-secondary)', fontWeight: 600 }}>
+              <span style={{ color: 'var(--color-text-secondary)' }}>
                 {displayHallucinationLabel}
               </span>
             </p>
           )}
-          <p 
-            className="text-sm"
-            style={{ 
-              color: isError
-                ? 'var(--color-error)'
-                : isCancelled
-                  ? 'var(--color-warning)'
-                  : 'var(--color-text-muted)',
-              wordBreak: 'break-word',
+          <p
+            className="text-[13px] mt-1 flex items-center gap-1.5"
+            style={{
+              color: isError ? 'var(--color-error)' : isCancelled ? 'var(--color-warning)' : 'var(--color-text-secondary)',
               overflowWrap: 'anywhere',
             }}
           >
-            {displayMessage}
+            {runIcon}
+            <span>{displayMessage}</span>
           </p>
         </div>
         {canCancel && (
@@ -1602,16 +1436,15 @@ export default function StatusSection() {
       {/* Progress bar for in-progress checks */}
       {isInProgress && (
         <div className="mt-4">
-          <div 
-            className="h-2 rounded-full overflow-hidden"
-            style={{ backgroundColor: 'var(--color-bg-tertiary)' }}
+          <div
+            className="rc-progress"
+            role="progressbar"
+            aria-label="Check progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(displayProgress)}
           >
-            <div 
-              className="h-full rounded-full transition-[width] duration-300 ease-linear progress-bar"
-              style={{ 
-                width: `${Math.round(displayProgress)}%`,
-              }}
-            />
+            <span style={{ transform: `scaleX(${Math.round(displayProgress) / 100})` }} />
           </div>
           <p 
             className="text-xs mt-1"
@@ -1658,7 +1491,7 @@ export default function StatusSection() {
           onClose={() => setShowShare(false)}
         />
       )}
-    </div>
+    </section>
   )
 }
 

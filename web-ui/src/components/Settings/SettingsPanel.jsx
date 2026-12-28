@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import ProgressTrack from '../common/ProgressTrack'
+import { shareFromMessage } from '../../utils/progress'
+import { useEffect, useState } from 'react'
 import DetectorFinder from './DetectorFinder'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useKeyStore } from '../../stores/useKeyStore'
@@ -13,7 +15,11 @@ import EnableAccountsForm from './EnableAccountsForm'
 import WatermarkSettings from './WatermarkSettings'
 import ExtraSources from './ExtraSources'
 import CrashReportsSection from './CrashReportsSection'
-import { isEventInside } from '../../utils/clickOutside'
+import GlassDialog from '../common/GlassDialog'
+import Icon, { Spinner } from '../common/Icon'
+import SegmentedControl from '../common/SegmentedControl'
+import Switch from '../common/Switch'
+import { getReduceTransparency, setReduceTransparency } from '../../utils/appearance'
 
 const REPO_URL = 'https://github.com/ArioMoniri/refchecker'
 // Bug reports / feature requests go upstream to Mark Russinovich's repo;
@@ -34,8 +40,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     fetchSettings,
     initialSection,
   } = useSettingsStore()
-  const panelRef = useRef(null)
   const [activeSection, setActiveSection] = useState('General')
+  const [solidChrome, setSolidChrome] = useState(getReduceTransparency)
 
   // Honor deep-links from the onboarding banner (and anywhere else that
   // calls openSettings(section)) by jumping to the requested pane.
@@ -442,39 +448,6 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   }
   useEffect(refreshPcKeyStatus, [])
 
-  // Close on escape key
-  useEffect(() => {
-    const handleEscape = (e) => {
-      if (e.key === 'Escape' && isSettingsOpen) {
-        closeSettings()
-      }
-    }
-    document.addEventListener('keydown', handleEscape)
-    return () => document.removeEventListener('keydown', handleEscape)
-  }, [isSettingsOpen, closeSettings])
-
-  // Close when clicking outside
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (panelRef.current && !isEventInside(e, panelRef.current)) {
-        closeSettings()
-      }
-    }
-    let timer = null
-    if (isSettingsOpen) {
-      timer = setTimeout(() => {
-        document.addEventListener('mousedown', handleClickOutside)
-      }, 100)
-    }
-    return () => {
-      // Cancel the pending attach: if the panel closes (or unmounts) within
-      // the 100ms delay the timer would otherwise add a listener that is
-      // never removed, and in tests it fires after the DOM is torn down.
-      if (timer !== null) clearTimeout(timer)
-      document.removeEventListener('mousedown', handleClickOutside)
-    }
-  }, [isSettingsOpen, closeSettings])
-
   if (!isSettingsOpen) return null
 
   const notifyApiKeyStatusChanged = () => {
@@ -622,7 +595,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     const backend = aiDetection.backend
     const fmtMB = (b) => (b ? `${(b / (1024 * 1024)).toFixed(0)} MB` : '')
     const aiKeyName = aiDetection.service // 'pangram' | 'gptzero' | 'assetfeed'
-    const accent = 'var(--color-accent, #3b82f6)'
+    const accent = 'var(--color-accent)'
     return (
       <div className="space-y-4">
         {/* Permanent honesty banner — warning token pair so it flips between
@@ -658,7 +631,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         {aiDetection.enabled && (
           <div className="py-1">
             <div className="font-medium mb-1" style={{ color: 'var(--color-text-primary)' }}>Run mode</div>
-            <div className="text-xs mb-1.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+            <div className="text-xs mb-1.5" style={{ color: 'var(--color-text-muted)' }}>
               Turn off “Detect AI-generated text” above for reference checking only.
             </div>
             {[
@@ -675,7 +648,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 />
                 <span>
                   <span style={{ color: 'var(--color-text-primary)' }}>{label}</span>
-                  <span className="block text-xs" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>{desc}</span>
+                  <span className="block text-xs" style={{ color: 'var(--color-text-muted)' }}>{desc}</span>
                 </span>
               </label>
             ))}
@@ -700,7 +673,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               />
               <span>
                 <span style={{ color: 'var(--color-text-primary)' }}>{label}</span>
-                <span className="block text-xs" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>{desc}</span>
+                <span className="block text-xs" style={{ color: 'var(--color-text-muted)' }}>{desc}</span>
               </span>
             </label>
           ))}
@@ -719,21 +692,21 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   {ms && !ms.installed && !ms.deps_available &&
                     'Inference runtime not installed — install it below, or use the LLM-judge / API engine.'}
                 </div>
-                <div className="text-xs mt-1" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                <div className="text-xs mt-1" style={{ color: 'var(--color-text-muted)' }}>
                   Model:{' '}
                   <a
                     href={`https://huggingface.co/${ms?.repo || 'desklib/ai-text-detector-v1.01'}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(`https://huggingface.co/${ms?.repo || 'desklib/ai-text-detector-v1.01'}`) } }}
-                    style={{ color: 'var(--color-link, #3b82f6)', textDecoration: 'underline' }}
+                    style={{ color: 'var(--color-link)', textDecoration: 'underline' }}
                   >
                     {ms?.repo || 'desklib/ai-text-detector-v1.01'}
                   </a>
                   {' '}— DeBERTa-v3 detector by Desklib (MIT), via Hugging Face.
                 </div>
                 {aiDetection.modelError && (
-                  <div className="text-xs mt-1 rounded p-2 whitespace-pre-wrap" style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{aiDetection.modelError}</div>
+                  <div className="text-xs mt-1 rounded p-2 whitespace-pre-wrap" style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{aiDetection.modelError}</div>
                 )}
               </div>
               <div className="flex gap-2">
@@ -742,8 +715,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                     type="button"
                     disabled={aiDetection.modelBusy || (ms && !ms.deps_available)}
                     onClick={() => aiDetection.downloadModel()}
-                    className="px-3 py-1.5 rounded-lg text-sm font-medium"
-                    style={{ backgroundColor: accent, color: 'white', opacity: (aiDetection.modelBusy || !ms.deps_available) ? 0.5 : 1, cursor: (aiDetection.modelBusy || !ms.deps_available) ? 'not-allowed' : 'pointer' }}
+                    className="rc-btn rc-btn-form rc-btn-secondary rc-control"
                   >
                     {aiDetection.modelBusy ? 'Downloading…' : 'Download model'}
                   </button>
@@ -753,8 +725,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                     type="button"
                     disabled={aiDetection.modelBusy}
                     onClick={() => aiDetection.deleteModel()}
-                    className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-                    style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)', opacity: aiDetection.modelBusy ? 0.5 : 1, cursor: aiDetection.modelBusy ? 'not-allowed' : 'pointer' }}
+                    className="rc-btn rc-btn-form rc-btn-outline rc-control"
                   >
                     Remove
                   </button>
@@ -763,7 +734,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </div>
             {ms && ms.installed && modelUpdate?.update_available && !aiDetection.modelBusy && (
               <div className="mt-2 flex items-center justify-between flex-wrap gap-2 rounded-lg p-2"
-                style={{ backgroundColor: 'var(--color-accent-bg, rgba(59,130,246,0.1))', border: '1px solid var(--color-accent, #3b82f6)' }}>
+                style={{ backgroundColor: 'var(--color-accent-muted)', border: '1px solid var(--color-accent)' }}>
                 <div className="text-sm" style={{ color: 'var(--color-text-primary)' }}>
                   A newer version of the detection model is available.
                 </div>
@@ -777,8 +748,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                       setModelUpdate(null)
                     } catch { /* surfaced via aiDetection.modelError */ }
                   }}
-                  className="px-3 py-1.5 rounded-lg text-sm font-medium"
-                  style={{ backgroundColor: accent, color: 'white' }}
+                  className="rc-btn rc-btn-form rc-btn-secondary rc-control"
                 >
                   Update model
                 </button>
@@ -786,10 +756,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             )}
             {(aiDetection.modelBusy || (ms && ms.state === 'downloading')) && (
               <div className="mt-2">
-                <div style={{ height: 6, borderRadius: 4, background: 'var(--color-border)', overflow: 'hidden' }}>
-                  <div className="animate-pulse" style={{ height: '100%', width: '45%', background: accent, borderRadius: 4 }} />
-                </div>
-                <div className="text-[11px] mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                <ProgressTrack value={shareFromMessage(ms?.message)} label="Model download" />
+                <div className="text-xs mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted)' }}>
                   {(ms && ms.message) || 'Downloading…'}
                 </div>
               </div>
@@ -806,12 +774,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                     type="button"
                     disabled={aiDetection.runtimeBusy}
                     onClick={() => aiDetection.installRuntime('torch')}
-                    className="px-3 py-1.5 rounded-lg text-sm font-medium"
-                    style={{ backgroundColor: accent, color: 'white', opacity: aiDetection.runtimeBusy ? 0.5 : 1, cursor: aiDetection.runtimeBusy ? 'not-allowed' : 'pointer' }}
+                    className="rc-btn rc-btn-form rc-btn-secondary rc-control"
                   >
                     {aiDetection.runtimeBusy ? 'Installing runtime…' : 'Install runtime'}
                   </button>
-                  <span className="text-xs" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                  <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
                     {aiDetection.runtimeBusy
                       ? (rs && rs.message) || 'Downloading torch + transformers…'
                       : 'Large one-time download (torch).'}
@@ -819,21 +786,19 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 </div>
                 {(aiDetection.runtimeBusy || (rs && rs.state === 'installing')) && (
                   <div className="mt-2">
-                    <div style={{ height: 6, borderRadius: 4, background: 'var(--color-border)', overflow: 'hidden' }}>
-                      <div className="animate-pulse" style={{ height: '100%', width: '45%', background: accent, borderRadius: 4 }} />
-                    </div>
+                    <ProgressTrack label="Installing the runtime" />
                     {rs && rs.log && rs.log.length > 0 && (
-                      <div className="text-[11px] mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                      <div className="text-xs mt-1 font-mono truncate" style={{ color: 'var(--color-text-muted)' }}>
                         {rs.log[rs.log.length - 1]}
                       </div>
                     )}
                   </div>
                 )}
                 {aiDetection.runtimeError && (
-                  <div className="text-xs mt-2 rounded p-2 whitespace-pre-wrap" style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{aiDetection.runtimeError}</div>
+                  <div className="text-xs mt-2 rounded p-2 whitespace-pre-wrap" style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{aiDetection.runtimeError}</div>
                 )}
                 {rs && rs.is_frozen && (
-                  <div className="text-xs mt-1" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                  <div className="text-xs mt-1" style={{ color: 'var(--color-text-muted)' }}>
                     Installs into the app’s data folder. If it can’t install here, run{' '}
                     <code>pip install torch transformers</code> in your environment instead.
                   </div>
@@ -852,7 +817,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <div className="rounded-lg p-3 border space-y-3" style={{ borderColor: 'var(--color-border)' }}>
             <div>
               <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Detectors</div>
-              <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+              <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
                 Install one or more open-source detectors and run them side by side. Each shows its
                 own verdict — there is no blended “ensemble” score. Heavy (Tier-2) detectors download
                 multi-GB models and need extra RAM. A detector marked <em>uncalibrated</em> has no
@@ -885,33 +850,33 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                             {d.label || d.key}
                           </span>
                           {heavy && (
-                            <span className="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               style={{ color: 'var(--color-warning)', border: '1px solid var(--color-warning)' }}>
                               Tier 2 · heavy
                             </span>
                           )}
                           {d.installed && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               style={{ color: 'var(--color-success)', border: '1px solid var(--color-success)' }}>
                               Installed
                             </span>
                           )}
                           {d.legacy && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               title="Trained on older generators; kept for comparison only."
                               style={{ color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}>
                               Legacy
                             </span>
                           )}
                           {d.custom && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               title="Added by you from Hugging Face; not reviewed by RefChecker."
                               style={{ color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}>
                               User-added
                             </span>
                           )}
                           {d.installable !== false && d.calibrated === false && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                            <span className="text-xs font-medium px-1.5 py-0.5 rounded"
                               data-testid={`uncalibrated-${d.key}`}
                               title="No documented or user-calibrated low-false-positive threshold. Results are capped at “medium”. Calibrate with: refchecker-webui check --calibrate-detector KEY --human-text PATH"
                               style={{ color: 'var(--color-warning)', border: '1px solid var(--color-warning)' }}>
@@ -923,35 +888,35 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                           {[d.arch, sizeLabel, d.license].filter(Boolean).join(' · ')}
                         </div>
                         {d.repo && (
-                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
                             <a
                               href={`https://huggingface.co/${d.repo}`}
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(`https://huggingface.co/${d.repo}`) } }}
-                              style={{ color: 'var(--color-link, #3b82f6)', textDecoration: 'underline' }}
+                              style={{ color: 'var(--color-link)', textDecoration: 'underline' }}
                             >
                               {d.repo}
                             </a>
                           </div>
                         )}
                         {d.raid_note && (
-                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>{d.raid_note}</div>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>{d.raid_note}</div>
                         )}
                         {d.calibrated && d.threshold != null && (
-                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted, #94a3b8)' }}>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
                             “High” at score ≥ {Number(d.threshold).toFixed(3)} — {d.threshold_source}
                           </div>
                         )}
                         {heavy && (
                           <div className="text-xs mt-1 rounded p-1.5"
                             style={{ color: 'var(--color-text-secondary)', backgroundColor: 'var(--color-warning-bg)', border: '1px solid var(--color-warning)' }}>
-                            ⚠ Heavy detector — {sizeLabel ? `${sizeLabel} download, ` : ''}large RAM footprint. Opt-in only.
+                            Heavy detector: {sizeLabel ? `${sizeLabel} download, ` : ''}large RAM footprint. Opt-in only.
                           </div>
                         )}
                         {err && (
                           <div className="text-xs mt-1 rounded p-1.5 whitespace-pre-wrap"
-                            style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>{err}</div>
+                            style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>{err}</div>
                         )}
                       </div>
                       <div className="flex-shrink-0 flex items-center gap-2">
@@ -978,8 +943,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                             type="button"
                             disabled={busy}
                             onClick={() => aiDetection.removeDetectorByKey(d.key, { unregister: !!d.custom })}
-                            className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-                            style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)', opacity: busy ? 0.5 : 1, cursor: busy ? 'not-allowed' : 'pointer' }}
+                            className="rc-btn rc-btn-form rc-btn-outline rc-control"
                           >
                             {busy ? 'Removing…' : 'Remove'}
                           </button>
@@ -989,8 +953,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                             disabled={busy || unavailable}
                             title={unavailable ? 'This detector is not available on your system.' : undefined}
                             onClick={() => aiDetection.installDetectorByKey(d.key)}
-                            className="px-3 py-1.5 rounded-lg text-sm font-medium"
-                            style={{ backgroundColor: accent, color: 'white', opacity: (busy || unavailable) ? 0.5 : 1, cursor: (busy || unavailable) ? 'not-allowed' : 'pointer' }}
+                            className="rc-btn rc-btn-form rc-btn-secondary rc-control"
                           >
                             {busy ? 'Installing…' : (unavailable ? 'Unavailable' : 'Install')}
                           </button>
@@ -999,8 +962,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                           <button
                             type="button"
                             onClick={() => aiDetection.removeDetectorByKey(d.key, { unregister: true })}
-                            className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-                            style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}
+                            className="rc-btn rc-btn-form rc-btn-outline rc-control"
                           >
                             Forget
                           </button>
@@ -1008,9 +970,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                       </div>
                     </div>
                     {busy && (
-                      <div className="mt-2" style={{ height: 6, borderRadius: 4, background: 'var(--color-border)', overflow: 'hidden' }}>
-                        <div className="animate-pulse" style={{ height: '100%', width: '45%', background: accent, borderRadius: 4 }} />
-                      </div>
+                      <ProgressTrack className="mt-2" label={`Working on ${d.label || d.key}`} />
                     )}
                   </li>
                 )
@@ -1037,8 +997,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               <select
                 value={aiDetection.service}
                 onChange={(e) => aiDetection.setService(e.target.value)}
-                className="px-2 py-1.5 rounded border text-sm"
-                style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)' }}
+                className="rc-select" style={{ width: 'auto' }}
               >
                 <option value="pangram">Pangram</option>
                 <option value="gptzero">GPTZero</option>
@@ -1061,15 +1020,13 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   value={aiDetKey}
                   placeholder={hasKey(aiKeyName) ? '•••••••• (saved)' : `${aiKeyName} API key`}
                   onChange={(e) => setAiDetKey(e.target.value)}
-                  className="flex-1 px-2 py-1.5 rounded border text-sm"
-                  style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-primary)' }}
+                  className="rc-input flex-1"
                 />
                 <button
                   type="button"
                   disabled={!aiDetKey.trim()}
                   onClick={() => { if (aiDetKey.trim()) { setKey(aiKeyName, aiDetKey.trim()); setAiDetKey('') } }}
-                  className="px-3 py-1.5 rounded-lg text-sm font-medium"
-                  style={{ backgroundColor: accent, color: 'white', opacity: aiDetKey.trim() ? 1 : 0.5, cursor: aiDetKey.trim() ? 'pointer' : 'not-allowed' }}
+                  className="rc-btn rc-btn-form rc-btn-secondary rc-control"
                 >
                   Save
                 </button>
@@ -1077,8 +1034,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   <button
                     type="button"
                     onClick={() => deleteKey(aiKeyName)}
-                    className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-                    style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}
+                    className="rc-btn rc-btn-form rc-btn-outline rc-control"
                   >
                     Clear
                   </button>
@@ -1111,7 +1067,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             className="flex items-center gap-1 text-xs font-medium"
             style={{ color: 'var(--color-text-secondary)' }}
           >
-            <span style={{ display: 'inline-block', width: 10 }}>{aiDebugOpen ? '▾' : '▸'}</span>
+            <Icon name={aiDebugOpen ? 'chevron-down' : 'chevron-right'} size={14} className="inline" />
             Diagnostics &amp; logs
           </button>
           {aiDebugOpen && (
@@ -1126,9 +1082,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 </button>
               </div>
               <div>
-                <div className="text-[11px] mb-1" style={{ color: 'var(--color-text-muted)' }}>Install log</div>
+                <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>Install log</div>
                 <pre
-                  className="text-[11px] rounded p-2 overflow-auto m-0"
+                  className="text-xs rounded p-2 overflow-auto m-0"
                   style={{ maxHeight: 170, backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
                 >
                   {rs && rs.log && rs.log.length ? rs.log.join('\n') : 'No install log yet — click “Install runtime”.'}
@@ -1140,9 +1096,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   : ((aiDetection.diagnostics && aiDetection.diagnostics.model && aiDetection.diagnostics.model.log) || [])
                 return (
                   <div>
-                    <div className="text-[11px] mb-1" style={{ color: 'var(--color-text-muted)' }}>Model download log</div>
+                    <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>Model download log</div>
                     <pre
-                      className="text-[11px] rounded p-2 overflow-auto m-0"
+                      className="text-xs rounded p-2 overflow-auto m-0"
                       style={{ maxHeight: 140, backgroundColor: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
                     >
                       {mlog.length ? mlog.join('\n') : 'No model download log yet — click “Download model”.'}
@@ -1151,14 +1107,14 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 )
               })()}
               <div>
-                <div className="text-[11px] mb-1" style={{ color: 'var(--color-text-muted)' }}>Recent detection runs</div>
+                <div className="text-xs mb-1" style={{ color: 'var(--color-text-muted)' }}>Recent detection runs</div>
                 {(() => {
                   const evs = (aiDetection.diagnostics && aiDetection.diagnostics.events) || []
                   if (!evs.length) {
-                    return <div className="text-[11px]" style={{ color: 'var(--color-text-muted)' }}>No detection runs recorded yet (run a check with AI detection on).</div>
+                    return <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>No detection runs recorded yet (run a check with AI detection on).</div>
                   }
                   return (
-                    <div className="text-[11px] font-mono space-y-0.5 rounded p-2 overflow-auto" style={{ maxHeight: 170, backgroundColor: 'var(--color-bg-secondary)' }}>
+                    <div className="text-xs font-mono space-y-0.5 rounded p-2 overflow-auto" style={{ maxHeight: 170, backgroundColor: 'var(--color-bg-secondary)' }}>
                       {evs.map((e, i) => (
                         <div key={i} style={{ color: 'var(--color-text-secondary)' }}>
                           {e.ts} · {e.backend} · <strong>{e.outcome}</strong>
@@ -1195,7 +1151,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 type="button"
                 onClick={() => openExternal(url)}
                 className="underline"
-                style={{ color: 'var(--color-accent, #3b82f6)' }}
+                style={{ color: 'var(--color-accent)' }}
               >
                 {label}
               </button>
@@ -1211,7 +1167,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   // (OAuth login + Teams) is enabled server-side via REFCHECKER_MULTIUSER=true
   // plus OAuth client credentials; the frontend cannot flip that flag, so when
   // it is off we explain exactly how to turn it on instead of faking a session.
-  const accent = 'var(--color-accent, #3b82f6)'
+  const accent = 'var(--color-accent)'
 
   const PROVIDER_META = {
     google: { label: 'Continue with Google', login: loginWithGoogle },
@@ -1231,20 +1187,20 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             {authUser.avatar_url ? (
               <img src={authUser.avatar_url} alt={authUser.name || 'User avatar'} className="w-12 h-12 rounded-full object-cover" />
             ) : (
-              <div className="w-12 h-12 rounded-full flex items-center justify-center text-sm font-semibold text-white" style={{ backgroundColor: accent }}>
+              <div className="w-12 h-12 rounded-full flex items-center justify-center text-sm font-medium" style={{ backgroundColor: 'var(--color-bg-tertiary)' }}>
                 {initials}
               </div>
             )}
             <div className="min-w-0">
               {authUser.name && <div className="font-medium truncate" style={{ color: 'var(--color-text-primary)' }}>{authUser.name}</div>}
               {authUser.email && <div className="text-sm truncate" style={{ color: 'var(--color-text-secondary)' }}>{authUser.email}</div>}
-              {authUser.provider && <div className="text-xs mt-0.5 capitalize" style={{ color: 'var(--color-text-muted, #9ca3af)' }}>Signed in via {authUser.provider}</div>}
+              {authUser.provider && <div className="text-xs mt-0.5 capitalize" style={{ color: 'var(--color-text-muted)' }}>Signed in via {authUser.provider}</div>}
             </div>
           </div>
 
           <div className="py-3 border-t" style={{ borderColor: 'var(--color-border)' }}>
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Teams</div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               Create a team and add or remove members from the <strong>Teams</strong> menu in the header
               (the people icon, top-right). Members share checks and a team activity log.
             </div>
@@ -1254,8 +1210,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <button
               type="button"
               onClick={() => { authLogout(); closeSettings() }}
-              className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-              style={{ borderColor: 'var(--color-error, #ef4444)', color: 'var(--color-error, #ef4444)' }}
+              className="rc-btn rc-btn-form rc-btn-danger rc-control"
             >
               Sign out
             </button>
@@ -1271,7 +1226,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="space-y-4">
           <div>
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Sign in</div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               Accounts are enabled on this server. Sign in to sync your checks and manage teams.
             </div>
           </div>
@@ -1284,15 +1239,14 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   key={p}
                   type="button"
                   onClick={() => meta.login()}
-                  className="w-full px-4 py-2.5 rounded-lg text-sm font-medium border"
-                  style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+                  className="rc-btn rc-btn-form rc-btn-outline rc-control w-full"
                 >
                   {meta.label}
                 </button>
               )
             })}
           </div>
-          <div className="text-xs" style={{ color: 'var(--color-text-muted, #9ca3af)' }}>
+          <div className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
             After signing in, the <strong>Teams</strong> menu appears in the header for creating teams and managing members.
           </div>
         </div>
@@ -1324,33 +1278,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   }
 
   const navItems = [
-    { id: 'General', label: 'General', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z" />
-        <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-      </svg>
-    )},
-    { id: 'LLM', label: 'LLM', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 3.75h4.5M9.75 20.25h4.5M6.75 7.5h10.5a2.25 2.25 0 012.25 2.25v4.5a2.25 2.25 0 01-2.25 2.25H6.75a2.25 2.25 0 01-2.25-2.25v-4.5A2.25 2.25 0 016.75 7.5z" />
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h.01M15 12h.01" />
-      </svg>
-    )},
-    { id: 'API Keys', label: 'API Keys', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z" />
-      </svg>
-    )},
-    { id: 'AI Detection', label: 'AI Detection', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.456-2.456L14.25 6l1.035-.259a3.375 3.375 0 002.456-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456z" />
-      </svg>
-    )},
-    { id: 'Accounts', label: 'Accounts & Teams', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
-      </svg>
-    )},
+    { id: 'General', label: 'General', icon: 'settings' },
+    { id: 'LLM', label: 'LLM', icon: 'chat' },
+    { id: 'API Keys', label: 'API Keys', icon: 'key' },
+    { id: 'AI Detection', label: 'AI Detection', icon: 'search' },
+    { id: 'Accounts', label: 'Accounts & Teams', icon: 'users' },
   ]
 
   const renderGeneralSection = () => (
@@ -1361,7 +1293,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
             <div>
               <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>App updates</div>
-              <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+              <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
                 {appVersion ? `Currently on v${appVersion}` : 'Check the manifest for a newer signed build.'}
               </div>
             </div>
@@ -1369,24 +1301,14 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               <button
                 onClick={handleCheckForUpdates}
                 disabled={updateChecking}
-                className="px-3 py-1.5 rounded-lg text-sm font-medium"
-                style={{
-                  backgroundColor: 'var(--color-accent, #3b82f6)',
-                  color: 'white',
-                  opacity: updateChecking ? 0.6 : 1,
-                }}
+                className="rc-btn rc-btn-form rc-btn-primary rc-control"
                 type="button"
               >
                 {updateChecking ? 'Checking…' : 'Check for updates'}
               </button>
               <button
                 onClick={handleShowReleaseNotes}
-                className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  borderColor: 'var(--color-border)',
-                  color: 'var(--color-text-primary)',
-                }}
+                className="rc-btn rc-btn-form rc-btn-outline rc-control"
                 type="button"
               >
                 Show changes
@@ -1398,9 +1320,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               className="text-xs"
               style={{
                 color: updateStatus.kind === 'ok'
-                  ? 'var(--color-success, #22c55e)'
+                  ? 'var(--color-success)'
                   : updateStatus.kind === 'error'
-                    ? 'var(--color-error, #ef4444)'
+                    ? 'var(--color-error)'
                     : 'var(--color-text-secondary)',
               }}
             >
@@ -1410,37 +1332,25 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         </div>
       )}
 
-      {/* Theme Setting */}
-      <div className="flex items-center justify-between py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
-        <div>
+      {/* Appearance */}
+      <div className="py-3 border-b space-y-3" style={{ borderColor: 'var(--color-border)' }}>
+        <div className="flex items-center justify-between gap-4">
           <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Theme</div>
-        </div>
-        <div className="relative">
-          <select
+          <SegmentedControl
+            semantics="radio"
+            aria-label="Theme"
+            size="sm"
             value={theme}
-            onChange={(e) => onThemeChange(e.target.value)}
-            className="appearance-none px-4 py-2 pr-8 rounded-lg border text-sm cursor-pointer"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-              minWidth: '120px'
-            }}
-          >
-            <option value="system">System</option>
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-          </select>
-          <svg 
-            className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none" 
-            fill="none" 
-            viewBox="0 0 24 24" 
-            stroke="currentColor"
-            style={{ color: 'var(--color-text-secondary)' }}
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-          </svg>
+            onValueChange={onThemeChange}
+            items={[{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]}
+          />
         </div>
+        <Switch
+          label="Reduce transparency"
+          hint="Draws bars, menus and dialogs on a solid surface. Turn it on if scrolling is slow or text over glass is hard to read. System accessibility settings are followed either way."
+          checked={solidChrome}
+          onCheckedChange={(on) => { setReduceTransparency(on); setSolidChrome(on) }}
+        />
       </div>
 
       <ExtraSources />
@@ -1452,36 +1362,18 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
               {settings.extraction_mode.label || 'Reference Extraction'}
             </div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               {settings.extraction_mode.description}
             </div>
           </div>
-          <div className="relative">
-            <select
+          <select
               value={settings.extraction_mode.value || 'cascade'}
               onChange={(e) => handleSettingChange('extraction_mode', e.target.value)}
-              className="appearance-none px-4 py-2 pr-8 rounded-lg border text-sm cursor-pointer"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-                colorScheme: 'light dark',
-                minWidth: '180px',
-              }}
+              className="rc-select" style={{ minWidth: '180px', width: 'auto' }}
             >
-              <option value="cascade" style={{ backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)' }}>Cascade (cheap-first)</option>
-              <option value="llm-only" style={{ backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)' }}>LLM only</option>
+              <option value="cascade">Cascade (cheap-first)</option>
+              <option value="llm-only">LLM only</option>
             </select>
-            <svg
-              className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              style={{ color: 'var(--color-text-secondary)' }}
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
-          </div>
         </div>
       )}
 
@@ -1490,9 +1382,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="flex items-center justify-between py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
           <div className="flex-1 mr-3">
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-              {settings.update_check.label || 'Update Notifications'}
+              {settings.update_check.label || 'Update notifications'}
             </div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               {settings.update_check.description}
             </div>
           </div>
@@ -1500,13 +1392,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             aria-label="Update notifications"
             value={settings.update_check.value || 'enabled'}
             onChange={(e) => handleSettingChange('update_check', e.target.value)}
-            className="px-4 py-2 rounded-lg border text-sm cursor-pointer"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-              colorScheme: 'light dark',
-            }}
+            className="rc-select" style={{ width: 'auto' }}
           >
             <option value="enabled">Enabled</option>
             <option value="disabled">Disabled</option>
@@ -1521,7 +1407,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
             {settings.max_concurrent_checks?.label || 'Concurrent Checks'}
           </div>
-          <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+          <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
             {settings.max_concurrent_checks?.description || 'Maximum number of references to check simultaneously'}
           </div>
         </div>
@@ -1531,13 +1417,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           min={settings.max_concurrent_checks?.min ?? 1}
           max={settings.max_concurrent_checks?.max ?? 20}
           onChange={(e) => handleSettingChange('max_concurrent_checks', e.target.value)}
-          className="px-3 py-2 rounded-lg border text-sm text-center"
-          style={{
-            backgroundColor: 'var(--color-bg-primary)',
-            borderColor: 'var(--color-border)',
-            color: 'var(--color-text-primary)',
-            width: '80px',
-          }}
+          className="rc-input text-center" style={{ width: '80px' }}
         />
       </div>
       )}
@@ -1551,11 +1431,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
             Local Reference Databases
           </div>
-          <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+          <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
             Local lookups avoid the Semantic Scholar API and are far faster.
           </div>
           {dbStatusError && (
-            <div className="text-xs mt-2" style={{ color: 'var(--color-error, #ef4444)' }}>
+            <div className="text-xs mt-2" style={{ color: 'var(--color-error)' }}>
               Could not load database status: {dbStatusError}
             </div>
           )}
@@ -1579,7 +1459,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                       className="mt-0.5"
                       style={{
                         color: entry.snapshot_stale
-                          ? 'var(--color-error, #ef4444)'
+                          ? 'var(--color-error)'
                           : 'var(--color-text-secondary)',
                       }}
                     >
@@ -1590,12 +1470,12 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                     </div>
                   )}
                   {entry.exists && entry.ingest_complete === false && (
-                    <div className="mt-0.5" style={{ color: 'var(--color-warning, #f59e0b)' }}>
+                    <div className="mt-0.5" style={{ color: 'var(--color-warning)' }}>
                       Ingest incomplete — lookups still fall back to the API
                     </div>
                   )}
                   {entry.api_key_configured === false && (
-                    <div className="mt-0.5" style={{ color: 'var(--color-error, #ef4444)' }}>
+                    <div className="mt-0.5" style={{ color: 'var(--color-error)' }}>
                       SEMANTIC_SCHOLAR_API_KEY is not set — the datasets API
                       rejects every refresh without it
                     </div>
@@ -1605,7 +1485,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                       className="mt-0.5"
                       style={{
                         color: entry.last_refresh.status === 'failed'
-                          ? 'var(--color-error, #ef4444)'
+                          ? 'var(--color-error)'
                           : 'var(--color-text-secondary)',
                       }}
                     >
@@ -1625,7 +1505,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   className="text-xs"
                   style={{
                     color: dbStatus.disk.free_bytes < 5e9
-                      ? 'var(--color-error, #ef4444)'
+                      ? 'var(--color-error)'
                       : 'var(--color-text-secondary)',
                   }}
                 >
@@ -1648,7 +1528,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
               {settings.db_path.label || 'Local Database'}
             </div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               {settings.db_path.description}
             </div>
           </div>
@@ -1659,34 +1539,19 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               placeholder="/path/to/local-databases"
               onChange={(e) => { setDbPathLocal(e.target.value); setDbPathError(null); setDbPathSuccess(null) }}
               onKeyDown={(e) => { if (e.key === 'Enter') handleDbPathSave() }}
-              className="flex-1 px-3 py-2 rounded-lg border text-sm"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: dbPathError ? 'var(--color-error, #ef4444)' : 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
+              className="rc-input flex-1" aria-invalid={!!(dbPathError)}
             />
             <button
               onClick={handleDbPathSave}
               disabled={dbPathSaving}
-              className="px-4 py-2 rounded-lg text-sm font-medium"
-              style={{
-                backgroundColor: 'var(--color-accent, #3b82f6)',
-                color: 'white',
-                opacity: dbPathSaving ? 0.6 : 1,
-              }}
+              className="rc-btn rc-btn-form rc-btn-primary rc-control"
             >
-              {dbPathSaving ? '...' : 'Save'}
+              {dbPathSaving ? 'Saving' : 'Save'}
             </button>
             <button
               onClick={() => handleAutoCreate('db_path')}
               disabled={dbPathSaving}
-              className="px-3 py-2 rounded-lg text-sm font-medium border"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
+              className="rc-btn rc-btn-form rc-btn-outline rc-control"
               title="Create the default database directory under the app data dir and save it as the setting"
               type="button"
             >
@@ -1694,10 +1559,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </button>
           </div>
           {dbPathError && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-error, #ef4444)' }}>{dbPathError}</div>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-error)' }}>{dbPathError}</div>
           )}
           {dbPathSuccess && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-success, #22c55e)' }}>{dbPathSuccess}</div>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-success)' }}>{dbPathSuccess}</div>
           )}
           {settings.db_path?.value && settings.db_path?.current_snapshot && (
             <div className="text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
@@ -1711,7 +1576,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <button
               onClick={() => setDbBuildOpen((v) => !v)}
               className="text-xs underline"
-              style={{ color: 'var(--color-accent, #3b82f6)' }}
+              style={{ color: 'var(--color-accent)' }}
               type="button"
             >
               {dbBuildOpen ? 'Hide local database builder' : 'Build local databases (Semantic Scholar, DBLP, OpenAlex)'}
@@ -1753,11 +1618,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                           className="text-xs px-2 py-0.5 rounded"
                           style={{
                             backgroundColor:
-                              state.status === 'success' ? 'var(--color-success, #22c55e)' :
-                              state.status === 'failed' ? 'var(--color-error, #ef4444)' :
-                              state.status === 'cancelled' ? 'var(--color-warning, #f59e0b)' :
-                              'var(--color-accent, #3b82f6)',
-                            color: 'white',
+                              state.status === 'success' ? 'var(--color-success)' :
+                              state.status === 'failed' ? 'var(--color-error)' :
+                              state.status === 'cancelled' ? 'var(--color-warning)' :
+                              'var(--color-accent)',
+                            color: 'var(--color-on-accent)',
                           }}
                         >
                           {state.status}
@@ -1779,13 +1644,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                   step="1"
                   value={dbBuildMinYear}
                   onChange={(e) => setDbBuildMinYear(e.target.value)}
-                  className="px-2 py-1 rounded border text-sm"
-                  style={{
-                    width: '90px',
-                    backgroundColor: 'var(--color-bg-primary)',
-                    borderColor: 'var(--color-border)',
-                    color: 'var(--color-text-primary)',
-                  }}
+                  className="rc-input" style={{ width: '90px' }}
                 />
                 <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
                   (caps OpenAlex partitions to keep the dump manageable)
@@ -1796,12 +1655,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 <button
                   onClick={handleDbBuildStart}
                   disabled={dbBuildStarting}
-                  className="px-3 py-1.5 rounded-lg text-sm font-medium"
-                  style={{
-                    backgroundColor: 'var(--color-accent, #3b82f6)',
-                    color: 'white',
-                    opacity: dbBuildStarting ? 0.6 : 1,
-                  }}
+                  className="rc-btn rc-btn-form rc-btn-primary rc-control"
                   type="button"
                 >
                   {dbBuildStarting ? 'Starting…' : 'Start build'}
@@ -1817,7 +1671,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                           key={k}
                           onClick={() => handleDbBuildCancel(k)}
                           className="underline ml-1"
-                          style={{ color: 'var(--color-accent, #3b82f6)' }}
+                          style={{ color: 'var(--color-accent)' }}
                           type="button"
                         >
                           cancel {k}
@@ -1828,7 +1682,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               </div>
 
               {dbBuildError && (
-                <div className="text-xs mt-2" style={{ color: 'var(--color-error, #ef4444)' }}>
+                <div className="text-xs mt-2" style={{ color: 'var(--color-error)' }}>
                   {dbBuildError}
                 </div>
               )}
@@ -1869,7 +1723,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
               {settings.cache_dir.label || 'Cache Directory'}
             </div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               {settings.cache_dir.description}
             </div>
           </div>
@@ -1880,34 +1734,19 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               placeholder="/path/to/cache"
               onChange={(e) => { setCacheDirLocal(e.target.value); setCacheDirError(null); setCacheDirSuccess(null) }}
               onKeyDown={(e) => { if (e.key === 'Enter') handleCacheDirSave() }}
-              className="flex-1 px-3 py-2 rounded-lg border text-sm"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: cacheDirError ? 'var(--color-error, #ef4444)' : 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
+              className="rc-input flex-1" aria-invalid={!!(cacheDirError)}
             />
             <button
               onClick={handleCacheDirSave}
               disabled={cacheDirSaving}
-              className="px-4 py-2 rounded-lg text-sm font-medium"
-              style={{
-                backgroundColor: 'var(--color-accent, #3b82f6)',
-                color: 'white',
-                opacity: cacheDirSaving ? 0.6 : 1,
-              }}
+              className="rc-btn rc-btn-form rc-btn-primary rc-control"
             >
-              {cacheDirSaving ? '...' : 'Save'}
+              {cacheDirSaving ? 'Saving' : 'Save'}
             </button>
             <button
               onClick={() => handleAutoCreate('cache_dir')}
               disabled={cacheDirSaving}
-              className="px-3 py-2 rounded-lg text-sm font-medium border"
-              style={{
-                backgroundColor: 'var(--color-bg-primary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
+              className="rc-btn rc-btn-form rc-btn-outline rc-control"
               title="Create the default cache directory under the app data dir and save it as the setting"
               type="button"
             >
@@ -1915,10 +1754,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </button>
           </div>
           {cacheDirError && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-error, #ef4444)' }}>{cacheDirError}</div>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-error)' }}>{cacheDirError}</div>
           )}
           {cacheDirSuccess && (
-            <div className="text-xs mt-1" style={{ color: 'var(--color-success, #22c55e)' }}>{cacheDirSuccess}</div>
+            <div className="text-xs mt-1" style={{ color: 'var(--color-success)' }}>{cacheDirSuccess}</div>
           )}
         </div>
       )}
@@ -1929,7 +1768,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
       <div className="py-3" style={{ borderColor: 'var(--color-border)' }}>
         <div className="mb-2">
           <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Diagnostics</div>
-          <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+          <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
             Build a sanitized report of the running environment for bug reports. API keys, secrets, and paths are redacted before display.
           </div>
         </div>
@@ -1937,8 +1776,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <button
             onClick={handleBuildDiagnostics}
             disabled={diagBuilding}
-            className="px-3 py-1.5 rounded-lg text-sm font-medium"
-            style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white', opacity: diagBuilding ? 0.6 : 1 }}
+            className="rc-btn rc-btn-form rc-btn-primary rc-control"
             type="button"
           >
             {diagBuilding ? 'Collecting…' : 'Generate report'}
@@ -1946,17 +1784,15 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <button
             onClick={handleCopyDiagnostics}
             disabled={!diagReport || diagBuilding}
-            className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: diagReport && !diagBuilding ? 1 : 0.5 }}
+            className="rc-btn rc-btn-form rc-btn-outline rc-control"
             type="button"
           >
-            {diagCopied ? '✓ Copied' : 'Copy JSON'}
+            {diagCopied ? 'Copied' : 'Copy JSON'}
           </button>
           <button
             onClick={handleDownloadDiagnostics}
             disabled={!diagReport || diagBuilding}
-            className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: diagReport && !diagBuilding ? 1 : 0.5 }}
+            className="rc-btn rc-btn-form rc-btn-outline rc-control"
             type="button"
           >
             Download
@@ -1964,8 +1800,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           <button
             onClick={handleOpenIssueWithDiagnostics}
             disabled={diagBuilding}
-            className="px-3 py-1.5 rounded-lg text-sm font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: diagBuilding ? 0.5 : 1 }}
+            className="rc-btn rc-btn-form rc-btn-outline rc-control"
             type="button"
             title="Open a new GitHub issue with the report prefilled"
           >
@@ -1978,7 +1813,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               Preview report (click to expand)
             </summary>
             <pre
-              className="text-[11px] p-2 mt-2 rounded overflow-auto"
+              className="text-xs p-2 mt-2 rounded overflow-auto"
               style={{
                 backgroundColor: 'var(--color-bg-primary)',
                 color: 'var(--color-text-secondary)',
@@ -2002,7 +1837,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
           Configured LLMs
         </div>
-        <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+        <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           Both selectors use the same configured LLM list. Add, edit, and remove configurations from either selector.
         </div>
       </div>
@@ -2011,7 +1846,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
           Extraction LLM
         </div>
-        <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+        <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           Used to extract references from PDFs, URLs, and pasted text. Local vLLM is available for extraction in single-user local deployments.
         </div>
         <div className="mt-3 max-w-sm">
@@ -2023,7 +1858,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
           Hallucination LLM
         </div>
-        <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+        <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           Used for hallucination checks that require web-capable providers: OpenAI, Google, Anthropic, or Azure OpenAI.
         </div>
         <div className="mt-3 max-w-sm">
@@ -2033,9 +1868,9 @@ export default function SettingsPanel({ theme, onThemeChange }) {
 
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-          Chat-with-PDF LLM
+          Chat & Summarize: chat model
         </div>
-        <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+        <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           Used to answer questions about an article, grounded only in its own text. Works with any configured provider.
         </div>
         <div className="mt-3 max-w-sm">
@@ -2045,10 +1880,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
 
       <div className="py-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
-          Summarize LLM
+          Chat & Summarize: summary model
         </div>
-        <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-          Used to summarize an article, grounded only in its own text. Choose a different model from Chat if you prefer. Defaults to the Chat-with-PDF model until you pick one.
+        <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+          Used to summarize an article, grounded only in its own text. Choose a different model from Chat if you prefer. Uses the chat model until you pick one.
         </div>
         <div className="mt-3 max-w-sm">
           <LLMSelector mode="summarize" />
@@ -2059,7 +1894,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
           Key Storage
         </div>
-        <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+        <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
           {multiuser
             ? 'Multi-user web UI keys are retrieved from this encrypted browser cache for the local web interface and are not stored in the local database or on the server.'
             : 'Local web UI keys are encrypted in the local RefChecker database.'}
@@ -2075,11 +1910,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="flex items-center justify-between mb-1">
           <div>
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>Semantic Scholar API Key</div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               Optional. Increases rate limits for reference verification.
             </div>
             {multiuser && (
-              <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+              <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
                 {ssEnvKey
                   ? 'A server-provided key is active for all users. A key you set here is encrypted in this browser cache and overrides it for your checks.'
                   : 'Encrypted in this browser cache for the local web interface and not saved on the server.'}
@@ -2090,8 +1925,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setSsIsEditing(true)}
-                className="text-xs px-2 py-1 rounded cursor-pointer"
-                style={{ color: 'var(--color-accent)' }}
+                className="rc-btn rc-btn-ghost rc-control"
               >
                 {ssHasKey ? 'Edit' : 'Set'}
               </button>
@@ -2099,8 +1933,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 <button
                   onClick={handleSsDelete}
                   disabled={ssIsSaving}
-                  className="text-xs px-2 py-1 rounded cursor-pointer"
-                  style={{ color: 'var(--color-error)' }}
+                  className="rc-btn rc-btn-danger rc-control"
                 >
                   Remove
                 </button>
@@ -2117,32 +1950,25 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 value={ssApiKey}
                 onChange={(e) => setSsApiKey(e.target.value)}
                 placeholder="Enter API key…"
-                className="flex-1 px-2 py-1.5 text-sm rounded border"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  borderColor: ssError ? 'var(--color-error)' : 'var(--color-border)',
-                  color: 'var(--color-text-primary)',
-                }}
+                className="rc-input flex-1" aria-invalid={!!(ssError)}
                 disabled={ssIsSaving || ssIsValidating}
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && ssApiKey.trim()) handleSsSave()
-                  if (e.key === 'Escape') handleSsCancel()
+                  if (e.key === 'Escape') { e.stopPropagation(); handleSsCancel() }
                 }}
               />
               <button
                 onClick={handleSsSave}
                 disabled={ssIsSaving || ssIsValidating || !ssApiKey.trim()}
-                className="px-3 py-1.5 text-xs rounded cursor-pointer"
-                style={{ backgroundColor: 'var(--color-accent)', color: 'white', opacity: ssIsSaving || ssIsValidating || !ssApiKey.trim() ? 0.5 : 1 }}
+                className="rc-btn rc-btn-primary rc-control"
               >
-                {ssIsValidating ? '…' : ssIsSaving ? '…' : 'Save'}
+                {ssIsValidating ? 'Checking' : ssIsSaving ? 'Saving' : 'Save'}
               </button>
               <button
                 onClick={handleSsCancel}
                 disabled={ssIsSaving || ssIsValidating}
-                className="px-3 py-1.5 text-xs rounded border cursor-pointer"
-                style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}
+                className="rc-btn rc-btn-outline rc-control"
               >
                 Cancel
               </button>
@@ -2166,7 +1992,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <div className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
               Paperclip API Key
             </div>
-            <div className="text-sm mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+            <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               Optional. Activates a secondary biomedical full-text + arXiv lookup tier
               (PMC, bioRxiv, medRxiv, arXiv) on top of OpenAlex / CrossRef / Semantic
               Scholar. Get a key at{' '}
@@ -2174,7 +2000,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 href="https://paperclip.gxl.ai/keys"
                 target="_blank"
                 rel="noopener noreferrer"
-                style={{ color: 'var(--color-link, #3b82f6)' }}
+                style={{ color: 'var(--color-link)' }}
               >paperclip.gxl.ai/keys</a>.
               {' '}The next check picks it up automatically.
               {multiuser && (pcEnvKey
@@ -2186,8 +2012,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setPcIsEditing(true)}
-                className="text-xs px-2 py-1 rounded cursor-pointer"
-                style={{ color: 'var(--color-accent)' }}
+                className="rc-btn rc-btn-ghost rc-control"
               >
                 {pcHasKey ? 'Edit' : 'Set'}
               </button>
@@ -2195,8 +2020,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 <button
                   onClick={handlePcDelete}
                   disabled={pcIsSaving}
-                  className="text-xs px-2 py-1 rounded cursor-pointer"
-                  style={{ color: 'var(--color-error)' }}
+                  className="rc-btn rc-btn-danger rc-control"
                 >
                   Remove
                 </button>
@@ -2213,36 +2037,25 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 value={pcApiKey}
                 onChange={(e) => setPcApiKey(e.target.value)}
                 placeholder="Enter Paperclip API key…"
-                className="flex-1 px-2 py-1.5 text-sm rounded border"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  borderColor: pcError ? 'var(--color-error)' : 'var(--color-border)',
-                  color: 'var(--color-text-primary)',
-                }}
+                className="rc-input flex-1" aria-invalid={!!(pcError)}
                 disabled={pcIsSaving}
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && pcApiKey.trim()) handlePcSave()
-                  if (e.key === 'Escape') handlePcCancel()
+                  if (e.key === 'Escape') { e.stopPropagation(); handlePcCancel() }
                 }}
               />
               <button
                 onClick={handlePcSave}
                 disabled={pcIsSaving || !pcApiKey.trim()}
-                className="px-3 py-1.5 text-xs rounded cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--color-accent)',
-                  color: 'white',
-                  opacity: pcIsSaving || !pcApiKey.trim() ? 0.5 : 1,
-                }}
+                className="rc-btn rc-btn-primary rc-control"
               >
-                {pcIsSaving ? '…' : 'Save'}
+                {pcIsSaving ? 'Saving' : 'Save'}
               </button>
               <button
                 onClick={handlePcCancel}
                 disabled={pcIsSaving}
-                className="px-3 py-1.5 text-xs rounded border cursor-pointer"
-                style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }}
+                className="rc-btn rc-btn-outline rc-control"
               >
                 Cancel
               </button>
@@ -2259,105 +2072,51 @@ export default function SettingsPanel({ theme, onThemeChange }) {
   )
 
   return (
-    <div 
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.6)' }}
-    >
-      <div
-        ref={panelRef}
-        className="rounded-2xl shadow-2xl overflow-hidden flex"
-        style={{ 
-          backgroundColor: 'var(--color-bg-secondary)',
-          width: '680px',
-          maxWidth: '90vw',
-          height: '620px',
-          maxHeight: '95vh',
-        }}
-      >
-        {/* Left Navigation */}
-        <div 
-          className="w-48 flex-shrink-0 border-r py-4"
-          style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-primary)' }}
-        >
-          {/* Header with close */}
-          <div className="px-4 mb-4 flex items-center gap-2">
-            <button
-              onClick={closeSettings}
-              className="p-1.5 rounded-lg transition-colors cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-              style={{ color: 'var(--color-text-secondary)' }}
-            >
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-            <span className="font-semibold" style={{ color: 'var(--color-text-primary)' }}>Settings</span>
-          </div>
-          
-          {/* Nav items */}
-          <nav className="space-y-1 px-3">
+    <GlassDialog
+      open
+      onOpenChange={(next) => { if (!next) closeSettings() }}
+      closeOnBackdropClick
+      size="lg"
+      height={640}
+      // The nav LABEL (e.g. "Accounts & Teams"), not the section id
+      // ("Accounts"), so the title matches the entry that was chosen.
+      title={navItems.find((n) => n.id === activeSection)?.label || activeSection}
+      closeLabel="Close settings"
+      nav={(
+        <>
+          <p className="rc-label px-2 py-2">Settings</p>
+          <nav aria-label="Settings sections" className="space-y-0.5">
             {navItems.map(item => (
               <button
                 key={item.id}
+                type="button"
                 onClick={() => setActiveSection(item.id)}
-                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer text-left"
-                style={{
-                  backgroundColor: activeSection === item.id ? 'var(--color-bg-tertiary)' : 'transparent',
-                  color: activeSection === item.id ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
-                }}
+                className="rc-nav-item"
+                aria-current={activeSection === item.id ? 'page' : undefined}
               >
-                {/* Icon never shrinks; the label takes the rest and stays
-                    LEFT-aligned even when it wraps to two lines (e.g. "Accounts
-                    & Teams") instead of reading centered. */}
-                <span className="flex-none flex items-center">{item.icon}</span>
-                <span className="flex-1 text-left leading-snug">{item.label}</span>
+                <Icon name={item.icon} size={16} />
+                <span className="flex-1">{item.label}</span>
               </button>
             ))}
           </nav>
-
-          <div className="px-4 mt-6 text-xs leading-relaxed" style={{ color: 'var(--color-text-muted)' }}>
-            {appVersion && (
-              <div>
-                Desktop <span style={{ color: 'var(--color-text-secondary)' }}>v{appVersion}</span>
-              </div>
-            )}
-            <div>
-              {appVersion ? 'Engine' : 'Version'} {version || '—'}
-            </div>
+          <div className="rc-hint px-2 mt-4">
+            {appVersion && <div>Desktop v{appVersion}</div>}
+            <div>{appVersion ? 'Engine' : 'Version'} {version || 'not available'}</div>
           </div>
-        </div>
-
-        {/* Right Content */}
-        <div className="flex-1 flex flex-col min-w-0">
-          {/* Header */}
-          <div className="px-6 py-4 border-b text-left" style={{ borderColor: 'var(--color-border)' }}>
-            {/* Use the nav LABEL (e.g. "Accounts & Teams") not the section id
-                ("Accounts"), so the header matches the sidebar entry. */}
-            <h2 className="text-lg font-semibold text-left" style={{ color: 'var(--color-text-primary)' }}>
-              {navItems.find((n) => n.id === activeSection)?.label || activeSection}
-            </h2>
-          </div>
-
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto px-6 py-4">
-            {isLoading ? (
-              <div className="flex items-center justify-center py-8">
-                <svg className="animate-spin h-6 w-6" style={{ color: 'var(--color-accent)' }} fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-              </div>
-            ) : (
-              <>
-                {activeSection === 'General' && renderGeneralSection()}
-                {activeSection === 'LLM' && renderLLMSection()}
-                {activeSection === 'API Keys' && renderAPIKeysSection()}
-                {activeSection === 'AI Detection' && renderAIDetectionSection()}
-                {activeSection === 'Accounts' && renderAccountsSection()}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
+        </>
+      )}
+    >
+      {isLoading ? (
+        <div className="flex items-center gap-2 py-4 rc-hint" role="status"><Spinner /> Loading settings</div>
+      ) : (
+        <>
+          {activeSection === 'General' && renderGeneralSection()}
+          {activeSection === 'LLM' && renderLLMSection()}
+          {activeSection === 'API Keys' && renderAPIKeysSection()}
+          {activeSection === 'AI Detection' && renderAIDetectionSection()}
+          {activeSection === 'Accounts' && renderAccountsSection()}
+        </>
+      )}
+    </GlassDialog>
   )
 }
