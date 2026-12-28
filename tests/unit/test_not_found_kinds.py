@@ -468,3 +468,28 @@ def test_a_language_in_a_bibtex_note(note, marker):
     reference = parse_bibtex_references(entry)[0]
     assert [tuple(cue) for cue in nfk.indexing_cues(reference)] == ([('language_marker', marker)] if marker else [])
     assert cited_locator(reference) == ('J Example Stud', '10', '1')
+
+
+@pytest.mark.parametrize('text', [
+    '\u5c71\u7530\u592a\u90ce, \u9234\u6728\u82b1\u5b50. \u67b6\u7a7a\u306e\u88c5\u7f6e\u306e\u52b9\u679c. \u65e5\u672c\u4f8b\u5b66\u4f1a\u8a8c 2018; 12: 45-50.',
+    '\u0418\u0432\u0430\u043d\u043e\u0432 \u0418.\u0418., \u041f\u0435\u0442\u0440\u043e\u0432 \u041f.\u041f. \u0412\u044b\u043c\u044b\u0448\u043b\u0435\u043d\u043d\u044b\u0435 \u043f\u0440\u0438\u0431\u043e\u0440\u044b. \u0412\u0435\u0441\u0442\u043d\u0438\u043a. 2017. \u0422. 5. \u0421. 12-18.',
+])
+@pytest.mark.parametrize('details', ['Paper not found by any checker', 'crossref timed out'])
+def test_a_citation_that_was_not_read_into_fields_says_so(text, details):
+    from refchecker.core.hallucination_policy import build_hallucination_error_entry, pre_screen_hallucination
+    from refchecker.core.not_found_kind import describe_unmatched
+    from refchecker.utils.plaintext_reference_parser import parse_reference_text
+    reference = {**parse_reference_text(text), 'raw_text': text}
+    errors = [{'error_type': 'unverified', 'error_details': details}]
+    describe_unmatched(reference, errors, None, None)
+    assert errors[0]['unverified_kind'] == 'unparsed_reference' and 'could not be read into fields' in errors[0]['unverified_reason']
+    assert ('timed out' in errors[0]['error_details']) is ('timed out' in details)
+    assert pre_screen_hallucination(build_hallucination_error_entry(errors, reference)) == ('skip', None)
+
+
+def test_a_non_latin_title_that_was_read_is_searched_as_before():
+    from refchecker.core.not_found_kind import describe_unmatched
+    title = '\u67b6\u7a7a\u306e\u88c5\u7f6e\u306e\u52b9\u679c'
+    errors = [{'error_type': 'unverified', 'error_details': 'Paper not found by any checker'}]
+    describe_unmatched({'title': title, 'authors': [], 'raw_text': f'{title}. \u65e5\u672c\u4f8b\u5b66\u4f1a\u8a8c 2018; 12: 45-50.'}, errors, None, None)
+    assert errors[0].get('unverified_kind') != 'unparsed_reference'

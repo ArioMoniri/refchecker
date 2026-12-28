@@ -493,10 +493,10 @@ ATLAS_AGREEING = (
 
 def _classic(year, venue, errors):
     title = 'Imaginary structure of an example acid'
-    return ({'title': title, 'year': year, 'venue': venue, 'authors': [{'name': 'Jane Roe'}]}, errors, f'https://example.org/{year}')
+    return ({'title': title, 'year': year, 'venue': venue, 'authors': [{'name': 'Jane Roe'}, {'name': 'John Doe'}]}, errors, f'https://example.org/{year}')
 
 
-CLASSIC_REFERENCE = {'title': 'Imaginary structure of an example acid', 'authors': ['Roe, J.'], 'year': 1953, 'venue': 'J Example Stud'}
+CLASSIC_REFERENCE = {'title': 'Imaginary structure of an example acid', 'authors': ['Roe, Jane', 'Doe, John'], 'year': 1953, 'venue': 'J Example Stud'}
 _OTHER_VENUE = {'warning_type': 'venue', 'warning_details': 'Venue mismatch:\n cited: J Example Stud\n actual: Annals of Examples'}
 
 
@@ -506,9 +506,9 @@ def _other_year(year):
 
 class TestHybridSecondOpinion:
     @pytest.mark.parametrize('found', [
-        _classic(1993, 'Annals of Examples', [_other_year(1993), _OTHER_VENUE]),   # a reprint
+        _classic(1956, 'Annals of Examples', [_other_year(1956), _OTHER_VENUE]),   # a reprint
         _classic(1953, 'J Exampel Stud', [_OTHER_VENUE]),                          # misspelled in one index
-        _classic(1993, 'J Example Stud', [_other_year(1993)]),                     # wrong year in one index
+        _classic(1956, 'J Example Stud', [_other_year(1956)]),                     # wrong year in one index
     ])
     def test_a_reprint_or_index_fault_is_not_held_against_a_correct_citation(self, found):
         agreeing = _classic(1953, 'J Example Stud', [])

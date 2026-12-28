@@ -673,7 +673,7 @@ RefChecker automatically evaluates suspicious references for potential fabricati
 References are flagged for deeper inspection when they exhibit:
 
 - **Unverified status** — not found in Semantic Scholar, OpenAlex, CrossRef, DBLP, ACL Anthology or PubMed
-- **Author overlap below 60%** — fewer than 60% of cited authors match any known paper (applies to references with 3+ authors)
+- **Author overlap below 60%** — fewer than 60% of cited authors match any known paper (applies to references with 3+ authors, and not when a group name stands on either side)
 - **Identifier conflicts** — DOI or ArXiv ID resolves to a different paper
 - **URL verification failure** — cited URL is broken or points to a different paper
 
