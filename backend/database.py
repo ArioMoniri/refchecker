@@ -15,9 +15,11 @@ from typing import List, Optional, Dict, Any
 from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
+from refchecker.config.settings import shared_server
 from refchecker.utils.repeated_references import refresh_result_notes, without_repeat_notes
 
 from backend.reference_status import (
+    FINAL_REFERENCE_STATUSES,
     NOT_CHECKED_REFERENCE_STATUSES,
     UNFINISHED_REFERENCE_STATUSES,
     base_reference_status,
@@ -226,9 +228,26 @@ def _for_library(result: Dict[str, Any]) -> Dict[str, Any]:
     of earlier versions hold such sentences.
     """
     kept = {k: v for k, v in result.items() if k not in _PER_CHECK_REFERENCE_FIELDS}
+    if kept.pop("entered_by_hand", False):
+        kept.pop("original_reference", None)      # came from the browser, not from a paper
     if isinstance(kept.get("original_reference"), dict):
         kept["original_reference"] = _for_library(kept["original_reference"])
     return kept
+
+
+def _verdict_may_be_reused(ref: Dict[str, Any]) -> bool:
+    """Whether another check may take over this verdict.
+
+    Not before there is one, and not after a source failed. On a server with
+    several accounts, not when a model at an address a user named had a say:
+    that user decides what the model answers.
+    """
+    if (ref.get("status") or "") not in FINAL_REFERENCE_STATUSES or lookup_incomplete(ref):
+        return False
+    if not shared_server() or not ref.get("hallucination_assessment"):
+        return True
+    checked_by = ref.get("hallucination_checked_by")
+    return bool(checked_by) and "@" not in checked_by
 
 
 def with_reference_uids(results: Any) -> Any:
@@ -2718,8 +2737,9 @@ class Database:
              "reference_notes": without_repeat_notes(ref.get("reference_notes"))}, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
-            if lookup_incomplete(ref):
-                # A failed lookup is listed, but never replaces an earlier result.
+            reusable = _verdict_may_be_reused(ref)
+            if not reusable:
+                # Listed, but never in place of an earlier result.
                 cursor = await db.execute(
                     """
                     UPDATE verified_reference_identity
@@ -2773,7 +2793,8 @@ class Database:
                     result_json,
                     check_id,
                     paper_title,
-                    current_verification_logic_version(),
+                    # Without the stamp the entry is listed and never reused.
+                    current_verification_logic_version() if reusable or lookup_incomplete(ref) else None,
                 ),
             )
             await db.commit()
