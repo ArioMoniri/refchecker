@@ -60,3 +60,4 @@ def test_cross_check_retains_distinct_prior_venues_in_one_note(monkeypatch):
     [note] = result["reference_notes"]
     assert note["code"] == "cited_differently"
     assert note["text"].count("CAMLIS 2024, pages 48-62") == 1 and note["text"].count("earlier CAMLIS") == 2
+    assert result["original_reference"] == reference
