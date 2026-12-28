@@ -399,7 +399,7 @@ def _place_result(monkeypatch, pubmed, raw=BRACKETED):
 def test_an_article_by_the_cited_first_author_is_not_another_article(monkeypatch, raw):
     entry, row = _place_result(monkeypatch, _AtPlace(_pubmed_record()), raw)
     assert entry['unverified_kind'] == 'not_indexed_expected'
-    assert 'An article by the same first author stands at the cited journal, volume and page under a different title: ' \
+    assert 'An article whose first author has the same surname stands at the cited journal, volume and page under a different title: ' \
            '\u201cResults of invented shunts in a cohort\u201d' in entry['unverified_reason']
     assert 'nother article' not in str(entry)
     assert (row['outcome'], row['locator_check'], row['locator_same_first_author'], row['flagged']) == (
@@ -442,7 +442,7 @@ def test_crossref_alone_names_the_authors_too(monkeypatch):
     monkeypatch.setattr(requests, 'get', get)
     entry, row = _place_result(monkeypatch, _AtPlace())
     assert 'author' in asked[0]['select'].split(',')
-    assert entry['unverified_kind'] == 'not_indexed_expected' and 'by the same first author' in entry['unverified_reason']
+    assert entry['unverified_kind'] == 'not_indexed_expected' and 'first author has the same surname' in entry['unverified_reason']
     assert (row['locator_source'], row['locator_same_first_author']) == ('crossref', True)
 
 

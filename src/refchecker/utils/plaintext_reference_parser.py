@@ -1085,6 +1085,25 @@ def _consecutive_labels(matches, text: str) -> list:
     return []
 
 
+def _bracket_list_labels(matches, text: str) -> list:
+    """Labels "(1)" or "1)" of a numbered list, else [].
+
+    A wrapped issue number ("... Studies, 11\\n(1) pp. 10-20") and an
+    enumeration inside one citation look the same. So the first label must
+    open the text, all labels are written alike, and most entries have a year
+    or open with authors. Text before the first label would be lost otherwise.
+    """
+    if not matches or text[:matches[0].start()].strip():
+        return []
+    opened = '(' in matches[0].group(0)
+    labels = _sequential_subset([match for match in matches if ('(' in match.group(0)) == opened]) or \
+        [match for match in matches if ('(' in match.group(0)) == opened]
+    ends = [match.start() for match in labels[1:]] + [len(text)]
+    entries = [text[match.end():end].strip() for match, end in zip(labels, ends)]
+    citations = sum(1 for entry in entries if re.search(_YEAR, entry) or _looks_like_author_start(entry.split('\n')[0]))
+    return labels if citations * 2 > len(entries) else []
+
+
 def _looks_like_author_start(line: str) -> bool:
     """Does this line begin a new author-year reference?"""
     line = normalize_pdf_text(line.strip())
@@ -1201,6 +1220,8 @@ def split_reference_entries(bibliography_text: str) -> Tuple[List[str], str]:
     # "1. ... 2. ..." and "1) ... 2) ...". Labels of one list have one style.
     for pattern, style in ((_DOT_NUM_RE, 'numeric-dot'), (_PAREN_NUM_RE, 'numeric-paren')):
         labels = list(pattern.finditer(text))
+        if style == 'numeric-paren':
+            labels = _bracket_list_labels(labels, text)
         numbered = _sequential_subset(labels)
         if len(numbered) < 3:
             numbered = _consecutive_labels(labels, text)

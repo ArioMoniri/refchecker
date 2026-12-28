@@ -5,7 +5,7 @@ title of a record that PubMed holds in English, cannot be found by title. Its
 place in the published record still identifies it, when all of these agree:
 
 * the citation shows that its title is a translation or not in English;
-* the first author's surname;
+* the first author's surname, and the first initial when both give one;
 * the journal, by the shared comparison (NLM catalogue and abbreviations);
 * the year, the volume and the first page (the record must start there);
 * exactly one PubMed record has all of them.
@@ -64,11 +64,27 @@ def _surname_forms(surname: str) -> set:
     return forms - {''}
 
 
+def _first_initial(names: Any, surname: str) -> str:
+    """First letter of the first author's given name, '' when only a surname is given."""
+    name = (list(names or []) or [''])[0]
+    name = str((name.get('name') if isinstance(name, dict) else name) or '')
+    given = [word for word in re.findall(r"[^\W\d_]+", _fold(name.replace(surname, ' ', 1))) if word not in _PARTICLES]
+    return given[0][0] if given else ''
+
+
 def same_first_author(cited: Any, found: Any) -> Optional[bool]:
-    """Whether two author lists start with the same surname; None when one gives none."""
+    """Whether two author lists start with the same surname; None when one gives none.
+
+    Different first initials ("Alder Z", "Alder B") are different people. An
+    initial that one side does not give is not a difference.
+    """
     from refchecker.checkers.pubmed import _first_surname
-    first, second = (_surname_forms(_first_surname(list(names or [])[:1])) for names in (cited, found))
-    return bool(first & second) if first and second else None
+    surnames = [_first_surname(list(names or [])[:1]) for names in (cited, found)]
+    first, second = (_surname_forms(surname) for surname in surnames)
+    if not (first and second):
+        return None
+    initials = {_first_initial(names, surname) for names, surname in zip((cited, found), surnames)} - {''}
+    return bool(first & second) and len(initials) < 2
 
 
 def title_is_foreign(title: str) -> bool:
@@ -163,7 +179,7 @@ def find_by_locator(reference: Dict[str, Any], pubmed: Any) -> Optional[Dict[str
         if (str(record.get('volume') or '').strip() == place.volume
                 and page and start and page[:2] == start[:2]
                 and record.get('year') == place.year
-                and same_first_author([place.surname], record.get('authors'))
+                and same_first_author(reference.get('authors'), record.get('authors'))
                 and _same_journal(place.journal, record)):
             matches.append(record)
     if len(matches) != 1 or _names_another_work(place, str(reference.get('title') or ''), matches[0]):

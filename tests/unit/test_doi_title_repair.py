@@ -1,6 +1,6 @@
 """Titles read from the record of the cited DOI. All citations are invented."""
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -48,11 +48,12 @@ def _hybrid(work=None, search=(), **sources):
 
 
 @pytest.fixture(autouse=True)
-def _offline():
-    with patch('requests.get', side_effect=AssertionError('network')), \
-            patch('requests.head', side_effect=AssertionError('network')), \
-            patch.object(EnhancedHybridReferenceChecker, '_cross_verify_secondary'):
-        yield
+def _offline(monkeypatch):
+    # One monkeypatch for all: a test that patches requests.get again is then
+    # undone in the right order, and the stand-in never outlives the test.
+    monkeypatch.setattr('requests.get', Mock(side_effect=AssertionError('network')))
+    monkeypatch.setattr('requests.head', Mock(side_effect=AssertionError('network')))
+    monkeypatch.setattr(EnhancedHybridReferenceChecker, '_cross_verify_secondary', Mock())
 
 
 def _codes(errors):

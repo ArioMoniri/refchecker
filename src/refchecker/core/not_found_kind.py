@@ -317,7 +317,7 @@ def _article_at_cited_place(reference: Dict[str, Any], locator_checker: Any) -> 
 def _place_sentence(title: str, same_first_author: Optional[bool]) -> str:
     place = 'at the cited journal, volume and page'
     if same_first_author:
-        return (f'An article by the same first author stands {place} under a different title: \u201c{title}\u201d. '
+        return (f'An article whose first author has the same surname stands {place} under a different title: \u201c{title}\u201d. '
                 'It may be this work with its title translated differently, or the citation may be wrong. Compare the two.')
     if same_first_author is None:
         return f'An article whose authors could not be compared stands {place}: \u201c{title}\u201d'

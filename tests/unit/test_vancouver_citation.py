@@ -118,10 +118,10 @@ def test_a_title_that_ends_in_a_group_word_is_kept(title):
 
 
 def test_an_initiative_in_a_run_together_author_list():
-    text = 'Elm E Alder DG Vander Birch JP FABLE Initiative The Strengthening of Imaginary Reporting of cohorts Lancet 2007 370 1453'
+    text = 'Alder B Birch CD Vander Cedar EF FABLE Initiative Outcomes of Imaginary Shunts in cohorts J Example Stud 2031 12 345'
     reference = parse_citation_string(text)
-    assert reference['title'] == 'The Strengthening of Imaginary Reporting of cohorts' and reference['authors'][-1] == 'FABLE Initiative'
-    reference = parse_citation_string('Alder B Birch C Global Initiative for imaginary asthma in cohorts Lancet 2007 370 1453')
+    assert reference['title'] == 'Outcomes of Imaginary Shunts in cohorts' and reference['authors'][-1] == 'FABLE Initiative'
+    reference = parse_citation_string('Alder B Birch C Global Initiative for imaginary asthma in cohorts J Example Stud 2031 12 345')
     assert reference['title'] == 'Global Initiative for imaginary asthma in cohorts'
 
 
