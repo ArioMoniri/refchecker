@@ -4,10 +4,12 @@ import io
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -273,3 +275,26 @@ def test_a_provider_without_its_package_stops_with_the_install_command(cli, caps
     monkeypatch.setitem(cli_support._PROVIDER_PACKAGES, 'openai', ('not_installed_anywhere', 'llm'))
     assert cli('--paper', 'refs.bib', '--llm-provider', 'openai', '--llm-api-key', 'k') == 1
     assert "pip install 'academic-refchecker[llm]'" in capsys.readouterr().err
+
+
+def test_documented_options_exist_and_every_option_is_documented(cli, capsys, monkeypatch):
+    import backend.cli
+    from refchecker.core import refchecker as core
+
+    def options(main, *argv):
+        monkeypatch.setattr(sys, 'argv', ['command', *argv, '--help'])
+        with pytest.raises(SystemExit):
+            main()
+        return set(re.findall(r'(?m)^  (?:-h, )?(--[a-z0-9-]+)', capsys.readouterr().out))
+
+    single, check = options(core.main), options(backend.cli.main, 'check')
+    serve = options(backend.cli.main, 'serve')
+    root = Path(__file__).resolve().parents[2]
+    docs = '\n'.join(path.read_text(encoding='utf-8') for path in [root / 'README.md', *(root / 'docs').glob('*.md')]
+                     if path.name != 'RELEASE-NOTES.md')
+    documented = set(re.findall(r'(?<![\w-])--[a-z][a-z0-9-]+', docs))
+    assert sorted((single | check | serve) - documented) == []
+    commands = re.findall(r'(?m)^(?:.*\| )?(academic-refchecker|refchecker-webui check)((?: .*\\\n)*.*)$', docs)
+    for command, rest in commands:
+        used = set(re.findall(r'(?<![\w-])--[a-z][a-z0-9-]+', rest.split('#')[0].split('`')[0]))
+        assert used <= (check if command.endswith('check') else single), (command, rest)

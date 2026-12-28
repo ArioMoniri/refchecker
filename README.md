@@ -208,7 +208,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Seen-library graphs (radial + Obsidian-style 3D) + per-paper citation graph | ✅ | ✅ | — | — | Interactive UI surface |
 | Similar papers + "Cites & Refs" + common-works view | ✅ | ✅ | — | — | Interactive UI surface |
 | Per-reference chat (full-text grounded, TL;DR fallback) + Summarize | ✅ | ✅ | — | — | Separate model selection per feature |
-| Share / export (HTML · Markdown · PDF · DOCX · RIS · video) | ✅ | ✅ | — | — | Interactive share surface; CLI uses `--report-file`/`--report-format` |
+| Share / export (HTML · Markdown · PDF · DOCX · RIS · video) | ✅ | ✅ | ✅ `refchecker-webui check --export FILE` · `--report-format ris` | — | The video is web and desktop only |
 | Author / journal hover cards (h-index · ORCID · guidelines) | ✅ | ✅ | — | — | Interactive UI surface |
 | Live token / $ telemetry per LLM flow (R47) | ✅ | ✅ | — | ✅ (per-request usage) | UI meter is web/desktop; usage is returned by the API |
 | Accounts · Teams · realtime shared-batch presence (R26/R27) | 🌐 | 🌐 | — | 🌐 | Opt-in multi-user mode; see [Multi-User Server](#multi-user-server-oauth) |
@@ -410,10 +410,14 @@ See [web-ui/README.md](web-ui/README.md) for more.
 academic-refchecker --paper 1706.03762
 academic-refchecker --paper https://arxiv.org/abs/1706.03762
 
-# Local files (PDF, LaTeX, text, BibTeX)
+# DOI, PMID or PMCID (reads the deposited reference list)
+academic-refchecker --paper 10.1038/nature14539
+
+# Local files (PDF, LaTeX, text, BibTeX), or a document on standard input
 academic-refchecker --paper paper.pdf
 academic-refchecker --paper paper.tex
 academic-refchecker --paper refs.bib
+cat refs.bib | academic-refchecker --paper -
 
 # With LLM extraction (recommended for complex bibliographies)
 academic-refchecker --paper paper.pdf --llm-provider anthropic
@@ -423,6 +427,9 @@ academic-refchecker --paper 1706.03762 --output-file errors.txt
 
 # Save structured report (JSON, JSONL, CSV, or text)
 academic-refchecker --paper 1706.03762 --report-file report.json --report-format json
+
+# One JSON document on stdout, for scripts
+academic-refchecker --paper refs.bib --no-llm --json | jq .summary
 
 # Bulk: check a list of papers
 academic-refchecker --paper-list papers.txt --report-file report.json
@@ -434,16 +441,39 @@ academic-refchecker --openreview iclr2024 --report-file report.json
 academic-refchecker --openreview aistats2025 --openreview-list-only --openreview-output-file paper_lists/aistats2025.txt
 ```
 
+### In scripts and CI
+
+Results go to stdout; progress, warnings and errors go to stderr. With `--json` (or `--report-file -`) stdout holds only the
+report, and `--json` prints one valid document even when the run fails: `{"error": "...", "exit_code": 1}`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Finished. Findings do not change the exit code; read the report for them |
+| 1 | Wrong options, a missing file, key or package, or an output file that could not be written |
+| 2 | `--research-export` only: some papers failed |
+| 3 | No references could be read from the paper, or from any paper of a list |
+| 130 | Stopped with Ctrl-C. The report covers what was checked; run a list or research export again to continue it |
+
+To fail a build on errors:
+
+```bash
+academic-refchecker --paper refs.bib --no-llm --json > report.json &&
+  jq -e '.summary.total_errors_found == 0' report.json
+```
+
+`refchecker-webui check` uses the same exit codes.
+
 ### All CLI Options
 
 <details>
-<summary><strong>Show every flag</strong> (input, LLM, hallucination, AI detection, output, OpenReview)</summary>
+<summary><strong>Show the flags</strong> (input, LLM, hallucination, sources, output, benchmark)</summary>
 
 ```
 Input (choose one):
-  --paper PAPER              ArXiv ID, URL, PDF, LaTeX, text, or BibTeX file
+  --paper PAPER              arXiv ID or URL, DOI, PMID, PMCID, PDF or OpenReview URL, or a local .pdf, .tex, .bbl,
+                             .bib or .txt file, a folder or a glob; '-' reads the document from standard input
   --paper-list PATH          List of papers: arXiv ids, DOIs, PMIDs, PMCIDs, OpenAlex ids, URLs, files,
-                             directories or globs, one per line, or a CSV with an id column
+                             directories or globs, one per line, or a CSV with an id column ('-' for standard input)
   --openreview VENUE         Fetch papers from a supported OpenReview venue (iclr, icml, aistats, uai, corl)
   --openreview-status MODE   accepted (default) or submitted
   --openreview-list-only     Fetch the OpenReview paper list and exit without scanning
@@ -451,20 +481,27 @@ Input (choose one):
                             Custom path for the generated OpenReview paper list
 
 LLM:
-  --llm-provider PROVIDER    openai, chatgpt, anthropic, google, azure, or vllm
+  --no-llm                   Never call a model
+  --llm-provider PROVIDER    openai, chatgpt, anthropic, google, azure, vllm, or litellm
   --llm-model MODEL          Override the default model for the provider (any model id)
   --list-models [PROVIDER]   List the models the provider currently serves and exit
                             (default: --llm-provider, else every provider with a key; "all" for every provider)
   --llm-endpoint URL         Custom endpoint (e.g. local vLLM server)
+  --llm-api-key KEY          Key for --llm-provider (an environment variable is safer: other users of the computer
+                             can see command lines)
   --llm-parallel-chunks      Enable parallel LLM chunk processing (default)
   --llm-no-parallel-chunks   Disable parallel LLM chunk processing
   --llm-max-chunk-workers N  Max workers for parallel LLM chunks (default: 4)
   --hallucination-provider PROVIDER
-                            Separate provider for deep hallucination checks: openai, anthropic, google, or azure
+                            Separate provider for deep hallucination checks: openai, chatgpt, anthropic, google,
+                            azure, or litellm
   --hallucination-model MODEL
                             Override the hallucination-check model (any model id)
   --hallucination-endpoint URL
                             Custom endpoint for the hallucination-check provider
+  --hallucination-api-key KEY
+                            Key for the hallucination-check provider
+  --check-hallucinations     Stop with an error when the hallucination check cannot run (it runs anyway when it can)
 
 Verification:
   --database-dir PATH        Directory containing local DBs: semantic_scholar.db, openalex.db, crossref.db, dblp.db, acl_anthology.db
@@ -480,25 +517,38 @@ Verification:
   --semantic-scholar-api-key KEY   Override SEMANTIC_SCHOLAR_API_KEY env var
   --s2-rps N                 Semantic Scholar requests per second, shared by all threads (default 1.0 with a key, 0.5 without)
   --s2-max-attempts N        Attempts per Semantic Scholar request on 429/5xx/timeout (default 6)
+  --extra-sources LIST       Also ask europe_pmc and/or open_library when the standard sources have no match
+  --structured-sources LIST  Where the reference list of a DOI, PMID or PMCID comes from (default: jats,crossref)
+  --contact-email EMAIL      Contact address sent to services that ask for one (or REFCHECKER_CONTACT_EMAIL)
+  --ncbi-api-key KEY         NCBI key for higher PubMed limits (or NCBI_API_KEY)
   --disable-parallel         Run verification sequentially
   --max-workers N            Max parallel verification threads (default: 6)
 
 Output:
   --output-file [PATH]       Human-readable output (default: reference_errors.txt)
-  --report-file PATH         Structured report (includes hallucination assessments)
+  --report-file PATH         Structured report (includes hallucination assessments); '-' for stdout
   --report-format FORMAT     json (default), jsonl, csv, text, or ris (Zotero/EndNote import)
-  --debug                    Verbose logging
+  --json                     One JSON document on stdout (same as --report-file - --report-format json)
+  --cache DIR                Keep PDFs and extracted bibliographies in DIR for repeated runs
+  --debug                    Verbose logging on stderr
 
 Benchmark:
   --benchmark FILE           Score RefChecker against a labelled CSV/JSONL/JSON file of references
   --benchmark-output PREFIX  Write PREFIX.results.jsonl (resumable) and PREFIX.summary.json
   --benchmark-sample N       Deterministic sample stratified by label/group (--benchmark-seed)
+  --benchmark-label-column   Column with the true label (default: found automatically)
   --benchmark-group-column   Break results down by a column (e.g. hallucination_type)
 
 Other:
+  --version                  Print the version and exit
   --check-update             Print the newest release's notes and exit
   --crash-reports            List the locally saved crash reports and exit
 ```
+
+Longer jobs have their own options, each described in its guide: research exports, sampling and validation
+([RESEARCH.md](docs/RESEARCH.md)), `--find-full-text` ([FULLTEXT_FINDER.md](docs/FULLTEXT_FINDER.md)), `--curate` and
+`--propose-schema` ([DATASET_CURATOR.md](docs/DATASET_CURATOR.md)), `--check-claims` and `--evaluate-claims`
+([CITATION_CHECK.md](docs/CITATION_CHECK.md)). `academic-refchecker --help` lists everything.
 
 </details>
 
@@ -571,6 +621,7 @@ refchecker-webui serve --port 9000   # explicit subcommand form
 refchecker-webui check --paper 2406.01234
 refchecker-webui check --paper ./paper.pdf --json
 refchecker-webui check --paper ./refs.bib --check-retractions --suggest-missing
+refchecker-webui check --paper ./refs.bib --export report.html --export report.docx --corrections
 refchecker-webui check --paper 2406.01234 --check-hallucinations \
     --llm-provider anthropic --llm-model claude-sonnet-4-6
 refchecker-webui check --paper ./paper.pdf --ai-detection api \
@@ -589,6 +640,9 @@ document always carries `paper_title`, `paper_source`, `source_type`, `summary`,
 and `references`, plus — only when you set the corresponding flag — `citation_order`
 (`--check-citation-order`), `retractions` (`--check-retractions`), `suggestions`
 (`--suggest-missing`), and `ai_detection` (`--ai-detection`).
+
+**Reports (`--export FILE`).** Writes the report of the web app's **Export** menu. The ending chooses the format: `.html`,
+`.md`, `.pdf`, `.docx`, `.json` or `.bib`. Repeat it for several files; `--corrections` adds each corrected reference.
 
 **Web/desktop-only — not on the CLI.** The native in-app PDF viewers and in-PDF
 citation hyperlinks, the seen-library / similar-papers 3D graphs, the shareable
@@ -829,7 +883,8 @@ Then run:
 academic-refchecker --paper-list papers.txt --report-file bulk_report.json
 ```
 
-The report includes per-paper rollups and a cross-paper summary with flagged reference counts.
+The report includes per-paper rollups and a cross-paper summary with flagged reference counts. If a run is stopped, run the
+same command again: papers that were finished are not checked twice.
 
 ### Research-scale audits
 
