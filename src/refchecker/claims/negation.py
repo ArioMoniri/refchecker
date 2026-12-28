@@ -174,6 +174,27 @@ _AFFIRMED = re.compile(r'^\s+(?:(?:been|now|also|very|quite|well|[a-z]+ly)\s+)*(
                        r'reproduced|accepted|strong|robust|solid|convincing|compelling|consistent|clear|conclusive|abundant|overwhelming)\b', re.I)
 
 
+#: "..., but not significantly", "..., although the effect was not confirmed", "..., but only in children":
+#: a remark on the finding just stated, in a clause of its own.
+_CONTRAST = r'\b(?:but|although|though|however|yet|albeit|while|whereas)\b'
+_WEAKENED = re.compile(
+    _CONTRAST + r"[^.;]{0,60}?(?:\b(?:not|never|no|neither|nor|without|hardly|barely)|n['\u2019]t)\s+(?:[\w-]+\s+){0,3}?"
+    r'(?:significan(?:t|ce)|significantly(?=\s*(?:$|[.,;:)]|(?:so|in|at|for|and|when|after|among|compared|different)\b))|'
+    r'confirmed|replicated|reproduced|reproducible|robust|convincing\w*|sustained|consistent\w*|reliabl[ey]|conclusive\w*|certain|'
+    r'clear\w*|proven|persist\w*|maintained)\b'
+    r'|' + _CONTRAST + r'[^.;]{0,60}?\b(?:non-?\s?significan\w*|insignificant\w*|unconfirmed|uncertain|unclear|unproven|inconclusive|disappeared|vanished)\b'
+    r'|' + _CONTRAST + r'\s+(?:(?:this|it|the\s+\w+)\s+(?:was|were|is|are)\s+)?(?:seen\s+|found\s+|observed\s+)?only\b', re.I)
+_BRACKETED = re.compile(r'[(\[]([^)\]]*)[)\]]')
+
+
+def _weakened(after: str) -> bool:
+    """A remark in brackets or after a "but" takes the finding back or limits it."""
+    if _WEAKENED.search(after):
+        return True
+    return any(_in_none(aside, False) or re.match(r'\s*(?:but\s+)?(?:not\s+(?:statistically\s+)?significant\w*|non-?\s?significant\w*|n\.?\s?s\.?\s*$)', aside, re.I)
+               for aside in _BRACKETED.findall(after))
+
+
 def _in_none(after: str, complete: bool) -> bool:
     for match in _IN_NONE.finditer(after):
         before, rest = after[:match.start()], after[match.end():]
@@ -207,7 +228,7 @@ def taken_back(sentence: str, start: int, end: int) -> bool:
     after = _WHICH_ONES.sub(' ', around(sentence, start, end)[1])
     complete = _has_clause(sentence[start:end], 200, True)
     return bool(_TAKEN_BACK.search(after) or _in_none(after, complete) or not complete and _NOT_SEEN.search(after)
-                or _subject_not_affirmed(sentence, start, end))
+                or _weakened(sentence[end:]) or _subject_not_affirmed(sentence, start, end))
 
 
 def has_negation(text: str) -> bool:
