@@ -306,6 +306,36 @@ def _get_effective_reference_status(ref: Dict[str, Any], is_complete: bool) -> s
     return base_status
 
 
+# Bookkeeping of one check: never part of the shared library of seen references.
+_PER_CHECK_REFERENCE_FIELDS = ("uid", "cited_before_fix")
+
+
+def with_reference_uids(results: Any) -> Any:
+    """Give every stored reference a ``uid``: its identity within one check.
+
+    Numbers and positions change when a reference is removed or put back; the
+    uid does not. A list without uids (stored by an older version) gets them
+    from its positions, so every read agrees until the first write stores them.
+    """
+    if not isinstance(results, list):
+        return results
+    taken = {r.get("uid") for r in results if isinstance(r, dict)}
+    seen = set()
+    stamped = []
+    for position, ref in enumerate(results, 1):
+        if isinstance(ref, dict):
+            uid = ref.get("uid")
+            if not isinstance(uid, str) or not uid or uid in seen:
+                uid = f"r{position}"
+                while uid in taken:
+                    uid += "x"
+                taken.add(uid)
+                ref = {**ref, "uid": uid}
+            seen.add(uid)
+        stamped.append(ref)
+    return stamped
+
+
 def _compute_reference_buckets_from_results(
     results: List[Dict[str, Any]],
     is_complete: bool,
@@ -1082,7 +1112,7 @@ class Database:
                 refs_with_suggestions_only,
                 refs_verified,
                 hallucination_count,
-                json.dumps(results),
+                json.dumps(with_reference_uids(results)),
                 llm_provider,
                 llm_model,
                 extraction_method
@@ -1200,7 +1230,7 @@ class Database:
                         result['paper_metadata'] = json.loads(result['paper_metadata_json'])
                     # Parse JSON results
                     if result['results_json']:
-                        result['results'] = json.loads(result['results_json'])
+                        result['results'] = with_reference_uids(json.loads(result['results_json']))
                         if isinstance(result['results'], list) and result['results']:
                             # Pass the stored total so the recompute reconciles it
                             # up to the real processed count (never < processed_refs),
@@ -1390,7 +1420,7 @@ class Database:
                 refs_with_warnings_only,
                 refs_with_suggestions_only,
                 refs_verified,
-                json.dumps(results),
+                json.dumps(with_reference_uids(results)),
                 status,
                 extraction_method,
             ])
@@ -1534,7 +1564,7 @@ class Database:
                 refs_with_warnings_only,
                 refs_with_suggestions_only,
                 refs_verified,
-                json.dumps(results or []),
+                json.dumps(with_reference_uids(results or [])),
                 check_id
             ))
             await db.commit()
@@ -2534,14 +2564,17 @@ class Database:
             if not row:
                 return None
             try:
-                return json.loads(row["results_json"] or "[]")
+                return with_reference_uids(json.loads(row["results_json"] or "[]"))
             except Exception:
                 return []
 
     async def replace_check_references(self, check_id: int, results: List[Dict[str, Any]], user_id: Optional[int] = None) -> bool:
         """Persist a mutated reference list back into a check_history row,
         recomputing the rolled-up counters in lockstep so the history
-        sidebar / Seen Refs tab don't drift from the actual results."""
+        sidebar / Seen Refs tab don't drift from the actual results.
+
+        Returns False, storing nothing, for an unknown check and for one that
+        is still running: the run saves its own list and would undo the edit."""
         total = len(results)
         # The same counters as every other surface. Counting them here by hand
         # filed each unverified reference under "errors".
@@ -2550,7 +2583,7 @@ class Database:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             params = [
-                json.dumps(results, default=str),
+                json.dumps(with_reference_uids(results), default=str),
                 total, buckets["errors_count"], buckets["warnings_count"],
                 buckets["suggestions_count"], buckets["unverified_count"],
                 buckets["refs_with_errors"], buckets["refs_with_warnings_only"],
@@ -2564,7 +2597,7 @@ class Database:
                        warnings_count = ?, suggestions_count = ?, unverified_count = ?,
                        refs_with_errors = ?, refs_with_warnings_only = ?, refs_with_suggestions_only = ?,
                        refs_verified = ?, hallucination_count = ?
-                       WHERE id = ?""",
+                       WHERE id = ? AND COALESCE(status, '') != 'in_progress'""",
                     params,
                 )
             else:
@@ -2574,7 +2607,7 @@ class Database:
                        warnings_count = ?, suggestions_count = ?, unverified_count = ?,
                        refs_with_errors = ?, refs_with_warnings_only = ?, refs_with_suggestions_only = ?,
                        refs_verified = ?, hallucination_count = ?
-                       WHERE id = ? AND user_id = ?""",
+                       WHERE id = ? AND user_id = ? AND COALESCE(status, '') != 'in_progress'""",
                     params,
                 )
             await db.commit()
@@ -2745,7 +2778,8 @@ class Database:
         # Seen Refs library doubles as a curation log. The status column
         # records the verdict; the UI can filter by status to hide
         # unverified ones when desired.
-        result_json = json.dumps(ref, default=str)
+        result_json = json.dumps(
+            {k: v for k, v in ref.items() if k not in _PER_CHECK_REFERENCE_FIELDS}, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
             await db.execute(

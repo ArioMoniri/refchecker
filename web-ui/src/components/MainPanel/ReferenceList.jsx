@@ -89,7 +89,7 @@ export default function ReferenceList({ references, isLoading, isCheckComplete =
 
   return (
     <div className="rc-card relative">
-      {notice && !notice.refId && <Notice tone={notice.tone} className="m-3" onDismiss={clearNotice}>{notice.text}</Notice>}
+      {notice && !notice.refId && <Notice tone={notice.tone} className="rc-notice-pinned m-3" onDismiss={clearNotice}>{notice.text}</Notice>}
       <div className="flex items-center gap-3 px-4 border-b" style={{ minHeight: 48 }}>
         <h3 className="rc-section-title">
           References ({sortedReferences.length})

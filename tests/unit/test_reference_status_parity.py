@@ -69,6 +69,9 @@ def test_editing_a_check_does_not_file_unverified_references_as_errors(tmp_path)
         await db.init_db()
         check_id = await db.create_pending_check(
             paper_title="Example", paper_source="refs.bib", source_type="text")
+        # A running check saves its own list, so it cannot be edited.
+        assert not await db.replace_check_references(check_id, refs)
+        await db.update_check_status(check_id, "completed")
         assert await db.replace_check_references(check_id, refs)
         async with aiosqlite.connect(db.db_path) as conn:
             cur = await conn.execute(

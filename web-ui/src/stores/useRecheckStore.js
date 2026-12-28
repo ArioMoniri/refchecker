@@ -12,11 +12,21 @@ const keyOf = (checkId, refId) => `${checkId}:${refId}`
 
 export const useRecheckStore = create((set, get) => ({
   running: {},
+  // Results the server did not store, in words for the reader, per check. Here
+  // for the same reason: the row they are about may be gone.
+  notStored: {},
   isRunning: (checkId, refId) => !!get().running[keyOf(checkId, refId)],
   start: (checkId, refId) => set(({ running }) => ({ running: { ...running, [keyOf(checkId, refId)]: true } })),
   finish: (checkId, refId) => set(({ running }) => {
     const { [keyOf(checkId, refId)]: _done, ...rest } = running
     return { running: rest }
+  }),
+  reportNotStored: (checkId, text) => set(({ notStored }) => ({
+    notStored: { ...notStored, [checkId]: [...(notStored[checkId] || []), text] },
+  })),
+  clearNotStored: (checkId) => set(({ notStored }) => {
+    const { [checkId]: _read, ...rest } = notStored
+    return { notStored: rest }
   }),
 }))
 
