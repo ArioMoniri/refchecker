@@ -25,6 +25,7 @@ API_URL = "https://api.openai.com/v1/content_provenance_checks"
 MAX_PICTURES = 20
 MIN_SIDE = 128
 _MAX_BYTES = 50 * 1024 * 1024          # documented request limit
+_MAX_PIXELS = 50_000_000               # more is not decoded
 _MAX_RETRY_WAIT = 30
 _TIMEOUT = 60
 
@@ -41,18 +42,25 @@ def _url() -> str:
     return os.environ.get("REFCHECKER_OPENAI_PROVENANCE_URL") or API_URL
 
 
-def _pictures(pdf_path: str) -> Tuple[List[Dict[str, object]], int, int]:
-    """``(pictures to send, how many too small, how many unreadable)``."""
+def _pictures(pdf_path: str) -> Tuple[List[Dict[str, object]], int, int, int]:
+    """``(pictures to send, how many too small, how many unreadable, how many over the limit)``."""
     from pypdf import PdfReader
 
     from .content_credentials import iter_image_objects, jpeg_bytes
 
     out: List[Dict[str, object]] = []
-    seen, small, unreadable = set(), 0, 0
+    seen, small, unreadable, over = set(), 0, 0, 0
     for page, obj in iter_image_objects(PdfReader(pdf_path)):
         try:
-            if min(int(obj.get("/Width") or 0), int(obj.get("/Height") or 0)) < MIN_SIDE:
+            width, height = int(obj.get("/Width") or 0), int(obj.get("/Height") or 0)
+            if min(width, height) < MIN_SIDE:
                 small += 1
+                continue
+            if len(out) >= MAX_PICTURES:      # counted, not decoded: a PDF can hold thousands
+                over += 1
+                continue
+            if width * height > _MAX_PIXELS:
+                unreadable += 1
                 continue
             data, mime = jpeg_bytes(obj), "image/jpeg"
             if data is None:
@@ -71,7 +79,7 @@ def _pictures(pdf_path: str) -> Tuple[List[Dict[str, object]], int, int]:
             unreadable += 1
             continue
         out.append({"page": page, "data": data, "mime": mime})
-    return out, small, unreadable
+    return out, small, unreadable, over
 
 
 class _Stop(Exception):
@@ -124,11 +132,10 @@ def check_pdf(pdf_path: Optional[str], api_key: Optional[str], *, session=None,
     if not api_key:
         return dict(base, reason="api_key_missing", detail="No OpenAI API key was given.")
     try:
-        pictures, small, unreadable = _pictures(pdf_path)
+        pictures, small, unreadable, over = _pictures(pdf_path)
     except Exception as exc:  # noqa: BLE001
         return dict(base, reason="unreadable_pdf", detail=f"The PDF could not be read ({type(exc).__name__}).")
-    base.update(too_small=small, unreadable=unreadable,
-                over_limit=max(0, len(pictures) - MAX_PICTURES))
+    base.update(too_small=small, unreadable=unreadable, over_limit=over)
     if not pictures:
         return dict(base, reason="no_pictures", detail="The PDF has no picture large enough to check.")
 
@@ -138,7 +145,7 @@ def check_pdf(pdf_path: Optional[str], api_key: Optional[str], *, session=None,
     items: List[Dict[str, object]] = []
     stopped = None
     try:
-        for picture in pictures[:MAX_PICTURES]:
+        for picture in pictures:
             try:
                 items.append(dict(_ask(session, picture, api_key, sleep), page=picture["page"]))
             except _Stop as exc:
