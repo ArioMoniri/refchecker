@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { buildReferenceSummary, computeReferenceStats, getEffectiveReferenceStatus, llmFoundMetadataMatchesCitation } from './referenceStatus'
 
@@ -262,5 +263,31 @@ describe('referenceStatus', () => {
     expect(summary.totalRefs).toBe(28)
     expect(summary.processedRefs).toBe(28)
     expect(summary.processedRefs).toBeLessThanOrEqual(summary.totalRefs)
+  })
+})
+// Shared with tests/unit/test_reference_status_parity.py.
+const CASES = JSON.parse(readFileSync('../tests/fixtures/reference_status_cases.json', 'utf8'))
+
+describe('a reference without a result is never a pass', () => {
+  it.each(CASES)('$name', ({ ref, done, running }) => {
+    expect(getEffectiveReferenceStatus(ref, true)).toBe(done)
+    expect(getEffectiveReferenceStatus(ref, false)).toBe(running)
+  })
+
+  it('gives the same answer for its own output', () => {
+    for (const { ref } of CASES) {
+      const once = getEffectiveReferenceStatus(ref, true)
+      expect(getEffectiveReferenceStatus({ ...ref, status: once }, true)).toBe(once)
+    }
+  })
+
+  it('leaves such references out of the processed and verified counts', () => {
+    const references = [
+      { status: 'verified' }, { status: 'cancelled' }, { status: 'pending' }, { status: '' }, { status: 'weird' },
+    ]
+    const stats = computeReferenceStats(references, true)
+    expect(stats).toMatchObject({ totalProcessed: 2, verified: 1, withoutResult: 4 })
+    const summary = buildReferenceSummary({ references, isComplete: true })
+    expect(summary).toMatchObject({ totalRefs: 5, processedRefs: 2 })
   })
 })

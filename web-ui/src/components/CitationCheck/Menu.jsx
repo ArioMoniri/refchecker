@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import GlassSurface from '../common/GlassSurface'
 
 /** A button with a panel below it. Escape and a click outside close only the panel. */
 export default function Menu({ label, children, align = 'right', buttonRef, disabled = false }) {
@@ -32,7 +33,10 @@ export default function Menu({ label, children, align = 'right', buttonRef, disa
       </button>
       {open && (
         <div className={`cc-menu-panel ${align === 'left' ? 'cc-menu-left' : ''}`}>
-          {typeof children === 'function' ? children(() => { setOpen(false); button.current?.focus() }) : children}
+          <GlassSurface kind="menu" />
+          <div className="cc-menu-body">
+            {typeof children === 'function' ? children(() => { setOpen(false); button.current?.focus() }) : children}
+          </div>
         </div>
       )}
     </div>

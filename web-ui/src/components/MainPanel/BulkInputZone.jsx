@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { fetchOpenReviewList } from '../../utils/api'
+import Icon from '../common/Icon'
+import SegmentedControl from '../common/SegmentedControl'
 
 /**
  * Bulk input component for multiple URLs or file uploads
@@ -14,7 +16,6 @@ export default function BulkInputZone({
   disabled,
 }) {
   const fileInputRef = useRef(null)
-  const [hoveredSubMode, setHoveredSubMode] = useState(null)
 
   const handleFileChange = useCallback((e) => {
     const files = Array.from(e.target.files || [])
@@ -99,56 +100,22 @@ export default function BulkInputZone({
 
   return (
     <div className="space-y-4">
-      {/* Sub-mode toggle */}
-      <div className="flex gap-2">
-        {[
-          { id: 'urls', label: 'List of URLs' },
-          { id: 'files', label: 'Multiple Files / ZIP' },
-        ].map(sub => {
-          const isActive = bulkMode === sub.id
-          const isHovered = !disabled && !isActive && hoveredSubMode === sub.id
-          return (
-            <button
-              key={sub.id}
-              onClick={() => setBulkMode(sub.id)}
-              disabled={disabled}
-              className="px-3 py-1.5 text-xs font-medium rounded-md transition-colors"
-              style={{
-                backgroundColor: isActive
-                  ? 'var(--color-accent-muted)'
-                  : isHovered
-                    ? 'var(--color-bg-hover)'
-                    : 'var(--color-bg-tertiary)',
-                color: isActive
-                  ? 'var(--color-accent)'
-                  : isHovered
-                    ? 'var(--color-text-primary)'
-                    : 'var(--color-text-secondary)',
-                border: isActive
-                  ? '1px solid var(--color-accent)'
-                  : '1px solid transparent',
-              }}
-              onMouseEnter={() => setHoveredSubMode(sub.id)}
-              onMouseLeave={() => setHoveredSubMode(prev => (prev === sub.id ? null : prev))}
-            >
-              {sub.label}
-            </button>
-          )
-        })}
-      </div>
+      <SegmentedControl
+        size="sm"
+        aria-label="Bulk input type"
+        value={bulkMode}
+        onValueChange={setBulkMode}
+        disabled={disabled}
+        items={[{ value: 'urls', label: 'List of URLs' }, { value: 'files', label: 'Multiple Files / ZIP' }]}
+      />
 
       {/* URLs input */}
       {bulkMode === 'urls' && (
         <div>
           {/* OpenReview venue scanner — replaces the textarea with the
               fetched list (capped at 50, the batch limit). */}
-          <div
-            className="mb-3 p-3 rounded-lg border"
-            style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
-          >
-            <div className="text-xs font-medium mb-2" style={{ color: 'var(--color-text-primary)' }}>
-              Scan an OpenReview venue
-            </div>
+          <fieldset className="mb-4">
+            <legend className="rc-label mb-1">Scan an OpenReview venue</legend>
             <div className="flex gap-2 items-center flex-wrap">
               <input
                 type="text"
@@ -156,24 +123,16 @@ export default function BulkInputZone({
                 onChange={(e) => setOrVenue(e.target.value)}
                 placeholder="iclr2024, icml2025, aistats2025, uai2025, corl2025"
                 disabled={disabled || orFetching}
-                className="flex-1 px-3 py-1.5 rounded border text-xs font-mono"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  borderColor: 'var(--color-border)',
-                  color: 'var(--color-text-primary)',
-                  minWidth: '180px',
-                }}
+                aria-label="OpenReview venue"
+                className="rc-input flex-1 min-w-[180px]"
               />
               <select
                 value={orStatus}
                 onChange={(e) => setOrStatus(e.target.value)}
                 disabled={disabled || orFetching}
-                className="px-2 py-1.5 rounded border text-xs"
-                style={{
-                  backgroundColor: 'var(--color-bg-primary)',
-                  borderColor: 'var(--color-border)',
-                  color: 'var(--color-text-primary)',
-                }}
+                aria-label="Paper status"
+                className="rc-select"
+                style={{ width: 'auto' }}
               >
                 <option value="accepted">accepted</option>
                 <option value="submitted">submitted</option>
@@ -181,30 +140,26 @@ export default function BulkInputZone({
               <button
                 onClick={handleOpenReviewFetch}
                 disabled={disabled || orFetching}
-                className="px-3 py-1.5 rounded text-xs font-medium"
-                style={{
-                  backgroundColor: 'var(--color-accent, #3b82f6)',
-                  color: 'white',
-                  opacity: orFetching ? 0.6 : 1,
-                }}
+                type="button"
+                className="rc-btn rc-btn-form rc-btn-secondary rc-control"
               >
                 {orFetching ? 'Fetching…' : 'Fetch papers'}
               </button>
             </div>
             {orError && (
-              <div className="text-xs mt-2" style={{ color: 'var(--color-error, #ef4444)' }}>{orError}</div>
+              <div className="text-xs mt-2" style={{ color: 'var(--color-error)' }}>{orError}</div>
             )}
             {orResult && (
               <div className="text-xs mt-2" style={{ color: 'var(--color-text-secondary)' }}>
                 {orResult.display_name}: fetched {orResult.count} papers,
                 loaded {orResult.used} into the list below
                 {orResult.count > orResult.used && (
-                  <> (capped at 50 per batch — run multiple batches for full coverage)</>
+                  <> (50 at a time; run more batches to cover the rest)</>
                 )}
                 .
               </div>
             )}
-          </div>
+          </fieldset>
 
           <textarea
             value={bulkUrls}
@@ -212,12 +167,8 @@ export default function BulkInputZone({
             placeholder={`Enter one URL or ArXiv ID per line:\n\n2401.12345\nhttps://arxiv.org/abs/2312.00001\n2309.12345v2\n...`}
             disabled={disabled}
             rows={8}
-            className="w-full px-4 py-3 rounded-lg border focus:outline-none focus:ring-2 resize-y font-mono text-sm"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-            }}
+            aria-label="Papers to check"
+            className="rc-textarea resize-y font-mono"
           />
           {urlCount > 0 && (
             <p 
@@ -240,12 +191,8 @@ export default function BulkInputZone({
             onDrop={handleDrop}
             onDragOver={handleDragOver}
             onClick={() => !disabled && fileInputRef.current?.click()}
-            className="border-2 border-dashed rounded-lg p-6 text-center cursor-pointer transition-colors"
-            style={{
-              borderColor: 'var(--color-border)',
-              backgroundColor: 'var(--color-bg-primary)',
-              opacity: disabled ? 0.5 : 1,
-            }}
+            className="drop-zone rounded-lg p-6 text-center cursor-pointer"
+            style={{ opacity: disabled ? 0.5 : 1 }}
           >
             <input
               ref={fileInputRef}
@@ -256,15 +203,15 @@ export default function BulkInputZone({
               className="hidden"
               disabled={disabled}
             />
-            <div className="text-4xl mb-2">📁</div>
-            <p style={{ color: 'var(--color-text-primary)' }}>
+            <Icon name="upload" size={18} className="mx-auto mb-2" style={{ color: 'var(--color-text-secondary)' }} />
+            <button type="button" className="rc-text-btn" style={{ fontSize: 14 }} disabled={disabled}>
               Drop files here or click to select
-            </p>
+            </button>
             <p 
               className="text-sm mt-1"
               style={{ color: 'var(--color-text-muted)' }}
             >
-              PDF, TXT, TEX, BIB, BBL, or a ZIP archive (max 1000 files)
+              PDF, TXT, TeX, BibTeX, DOCX, Markdown, HTML: up to 50 files, or a ZIP archive
             </p>
           </div>
 
@@ -279,12 +226,9 @@ export default function BulkInputZone({
                   {bulkFiles.length} file{bulkFiles.length !== 1 ? 's' : ''} selected
                 </span>
                 <button
+                  type="button"
                   onClick={clearAllFiles}
-                  className="text-xs px-2 py-1 rounded hover:bg-opacity-80"
-                  style={{ 
-                    color: 'var(--color-error)',
-                    backgroundColor: 'var(--color-bg-tertiary)',
-                  }}
+                  className="rc-btn rc-btn-sm rc-btn-ghost rc-control"
                 >
                   Clear all
                 </button>
@@ -309,22 +253,13 @@ export default function BulkInputZone({
                       {file.name}
                     </span>
                     <button
+                      type="button"
                       onClick={() => removeFile(index)}
-                      className="ml-2 p-1 rounded transition-colors"
-                      style={{ color: 'var(--color-text-muted)' }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = 'var(--color-error-bg)'
-                        e.currentTarget.style.color = 'var(--color-error)'
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = 'transparent'
-                        e.currentTarget.style.color = 'var(--color-text-muted)'
-                      }}
+                      className="rc-iconbtn rc-iconbtn-sm rc-control ml-2"
+                      aria-label={`Remove ${file.name}`}
                       title="Remove file"
                     >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                      </svg>
+                      <Icon name="close" size={14} />
                     </button>
                   </div>
                 ))}

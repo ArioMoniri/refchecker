@@ -1,6 +1,8 @@
 // Display rules of the citation check. Verdicts, reasons and their wording come
 // from the API (refchecker.claims.labels); nothing is decided here.
 
+import { scrollBehavior as systemScrollBehavior } from '../../utils/motion'
+
 export const VERDICTS = ['supported', 'partly_supported', 'contradicted', 'inconclusive', 'not_checked']
 export const TIERS = ['consistent', 'minor', 'major', 'could_not_check']
 
@@ -214,8 +216,7 @@ export function savePreference(key, value) {
  * People who asked for less motion always get the jump.
  */
 export function scrollBehavior(element, scroller) {
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return 'auto'
-  if (!element || !scroller) return 'smooth'
+  if (!element || !scroller) return systemScrollBehavior()
   const distance = Math.abs(element.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
-  return distance > 2 * scroller.clientHeight ? 'auto' : 'smooth'
+  return distance > 2 * scroller.clientHeight ? 'auto' : systemScrollBehavior()
 }

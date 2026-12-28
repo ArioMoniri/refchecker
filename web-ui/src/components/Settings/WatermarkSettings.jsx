@@ -82,7 +82,7 @@ export default function WatermarkSettings({ canManage = true }) {
               <button
                 type="button"
                 className="text-xs px-2 py-1 rounded border"
-                style={{ ...border, color: 'var(--color-error, #ef4444)' }}
+                style={{ ...border, color: 'var(--color-error)' }}
                 disabled={wm.busy}
                 onClick={() => wm.removeProfile(wm.profile)}
               >
@@ -110,8 +110,7 @@ export default function WatermarkSettings({ canManage = true }) {
             </p>
             <button
               type="button"
-              className="mt-1 text-xs px-2 py-1 rounded"
-              style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white', opacity: (wm.busy || !draft.trim()) ? 0.5 : 1 }}
+              className="rc-btn rc-btn-primary rc-control mt-1"
               disabled={wm.busy || !draft.trim()}
               onClick={submit}
             >
@@ -140,7 +139,7 @@ export default function WatermarkSettings({ canManage = true }) {
       </label>
 
       {wm.error && (
-        <div role="alert" className="text-xs rounded p-2" style={{ color: 'var(--color-error, #ef4444)', backgroundColor: 'var(--color-error-bg, rgba(239,68,68,0.1))' }}>
+        <div role="alert" className="text-xs rounded p-2" style={{ color: 'var(--color-error)', backgroundColor: 'var(--color-error-bg)' }}>
           {wm.error}
         </div>
       )}

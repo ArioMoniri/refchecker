@@ -64,13 +64,53 @@ describe('LLMUsageBadge — R47 live token + $ telemetry', () => {
     await waitFor(() => expect(getLLMUsage).toHaveBeenCalledTimes(2))
   })
 
-  it('shows an honest $0.000 / 0-token state when nothing was spent', async () => {
+  it('shows 0 tokens without a cost, and does not claim how references were resolved', async () => {
+    // The backend also returns zeros when it has no record of the check, so
+    // the badge must not turn them into a statement about the run.
     getLLMUsage.mockResolvedValue({
       data: { input_tokens: 0, output_tokens: 0, cost_usd: 0, calls: 0, by_flow: {}, by_model: {} },
     })
     render(<LLMUsageBadge checkId={CHECK_ID} isComplete />)
-    await screen.findByText('$0.000')
+    await waitFor(() => expect(getLLMUsage).toHaveBeenCalled())
     expect(screen.getByText('0 tok')).toBeInTheDocument()
+    expect(screen.queryByText(/\$/)).toBeNull()
+    fireEvent.focus(screen.getByRole('button'))
+    expect(await screen.findByText(/No LLM usage is recorded for this check/)).toBeInTheDocument()
+    expect(screen.queryByText(/deterministically/)).toBeNull()
+  })
+
+  it('says so when usage cannot be read', async () => {
+    getLLMUsage.mockRejectedValue(new Error('offline'))
+    render(<LLMUsageBadge checkId={CHECK_ID} isComplete />)
+    expect(await screen.findByText('usage not available')).toBeInTheDocument()
+  })
+
+  it('labels the cost as an estimate and opens and closes from the keyboard', async () => {
+    render(<LLMUsageBadge checkId={CHECK_ID} isComplete />)
+    await screen.findByText('$0.015')
+    expect(screen.getByText('est.')).toBeInTheDocument()
+    const button = screen.getByRole('button')
+    fireEvent.focus(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('does not poll in a hidden tab, nor overlap requests', async () => {
+    vi.useFakeTimers()
+    let finish
+    getLLMUsage.mockImplementation(() => new Promise((resolve) => { finish = () => resolve({ data: SNAPSHOT }) }))
+    render(<LLMUsageBadge checkId={CHECK_ID} isComplete={false} />)
+    await act(async () => { vi.advanceTimersByTime(10_000) })
+    expect(getLLMUsage).toHaveBeenCalledTimes(1)
+
+    await act(async () => { finish() })
+    await act(async () => { finish() })
+    const calls = getLLMUsage.mock.calls.length
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    await act(async () => { vi.advanceTimersByTime(10_000) })
+    expect(getLLMUsage).toHaveBeenCalledTimes(calls)
+    hidden.mockRestore()
   })
 
   it('renders nothing without a real check id', () => {

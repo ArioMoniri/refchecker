@@ -171,7 +171,8 @@ describe('AdminPanel', () => {
   })
 
   it('shows headline totals including hallucinations', async () => {
-    const { container } = render(<AdminPanel open onClose={() => {}} />)
+    // The dialog is portalled to <body>, so look there.
+    const { baseElement: container } = render(<AdminPanel open onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByText('Checks')).toBeTruthy())
 
@@ -186,7 +187,7 @@ describe('AdminPanel', () => {
     expect(statFor('Users')).toBe('5')
     expect(statFor('Checks')).toBe('40')
     expect(statFor('References')).toBe('800')
-    expect(statFor('Hallucinated')).toBe('9')
+    expect(statFor('Likely hallucinated')).toBe('9')
     expect(statFor('Avg duration')).toBe('4.2s')
     expect(screen.getByText('1.1% of refs')).toBeTruthy()
     expect(screen.getByText('87.5%')).toBeTruthy()
@@ -194,7 +195,8 @@ describe('AdminPanel', () => {
   })
 
   it('counts only users who ran a check in the window, not all registrations', async () => {
-    const { container } = render(<AdminPanel open onClose={() => {}} />)
+    // The dialog is portalled to <body>, so look there.
+    const { baseElement: container } = render(<AdminPanel open onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('Checks')).toBeTruthy())
 
     const label = Array.from(container.querySelectorAll('div')).find(
@@ -206,7 +208,8 @@ describe('AdminPanel', () => {
   })
 
   it('labels the checks-per-day chart with dates', async () => {
-    const { container } = render(<AdminPanel open onClose={() => {}} />)
+    // The dialog is portalled to <body>, so look there.
+    const { baseElement: container } = render(<AdminPanel open onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByText('Checks per day')).toBeTruthy())
 
@@ -228,7 +231,8 @@ describe('AdminPanel', () => {
       data: { ...overview, daily: longDaily },
     })
 
-    const { container } = render(<AdminPanel open onClose={() => {}} />)
+    // The dialog is portalled to <body>, so look there.
+    const { baseElement: container } = render(<AdminPanel open onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('Checks per day')).toBeTruthy())
 
     const chart = container.querySelector('svg[aria-label="Checks per day"]')
@@ -265,7 +269,7 @@ describe('AdminPanel', () => {
     await screen.findByText('A fake paper')
 
     // hallucination beats everything; an error beats a nominal "verified".
-    expect(screen.getByLabelText('Hallucinated')).toBeTruthy()
+    expect(screen.getByLabelText('Likely hallucinated')).toBeTruthy()
     expect(screen.getByLabelText('Error')).toBeTruthy()
     expect(screen.getByLabelText('Verified')).toBeTruthy()
   })
@@ -294,7 +298,8 @@ describe('AdminPanel', () => {
   })
 
   it('styles every control from the theme rather than hardcoded colours', async () => {
-    const { container } = render(<AdminPanel open onClose={() => {}} />)
+    // The dialog is portalled to <body>, so look there.
+    const { baseElement: container } = render(<AdminPanel open onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('Checks')).toBeTruthy())
 
     // A hardcoded hex/rgb or a Tailwind colour utility would not follow the
@@ -324,11 +329,12 @@ describe('AdminPanel', () => {
   })
 
   it('colours hallucinations with the hallucination hue, not the error hue', async () => {
-    const { container } = render(<AdminPanel open onClose={() => {}} />)
+    // The dialog is portalled to <body>, so look there.
+    const { baseElement: container } = render(<AdminPanel open onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('Checks')).toBeTruthy())
 
     const hallucinated = Array.from(container.querySelectorAll('div')).find(
-      (el) => el.className.includes('text-xs') && el.textContent === 'Hallucinated'
+      (el) => el.className.includes('text-xs') && el.textContent === 'Likely hallucinated'
     )
     expect(hallucinated?.nextElementSibling?.getAttribute('style')).toContain(
       'var(--color-hallucination)'
@@ -496,7 +502,7 @@ describe('AdminPanel', () => {
       expect(screen.getByText('thesis.pdf')).toBeTruthy()
       expect(screen.getByText('20 refs')).toBeTruthy()
       expect(screen.getByText('18 verified')).toBeTruthy()
-      expect(screen.getByText('4 hallucinated')).toBeTruthy()
+      expect(screen.getByText('4 likely hallucinated')).toBeTruthy()
       expect(screen.getByText(/2 papers/i)).toBeTruthy()
     })
 

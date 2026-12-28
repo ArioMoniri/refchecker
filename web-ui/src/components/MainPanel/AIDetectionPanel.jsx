@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react'
-import DocumentViewer from './DocumentViewer'
 import AIDetectionVisuals from './AIDetectionVisuals'
 import Button from '../common/Button'
 import IconButton from '../common/IconButton'
@@ -7,6 +6,10 @@ import LabelSizer from '../common/LabelSizer'
 import { isTauri, openExternal } from '../../utils/tauriBridge'
 import { downloadAsFile } from '../../utils/formatters'
 import { normalizeResultsByDetector } from '../../stores/useAiDetectionStore'
+import Icon from '../common/Icon'
+import lazyPanel from '../common/lazyPanel'
+
+const DocumentViewer = lazyPanel(() => import('./DocumentViewer'), { overlay: true })
 
 // Derive a citation link for the local detection model from its version
 // string (e.g. "local:desklib/ai-text-detector-v1.01" → the HF repo).
@@ -200,11 +203,11 @@ const ABSTAIN_REASONS = {
   too_short: 'The manuscript body is too short to assess reliably (under ~300 words).',
   technical_section: 'The text is mostly equations, code, or citations — not reliable terrain for detection.',
   insufficient_signal: 'There was not enough reliable signal to produce a score.',
-  model_not_installed: 'The local detection model is not downloaded. Download it in Settings → AI Detection.',
-  deps_not_installed: 'The local detection runtime is not installed. See Settings → AI Detection.',
+  model_not_installed: 'The local detection model is not downloaded. Download it in Settings, AI Detection.',
+  deps_not_installed: 'The local detection runtime is not installed. See Settings, AI Detection.',
   model_load_failed: 'The local detection model failed to load.',
   inference_failed: 'The local detection model failed to run.',
-  llm_not_configured: 'No LLM is configured for the LLM-judge backend — set one up in Settings → LLM.',
+  llm_not_configured: 'No LLM is configured for the LLM-judge backend — set one up in Settings, LLM.',
   llm_call_failed: 'The LLM-judge request failed.',
   api_key_missing: 'No API key was provided for the selected detection service.',
   consent_required: 'Sending text to an external service requires explicit consent (enable it in Settings).',
@@ -298,8 +301,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
 
   return (
     <div
-      className="mb-4 rounded-lg border"
-      style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
+      className="rc-card"
     >
       <div className="flex items-center justify-between gap-2 px-3 py-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
@@ -315,7 +317,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
             className="-ml-1"
             style={{ color: 'var(--color-text-muted)' }}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="6 9 12 15 18 9" />
             </svg>
           </IconButton>
@@ -323,7 +325,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
               family), filled by --status-*-fill. min-width holds the widest band
               label so changing band (high/medium/low) never resizes it. */}
           <span
-            className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
             onClick={() => setCollapsed(c => !c)}
             style={{
               backgroundColor: style.bg, color: style.fg,
@@ -356,7 +358,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
                 variant="primary"
                 onClick={() => setViewerOpen(true)}
                 icon={(
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
                     <polyline points="14 2 14 8 20 8" />
                   </svg>
@@ -432,7 +434,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
                 onClick={clickable ? () => { setFocusIdx(i); setViewerOpen(true) } : undefined}
                 onKeyDown={clickable ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFocusIdx(i); setViewerOpen(true) } } : undefined}
                 title={clickable ? 'Show this passage in the document' : undefined}
-                className="text-sm rounded px-2 py-1.5 border-l-2"
+                className="text-sm rounded px-2 py-1.5"
                 style={{
                   borderColor: style.dot,
                   backgroundColor: 'var(--color-bg-tertiary)',
@@ -443,7 +445,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
                   <div style={{ color: 'var(--color-text-primary)' }}>“{sp.quote}”</div>
                   {pct != null && (
                     <span
-                      className="text-xs font-semibold flex-shrink-0 px-1.5 rounded-[8px]"
+                      className="text-xs font-medium flex-shrink-0 px-1.5 rounded-[8px]"
                       style={{ color: style.fg, backgroundColor: style.bg }}
                       title="This passage's own model score — not a probability that a human wrote it"
                     >
@@ -465,7 +467,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
                     style={{ color: 'var(--color-accent)', background: 'transparent', border: 'none', cursor: 'pointer', '--tw-ring-color': 'var(--color-accent)' }}
                   >
                     View in document
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                       <line x1="5" y1="12" x2="19" y2="12" /><polyline points="12 5 19 12 12 19" />
                     </svg>
                   </button>
@@ -484,10 +486,10 @@ export default function AIDetectionPanel({ detection, checkId }) {
         style={{
           borderColor: 'var(--color-border)',
           color: 'var(--color-text-muted)',
-          backgroundColor: 'var(--color-bg-tertiary)',
-        }}
+          }}
       >
-        ⚠ {detection.disclaimer}
+        <Icon name="alert" size={14} className="inline mr-1" />
+        {detection.disclaimer}
         {detection.operating_point ? ` (${detection.operating_point})` : ''}
         {modelCitation && (
           <div className="mt-1">
@@ -497,7 +499,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => { if (isTauri()) { e.preventDefault(); openExternal(modelCitation.url) } }}
-              style={{ color: 'var(--color-link, #3b82f6)', textDecoration: 'underline' }}
+              style={{ color: 'var(--color-link)', textDecoration: 'underline' }}
             >
               {modelCitation.repo}
             </a>

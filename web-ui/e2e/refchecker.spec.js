@@ -154,6 +154,11 @@ test.describe('RefChecker Web UI', () => {
   });
 
   test('should submit ArXiv ID and show processing state', async ({ page }) => {
+    // No server here: without the mock the live connection fails at some point
+    // and the page rightly shows an error instead of the running check.
+    await setupWebSocketMock(page);
+    await page.goto('/');
+
     // Mock backend response
     await page.route('**/api/check', async (route) => {
       await route.fulfill({
@@ -176,7 +181,7 @@ test.describe('RefChecker Web UI', () => {
     await submitButton.click();
 
     // Should show cancel button (indicating checking state)
-    await expect(page.getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
   });
 
   test('isolates concurrent sessions, history clicks, and per-paper references', async ({ page }) => {
@@ -316,7 +321,7 @@ test.describe('RefChecker Web UI', () => {
     await expect(page.getByText('Summary')).toBeVisible();
     
     // Find the summary section container and measure its height
-    const summarySection = page.locator('.rounded-lg.border.p-3').first();
+    const summarySection = page.locator('.rc-summary').first();
     await expect(summarySection).toBeVisible();
     
     const initialBoundingBox = await summarySection.boundingBox();

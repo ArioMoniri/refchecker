@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import Icon from '../common/Icon'
+import SegmentedControl from '../common/SegmentedControl'
 
 /**
  * Field-specific guidance shown on the input screen. Static, factual guidance
@@ -41,38 +43,37 @@ export default function FieldGuide() {
     try { return localStorage.getItem(DISMISS_KEY) === '1' } catch { return false }
   })
   const [active, setActive] = useState('ml')
+  const [open, setOpen] = useState(false)
   if (dismissed) return null
   const field = FIELDS.find((f) => f.id === active) || FIELDS[0]
   const dismiss = () => { try { localStorage.setItem(DISMISS_KEY, '1') } catch { /* ignore */ } setDismissed(true) }
 
   return (
-    <div className="mb-3 rounded-lg p-3" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
-      <div className="flex items-center justify-between gap-2 mb-2">
-        <div className="flex items-center gap-2 text-sm font-medium" style={{ color: 'var(--color-text-primary)' }}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
-          Field guide
+    <section className="rc-card px-5 py-3" aria-label="Field guide">
+      <div className="flex items-center gap-2">
+        <button type="button" className="rc-disclosure" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} />
+          <span>Field guide</span>
+          <span className="rc-hint">{open ? 'Which identifiers and sources matter in your field' : `What to expect in ${field.label}`}</span>
+        </button>
+        <button type="button" onClick={dismiss} className="rc-btn rc-btn-ghost rc-control ml-auto" title="Dismiss">Dismiss</button>
+      </div>
+      {open && (
+        <div className="pt-2 pb-1">
+          <div className="max-w-full overflow-x-auto">
+            <SegmentedControl
+              size="sm"
+              aria-label="Field"
+              value={active}
+              onValueChange={setActive}
+              items={FIELDS.map((f) => ({ value: f.id, label: f.label }))}
+            />
+          </div>
+          <ul className="mt-3 pl-4 space-y-1 text-[13px]" style={{ listStyleType: 'disc', color: 'var(--color-text-secondary)' }}>
+            {field.tips.map((t) => <li key={t}>{t}</li>)}
+          </ul>
         </div>
-        <button type="button" onClick={dismiss} className="text-xs" style={{ color: 'var(--color-text-muted)' }} title="Dismiss">Dismiss</button>
-      </div>
-      <div className="flex flex-wrap gap-1.5 mb-2">
-        {FIELDS.map((f) => (
-          <button key={f.id} type="button" onClick={() => setActive(f.id)}
-            className="px-2.5 py-1 rounded-full text-xs border transition-colors"
-            style={active === f.id
-              ? { background: 'var(--color-accent)', color: '#fff', borderColor: 'var(--color-accent)' }
-              : { background: 'transparent', color: 'var(--color-text-secondary)', borderColor: 'var(--color-border)' }}>
-            {f.label}
-          </button>
-        ))}
-      </div>
-      <ul className="space-y-1">
-        {field.tips.map((t, i) => (
-          <li key={i} className="flex items-start gap-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            <span style={{ color: 'var(--color-accent)', marginTop: 1 }}>•</span>
-            <span>{t}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
+      )}
+    </section>
   )
 }

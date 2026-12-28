@@ -5,6 +5,7 @@ import { getPaperPdf } from '../../utils/api'
 import { logger } from '../../utils/logger'
 import { getStatusColors } from '../../utils/statusColors'
 import { usePdfFind } from '../../utils/usePdfFind'
+import { flash, scrollBehavior } from '../../utils/motion'
 
 // Vite resolves `?url` to the emitted worker asset; pdfjs needs it set once.
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
@@ -30,9 +31,6 @@ const PROVENANCE_VALUE_COLORS = { fill: 'rgba(59,130,246,0.22)', stroke: 'rgba(3
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
-
-// People who asked for less motion get an instant jump.
-const smoothScroll = () => (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ? 'auto' : 'smooth')
 
 const ESC = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const norm = (s) => (s || '').replace(/\s+/g, ' ').trim()
@@ -299,11 +297,8 @@ export default function NativePdfViewer({
   const flashSpanInDoc = useCallback((spanIndex) => {
     const el = containerRef.current?.querySelector(`[data-span="${spanIndex}"]`)
     if (!el) return false
-    if (prefersReducedMotion()) { el.scrollIntoView({ behavior: 'auto', block: 'center' }); return true }
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    const prev = el.style.boxShadow
-    el.style.boxShadow = '0 0 0 3px rgba(37,99,235,0.9)'
-    setTimeout(() => { el.style.boxShadow = prev }, 1500)
+    el.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
+    flash(el)
     return true
   }, [])
 
@@ -491,8 +486,6 @@ export default function NativePdfViewer({
     if (status !== 'ready' || focusSpanIndex == null) return undefined
     let raf1 = 0
     let raf2 = 0
-    let clearFlash = 0
-    let endFlash = null
     const center = (smooth) => {
       const root = containerRef.current
       if (!root) return null
@@ -506,7 +499,7 @@ export default function NativePdfViewer({
         if (focusPage != null) root.querySelector(`[data-page="${focusPage}"]`)?.scrollIntoView({ behavior: 'auto', block: 'start' })
         return null
       }
-      el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' })
+      el.scrollIntoView({ behavior: smooth ? scrollBehavior() : 'auto', block: 'center' })
       return el
     }
     raf1 = requestAnimationFrame(() => {
@@ -517,18 +510,12 @@ export default function NativePdfViewer({
         // Second pass (smooth) lands it dead-centre + flashes it.
         const el = center(true)
         if (!el) return
-        const prev = el.style.boxShadow
-        el.style.boxShadow = '0 0 0 3px var(--color-accent, #3b82f6)'
-        endFlash = () => { el.style.boxShadow = prev }
-        clearFlash = setTimeout(endFlash, 1500)
+        flash(el)
       })
     })
     return () => {
       cancelAnimationFrame(raf1)
       cancelAnimationFrame(raf2)
-      clearTimeout(clearFlash)
-      // The highlight element is reused for the next passage, so a cut-short flash must not stay on it.
-      endFlash?.()
     }
   }, [status, focusSpanIndex, focusPage, pages, SCALE, zoom])
 
@@ -540,7 +527,7 @@ export default function NativePdfViewer({
     if (status !== 'ready' || !currentMatch) return undefined
     const raf = requestAnimationFrame(() => {
       const el = containerRef.current?.querySelector(`[data-find="${findCurrent}"]`)
-      el?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' })
+      el?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
     })
     return () => cancelAnimationFrame(raf)
   }, [status, currentMatch, findCurrent])
@@ -594,7 +581,6 @@ export default function NativePdfViewer({
                   position: 'absolute', left: h.x * SCALE, top: h.y * SCALE, width: h.w * SCALE, height: h.h * SCALE,
                   background: h.fill, border: `1px solid ${h.stroke}`, borderRadius: 2,
                   cursor: clickable ? 'pointer' : 'default', mixBlendMode: 'multiply',
-                  transition: 'box-shadow 120ms ease',
                 }}
               />
             )
@@ -636,31 +622,31 @@ export default function NativePdfViewer({
                 top: hover.y * SCALE > 76 ? hover.y * SCALE - 8 : hover.y * SCALE + hover.h * SCALE + 8,
                 transform: hover.y * SCALE > 76 ? 'translateY(-100%)' : 'none',
                 maxWidth: 300, padding: '8px 11px', borderRadius: 8,
-                background: 'var(--color-bg-secondary, #1f2430)',
-                color: 'var(--color-text-primary, #f3f4f6)',
+                background: 'var(--color-bg-secondary)',
+                color: 'var(--color-text-primary)',
                 border: `1px solid ${hover.stroke}`,
                 boxShadow: '0 6px 20px rgba(0,0,0,0.35), 0 1px 3px rgba(0,0,0,0.25)',
                 fontSize: 12, lineHeight: 1.45, opacity: 1,
               }}
             >
               {hover.span.label && (
-                <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--color-text-primary, #f3f4f6)' }}>
+                <div style={{ fontWeight: 500, marginBottom: 4, color: 'var(--color-text-primary)' }}>
                   {hover.span.label}
                 </div>
               )}
               {hover.span.quote && (
                 <div style={{
-                  color: 'var(--color-text-primary, #f3f4f6)',
+                  color: 'var(--color-text-primary)',
                   display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden',
                 }}>
                   “{norm(hover.span.quote).slice(0, 240)}{norm(hover.span.quote).length > 240 ? '…' : ''}”
                 </div>
               )}
               {hover.clickable && (
-                <div style={{ marginTop: 5, fontSize: 11, fontWeight: 600, color: 'var(--color-accent, #10a37f)' }}>
+                <div style={{ marginTop: 5, fontSize: 11, fontWeight: 500, color: 'var(--color-accent)' }}>
                   {hover.canJumpInPdf
-                    ? 'Click to jump to the reference-list entry in this PDF ↓'
-                    : (hover.isAiRef ? 'Click to center this passage →' : 'Click to view this reference →')}
+                    ? 'Click to jump to the reference-list entry in this PDF'
+                    : (hover.isAiRef ? 'Click to center this passage' : 'Click to view this reference')}
                 </div>
               )}
             </div>

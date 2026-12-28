@@ -74,6 +74,6 @@ describe('WatermarkPanel', () => {
 
   it('says when there was no PDF to read', () => {
     render(<WatermarkPanel result={{ checks: [], not_checked: [], pdf_metadata: { available: false, reason: 'no_pdf', detail: 'This check has no PDF file.' } }} />)
-    expect(screen.getByText(/not available — This check has no PDF file\./)).toBeInTheDocument()
+    expect(screen.getByText(/not available. This check has no PDF file\./)).toBeInTheDocument()
   })
 })

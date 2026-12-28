@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { logger } from './logger'
+import { withServerRefIds } from './referenceIdentity'
 
 const api = axios.create({
   baseURL: '/api',
@@ -182,7 +183,11 @@ export const exportDataset = (runId, format, includeUnverified) =>
 
 // History operations
 export const getHistory = (limit = 50) => api.get('/history', { params: { limit } })
-export const getCheckDetail = (id) => api.get(`/history/${id}`)
+export const getCheckDetail = (id) => api.get(`/history/${id}`).then((response) => (
+  Array.isArray(response?.data?.results)
+    ? { ...response, data: { ...response.data, results: withServerRefIds(response.data.results) } }
+    : response
+))
 export const deleteCheck = (id) => api.delete(`/history/${id}`)
 export const updateCheckLabel = (id, label) => api.patch(`/history/${id}`, { custom_label: label })
 export const updateBatchLabel = (batchId, label) => api.patch(`/batch/${batchId}`, { batch_label: label })
@@ -483,7 +488,10 @@ export const removeReferenceFromCheck = (checkId, refId) =>
 export const suggestAlternativeReference = (checkId, refId) =>
   api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/suggest-alternative`)
 export const verifyReferenceInCheck = (checkId, refId, opts = {}) =>
-  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify`, opts)
+  api.post(`/history/${checkId}/references/${encodeURIComponent(refId)}/verify`, opts, {
+    // Every source may be tried in turn, each with its own waits.
+    timeout: 300000,
+  })
 
 // Per-check LLM token + cost accumulator for the $ badge
 export const getLLMUsage = (checkId) =>

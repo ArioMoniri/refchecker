@@ -5,7 +5,7 @@ import { useSettingsStore } from '../../stores/useSettingsStore'
 import { collectLlmRequestFields } from '../../utils/llmRequestFields'
 import { apiError, countIdentifiers } from './format'
 import { Checkbox, ErrorText, Field, FlagNote } from './ui'
-import { DEFAULT_RESEARCH_OPTIONS, buildResearchFormData, inputClass, inputStyle } from './requests'
+import { DEFAULT_RESEARCH_OPTIONS, buildResearchFormData, inputClass } from './requests'
 
 const PAPER_LIST_TYPES = ['.txt', '.csv', '.tsv']
 const MAX_LIST_BYTES = 5 * 1024 * 1024
@@ -87,8 +87,8 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
       >
         {file ? (
           <div
-            className="flex items-center justify-between rounded-lg px-3 py-2 text-sm"
-            style={inputStyle}
+            className="rc-card flex items-center justify-between px-3 py-2 text-[13px]"
+           
           >
             <span>{file.name}</span>
             <Button variant="ghost" size="sm" onClick={() => setFile(null)} disabled={submitting}>
@@ -102,9 +102,9 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
             onChange={(e) => setIdentifiers(e.target.value)}
             rows={5}
             disabled={disabled || submitting}
-            placeholder={'2401.12345\ndoi:10.1038/s41586-020-2649-2\nPMID:31452104\nhttps://example.org/paper.pdf'}
-            className={`${inputClass} resize-y font-mono`}
-            style={inputStyle}
+            placeholder={'2401.12345\ndoi:10.5555/example.1\nPMID:12345678\nhttps://example.org/paper.pdf'}
+            className="rc-textarea resize-y font-mono"
+           
           />
         )}
         <div className="flex items-center gap-2 pt-1">
@@ -128,7 +128,7 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
       </Field>
 
       <Field label="Run name (optional)" htmlFor="research-label">
-        <input id="research-label" className={inputClass} style={inputStyle} value={label}
+        <input id="research-label" className={inputClass} value={label}
           onChange={(e) => setLabel(e.target.value)} placeholder="e.g. NeurIPS 2024 sample" />
       </Field>
 
@@ -152,7 +152,7 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
 
       <Field label="Only where these sources failed (optional)" htmlFor="research-retry-sources"
         hint="With Retry indeterminate references: re-check only references where one of these sources failed, e.g. semantic_scholar or semantic_scholar,dblp.">
-        <input id="research-retry-sources" className={inputClass} style={inputStyle}
+        <input id="research-retry-sources" className={inputClass}
           value={options.retrySources} disabled={!options.retryIndeterminate}
           onChange={(e) => set('retrySources')(e.target.value)} placeholder="semantic_scholar" />
       </Field>
@@ -160,12 +160,12 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Semantic Scholar requests per second (optional)" htmlFor="research-s2-rps"
           hint="Shared by all workers. Empty: 1 with an API key, 0.5 without.">
-          <input id="research-s2-rps" type="number" min={0.01} step="any" className={inputClass} style={inputStyle}
+          <input id="research-s2-rps" type="number" min={0.01} step="any" className={inputClass}
             value={options.s2Rps} onChange={(e) => set('s2Rps')(e.target.value)} placeholder="1.0" />
         </Field>
         <Field label="Semantic Scholar attempts per request (optional)" htmlFor="research-s2-attempts"
           hint="Retries on rate limits, server errors and timeouts, honouring Retry-After. Empty: 6.">
-          <input id="research-s2-attempts" type="number" min={1} className={inputClass} style={inputStyle}
+          <input id="research-s2-attempts" type="number" min={1} className={inputClass}
             value={options.s2MaxAttempts} onChange={(e) => set('s2MaxAttempts')(e.target.value)} placeholder="6" />
         </Field>
       </div>
@@ -173,41 +173,41 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Structured sources" htmlFor="research-structured"
           hint="For DOI/PMID/PMCID/OpenAlex inputs: jats, crossref, pubmed, openalex, all or none, tried in the order given. Default: jats,crossref.">
-          <input id="research-structured" className={inputClass} style={inputStyle} value={options.structuredSources}
+          <input id="research-structured" className={inputClass} value={options.structuredSources}
             onChange={(e) => set('structuredSources')(e.target.value)} placeholder="jats,crossref" />
         </Field>
         <Field label="Not-found minimum sources" htmlFor="research-min-sources"
           hint="0: any failed lookup makes an unmatched reference indeterminate. K: not found once K sources said no.">
-          <input id="research-min-sources" type="number" min={0} className={inputClass} style={inputStyle}
+          <input id="research-min-sources" type="number" min={0} className={inputClass}
             value={options.notFoundMinSources} onChange={(e) => set('notFoundMinSources')(e.target.value)} />
         </Field>
       </div>
 
       <Field label="Additional sources (optional)" htmlFor="research-extra-sources"
         hint={`Also ask these when looking for a reference${extraSourceNames ? `: ${extraSourceNames}` : ''}. Off by default; each adds requests and time. Their negative answers count toward K only when named below.`}>
-        <input id="research-extra-sources" className={inputClass} style={inputStyle}
+        <input id="research-extra-sources" className={inputClass}
           value={options.extraSources} onChange={(e) => set('extraSources')(e.target.value)}
           placeholder={extraSourceNames.replaceAll(', ', ',')} />
       </Field>
 
       <Field label="Sources that count toward K (optional)" htmlFor="research-not-found-sources"
         hint="With K > 0: only negative answers from these sources count, e.g. crossref,openalex,semantic_scholar,pubmed. Other sources are still asked and listed in source_answers. DBLP, ACL Anthology and proceedings indexes hold little outside computer science.">
-        <input id="research-not-found-sources" className={inputClass} style={inputStyle}
+        <input id="research-not-found-sources" className={inputClass}
           value={options.notFoundSources} onChange={(e) => set('notFoundSources')(e.target.value)}
           placeholder="crossref,openalex,semantic_scholar,pubmed" />
       </Field>
 
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Sample N papers" htmlFor="research-sample" hint="Empty: check every paper.">
-          <input id="research-sample" type="number" min={1} className={inputClass} style={inputStyle}
+          <input id="research-sample" type="number" min={1} className={inputClass}
             value={options.sample} onChange={(e) => set('sample')(e.target.value)} placeholder="all" />
         </Field>
         <Field label="Stratify by column" htmlFor="research-stratify" hint="A CSV column, e.g. venue or year.">
-          <input id="research-stratify" className={inputClass} style={inputStyle} value={options.stratifyBy}
+          <input id="research-stratify" className={inputClass} value={options.stratifyBy}
             onChange={(e) => set('stratifyBy')(e.target.value)} placeholder="venue" />
         </Field>
         <Field label="Seed" htmlFor="research-seed">
-          <input id="research-seed" type="number" className={inputClass} style={inputStyle}
+          <input id="research-seed" type="number" className={inputClass}
             value={options.seed} onChange={(e) => set('seed')(e.target.value)} />
         </Field>
       </div>
@@ -215,12 +215,12 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Contact e-mail (optional)" htmlFor="research-email"
           hint="For the Crossref/OpenAlex polite pools and NCBI. Used for this run only, never stored.">
-          <input id="research-email" type="email" autoComplete="off" className={inputClass} style={inputStyle}
+          <input id="research-email" type="email" autoComplete="off" className={inputClass}
             value={options.contactEmail} onChange={(e) => set('contactEmail')(e.target.value)} />
         </Field>
         <Field label="NCBI API key (optional)" htmlFor="research-ncbi"
           hint="For PubMed/PMC inputs. Used for this run only, never stored.">
-          <input id="research-ncbi" type="password" autoComplete="off" className={inputClass} style={inputStyle}
+          <input id="research-ncbi" type="password" autoComplete="off" className={inputClass}
             value={options.ncbiApiKey} onChange={(e) => set('ncbiApiKey')(e.target.value)} />
         </Field>
       </div>

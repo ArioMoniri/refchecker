@@ -3,15 +3,21 @@ import Sidebar from './components/Sidebar/Sidebar'
 import MainPanel from './components/MainPanel/MainPanel'
 import DebugPanel from './components/DebugPanel'
 import LiveWebSocketManager from './components/LiveWebSocketManager'
-import SettingsPanel from './components/Settings/SettingsPanel'
 import LoginPage from './components/Auth/LoginPage'
 import UserMenu from './components/Auth/UserMenu'
-import AdminPanel from './components/Admin/AdminPanel'
-import ResearchPanel from './components/Research/ResearchPanel'
-import CuratorWorkspace from './components/Curator/CuratorWorkspace'
 import TeamMenu from './components/Auth/TeamMenu'
 import SupportMenu from './components/common/SupportMenu'
 import UpdateBanner from './components/common/UpdateBanner'
+import GlassBar from './components/common/GlassBar'
+import SegmentedControl from './components/common/SegmentedControl'
+import Icon, { LogoMark, Spinner } from './components/common/Icon'
+import { GitHubLogo } from './components/common/BrandIcons'
+import lazyPanel from './components/common/lazyPanel'
+import { useCuratorStore } from './stores/useCuratorStore'
+import { applyGlassMode, applyTheme, THEME_KEY } from './utils/appearance'
+import { useViewStore } from './stores/useViewStore'
+import { useResearchStore } from './stores/useResearchStore'
+import { useHistoryStore } from './stores/useHistoryStore'
 import { logger } from './utils/logger'
 import { useAuthStore } from './stores/useAuthStore'
 import { useSettingsStore } from './stores/useSettingsStore'
@@ -19,11 +25,15 @@ import { isTauri, openExternal } from './utils/tauriBridge'
 import { useStyleStore } from './stores/useStyleStore'
 
 const UPSTREAM_GITHUB_URL = 'https://github.com/markrussinovich/refchecker'
-import { useHistoryStore } from './stores/useHistoryStore'
+
+const SettingsPanel = lazyPanel(() => import('./components/Settings/SettingsPanel'), { overlay: true })
+const AdminPanel = lazyPanel(() => import('./components/Admin/AdminPanel'), { overlay: true })
+const CuratorWorkspace = lazyPanel(() => import('./components/Curator/CuratorWorkspace'), { overlay: true })
+const ResearchPanel = lazyPanel(() => import('./components/Research/ResearchPanel'), { overlay: true })
 
 function App() {
   const [theme, setTheme] = useState(() => {
-    const saved = localStorage.getItem('refchecker-theme')
+    const saved = localStorage.getItem(THEME_KEY)
     return saved || 'system'
   })
 
@@ -50,32 +60,34 @@ function App() {
 
   useEffect(() => {
     logger.debug('App', `Theme changed to: ${theme}`)
-    
-    // Determine the actual theme (dark or light) based on setting
-    let actualTheme = theme
-    if (theme === 'system') {
-      actualTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-    }
-    
-    document.documentElement.classList.toggle('dark', actualTheme === 'dark')
-    localStorage.setItem('refchecker-theme', theme)
+    applyTheme(theme)
+    localStorage.setItem(THEME_KEY, theme)
   }, [theme])
 
   // Listen for system theme changes when in 'system' mode
   useEffect(() => {
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
     const handleChange = () => {
-      if (theme === 'system') {
-        document.documentElement.classList.toggle('dark', mediaQuery.matches)
-      }
+      if (theme === 'system') applyTheme('system')
     }
     mediaQuery.addEventListener('change', handleChange)
     return () => mediaQuery.removeEventListener('change', handleChange)
   }, [theme])
 
-  const handleThemeChange = (newTheme) => {
-    setTheme(newTheme)
-  }
+  // Follow the system's transparency and contrast settings as they change.
+  useEffect(() => {
+    applyGlassMode()
+    const queries = ['(prefers-reduced-transparency: reduce)', '(prefers-contrast: more)'].map((q) => window.matchMedia(q))
+    queries.forEach((q) => q.addEventListener('change', applyGlassMode))
+    return () => queries.forEach((q) => q.removeEventListener('change', applyGlassMode))
+  }, [])
+
+  const view = useViewStore(s => s.view)
+  const setView = useViewStore(s => s.setView)
+  const settingsUsed = useOnce(useSettingsStore(s => s.isSettingsOpen))
+  const researchUsed = useOnce(useResearchStore(s => s.isOpen))
+  const adminUsed = useOnce(adminOpen)
+  const curatorUsed = useOnce(useCuratorStore(s => s.isOpen))
 
   // Mobile sidebar drawer state
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -118,10 +130,7 @@ function App() {
         className="flex h-screen items-center justify-center"
         style={{ backgroundColor: 'var(--color-bg-primary)' }}
       >
-        <svg className="animate-spin w-8 h-8 text-blue-500" viewBox="0 0 24 24" fill="none">
-          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-        </svg>
+        <span role="status" aria-label="Loading" style={{ color: 'var(--color-text-muted)' }}><Spinner size={24} /></span>
       </div>
     )
   }
@@ -131,53 +140,42 @@ function App() {
     return <LoginPage />
   }
 
+  const openAdmin = () => setAdminOpen(true)
+
   return (
     <div className="flex h-screen" style={{ backgroundColor: 'var(--color-bg-primary)' }}>
-      {/* Sidebar */}
+      <a href="#main" className="rc-skip-link">Skip to main content</a>
       <Sidebar mobileOpen={sidebarOpen} onMobileClose={closeSidebar} />
-      
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+
+      {/* The top bar is laid over the scroller, so the page slides beneath the glass. */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden relative">
         <LiveWebSocketManager />
-        {/* Header */}
-        <header 
-          className="h-14 flex items-center justify-between px-4 lg:px-6 border-b"
-          style={{ 
-            backgroundColor: 'var(--color-bg-secondary)',
-            borderColor: 'var(--color-border)'
-          }}
-        >
-          <div className="flex items-center gap-2 lg:gap-3">
-            {/* Hamburger menu - mobile only */}
+        <GlassBar as="header" position="top" className="px-3 lg:px-6">
+          <div className="rc-topbar-side gap-2">
             <button
+              type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 -ml-2 rounded-md transition-colors hover:bg-[var(--color-bg-tertiary)]"
-              style={{ color: 'var(--color-text-primary)' }}
+              className="header-iconbtn no-hover-fx rc-menu-button"
               aria-label="Open menu"
+              title="Open menu"
             >
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-              </svg>
+              <Icon name="menu" size={18} />
             </button>
-            {/* RefChecker Icon */}
-            <svg 
-              className="w-8 h-8 flex-shrink-0"
-              viewBox="0 0 100 100" 
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <rect width="100" height="100" rx="15" fill="#3b82f6"/>
-              <path d="M25 30h50M25 50h40M25 70h30" stroke="white" strokeWidth="8" strokeLinecap="round"/>
-              <circle cx="75" cy="70" r="12" fill="#10b981"/>
-              <path d="M70 70l4 4 8-8" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" fill="none"/>
-            </svg>
-            <h1 
-              className="text-xl font-semibold header-title-text"
-              style={{ color: 'var(--color-text-primary)' }}
-            >
-              RefChecker
-            </h1>
+            <LogoMark size={26} />
+            <h1 className="rc-wordmark header-title-text">RefChecker</h1>
           </div>
-          <div className="flex items-center gap-1 lg:gap-2">
+          <SegmentedControl
+            aria-label="View"
+            size="sm"
+            className="ml-2 lg:ml-4"
+            value={view}
+            onValueChange={setView}
+            items={[
+              { value: 'check', label: 'Current check' },
+              { value: 'seen', label: 'Seen references', title: 'Every reference RefChecker has ever verified, across all checks' },
+            ]}
+          />
+          <div className="rc-topbar-side ml-auto">
             <a
               href={UPSTREAM_GITHUB_URL}
               target="_blank"
@@ -189,13 +187,11 @@ function App() {
                 openExternal(UPSTREAM_GITHUB_URL)
               }}
               className="header-github-link header-iconbtn no-hover-fx"
+              aria-label="View RefChecker on GitHub"
               title="View RefChecker on GitHub"
             >
-              <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
-                <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-              </svg>
+              <GitHubLogo size={18} />
             </a>
-            {/* Help & support: GitHub issue + email the maintainers */}
             <SupportMenu />
             {/* Teams switcher/menu (only visible when auth is enabled + signed in) */}
             <TeamMenu />
@@ -208,16 +204,13 @@ function App() {
               <button
                 type="button"
                 onClick={() => openSettings('Accounts')}
+                onPointerEnter={SettingsPanel.preload}
                 className="header-iconbtn no-hover-fx gap-1.5"
                 aria-label={authRequired ? 'Sign in' : 'Accounts and teams'}
                 title={authRequired ? 'Sign in' : 'Accounts & Teams'}
               >
-                <svg className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                </svg>
-                {authRequired && (
-                  <span className="hidden sm:inline text-sm font-medium">Sign in</span>
-                )}
+                <Icon name="user" size={18} />
+                {authRequired && <span className="hidden sm:inline text-sm font-medium">Sign in</span>}
               </button>
             )}
             {/* Admin dashboard. In hosted mode this lives in the user menu; in
@@ -227,44 +220,42 @@ function App() {
             {!authRequired && (
               <button
                 type="button"
-                onClick={() => setAdminOpen(true)}
+                onClick={openAdmin}
                 className="header-iconbtn no-hover-fx"
                 aria-label="Admin dashboard"
                 title="Admin dashboard"
               >
-                <svg className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 3v18h18M7 15l3-4 3 3 5-7" />
-                </svg>
+                <Icon name="chart" size={18} />
               </button>
             )}
             {/* User menu (only visible when auth is enabled + signed in) */}
-            <UserMenu onOpenAdmin={() => setAdminOpen(true)} />
+            <UserMenu onOpenAdmin={openAdmin} />
           </div>
-        </header>
+        </GlassBar>
 
-        {/* New-release banner (desktop: Tauri updater; web: /api/update) */}
-        <UpdateBanner />
-
-        {/* Main Panel */}
-        <MainPanel />
+        {/* New-release banner (desktop: Tauri updater; web: /api/update). It sits
+            in the scroller, so it pushes the page down instead of covering it. */}
+        <MainPanel banner={<UpdateBanner />} />
       </div>
 
-      {/* Debug Panel */}
       <DebugPanel />
 
-      {/* Settings Panel Modal */}
-      <SettingsPanel theme={theme} onThemeChange={handleThemeChange} />
-
-      {/* Admin dashboard (opened from the user menu; admin-only) */}
-      <AdminPanel open={adminOpen} onClose={() => setAdminOpen(false)} />
-
-      {/* Research exports + benchmark (opened from the sidebar / batch form) */}
-      <ResearchPanel />
+      {/* Heavy panels load on first use and stay mounted afterwards. */}
+      {settingsUsed && <SettingsPanel theme={theme} onThemeChange={setTheme} />}
+      {adminUsed && <AdminPanel open={adminOpen} onClose={() => setAdminOpen(false)} />}
+      {researchUsed && <ResearchPanel />}
 
       {/* Full-text finder + dataset curator (opened from the sidebar) */}
-      <CuratorWorkspace />
+      {curatorUsed && <CuratorWorkspace />}
     </div>
   )
+}
+
+/** True from the first time `flag` is true. */
+function useOnce(flag) {
+  const [used, setUsed] = useState(flag)
+  if (flag && !used) setUsed(true)
+  return used
 }
 
 export default App

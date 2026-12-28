@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react'
 import {
-  CITATION_STYLES,
   CITATION_STYLE_DEFAULTS,
   exportReferenceAsStyle,
   downloadAsFile,
-  filterIssuesForStyle,
   formatIssueLine,
+  applyReferenceCorrections,
+  asCitedReference,
+  hasReferenceCorrection,
+  countLabel,
+  plural,
   listCustomCitationStyles,
   saveCustomCitationStyle,
   deleteCustomCitationStyle,
@@ -13,25 +16,28 @@ import {
 import {
   verifyReferenceInCheck,
 } from '../../utils/api'
-import { useHistoryStore } from '../../stores/useHistoryStore'
 import { useStyleStore } from '../../stores/useStyleStore'
-import useReferenceActions from '../../hooks/useReferenceActions'
+import useReferenceActions, { failureReason, patchReferenceRow } from '../../hooks/useReferenceActions'
+import { useRecheckStore, useRunningRechecks } from '../../stores/useRecheckStore'
+import NoReferences from './NoReferences'
 import { wordDiff } from '../../utils/wordDiff'
 import { useCheckStore } from '../../stores/useCheckStore'
-import { getEffectiveReferenceStatus, isFinalUnverified, titleOrLabel } from '../../utils/referenceStatus'
+import { computeReferenceStats, getEffectiveReferenceStatus, isFinalUnverified, titleOrLabel } from '../../utils/referenceStatus'
+import { applyStyleToReference } from '../../utils/styleIssues'
+import { refNumber, refRequestId } from '../../utils/referenceIdentity'
+import { VERDICTS, getVerdict } from '../../utils/verdicts'
+import EmptyState from '../common/EmptyState'
+import Icon from '../common/Icon'
+import Notice from '../common/Notice'
+import StatusMark from '../common/StatusMark'
+import { useConfirm } from '../common/useConfirm'
 
 /**
- * Mirrors the chip ids exposed by the Summary panel above the tab.
+ * The verdicts the Summary panel can filter by.
  * Used only for per-row badges — the actual selected filter set lives
  * in useCheckStore.statusFilter so the Summary chips drive both tabs.
  */
-const CATEGORY_META = {
-  error:         { label: 'Errors',        color: 'var(--color-error, #ef4444)' },
-  warning:       { label: 'Warnings',      color: 'var(--color-warning, #f59e0b)' },
-  unverified:    { label: 'Unverified',    color: 'var(--color-text-secondary)' },
-  hallucination: { label: 'Hallucinated',  color: 'var(--color-hallucination, #a855f7)' },
-  suggestion:    { label: 'Suggestions',   color: 'var(--color-suggestion, #3b82f6)' },
-}
+const CATEGORIES = ['error', 'warning', 'unverified', 'hallucination', 'suggestion']
 
 function classifyReference(ref, isCheckComplete) {
   // Use the same single-category resolver the References list and the
@@ -43,8 +49,6 @@ function classifyReference(ref, isCheckComplete) {
   if (status === 'error') tags.add('error')
   else if (status === 'warning') tags.add('warning')
   else if (status === 'suggestion') tags.add('suggestion')
-  // Not a public work, or no title read: nothing was searched for, so there
-  // is nothing to correct against.
   else if (status === 'unverified' && !isFinalUnverified(ref)) tags.add('unverified')
   else if (status === 'hallucinated' || status === 'hallucination') tags.add('hallucination')
   // Hallucination is an extra signal that can co-exist with errors when the
@@ -54,11 +58,6 @@ function classifyReference(ref, isCheckComplete) {
     tags.add('hallucination')
   }
   return tags
-}
-
-/** Reference shell with cited values (no corrections) for AS CITED rendering. */
-function citedShell(ref) {
-  return { ...ref, errors: [], warnings: [], suggestions: [], authoritative_urls: [] }
 }
 
 function DiffSide({ ops, side, fontFamily }) {
@@ -72,9 +71,9 @@ function DiffSide({ ops, side, fontFamily }) {
         if (side === 'cited' && op.type === 'del') {
           return (
             <span key={idx} style={{
-              color: 'var(--color-error, #ef4444)',
+              color: 'var(--color-error)',
               textDecoration: 'line-through',
-              backgroundColor: 'rgba(239,68,68,0.12)',
+              backgroundColor: 'var(--color-error-bg)',
               padding: '0 1px',
               borderRadius: 2,
             }}>{op.word}</span>
@@ -83,9 +82,8 @@ function DiffSide({ ops, side, fontFamily }) {
         if (side === 'corrected' && op.type === 'add') {
           return (
             <span key={idx} style={{
-              color: 'var(--color-success, #22c55e)',
-              fontWeight: 600,
-              backgroundColor: 'rgba(34,197,94,0.12)',
+              color: 'var(--color-success)',
+              backgroundColor: 'var(--color-success-bg)',
               padding: '0 1px',
               borderRadius: 2,
             }}>{op.word}</span>
@@ -98,6 +96,14 @@ function DiffSide({ ops, side, fontFamily }) {
       })}
     </pre>
   )
+}
+
+/** What was decided and, for an applied correction, what the new check said. */
+function decisionText(decision, status) {
+  if (decision.status !== 'applied') return decision.status
+  if (decision.check === 'running') return 'correction applied, checking again'
+  if (decision.check === 'done') return `correction applied, checked again: ${getVerdict(status).label.toLowerCase()}`
+  return `correction applied, not re-checked${decision.reason ? `. ${decision.reason}` : ''}`
 }
 
 const STYLE_EXT = {
@@ -133,13 +139,28 @@ const STYLE_FONT = {
   plaintext: "'Charter', 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Times New Roman', Times, Georgia, serif",
 }
 
-export default function CorrectionsView({ references, isCheckComplete = false }) {
+/**
+ * A correction accepted in an earlier visit. The server keeps the cited values
+ * beside it, but not their verdict: that comes with the re-check after Restore.
+ */
+function storedDecision(ref) {
+  const { cited_before_fix: cited, ...rest } = ref || {}
+  if (!cited) return null
+  return {
+    status: 'applied', check: 'done', corrected: rest,
+    original: { ...rest, ...cited, status: 'pending', errors: [], warnings: [], suggestions: [] },
+  }
+}
+
+export default function CorrectionsView({ references, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress' }) {
   const format = useStyleStore(s => s.format)
   const setFormat = useStyleStore(s => s.setFormat)
   const styleOptions = useStyleStore(s => s.styleOptions)
   const setStyleOptions = useStyleStore(s => s.setStyleOptions)
   const [copiedKey, setCopiedKey] = useState(null)
   const [showDiff, setShowDiff] = useState(true)
+  const [styleError, setStyleError] = useState(null)
+  const [confirm, confirmDialog] = useConfirm()
 
   // Citation-style overrides + custom-style builder.
   const [showStyleCustomize, setShowStyleCustomize] = useState(false)
@@ -150,16 +171,20 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   const handleSaveCustomStyle = () => {
     const id = (newCustomStyle.id || newCustomStyle.label || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-')
     if (!id || !newCustomStyle.template.trim()) {
-      alert('Custom style needs a name and a template')
+      setStyleError('A custom style needs a name and a template.')
       return
     }
+    setStyleError(null)
     saveCustomCitationStyle({ id, label: newCustomStyle.label || id, template: newCustomStyle.template })
+    // Show it at once; the picker in the toolbar then lists it too.
+    setFormat(`custom:${id}`, { userSelected: true })
     setNewCustomStyle({ id: '', label: '', template: '{authors} ({year}). {title}. {venue}. {url}' })
     refreshCustom()
   }
-  const handleDeleteCustomStyle = (id) => {
-    if (!window.confirm(`Delete custom style "${id}"?`)) return
+  const handleDeleteCustomStyle = async (id, label) => {
+    if (!await confirm({ title: `Delete the style “${label || id}”?`, actionLabel: 'Delete style', destructive: true })) return
     deleteCustomCitationStyle(id)
+    if (format === `custom:${id}`) setFormat('plaintext', { userSelected: true })
     refreshCustom()
   }
   const styleDefaults = CITATION_STYLE_DEFAULTS[format] || {}
@@ -169,20 +194,20 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     include_url: styleOptions.include_url ?? styleDefaults.include_url,
   }
 
-  // Per-reference decision state: keyed by ref id (or fallback "ref-N").
-  //   { status: 'applied' | 'rejected' | 'edited', text?: string }
-  // text is only set when the user explicitly edited the correction.
-  const [decisions, setDecisions] = useState({})
+  // What the reader decided, per reference, keyed by the id the server knows it by:
+  //   { status: 'applied', original, titles, check: 'running'|'done'|'failed', refused?, reason? }
+  //   { status: 'edited', text, original?, titles? }  { status: 'rejected' }
+  // `original` is the row as it was at the click. The row changes when the
+  // reference is checked again, so the cited text, the correction to export and
+  // Restore are all read from `original`.
+  const [newDecisions, setDecisions] = useState({})
+  const decisions = useMemo(() => ({
+    ...Object.fromEntries((references || []).map((r, i) => [refRequestId(r, i), storedDecision(r)]).filter(([, d]) => d)),
+    ...newDecisions,
+  }), [references, newDecisions])
   const [editingKey, setEditingKey] = useState(null)
   const [editBuffer, setEditBuffer] = useState('')
-  // Snapshot map: { key: { title, authors, year, venue, doi, arxiv_id } }
-  // captured right before "Apply fix" overwrites the ref. Powers the
-  // per-row "↺ Restore" button — replays the snapshot through the
-  // /verify endpoint's `overrides` path so the ref's metadata reverts
-  // and the badge moves back. Lives in component state only (lost on
-  // tab unmount), which is the right granularity for an immediate-undo
-  // affordance; persistent revert would need a DB-side snapshot.
-  const [originalSnapshots, setOriginalSnapshots] = useState({})
+  const [restoreError, setRestoreError] = useState(null)
 
   // Add / Remove / Suggest server actions — delegate to the same hook
   // the References tab uses. This gives the Corrections view the same
@@ -209,7 +234,11 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     clearRemovedRefs,
     isRemoving,
     isSuggesting,
+    notice,
+    clearNotice,
+    reportNotStored,
   } = useReferenceActions()
+  const rechecks = useRunningRechecks(selectedCheckId)
 
   const statusFilter = useCheckStore(s => s.statusFilter)
   const summaryActive = statusFilter.length > 0
@@ -221,25 +250,13 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   // ref whose only "issue" was style-conforming et-al drops out of the
   // Corrections list entirely.
   const styleFilteredRefs = useMemo(() => {
-    return (references || []).map(ref => {
-      if (!ref) return ref
-      const filteredErrors = filterIssuesForStyle(ref.errors, ref, format)
-      const filteredWarnings = filterIssuesForStyle(ref.warnings, ref, format)
-      if (
-        filteredErrors === ref.errors &&
-        filteredWarnings === ref.warnings
-      ) {
-        return ref
-      }
-      return { ...ref, errors: filteredErrors, warnings: filteredWarnings }
-    })
+    return (references || []).map(ref => applyStyleToReference(ref, format))
   }, [references, format])
 
   const categorized = useMemo(() => {
     return (styleFilteredRefs || [])
       .map((ref, i) => {
-        const k = ref.id || `ref-${ref.index ?? i}`
-        return { ref, tags: classifyReference(ref, isCheckComplete), _decisionKey: k }
+        return { ref, tags: classifyReference(ref, isCheckComplete), _decisionKey: refRequestId(ref, i) }
       })
       // Keep the row visible if EITHER the ref still has flagged tags OR
       // the user has already recorded a decision (applied / edited /
@@ -264,20 +281,23 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     })
   }, [categorized, statusFilter, summaryActive])
 
-  const keyFor = (ref, i) => ref.id || `ref-${ref.index ?? i}`
+  const keyFor = refRequestId
 
+  // Adding a reference back can renumber the ones after it. A decision then
+  // belongs to the reference it was made for, not to whatever has its number now.
+  const decisionFor = (ref, i) => {
+    const d = decisions[keyFor(ref, i)]
+    return d && (!d.titles || d.titles.includes(ref.title)) ? d : undefined
+  }
+  const render = (ref, i) => {
+    try { return exportReferenceAsStyle(ref, format, i, effectiveOptions) } catch { return 'This style could not be rendered' }
+  }
   const renderCorrected = (ref, i) => {
-    const k = keyFor(ref, i)
-    const d = decisions[k]
+    const d = decisionFor(ref, i)
     if (d?.status === 'edited' && typeof d.text === 'string') return d.text
-    try { return exportReferenceAsStyle(ref, format, i, effectiveOptions) } catch { return '(could not render)' }
+    return render(d?.corrected || d?.original || ref, i)
   }
-  const renderCited = (ref, i) => {
-    try { return exportReferenceAsStyle(citedShell(ref), format, i, effectiveOptions) } catch { return '' }
-  }
-
-  /** False when the suggested text is the citation as it stands. */
-  const hasFix = (ref, i) => renderCited(ref, i) !== renderCorrected(ref, i)
+  const renderCited = (ref, i) => render(asCitedReference(decisionFor(ref, i)?.original || ref), i)
 
   const setDecision = (k, payload) => {
     setDecisions(prev => {
@@ -288,183 +308,128 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     })
   }
 
-  // Snapshot the ref's pre-fix metadata so the "↺ Restore" button can
-  // roll it back. Idempotent — the first snapshot wins, so re-applying
-  // a fix doesn't overwrite the original cited values.
-  const snapshotIfMissing = (k, ref) => {
-    setOriginalSnapshots(prev => {
-      if (prev[k]) return prev
-      return {
-        ...prev,
-        [k]: {
-          title: ref.title ?? '',
-          authors: Array.isArray(ref.authors) ? [...ref.authors] : ref.authors,
-          year: ref.year ?? null,
-          venue: ref.venue ?? '',
-          doi: ref.doi ?? '',
-          arxiv_id: ref.arxiv_id ?? '',
-        },
-      }
-    })
-  }
+  const updateDecision = (k, patch) => setDecisions(prev => (prev[k] ? { ...prev, [k]: { ...prev[k], ...patch } } : prev))
 
-  // When the user accepts a correction we trigger a live re-verify so
-  // the badge / status updates without waiting for a full re-run.
-  const applyAndReverify = async (ref, i) => {
-    const k = keyFor(ref, i)
-    snapshotIfMissing(k, ref)
-    setDecision(k, { status: 'applied' })
-    if (selectedCheckId) {
-      const refIdStr = String(ref.id ?? ref.index ?? i)
-      // Optimistically flip status + merge corrected metadata in BOTH
-      // stores so the citation-health chip moves immediately. The
-      // useHistoryStore update covers historical-view checks; the
-      // useCheckStore update covers the in-progress / current-check
-      // view (displayRefs prefers checkStore when isCurrentCheck, so
-      // without the second call the badge stayed frozen for fresh
-      // checks until reload landed).
-      useHistoryStore.getState().optimisticApplyCorrection?.(refIdStr)
-      useCheckStore.getState().applyCorrectionInStore?.(refIdStr)
-      try {
-        // Persist the correction server-side, but DO NOT force-reload the check:
-        // selectCheck({force}) replaces selectedCheck and WIPES the
-        // `_pre_correction` snapshots the optimistic update just set, which left
-        // Reset/Restore unable to roll the badge back. The optimistic update is
-        // the displayed source of truth; the authoritative state loads on the
-        // next natural navigation.
-        await verifyReferenceInCheck(selectedCheckId, refIdStr, { apply_correction: true })
-        // NOTE (merge with upstream "Persist citation style preferences"):
-        // upstream added selectCheck({force:true}) here, but that wipes the
-        // _pre_correction optimistic snapshots and breaks Reset/Restore — kept
-        // our optimistic-update-as-source-of-truth behaviour instead.
-      } catch {
-        /* re-verify is best-effort; the optimistic update stands */
-      }
-      // The re-verify may have spent tokens — refresh the usage badge now.
-      try { window.dispatchEvent(new Event('refchecker:usage-changed')) } catch { /* no-op */ }
-    }
-  }
-
-  // Roll an applied fix back to the pre-fix snapshot. Re-runs the
-  // verifier against the original cited values so the badge / status
-  // returns to what it was before the user accepted the fix. No-op when
-  // we don't have a snapshot (e.g. user typed an edit without first
-  // accepting, or the snapshot map was cleared on tab unmount).
-  const restoreOriginal = async (ref, i) => {
-    const k = keyFor(ref, i)
-    // Roll the optimistic store mutation back NOW so the HealthBadge / list move
-    // immediately. Revert BOTH stores: useCheckStore drives the current-check
-    // view, useHistoryStore.selectedCheck drives the historical view — without
-    // the second call the badge stayed frozen on Restore for history checks.
-    const refIdForRevert = String(ref.id ?? ref.index ?? i)
-    useCheckStore.getState().revertCorrectionInStore?.(refIdForRevert)
-    useHistoryStore.getState().optimisticRevertCorrection?.(refIdForRevert)
-    const snap = originalSnapshots[k]
-    if (!snap) {
-      // No snapshot — best we can do is drop the local decision so the
-      // row falls back to its current (post-fix) DB state. The user
-      // would need a full re-check to revert.
-      setDecision(k, null)
-      return
-    }
-    setDecision(k, null)
-    if (!selectedCheckId) return
-    const refIdStr = String(ref.id ?? ref.index ?? i)
+  // Send the values shown under "Suggested correction" and check the reference
+  // again with them. Until that answer is here the reference keeps its verdict:
+  // accepting a correction is not a result, so it moves no count and no score.
+  // The caller has marked the reference as running, so no second request for it
+  // can overtake this one.
+  const checkAgain = async (k, overrides) => {
     try {
-      // Persist the revert server-side; no force-reload (it would wipe the
-      // optimistic snapshots — see applyAndReverify).
-      await verifyReferenceInCheck(selectedCheckId, refIdStr, { overrides: snap })
-      // (see applyAndReverify) keep our no-force-reload behaviour so the
-      // optimistic Reset/Restore snapshots survive.
-    } catch {
-      /* best-effort — the local decision flip already happened */
+      const { data } = await verifyReferenceInCheck(selectedCheckId, k, { overrides })
+      if (!data?.reference) throw new Error('The server sent no result')
+      patchReferenceRow(selectedCheckId, k, () => data.reference)
+      // The check may have spent tokens: refresh the usage badge now.
+      window.dispatchEvent(new Event('refchecker:usage-changed'))
+    } finally {
+      useRecheckStore.getState().finish(selectedCheckId, k)
     }
-    // Drop the snapshot so a subsequent Apply Fix captures a fresh one.
-    setOriginalSnapshots(prev => {
-      const next = { ...prev }
-      delete next[k]
-      return next
+  }
+  const metadataOf = (ref) => ({
+    title: ref.title ?? '',
+    authors: ref.authors ?? [],
+    year: ref.year ?? null,
+    venue: ref.venue ?? '',
+    doi: ref.doi ?? '',
+    arxiv_id: ref.arxiv_id ?? '',
+  })
+
+  // Applying and restoring have two steps: what changes here at the click, for
+  // every row at once, and the request, which may wait for its turn. In between
+  // the row counts as running, so no other action can cross it.
+  const isRunning = (k) => useRecheckStore.getState().isRunning(selectedCheckId, k)
+
+  /** Mark the correction as applied. Returns the request to send, or null. */
+  const beginApply = (ref, i) => {
+    const k = keyFor(ref, i)
+    const before = decisionFor(ref, i)
+    if (before?.status === 'applied' || isRunning(k)) return null
+    // The stored row, not the one filtered for the citation style: Restore must
+    // bring back every issue it had.
+    const original = before?.original || (references || []).find((r, j) => refRequestId(r, j) === k) || ref
+    const corrected = applyReferenceCorrections(ref)
+    setDecision(k, {
+      status: 'applied', original, titles: [original.title, corrected.title], check: selectedCheckId ? 'running' : 'failed',
     })
+    if (!selectedCheckId) return null
+    useRecheckStore.getState().start(selectedCheckId, k)
+    return async () => {
+      try {
+        await checkAgain(k, metadataOf(corrected))
+        updateDecision(k, { check: 'done' })
+      } catch (e) {
+        if (await reportNotStored(e, original.title)) { setDecision(k, null); return }
+        // Without an answer the server may still store the correction.
+        updateDecision(k, { check: 'failed', refused: !!e?.response, reason: failureReason(e) })
+      }
+    }
   }
 
-  // "Don't apply": if this row was already optimistically applied/edited, roll
-  // the correction back in BOTH stores so the HealthBadge drops again — then
-  // mark it rejected. Without the rollback the badge stayed inflated after the
-  // user changed their mind.
-  const rejectCorrection = (ref, i, k) => {
-    const prevStatus = decisions[k]?.status
-    if (prevStatus === 'applied' || prevStatus === 'edited') {
-      const refIdForRevert = String(ref.id ?? ref.index ?? i)
-      useCheckStore.getState().revertCorrectionInStore?.(refIdForRevert)
-      useHistoryStore.getState().optimisticRevertCorrection?.(refIdForRevert)
+  /** Put the cited values and their verdict back here. Returns the request that does so on the server, or null. */
+  const beginRestore = (ref, i) => {
+    const k = keyFor(ref, i)
+    const decision = decisionFor(ref, i)
+    if (isRunning(k)) return null
+    setDecision(k, null)
+    if (!decision?.original) return null
+    patchReferenceRow(selectedCheckId, k, () => decision.original)
+    if (!selectedCheckId || decision.refused) return null
+    useRecheckStore.getState().start(selectedCheckId, k)
+    return async () => {
+      try {
+        await checkAgain(k, metadataOf(decision.original))
+      } catch (e) {
+        if (await reportNotStored(e, decision.original.title)) return
+        setRestoreError(`The cited values are back on this screen, but the server may still have the correction. ${failureReason(e)}`.trim())
+      }
     }
+  }
+
+  // Four at a time, so a long list does not flood the sources.
+  const send = async (requests) => {
+    const queue = requests.filter(Boolean)
+    const worker = async () => {
+      while (queue.length) await queue.shift()()
+    }
+    await Promise.all([worker(), worker(), worker(), worker()])
+  }
+
+  const applyFix = (ref, i) => send([beginApply(ref, i)])
+  const restoreOriginal = (ref, i) => send([beginRestore(ref, i)])
+  const rejectCorrection = (ref, i) => {
+    const k = keyFor(ref, i)
+    if (isRunning(k)) return
+    const restore = beginRestore(ref, i)
     setDecision(k, { status: 'rejected' })
+    send([restore])
   }
 
-  const applyAllVisible = async () => {
-    // Compute the target set SYNCHRONOUSLY from the current decisions —
-    // do NOT derive it as a side-effect inside the setDecisions updater,
-    // because React defers that updater to the render phase, leaving
-    // `targets` empty when the optimistic/re-verify block below runs. That
-    // timing bug is why the badge moved on single-fix but never on
-    // "apply all". Skip user-edited rows (their text is authoritative).
-    const targets = []
-    filtered.forEach(({ ref }, i) => {
-      const k = keyFor(ref, i)
-      if (decisions[k]?.status === 'edited' || !hasFix(ref, i)) return
-      targets.push({ ref, i, k })
-    })
-    // Snapshot every targeted ref BEFORE marking decisions, so Restore
-    // can roll back any of them. The map is keyed by row key so
-    // per-row restore stays independent even after a bulk apply.
-    for (const { ref, k } of targets) snapshotIfMissing(k, ref)
-    setDecisions(prev => {
-      const next = { ...prev }
-      for (const { k } of targets) next[k] = { status: 'applied' }
-      return next
-    })
-    if (selectedCheckId && targets.length) {
-      // Optimistic local flip so the badge climbs immediately for every
-      // accepted correction; /verify confirms in the background. Update
-      // BOTH stores — historical view reads selectedCheck.results,
-      // current-check view reads useCheckStore.references.
-      const histStore = useHistoryStore.getState()
-      const checkStoreApi = useCheckStore.getState()
-      for (const { ref, i } of targets) {
-        const refIdStr = String(ref.id ?? ref.index ?? i)
-        histStore.optimisticApplyCorrection?.(refIdStr)
-        checkStoreApi.applyCorrectionInStore?.(refIdStr)
-      }
-      // Re-verify the applied refs in parallel (cap 4) so the badge updates.
-      const queue = targets.slice()
-      const worker = async () => {
-        while (queue.length) {
-          const { ref, i } = queue.shift()
-          try { await verifyReferenceInCheck(selectedCheckId, String(ref.id ?? ref.index ?? i), { apply_correction: true }) } catch (_e) { /* best-effort */ }
-        }
-      }
-      await Promise.all([worker(), worker(), worker(), worker()])
-      // No force-reload: it would wipe the optimistic `_pre_correction`
-      // snapshots and leave "Reset" unable to roll the badge back. The
-      // optimistic updates already drove the badge to its applied state.
-      try { window.dispatchEvent(new Event('refchecker:usage-changed')) } catch { /* no-op */ }
-    }
-  }
+  // Only rows with something to apply: a reference nobody could verify has no
+  // found values, and an edited one already has the reader's own text.
+  const applicable = filtered
+    .map(({ ref }, i) => ({ ref, i }))
+    .filter(({ ref, i }) => (
+      !['applied', 'edited'].includes(decisionFor(ref, i)?.status) && hasReferenceCorrection(ref) && !rechecks.isRunning(keyFor(ref, i))
+    ))
+  const applyAllVisible = () => send(applicable.map(({ ref, i }) => beginApply(ref, i)))
+  // Not while any of them is being checked: its answer would undo the reset.
   const resetDecisions = () => {
-    // Reset the undo list AND roll back every optimistic correction so the
-    // HealthBadge returns to the pre-apply value. Revert BOTH stores so the
-    // chip moves for the historical view too (it reads selectedCheck.results),
-    // not just the current-check view (useCheckStore.references).
-    useCheckStore.getState().revertAllCorrections?.()
-    useHistoryStore.getState().revertAllOptimisticCorrections?.()
+    if (rechecks.any) return
+    const restores = categorized.map(({ ref }, i) => beginRestore(ref, i))
     setDecisions({})
+    send(restores)
   }
 
   const startEditing = (k, currentText) => {
     setEditingKey(k); setEditBuffer(currentText)
   }
   const saveEdit = (k) => {
-    setDecision(k, { status: 'edited', text: editBuffer })
+    // An edit of an applied correction keeps the way back to the cited values.
+    setDecisions(prev => {
+      const { original, titles, refused } = decisions[k] || {}
+      return { ...prev, [k]: { status: 'edited', text: editBuffer, ...(original ? { original, titles, refused } : {}) } }
+    })
     setEditingKey(null); setEditBuffer('')
   }
   const cancelEdit = () => { setEditingKey(null); setEditBuffer('') }
@@ -475,19 +440,12 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   const styleFont = STYLE_FONT[format] || 'inherit'
   const isMonoStyle = format === 'bibtex' || format === 'bibitem'
 
-  const acceptedRefs = useMemo(() => {
-    // Order respects the displayed (filtered + sorted) order so the
-    // exported list matches what the user sees.
-    return filtered
-      .map(({ ref }, i) => ({ ref, i, key: keyFor(ref, i) }))
-      .filter(({ key }) => decisions[key]?.status === 'applied' || decisions[key]?.status === 'edited')
-  }, [filtered, decisions])
+  // In reference order, and whatever filter is on: the button counts them all.
+  const acceptedRefs = categorized
+    .map(({ ref }, i) => ({ ref, i }))
+    .filter(({ ref, i }) => ['applied', 'edited'].includes(decisionFor(ref, i)?.status))
 
-  const acceptedText = useMemo(() => {
-    return acceptedRefs
-      .map(({ ref, i, key }) => decisions[key]?.text || exportReferenceAsStyle(ref, format, i))
-      .join('\n\n')
-  }, [acceptedRefs, decisions, format])
+  const acceptedText = acceptedRefs.map(({ ref, i }) => renderCorrected(ref, i)).join('\n\n')
 
   const copy = async (key, text) => {
     try {
@@ -504,14 +462,28 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     downloadAsFile(acceptedText, filename, mime)
   }
 
+  const withoutResult = computeReferenceStats(references, isCheckComplete)?.withoutResult || 0
   if (categorized.length === 0) {
+    // A run that stopped before saving anything has shown nothing about the
+    // document: say so in the words of the References tab.
+    if (!references?.length && (runStatus === 'cancelled' || runStatus === 'error')) return <NoReferences runStatus={runStatus} />
     return (
-      <div className="rounded-lg border p-6 text-center text-sm" style={{
-        borderColor: 'var(--color-border)',
-        backgroundColor: 'var(--color-bg-secondary)',
-        color: 'var(--color-text-secondary)',
-      }}>
-        No corrections needed — every flagged reference has been verified clean.
+      <div className="rc-card">
+        {isCheckComplete && (withoutResult > 0 || !references?.length) ? (
+          <EmptyState title="No corrections to show">
+            {withoutResult > 0
+              ? `${countLabel(withoutResult, 'reference')} ${plural(withoutResult, 'has', 'have')} no result, so nothing can be said about ${plural(withoutResult, 'it', 'them')}. The others have no issue to correct in this citation style.`
+              : 'This check has no references.'}
+          </EmptyState>
+        ) : isCheckComplete ? (
+          <EmptyState title="No corrections needed">
+            No checked reference has an issue to correct in this citation style.
+          </EmptyState>
+        ) : (
+          <EmptyState title="No corrections yet">
+            Corrections appear here as references are checked.
+          </EmptyState>
+        )}
       </div>
     )
   }
@@ -521,19 +493,21 @@ export default function CorrectionsView({ references, isCheckComplete = false })
 
   return (
     <div className="space-y-3">
+      {confirmDialog}
+      {notice && !notice.refId && <Notice tone={notice.tone} className="rc-notice-pinned" onDismiss={clearNotice}>{notice.text}</Notice>}
+      {restoreError && <Notice tone="error" onDismiss={() => setRestoreError(null)}>{restoreError}</Notice>}
       {/* Toolbar */}
-      <div className="p-3 rounded-lg border space-y-2"
-        style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
+      <div className="p-3 rc-card space-y-2">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
             <strong style={{ color: 'var(--color-text-primary)' }}>{filtered.length}</strong>{' '}
             of {categorized.length} flagged shown
             {' · '}
-            <span style={{ color: 'var(--color-success, #22c55e)' }}>{appliedCount} applied</span>
+            <span>{appliedCount} applied</span>
             {' · '}
-            <span style={{ color: 'var(--color-text-muted)' }}>{rejectedCount} rejected</span>
+            <span>{rejectedCount} rejected</span>
             {summaryActive && (
-              <span className="ml-1">— filtered by {statusFilter.join(', ')} (Summary chips)</span>
+              <span className="ml-1">· filtered by {statusFilter.join(', ')} in the Summary</span>
             )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -541,26 +515,10 @@ export default function CorrectionsView({ references, isCheckComplete = false })
               <input type="checkbox" checked={showDiff} onChange={(e) => setShowDiff(e.target.checked)} />
               Highlight diff
             </label>
-            <select
-              value={format}
-              onChange={(e) => setFormat(e.target.value, { userSelected: true })}
-              className="px-2 py-1 rounded border text-xs"
-              style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
-              title="Citation style"
-            >
-              {CITATION_STYLES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
-              {customStyles.length > 0 && <optgroup label="Custom">
-                {customStyles.map(s => <option key={s.id} value={`custom:${s.id}`}>{s.label || s.id}</option>)}
-              </optgroup>}
-            </select>
             <button
               onClick={() => setShowStyleCustomize(v => !v)}
-              className="px-2 py-1 rounded-md text-xs font-medium"
-              style={{
-                border: '1px solid var(--color-border)',
-                background: showStyleCustomize ? 'var(--color-bg-tertiary)' : 'var(--color-bg-primary)',
-                color: 'var(--color-text-secondary)',
-              }}
+              className="rc-btn rc-btn-outline rc-control"
+              aria-expanded={showStyleCustomize}
               title="Tune authors / URL / build a custom style"
             >
               {showStyleCustomize ? 'Hide style options' : 'Customize style'}
@@ -582,8 +540,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     value={effectiveOptions.max_authors ?? ''}
                     placeholder={String(styleDefaults.max_authors ?? '')}
                     onChange={(e) => setStyleOptions({ ...styleOptions, max_authors: e.target.value ? parseInt(e.target.value, 10) : null }, { userSelected: true })}
-                    className="px-1.5 py-0.5 rounded border w-16"
-                    style={{ background: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+                    className="rc-input"
+                    style={{ width: 64, height: 28 }}
                   />
                 </label>
                 <label className="flex items-center gap-1">
@@ -593,8 +551,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     value={effectiveOptions.et_al_threshold ?? ''}
                     placeholder={String(styleDefaults.et_al_threshold ?? '')}
                     onChange={(e) => setStyleOptions({ ...styleOptions, et_al_threshold: e.target.value ? parseInt(e.target.value, 10) : null }, { userSelected: true })}
-                    className="px-1.5 py-0.5 rounded border w-16"
-                    style={{ background: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+                    className="rc-input"
+                    style={{ width: 64, height: 28 }}
                   />
                   authors
                 </label>
@@ -616,7 +574,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
 
             <details className="mt-1">
               <summary className="cursor-pointer" style={{ color: 'var(--color-text-secondary)' }}>
-                + New custom style (template)
+                New custom style from a template
               </summary>
               <div className="mt-2 space-y-2">
                 <div className="flex gap-2 flex-wrap">
@@ -624,22 +582,24 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     placeholder="Name (e.g. 'Lancet')"
                     value={newCustomStyle.label}
                     onChange={(e) => setNewCustomStyle({ ...newCustomStyle, label: e.target.value })}
-                    className="px-2 py-1 rounded border flex-1 min-w-[160px]"
-                    style={{ background: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+                    className="rc-input flex-1 min-w-[160px]"
+                    aria-label="Style name"
                   />
                   <button
                     onClick={handleSaveCustomStyle}
-                    className="px-3 py-1 rounded-md text-xs font-medium"
-                    style={{ background: 'var(--color-accent, #3b82f6)', color: 'white' }}
+                    type="button"
+                    className="rc-btn rc-btn-form rc-btn-secondary rc-control"
                   >Save style</button>
                 </div>
                 <textarea
                   rows={2}
                   value={newCustomStyle.template}
                   onChange={(e) => setNewCustomStyle({ ...newCustomStyle, template: e.target.value })}
-                  className="w-full px-2 py-1 rounded border font-mono"
-                  style={{ background: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', fontSize: '0.75rem' }}
+                  className="rc-textarea font-mono"
+                  aria-label="Style template"
+                  style={{ fontSize: 12 }}
                 />
+                {styleError && <p role="alert" style={{ color: 'var(--color-error)' }}>{styleError}</p>}
                 <div style={{ color: 'var(--color-text-muted)' }}>
                   Placeholders: <code>{'{authors}'}</code> <code>{'{title}'}</code> <code>{'{year}'}</code> <code>{'{venue}'}</code> <code>{'{doi}'}</code> <code>{'{arxiv_id}'}</code> <code>{'{url}'}</code> <code>{'{index}'}</code>
                 </div>
@@ -656,10 +616,12 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                   >
                     {s.label || s.id}
                     <button
-                      onClick={() => handleDeleteCustomStyle(s.id)}
-                      style={{ color: 'var(--color-error, #ef4444)' }}
+                      onClick={() => handleDeleteCustomStyle(s.id, s.label)}
+                      type="button"
+                      style={{ color: 'var(--color-error)' }}
+                      aria-label={`Delete style ${s.label || s.id}`}
                       title="Delete this custom style"
-                    >×</button>
+                    ><Icon name="close" size={12} /></button>
                   </span>
                 ))}
               </div>
@@ -668,103 +630,51 @@ export default function CorrectionsView({ references, isCheckComplete = false })
         )}
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button onClick={applyAllVisible} disabled={filtered.length === 0}
-            className="px-3 py-1 rounded text-xs font-medium"
-            style={{ backgroundColor: 'var(--color-success, #22c55e)', color: 'white', opacity: filtered.length === 0 ? 0.5 : 1 }}
+          <button onClick={applyAllVisible} disabled={applicable.length === 0}
+            title={applicable.length === 0 ? 'No shown reference has a correction to apply' : 'Apply every shown correction and check those references again'}
+            className="rc-btn rc-control rc-btn-primary"
             type="button"
           >Apply all visible</button>
-          <button onClick={resetDecisions} disabled={appliedCount + rejectedCount === 0}
-            className="px-3 py-1 rounded text-xs font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: (appliedCount + rejectedCount) === 0 ? 0.5 : 1 }}
+          <button onClick={resetDecisions} disabled={appliedCount + rejectedCount === 0 || rechecks.any}
+            title={rechecks.any ? 'Available when no reference is being checked again' : 'Put the cited values back and forget every decision'}
+            className="rc-btn rc-control rc-btn-outline"
             type="button"
           >Reset decisions</button>
           <button onClick={() => copy('__applied__', acceptedText)} disabled={appliedCount === 0}
-            className="px-3 py-1 rounded text-xs font-medium border"
-            style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)', opacity: appliedCount === 0 ? 0.5 : 1 }}
+            className="rc-btn rc-control rc-btn-outline"
             type="button"
-          >{copiedKey === '__applied__' ? '✓ Copied' : 'Copy applied'}</button>
+          >{copiedKey === '__applied__' ? 'Copied' : 'Copy applied'}</button>
           <button onClick={exportChangedList} disabled={appliedCount === 0}
-            className="px-3 py-1 rounded text-xs font-medium"
-            style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white', opacity: appliedCount === 0 ? 0.5 : 1 }}
+            className="rc-btn rc-control rc-btn-outline"
             type="button"
             title="Download just the corrections you applied, in the selected style"
           >Export changed list ({appliedCount})</button>
           <button onClick={() => setShowAdd(v => !v)} disabled={!selectedCheckId}
-            className="px-3 py-1 rounded text-xs font-medium border"
-            style={{
-              backgroundColor: 'var(--color-bg-primary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-              opacity: selectedCheckId ? 1 : 0.5,
-            }}
+            className="rc-btn rc-control rc-btn-outline"
             type="button"
             title="Add a new reference to this check"
-          >+ Add reference</button>
+          ><Icon name="plus" size={14} /> Add reference</button>
         </div>
       </div>
 
-      {suggestFor && (
-        <div className="p-3 rounded-lg border space-y-2"
-          style={{ borderColor: 'var(--color-hallucination, #a855f7)', backgroundColor: 'rgba(168,85,247,0.06)' }}>
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="text-xs font-medium" style={{ color: 'var(--color-text-primary)' }}>
-              Real-paper candidates for the flagged reference
-              <span style={{ color: 'var(--color-text-secondary)' }}> (top {suggestFor.candidates.length} from Semantic Scholar)</span>
-            </div>
-            <button onClick={() => setSuggestFor(null)} className="text-xs px-2 py-0.5 rounded border"
-              style={{ borderColor: 'var(--color-border)', color: 'var(--color-text-secondary)' }} type="button">×</button>
-          </div>
-          {suggestFor.candidates.length === 0 ? (
-            <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-              No candidates found — the cited title may be too generic or genuinely fabricated.
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {suggestFor.candidates.map((c, j) => (
-                <div key={j} className="flex items-start justify-between gap-2 p-2 rounded border"
-                  style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-primary)' }}>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-medium" style={{ color: 'var(--color-text-primary)' }}>{c.title}</div>
-                    <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                      {(c.authors || []).slice(0, 4).join(', ')}{(c.authors || []).length > 4 ? ', et al.' : ''}
-                      {c.year ? ` · ${c.year}` : ''}{c.doi ? ` · ${c.doi}` : ''}
-                    </div>
-                  </div>
-                  {c.url && (
-                    <a href={c.url} target="_blank" rel="noreferrer"
-                      className="text-xs px-2 py-0.5 rounded flex-shrink-0"
-                      style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white' }}>
-                      Open
-                    </a>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
       {showAdd && (
-        <div className="p-3 rounded-lg border space-y-2"
-          style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}>
+        <div className="p-3 rc-card space-y-2">
           <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-            Adds a new reference to this check with status <code>pending</code>. Re-run the check to fully verify it.
+            The reference is added to this check and verified right away.
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            <input type="text" placeholder="Title" value={newRef.title} onChange={(e) => setNewRef({ ...newRef, title: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
-            <input type="text" placeholder="Authors (comma-separated)" value={newRef.authors} onChange={(e) => setNewRef({ ...newRef, authors: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
-            <input type="number" placeholder="Year" value={newRef.year} onChange={(e) => setNewRef({ ...newRef, year: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
-            <input type="text" placeholder="DOI (10.xxxx/xxxx)" value={newRef.doi} onChange={(e) => setNewRef({ ...newRef, doi: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
-            <input type="text" placeholder="arXiv ID" value={newRef.arxiv_id} onChange={(e) => setNewRef({ ...newRef, arxiv_id: e.target.value })} className="px-2 py-1 rounded border text-xs" style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }} />
+            <input type="text" aria-label="Title" placeholder="Title" value={newRef.title} onChange={(e) => setNewRef({ ...newRef, title: e.target.value })} className="rc-input" />
+            <input type="text" aria-label="Authors" placeholder="Authors (comma-separated)" value={newRef.authors} onChange={(e) => setNewRef({ ...newRef, authors: e.target.value })} className="rc-input" />
+            <input type="number" aria-label="Year" placeholder="Year" value={newRef.year} onChange={(e) => setNewRef({ ...newRef, year: e.target.value })} className="rc-input" />
+            <input type="text" aria-label="DOI" placeholder="DOI (10.xxxx/xxxx)" value={newRef.doi} onChange={(e) => setNewRef({ ...newRef, doi: e.target.value })} className="rc-input" />
+            <input type="text" aria-label="arXiv ID" placeholder="arXiv ID" value={newRef.arxiv_id} onChange={(e) => setNewRef({ ...newRef, arxiv_id: e.target.value })} className="rc-input" />
           </div>
           <div className="flex gap-2">
-            <button onClick={handleAddRef} disabled={busyKey === '__add__'}
-              className="px-3 py-1 rounded text-xs font-medium"
-              style={{ backgroundColor: 'var(--color-success, #22c55e)', color: 'white', opacity: busyKey === '__add__' ? 0.5 : 1 }}
+            <button onClick={() => handleAddRef()} disabled={busyKey === '__add__'}
+              className="rc-btn rc-control rc-btn-primary"
               type="button"
             >{busyKey === '__add__' ? 'Adding…' : 'Save reference'}</button>
-            <button onClick={() => setShowAdd(false)} className="px-3 py-1 rounded text-xs font-medium border" type="button"
-              style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+            <button onClick={() => setShowAdd(false)} className="rc-btn rc-btn-outline rc-control" type="button"
             >Cancel</button>
           </div>
         </div>
@@ -782,11 +692,11 @@ export default function CorrectionsView({ references, isCheckComplete = false })
             color: 'var(--color-text-secondary)',
           }}
         >
-          <span style={{ fontWeight: 600 }}>
+          <span style={{ fontWeight: 500 }}>
             Removed ({removedRefs.length})
           </span>
           <span style={{ color: 'var(--color-text-muted)' }}>
-            — click Undo to put a reference back and re-verify.
+            Choose one to put it back and verify it again.
           </span>
           <div className="flex flex-wrap gap-1.5 ml-auto">
             {removedRefs.slice(0, 6).map(snap => {
@@ -797,16 +707,10 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                   key={snap._stashKey}
                   onClick={() => handleRestoreRef(snap)}
                   disabled={!!globalBusy}
-                  className="px-2 py-0.5 rounded-md"
-                  style={{
-                    border: '1px solid var(--color-border)',
-                    background: 'var(--color-bg-primary)',
-                    color: 'var(--color-text-secondary)',
-                    opacity: globalBusy ? 0.6 : 1,
-                  }}
+                  className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                   title={`Undo remove: ${label}`}
                 >
-                  ↺ {short}
+                  <Icon name="undo" size={12} /> {short}
                 </button>
               )
             })}
@@ -817,12 +721,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
             )}
             <button
               onClick={clearRemovedRefs}
-              className="px-2 py-0.5 rounded-md"
-              style={{
-                border: '1px solid transparent',
-                background: 'transparent',
-                color: 'var(--color-text-muted)',
-              }}
+              className="rc-btn rc-btn-sm rc-btn-ghost rc-control"
               title="Discard the undo list"
             >
               Clear
@@ -835,23 +734,23 @@ export default function CorrectionsView({ references, isCheckComplete = false })
       <div className="space-y-2">
         {filtered.map(({ ref, tags }, i) => {
           const key = keyFor(ref, i)
-          const decision = decisions[key]
+          const decision = decisionFor(ref, i)
+          const checking = rechecks.isRunning(key)
+          const hasFix = decision?.status === 'applied' || hasReferenceCorrection(ref)
           const correctedStr = renderCorrected(ref, i)
           const citedStr = renderCited(ref, i)
-          const changes = citedStr !== correctedStr
           const ops = showDiff && decision?.status !== 'edited' ? wordDiff(citedStr, correctedStr) : null
-          const tagBadges = Object.entries(CATEGORY_META).filter(([id]) => tags.has(id)).map(([id, m]) => ({ id, ...m }))
+          const tagBadges = CATEGORIES.filter(id => tags.has(id))
 
           const decisionTint =
-            decision?.status === 'applied' ? 'rgba(34,197,94,0.07)' :
-            decision?.status === 'rejected' ? 'rgba(148,163,184,0.07)' :
-            decision?.status === 'edited' ? 'rgba(59,130,246,0.07)' :
+            decision?.status === 'applied' ? 'var(--color-success-bg)' :
+            decision?.status === 'rejected' ? 'var(--color-bg-tertiary)' :
+            decision?.status === 'edited' ? 'var(--color-accent-muted)' :
             'transparent'
 
           return (
             <div key={key} tabIndex={-1} data-correction-title={ref.title || ''}
-              className="rounded-lg border overflow-hidden transition-colors"
-              style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-secondary)' }}
+              className="rc-card overflow-hidden"
             >
               <div className="px-3 py-1.5 text-xs flex items-center justify-between gap-2 flex-wrap"
                 style={{
@@ -860,107 +759,120 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                   borderBottom: '1px solid var(--color-border)',
                 }}>
                 <div className="flex items-center gap-2 min-w-0">
-                  <strong style={{ color: 'var(--color-text-primary)' }} className="truncate">
-                    [{typeof ref.index === 'number' ? ref.index + 1 : '?'}] {titleOrLabel(ref)}
-                  </strong>
-                  <div className="flex gap-1 flex-shrink-0">
-                    {tagBadges.map(t => (
-                      <span key={t.id} className="text-[10px] px-1.5 py-0.5 rounded-full"
-                        style={{ backgroundColor: t.color, color: 'white' }}>
-                        {t.label.replace(/s$/, '')}
+                  <span style={{ color: 'var(--color-text-primary)', fontWeight: 500 }} className="truncate" title={ref.title || undefined}>
+                    [{refNumber(ref, i)}] {titleOrLabel(ref)}
+                  </span>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    {tagBadges.map(id => (
+                      <span key={id} className="inline-flex items-center gap-1 text-xs" style={{ color: VERDICTS[id].color }}>
+                        <StatusMark status={id} size={14} decorative /> {VERDICTS[id].label}
                       </span>
                     ))}
                     {decision && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{
-                        backgroundColor:
-                          decision.status === 'applied' ? 'var(--color-success, #22c55e)' :
-                          decision.status === 'rejected' ? 'var(--color-text-muted, #94a3b8)' :
-                          'var(--color-accent, #3b82f6)',
-                        color: 'white',
-                      }}>
-                        {decision.status}
-                      </span>
+                      <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>· {decisionText(decision, getEffectiveReferenceStatus(ref, isCheckComplete))}</span>
+                    )}
+                    {checking && decision?.check !== 'running' && (
+                      <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>· checking again</span>
                     )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 flex-wrap">
-                  {(changes || decision) && <button onClick={() => applyAndReverify(ref, i)}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: decision?.status === 'applied' ? 'var(--color-success, #22c55e)' : 'var(--color-bg-primary)',
-                             color: decision?.status === 'applied' ? 'white' : 'var(--color-text-primary)',
-                             border: '1px solid var(--color-border)' }}
-                    type="button"
-                  >Apply fix</button>}
-                  <button onClick={() => rejectCorrection(ref, i, key)}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: decision?.status === 'rejected' ? 'var(--color-text-muted, #94a3b8)' : 'var(--color-bg-primary)',
-                             color: decision?.status === 'rejected' ? 'white' : 'var(--color-text-primary)',
-                             border: '1px solid var(--color-border)' }}
-                    type="button"
-                  >Don't apply</button>
-                  <button onClick={() => startEditing(key, correctedStr)}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: editingKey === key ? 'var(--color-accent, #3b82f6)' : 'var(--color-bg-primary)',
-                             color: editingKey === key ? 'white' : 'var(--color-text-primary)',
-                             border: '1px solid var(--color-border)' }}
+                  {hasFix && (
+                    <button onClick={() => applyFix(ref, i)} disabled={checking}
+                      className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={decision?.status === 'applied'}
+                      type="button"
+                    >Apply fix</button>
+                  )}
+                  {(hasFix || decision) && (
+                    <button onClick={() => rejectCorrection(ref, i)} disabled={checking}
+                      className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={decision?.status === 'rejected'}
+                      type="button"
+                    >Don't apply</button>
+                  )}
+                  <button onClick={() => startEditing(key, correctedStr)} disabled={checking}
+                    className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={editingKey === key}
                     type="button"
                   >Edit</button>
                   <button onClick={() => copy(key, correctedStr)}
-                    className="px-2 py-0.5 rounded text-xs"
-                    style={{ backgroundColor: 'var(--color-bg-primary)', color: 'var(--color-text-primary)', border: '1px solid var(--color-border)' }}
+                    className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                     type="button"
-                  >{copiedKey === key ? '✓' : 'Copy'}</button>
+                  >{copiedKey === key ? 'Copied' : 'Copy'}</button>
                   {(decision?.status === 'applied' || decision?.status === 'edited') && (
-                    <button onClick={() => restoreOriginal(ref, i)}
-                      className="px-2 py-0.5 rounded text-xs"
-                      style={{
-                        backgroundColor: 'var(--color-bg-primary)',
-                        color: 'var(--color-accent, #3b82f6)',
-                        border: '1px solid var(--color-border)',
-                      }}
+                    <button onClick={() => restoreOriginal(ref, i)} disabled={checking}
+                      className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                       type="button"
-                      title={originalSnapshots[key]
-                        ? 'Roll this fix back to the original cited values and re-verify.'
-                        : 'No snapshot available for this row — pressing Restore just clears the local decision; the stored ref keeps the fix.'}
-                    >↺ Restore</button>
+                      title={!decision.original ? 'Discard your edit' : 'Put the cited values back and check the reference again'}
+                    ><Icon name="undo" size={12} /> Restore</button>
                   )}
                   {tags.has('hallucination') && (() => {
-                    const ident = String(ref.id ?? ref.index ?? i)
+                    const ident = key
                     const suggesting = isSuggesting(ident)
                     const disabled = suggesting || !!globalBusy || !selectedCheckId
                     return (
                       <button onClick={() => handleSuggestAlt(ref, i)} disabled={disabled}
-                        className="px-2 py-0.5 rounded text-xs"
-                        style={{ backgroundColor: 'var(--color-hallucination, #a855f7)', color: 'white', opacity: disabled ? 0.5 : 1 }}
+                        className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                         type="button"
                         title="Search Semantic Scholar for real papers matching this title"
-                      >{suggesting ? '…' : 'Suggest alternative'}</button>
+                      >{suggesting ? 'Searching' : 'Suggest alternative'}</button>
                     )
                   })()}
                   {(() => {
-                    const ident = String(ref.id ?? ref.index ?? i)
+                    const ident = key
                     const removing = isRemoving(ident)
                     const disabled = removing || !!globalBusy || !selectedCheckId
                     return (
                       <button onClick={() => handleRemoveRef(ref, i)} disabled={disabled}
-                        className="px-2 py-0.5 rounded text-xs"
-                        style={{
-                          backgroundColor: 'var(--color-bg-primary)',
-                          color: 'var(--color-error, #ef4444)',
-                          border: '1px solid var(--color-border)',
-                          opacity: disabled ? 0.5 : 1,
-                        }}
+                        className="rc-btn rc-btn-sm rc-btn-danger rc-control"
                         type="button"
                         title="Drop this reference from the check (counters update live)"
-                      >{removing ? '…' : 'Remove'}</button>
+                      >{removing ? 'Removing' : 'Remove'}</button>
                     )
                   })()}
                 </div>
               </div>
 
+              {notice?.refId === key && <Notice tone={notice.tone} className="m-3" onDismiss={clearNotice}>{notice.text}</Notice>}
+              {suggestFor?.ref_id === key && (
+                <div role="status" className="p-3 border-b space-y-2">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="text-xs font-medium" style={{ color: 'var(--color-text-primary)' }}>
+                      Real-paper candidates for the flagged reference
+                      <span style={{ color: 'var(--color-text-secondary)' }}> (top {suggestFor.candidates.length})</span>
+                    </div>
+                    <button onClick={() => setSuggestFor(null)} className="rc-iconbtn rc-iconbtn-sm rc-control" type="button" aria-label="Close suggestions" title="Close suggestions"><Icon name="close" size={14} /></button>
+                  </div>
+                  {suggestFor.candidates.length === 0 ? (
+                    <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                      No matching paper was found. The cited title may be too generic, or the work may not be in the indexes searched (Semantic Scholar and Crossref).
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {suggestFor.candidates.map((c, j) => (
+                        <div key={j} className="flex items-start justify-between gap-2 p-2 rounded border"
+                          style={{ borderColor: 'var(--color-border)', backgroundColor: 'var(--color-bg-primary)' }}>
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-medium" style={{ color: 'var(--color-text-primary)' }}>{c.title}</div>
+                            <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                              {(c.authors || []).slice(0, 4).join(', ')}{(c.authors || []).length > 4 ? ', et al.' : ''}
+                              {c.year ? ` · ${c.year}` : ''}{c.doi ? ` · ${c.doi}` : ''}{c.source ? ` · ${{ semantic_scholar: 'Semantic Scholar', crossref: 'Crossref', llm: 'suggested by the language model' }[c.source] || c.source}` : ''}
+                            </div>
+                          </div>
+                          {c.url && (
+                            <a href={c.url} target="_blank" rel="noreferrer"
+                              className="text-xs flex-shrink-0">
+                              Open
+                            </a>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2" style={{ backgroundColor: decisionTint }}>
                 <div className="p-3" style={{ minWidth: 0 }}>
-                  <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--color-text-secondary)' }}>
+                  <div className="text-xs mb-1" style={{ color: 'var(--color-text-secondary)' }}>
                     As cited
                   </div>
                   <div style={{ color: 'var(--color-text-primary)' }}>
@@ -969,9 +881,10 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     )}
                   </div>
                   {(ref.errors || []).length > 0 && (
-                    <ul className="mt-2 text-[11px] list-disc list-inside" style={{ color: 'var(--color-error, #ef4444)' }}>
+                    <ul className="mt-2 text-xs list-disc list-inside">
                       {(ref.errors || []).slice(0, 4).map((e, j) => (
-                        <li key={j}>{formatIssueLine(e)}</li>
+                        // "Could not be verified" is not an error, so it is not red.
+                        <li key={j} style={{ color: e?.error_type === 'unverified' ? 'var(--color-text-secondary)' : 'var(--color-error)' }}>{formatIssueLine(e)}</li>
                       ))}
                     </ul>
                   )}
@@ -980,9 +893,9 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                   )}
                 </div>
                 <div className="p-3" style={{ borderLeft: '1px solid var(--color-border)', minWidth: 0 }}>
-                  <div className="text-[10px] uppercase tracking-wider mb-1 flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
-                    {changes || decision ? 'Suggested correction' : 'No correction to suggest'}
-                    {decision?.status === 'edited' && <span style={{ color: 'var(--color-accent, #3b82f6)' }}>(edited)</span>}
+                  <div className="text-xs mb-1 flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
+                    {hasFix || decision ? 'Suggested correction' : 'No correction to suggest'}
+                    {decision?.status === 'edited' && <span style={{ color: 'var(--color-accent)' }}>(edited)</span>}
                   </div>
                   {editingKey === key ? (
                     <div className="space-y-2">
@@ -999,22 +912,20 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                         }}
                       />
                       <div className="flex gap-2">
-                        <button onClick={() => saveEdit(key)}
-                          className="px-3 py-1 rounded text-xs font-medium"
-                          style={{ backgroundColor: 'var(--color-accent, #3b82f6)', color: 'white' }}
+                        <button onClick={() => saveEdit(key)} disabled={checking}
+                          className="rc-btn rc-control rc-btn-primary"
                           type="button"
                         >Save edit</button>
                         <button onClick={cancelEdit}
-                          className="px-3 py-1 rounded text-xs font-medium border"
-                          style={{ backgroundColor: 'var(--color-bg-primary)', borderColor: 'var(--color-border)', color: 'var(--color-text-primary)' }}
+                          className="rc-btn rc-control rc-btn-outline"
                           type="button"
                         >Cancel</button>
                       </div>
                     </div>
-                  ) : !changes && !decision ? (
-                    <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                      No source gave other values for this reference. Check it by hand.
-                    </div>
+                  ) : !hasFix && decision?.status !== 'edited' ? (
+                    <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                      No source gave other values for this reference, so there is nothing to apply. Use Edit to correct it yourself.
+                    </p>
                   ) : (
                     <div className="p-2 rounded" style={{
                       backgroundColor: 'var(--color-bg-primary)',

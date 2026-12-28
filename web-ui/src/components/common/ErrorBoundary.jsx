@@ -54,48 +54,40 @@ export default class ErrorBoundary extends Component {
   render() {
     if (!this.state.error) return this.props.children
     const card = {
-      maxWidth: 460, textAlign: 'center', padding: 24, borderRadius: 12,
-      background: 'var(--color-bg-secondary, #161b22)', border: '1px solid var(--color-border, #30363d)',
-    }
-    const btn = {
-      padding: '8px 14px', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer',
-    }
-    const secondaryBtn = {
-      ...btn, background: 'transparent', color: 'var(--color-text-secondary, #c9d1d9)',
-      border: '1px solid var(--color-border, #30363d)',
+      maxWidth: 460, padding: 24, borderRadius: 12,
+      background: 'var(--color-surface)', border: '1px solid var(--color-border)',
     }
     return (
       <div style={{
         minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24,
-        background: 'var(--color-bg-primary, #0d1117)', color: 'var(--color-text-primary, #e6edf3)',
+        background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)',
       }}>
         <div style={card}>
-          <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 8 }}>Something went wrong</div>
-          <p style={{ fontSize: 13, color: 'var(--color-text-muted, #8b949e)', lineHeight: 1.5, marginBottom: 16 }}>
-            A part of the app hit an unexpected error. Your checks are saved — try again, or reload the window.
+          <h1 className="rc-paper-title" style={{ marginBottom: 8 }}>Something went wrong</h1>
+          <p style={{ fontSize: 13, color: 'var(--color-text-muted)', lineHeight: 1.5, marginBottom: 16 }}>
+            A part of the app hit an unexpected error. Your checks are saved. Try again, or reload the window.
           </p>
           <pre style={{
             fontSize: 11, textAlign: 'left', overflow: 'auto', maxHeight: 120, padding: 8, borderRadius: 8,
-            background: 'var(--color-bg-primary, #0d1117)', border: '1px solid var(--color-border, #30363d)',
-            color: 'var(--color-error, #ef4444)', marginBottom: 16, whiteSpace: 'pre-wrap',
+            background: 'var(--color-bg-primary)', border: '1px solid var(--color-border)',
+            color: 'var(--color-error)', marginBottom: 16, whiteSpace: 'pre-wrap',
           }}>{String(this.state.error?.message || this.state.error)}</pre>
           {this.state.crashSaved && (
-            <p data-testid="crash-saved" style={{ fontSize: 12, color: 'var(--color-text-muted, #8b949e)', marginBottom: 12 }}>
-              A crash report was saved on this computer (Settings → Crash reports). Nothing was sent anywhere.
+            <p data-testid="crash-saved" style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
+              A crash report was saved on this computer (Settings, General, Crash reports). Nothing was sent anywhere.
             </p>
           )}
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button type="button" onClick={this.handleReset}
-              style={{ ...btn, background: 'var(--color-accent, #10b981)', color: '#fff', border: 'none' }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" onClick={this.handleReset} className="rc-btn rc-btn-form rc-btn-primary rc-control">
               Try again
             </button>
-            <button type="button" onClick={() => window.location.reload()} style={secondaryBtn}>
+            <button type="button" onClick={() => window.location.reload()} className="rc-btn rc-btn-form rc-btn-outline rc-control">
               Reload
             </button>
             {this.state.crashReport && (
-              <button type="button" onClick={this.handleCopy} style={secondaryBtn}
+              <button type="button" onClick={this.handleCopy} className="rc-btn rc-btn-form rc-btn-outline rc-control"
                 title="Copy the redacted crash report to paste into a bug report">
-                {this.state.copied ? '✓ Copied' : 'Copy report'}
+                {this.state.copied ? 'Copied' : 'Copy report'}
               </button>
             )}
           </div>

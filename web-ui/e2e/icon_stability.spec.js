@@ -119,12 +119,12 @@ test('icons never regress: verified refs never show clock/unchecked', async ({ p
   let state = await page.evaluate(() => {
     const cards = document.querySelectorAll('.divide-y > div');
     return Array.from(cards).map(card => {
-      const title = card.querySelector('.font-bold')?.textContent?.trim() || '';
-      const hasClock = card.querySelector('svg path[d*="M12 7v5l3 2"]') !== null;
-      const hasDash = card.querySelector('svg path[d="M8 12h8"]') !== null;
+      const title = card.querySelector('.rc-ref-title')?.textContent?.trim() || '';
+      const hasClock = card.querySelector('.rc-ref-mark[data-status="pending"]') !== null;
+      const hasDash = card.querySelector('.rc-ref-mark[data-status="unchecked"]') !== null;
       const hasSpinner = card.querySelectorAll('svg.animate-spin').length > 0;
-      const hasCheckmark = card.querySelector('svg circle[fill="var(--color-success)"]') !== null;
-      const hasErrorIcon = card.querySelector('svg circle[fill="var(--color-error)"]') !== null;
+      const hasCheckmark = card.querySelector('.rc-ref-mark[data-status="verified"]') !== null;
+      const hasErrorIcon = card.querySelector('.rc-ref-mark[data-status="error"]') !== null;
       return { title: title.substring(0, 20), hasClock, hasDash, hasSpinner, hasCheckmark, hasErrorIcon };
     });
   });
@@ -171,9 +171,9 @@ test('icons never regress: verified refs never show clock/unchecked', async ({ p
   state = await page.evaluate(() => {
     const cards = document.querySelectorAll('.divide-y > div');
     return Array.from(cards).map(card => {
-      const title = card.querySelector('.font-bold')?.textContent?.trim() || '';
-      const hasClock = card.querySelector('svg path[d*="M12 7v5l3 2"]') !== null;
-      const hasDash = card.querySelector('svg path[d="M8 12h8"]') !== null;
+      const title = card.querySelector('.rc-ref-title')?.textContent?.trim() || '';
+      const hasClock = card.querySelector('.rc-ref-mark[data-status="pending"]') !== null;
+      const hasDash = card.querySelector('.rc-ref-mark[data-status="unchecked"]') !== null;
       const hasSpinner = card.querySelectorAll('svg.animate-spin').length > 0;
       return { title: title.substring(0, 20), hasClock, hasDash, hasSpinner };
     });
@@ -198,13 +198,13 @@ test('icons never regress: verified refs never show clock/unchecked', async ({ p
   state = await page.evaluate(() => {
     const cards = document.querySelectorAll('.divide-y > div');
     return Array.from(cards).map(card => {
-      const title = card.querySelector('.font-bold')?.textContent?.trim() || '';
-      const hasClock = card.querySelector('svg path[d*="M12 7v5l3 2"]') !== null;
-      const hasDash = card.querySelector('svg path[d="M8 12h8"]') !== null;
+      const title = card.querySelector('.rc-ref-title')?.textContent?.trim() || '';
+      const hasClock = card.querySelector('.rc-ref-mark[data-status="pending"]') !== null;
+      const hasDash = card.querySelector('.rc-ref-mark[data-status="unchecked"]') !== null;
       const hasSpinner = card.querySelectorAll('svg.animate-spin').length > 0;
-      const hasCheckmark = card.querySelector('svg circle[fill="var(--color-success)"]') !== null;
-      const hasErrorIcon = card.querySelector('svg circle[fill="var(--color-error)"]') !== null;
-      const hasQuestionMark = Array.from(card.querySelectorAll('svg text')).some(t => t.textContent === '?');
+      const hasCheckmark = card.querySelector('.rc-ref-mark[data-status="verified"]') !== null;
+      const hasErrorIcon = card.querySelector('.rc-ref-mark[data-status="error"]') !== null;
+      const hasQuestionMark = card.querySelector('.rc-ref-mark[data-status="unverified"]') !== null;
       return { title: title.substring(0, 20), hasClock, hasDash, hasSpinner, hasCheckmark, hasErrorIcon, hasQuestionMark };
     });
   });

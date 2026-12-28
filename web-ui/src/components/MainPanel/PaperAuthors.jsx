@@ -24,11 +24,11 @@ export default function PaperAuthors({ checkId }) {
 
   const authors = result.data?.authors || []
   return (
-    <div className="text-sm mt-1" style={{ color: 'var(--color-text-secondary)' }}>
+    <div className="text-[13px] mt-1" style={{ color: 'var(--color-text-secondary)' }}>
       {result.loading ? (
         <span role="status">Preloading paper authors and profiles...</span>
       ) : result.error ? (
-        <span role="alert">{result.error}</span>
+        <span role="alert">Author details unavailable. {result.error}</span>
       ) : result.data?.available && authors.length > 0 ? (
         <div aria-label="Paper authors">
           <AuthorsLine
@@ -43,7 +43,7 @@ export default function PaperAuthors({ checkId }) {
       )}
       {!result.loading && (!result.data?.available || result.error) && (
         <button type="button" onClick={() => setAttempt(value => value + 1)}
-          className="ml-2 underline" style={{ color: 'var(--color-accent)' }}>
+          className="rc-text-btn ml-2">
           Retry author lookup
         </button>
       )}

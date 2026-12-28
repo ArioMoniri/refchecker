@@ -150,9 +150,9 @@ export default function UpdateBanner() {
       role="status"
       aria-label="Update available"
       data-testid="update-banner"
-      className="px-4 lg:px-6 py-2 border-b text-sm"
+      className="px-4 lg:px-6 py-2 border-b text-[13px]"
       style={{
-        backgroundColor: 'var(--color-bg-tertiary)',
+        backgroundColor: 'var(--color-surface)',
         borderColor: 'var(--color-border)',
         color: 'var(--color-text-primary)',
       }}
@@ -170,7 +170,7 @@ export default function UpdateBanner() {
             onClick={() => setNotesOpen((o) => !o)}
             aria-expanded={notesOpen}
             className="underline"
-            style={{ color: 'var(--color-accent, #3b82f6)' }}
+            style={{ color: 'var(--color-accent-text)' }}
           >
             {notesOpen ? "Hide what's new" : "What's new"}
           </button>
@@ -179,7 +179,7 @@ export default function UpdateBanner() {
           {progressText && (
             <span
               data-testid="update-progress"
-              style={{ color: install?.phase === 'error' ? 'var(--color-error, #ef4444)' : 'var(--color-text-secondary)' }}
+              style={{ color: install?.phase === 'error' ? 'var(--color-error)' : 'var(--color-text-secondary)' }}
             >
               {progressText}
             </span>
@@ -205,8 +205,8 @@ export default function UpdateBanner() {
               {i > 0 && <span>or</span>}
               <code
                 style={{
-                  fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
-                  background: 'var(--color-bg-primary)', borderRadius: 4, padding: '0 6px',
+                  fontFamily: 'var(--font-mono)', fontSize: 12,
+                  background: 'var(--color-bg-tertiary)', borderRadius: 4, padding: '2px 6px',
                 }}
               >
                 {cmd}

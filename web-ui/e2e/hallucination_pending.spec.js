@@ -103,13 +103,13 @@ async function captureCardStates(page) {
     const cards = document.querySelectorAll('.divide-y > div');
     const result = [];
     for (const card of cards) {
-      const title = card.querySelector('.font-bold')?.textContent?.trim() || '';
+      const title = card.querySelector('.rc-ref-title')?.textContent?.trim() || '';
       const hasSpinner = card.querySelectorAll('svg.animate-spin').length > 0;
-      const hasQuestionMark = Array.from(card.querySelectorAll('svg text')).some(t => t.textContent === '?');
-      const hasCheckmark = card.querySelector('svg circle[fill="var(--color-success)"]') !== null;
-      const hasErrorIcon = card.querySelector('svg circle[fill="var(--color-error)"]') !== null;
-      const hasClock = card.querySelector('svg path[d*="M12 7v5l3 2"]') !== null;
-      const hasDash = card.querySelector('svg path[d="M8 12h8"]') !== null;
+      const hasQuestionMark = card.querySelector('.rc-ref-mark[data-status="unverified"]') !== null;
+      const hasCheckmark = card.querySelector('.rc-ref-mark[data-status="verified"]') !== null;
+      const hasErrorIcon = card.querySelector('.rc-ref-mark[data-status="error"]') !== null;
+      const hasClock = card.querySelector('.rc-ref-mark[data-status="pending"]') !== null;
+      const hasDash = card.querySelector('.rc-ref-mark[data-status="unchecked"]') !== null;
       const hasAwaitingText = card.textContent?.includes('Awaiting LLM') || false;
       const hasCheckingText = card.textContent?.includes('Checking for hallucination') || false;
       const hasUnverifiedMsg = card.textContent?.includes('Could not verify') || false;

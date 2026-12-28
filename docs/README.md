@@ -8,6 +8,12 @@ Canonical project documentation lives in this directory.
 - [Feature Guide & Access-Method Matrix](FEATURES.md) — per-feature guides across web / desktop / CLI / API, with CLI usage examples that match `refchecker-webui check --help`
 - [Multi-User & Teams Setup](MULTIUSER.md) — enable accounts, Teams, and presence from the in-app form (hot-reload) or via environment variables
 - [Web UI Guide](web-ui.md) — setup, runtime modes, API-backed and local database configuration, API surface, the `refchecker-webui check` single-paper CLI, and troubleshooting
+- [Citation Check](CITATION_CHECK.md) — whether cited works exist and support the sentences that cite them: how it works, limits, cost and how to measure it
+- [Full-Text Finder](FULLTEXT_FINDER.md) — open-access copies and supplementary files, with the answer of every source
+- [Dataset Curator](DATASET_CURATOR.md) — a table extracted from papers, with the source of every value
+- [Kinds of References](REFERENCE-KINDS.md) — citation strings, title repair, kinds of "not found" and the optional sources
+- [Research Runs](RESEARCH.md) — audits of many papers: export files, validation sheets and benchmarks
+- [Design System](DESIGN_SYSTEM.md) — tokens, parts and rules of the interface
 - [Testing Guide](testing.md) — suite structure, recommended pytest commands, markers, and debugging workflow
 - [Release Notes](RELEASE-NOTES.md) — highlights for each recent desktop-app and engine release
 

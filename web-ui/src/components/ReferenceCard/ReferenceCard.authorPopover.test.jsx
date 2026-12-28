@@ -101,7 +101,7 @@ describe('ReferenceCard author popover — dismissal', () => {
     expect(screen.getByRole('tooltip')).toBeInTheDocument()
   })
 
-  it('closes when a document-level mousemove lands outside both elements', async () => {
+  it('closes while the pointer keeps moving outside both elements', async () => {
     render(<ReferenceCard reference={REF} index={3} />)
 
     fireEvent.mouseEnter(authorEl())
@@ -109,10 +109,10 @@ describe('ReferenceCard author popover — dismissal', () => {
 
     // Safety net for a mouseleave that never fires (fast pointer, re-render,
     // anchor scrolled out from under the cursor).
-    fireEvent.mouseMove(document.body)
-    await waitFor(
-      () => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument(),
-      { timeout: 1500 },
-    )
+    // The pointer keeps moving: that must not postpone the close.
+    await waitFor(() => {
+      fireEvent.mouseMove(document.body)
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    }, { timeout: 1500, interval: 50 })
   })
 })

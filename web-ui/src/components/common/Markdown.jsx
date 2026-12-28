@@ -28,7 +28,7 @@ function renderInline(text, kp) {
     // inline code
     { re: /`([^`]+)`/, make: (m) => (
       <code key={`${kp}-${key}`} style={{
-        fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+        fontFamily: 'var(--font-mono)',
         background: 'var(--color-bg-tertiary)', borderRadius: 4, padding: '0 4px', fontSize: '0.92em',
       }}>{m[1]}</code>
     ) },
@@ -38,7 +38,7 @@ function renderInline(text, kp) {
       if (!href) return <React.Fragment key={`${kp}-${key}`}>{m[0]}</React.Fragment>
       return (
         <a key={`${kp}-${key}`} href={href} target="_blank" rel="noopener noreferrer"
-          style={{ color: 'var(--color-accent, #3b82f6)', textDecoration: 'underline' }}>
+          style={{ color: 'var(--color-accent)', textDecoration: 'underline' }}>
           {renderInline(m[1], `${kp}-${key}l`)}
         </a>
       )
@@ -94,7 +94,7 @@ function parseBlocks(src) {
         <pre key={`b${k++}`} style={{
           background: 'var(--color-bg-tertiary)', borderRadius: 6, padding: '8px 10px',
           overflowX: 'auto', margin: '6px 0', fontSize: '0.85em',
-          fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+          fontFamily: 'var(--font-mono)',
         }}><code>{body.join('\n')}</code></pre>
       )
       continue
@@ -109,7 +109,7 @@ function parseBlocks(src) {
       const level = h[1].length
       const size = [null, '1.25em', '1.15em', '1.05em', '1em', '0.95em', '0.9em'][level]
       blocks.push(
-        <div key={`b${k++}`} style={{ fontWeight: 700, fontSize: size, margin: '8px 0 4px' }}>
+        <div key={`b${k++}`} style={{ fontWeight: 600, fontSize: size, margin: '8px 0 4px' }}>
           {renderInline(h[2], `b${k}`)}
         </div>
       )

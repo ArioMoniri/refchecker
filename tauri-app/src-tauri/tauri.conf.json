@@ -124,6 +124,9 @@
       }
     },
     "linux": {
+      "rpm": {
+        "compression": { "type": "none" }
+      },
       "deb": {
         "depends": []
       },

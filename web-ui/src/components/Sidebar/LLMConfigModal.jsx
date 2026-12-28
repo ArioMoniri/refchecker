@@ -477,12 +477,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
             name="provider"
             value={formData.provider}
             onChange={handleProviderChange}
-            className="w-full px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
-            style={{
-              backgroundColor: 'var(--color-bg-secondary)',
-              borderColor: 'var(--color-border)',
-              color: 'var(--color-text-primary)',
-            }}
+            className="rc-select"
           >
             {availableProviders.map(p => (
               <option key={p.id} value={p.id}>{p.name}</option>
@@ -557,7 +552,8 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
             error={modelError}
             note={modelNote}
             onRefresh={() => fetchModels({ refresh: true })}
-            placeholder={selectedProvider?.defaultModel || 'Default model'}
+            defaultModel={serverDefaultModel?.provider === formData.provider ? serverDefaultModel.model : null}
+            placeholder={selectedProvider?.defaultModel || 'Provider default'}
           />
         </div>
 
@@ -595,12 +591,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
               onChange={handleChange}
               onBlur={handleCredentialBlur}
               placeholder={editConfig ? '••••••••' : hasReusableProviderKey ? 'Reuse existing provider key' : 'Enter API key'}
-              className="w-full px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
-              style={{
-                backgroundColor: 'var(--color-bg-secondary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
+              className="rc-input"
             />
             <p 
               className="mt-1 text-xs"
@@ -647,12 +638,7 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
               onChange={handleChange}
               onBlur={handleCredentialBlur}
               placeholder={formData.provider === 'vllm' ? 'http://localhost:8000' : formData.provider === 'litellm' ? 'Only for self-hosted or Azure models' : 'https://your-resource.openai.azure.com'}
-              className="w-full px-3 py-2 rounded-lg border focus:outline-none focus:ring-2"
-              style={{
-                backgroundColor: 'var(--color-bg-secondary)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
+              className="rc-input"
             />
           </div>
         )}
@@ -678,13 +664,13 @@ export default function LLMConfigModal({ isOpen, onClose, editConfig = null, pre
           <div
             className="p-3 rounded-lg border text-sm"
             style={{
-              backgroundColor: testResult.ok ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)',
-              borderColor: testResult.ok ? 'var(--color-success, #22c55e)' : 'var(--color-error, #ef4444)',
-              color: testResult.ok ? 'var(--color-success, #22c55e)' : 'var(--color-error, #ef4444)',
+              backgroundColor: testResult.ok ? 'var(--color-success-bg)' : 'var(--color-error-bg)',
+              borderColor: testResult.ok ? 'var(--color-success)' : 'var(--color-error)',
+              color: testResult.ok ? 'var(--color-success)' : 'var(--color-error)',
               wordBreak: 'break-word',
             }}
           >
-            {testResult.ok ? '✓ ' : '✗ '}{testResult.message}
+            {testResult.message}
           </div>
         )}
 
