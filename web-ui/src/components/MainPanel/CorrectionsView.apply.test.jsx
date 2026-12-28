@@ -10,6 +10,7 @@ import CorrectionsView from './CorrectionsView'
 import HealthBadge from './HealthBadge'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { useHistoryStore } from '../../stores/useHistoryStore'
+import { useRecheckStore } from '../../stores/useRecheckStore'
 import { useStyleStore } from '../../stores/useStyleStore'
 import { withServerRefIds } from '../../utils/referenceIdentity'
 
@@ -27,7 +28,7 @@ const REFS = [
 function Results() {
   const check = useHistoryStore((s) => s.selectedCheck)
   const rows = check.results.map((r, index) => ({ ...r, index }))
-  return <><HealthBadge references={rows} /><CorrectionsView references={rows} isCheckComplete /></>
+  return <><HealthBadge references={rows} /><CorrectionsView key={check.id} references={rows} isCheckComplete /></>
 }
 const card = (title) => within(screen.getByText(new RegExp(`\\] ${title}`)).closest('.rc-card'))
 const health = () => screen.getByRole('img', { name: /Citation health/ }).textContent
@@ -38,6 +39,7 @@ beforeEach(() => {
   downloadAsFile.mockReset()
   useCheckStore.setState({ currentCheckId: null, references: [], statusFilter: [], status: 'idle' })
   useStyleStore.setState({ format: 'plaintext', styleOptions: {} })
+  useRecheckStore.setState({ running: {} })
   useHistoryStore.setState({
     selectedCheckId: 7, history: [], detailCache: {},
     selectedCheck: { id: 7, status: 'completed', total_refs: 4, processed_refs: 4, results: withServerRefIds(REFS) },
@@ -112,6 +114,88 @@ describe('applying corrections', () => {
     expect(api.verifyReferenceInCheck).toHaveBeenLastCalledWith(7, '2', { overrides: expect.objectContaining({ year: 2016 }) })
     await waitFor(() => expect(health()).toBe(before))
     expect(useHistoryStore.getState().selectedCheck.results[1]).toMatchObject({ year: 2016, status: 'warning' })
+  })
+})
+
+describe('while a reference is being checked again', () => {
+  // Every request waits until the test answers it.
+  let answers
+  beforeEach(() => {
+    answers = []
+    api.verifyReferenceInCheck.mockImplementation(() => new Promise((resolve) => { answers.push((reference) => resolve({ data: { reference } })) }))
+  })
+  const apply = () => fireEvent.click(card('Wrong year study').getByRole('button', { name: 'Apply fix' }))
+  const stored = () => useHistoryStore.getState()
+
+  it('the answer goes to the check it was asked for, not to the one now open', async () => {
+    const own = stored().selectedCheck
+    const other = { id: 8, status: 'cancelled', results: withServerRefIds([{ index: 1, title: 'Other one' }, { index: 2, title: 'Other two', status: 'pending' }]) }
+    useHistoryStore.setState({ history: [own, other], detailCache: { 7: { check: own }, 8: { check: other } } })
+    render(<Results />)
+    apply()
+    act(() => useHistoryStore.setState({ selectedCheckId: 8, selectedCheck: other }))
+    await act(async () => { answers[0](yearFixed) })
+
+    expect(stored().selectedCheck).toEqual(other)
+    expect(stored().history[1]).toEqual(other)
+    expect(stored().detailCache[8]).toEqual({ check: other })
+    // Check 7 has the answer, and its cached copy from before is gone.
+    expect(stored().history[0].results[1]).toMatchObject({ year: 2015, status: 'verified' })
+    expect(stored().detailCache[7]).toBeUndefined()
+  })
+
+  it('nothing can cross it: not Reset, not Restore, not after opening another check and coming back', async () => {
+    render(<Results />)
+    apply()
+    const locked = () => {
+      expect(screen.getByRole('button', { name: 'Apply all visible' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Reset decisions' })).toBeDisabled()
+      for (const name of ['Apply fix', "Don't apply", 'Edit']) expect(card('Wrong year study').getByRole('button', { name })).toBeDisabled()
+    }
+    locked()
+    expect(card('Wrong year study').getByRole('button', { name: /Restore/ })).toBeDisabled()
+
+    const own = stored().selectedCheck
+    act(() => useHistoryStore.setState({ selectedCheckId: 8, selectedCheck: { id: 8, results: [] } }))
+    act(() => useHistoryStore.setState({ selectedCheckId: 7, selectedCheck: own }))
+    locked()
+    expect(card('Wrong year study').getByText(/checking again/)).toBeInTheDocument()
+  })
+
+  it('Reset waits for the answer, then restores the cited values, and no fix can cross the restoring request', async () => {
+    render(<Results />)
+    apply()
+    await act(async () => { answers[0](yearFixed) })
+    fireEvent.click(screen.getByRole('button', { name: 'Reset decisions' }))
+    expect(stored().selectedCheck.results[1]).toMatchObject({ year: 2016, status: 'warning' })
+    expect(card('Wrong year study').getByRole('button', { name: 'Apply fix' })).toBeDisabled()
+    await act(async () => { answers[1](REFS[1]) })
+    expect(stored().selectedCheck.results[1]).toMatchObject({ year: 2016, status: 'warning' })
+    expect(card('Wrong year study').getByRole('button', { name: 'Apply fix' })).toBeEnabled()
+    expect(api.verifyReferenceInCheck).toHaveBeenCalledTimes(2)
+  })
+
+  it('"Apply all visible" holds the rows still waiting for their turn, too', async () => {
+    const many = Array.from({ length: 6 }, (_, i) => ({ ...REFS[1], index: i + 1, title: `Queued study ${i + 1}` }))
+    useHistoryStore.setState({ selectedCheck: { id: 7, status: 'completed', results: withServerRefIds(many) } })
+    render(<Results />)
+    fireEvent.click(screen.getByRole('button', { name: 'Apply all visible' }))
+    expect(api.verifyReferenceInCheck).toHaveBeenCalledTimes(4)
+    expect(card('Queued study 6').getByRole('button', { name: "Don't apply" })).toBeDisabled()
+    for (let i = 0; i < 6; i += 1) await act(async () => { answers[i]({ ...many[i], year: 2015, status: 'verified', warnings: [] }) })
+    expect(api.verifyReferenceInCheck).toHaveBeenCalledTimes(6)
+    expect(screen.getByRole('button', { name: 'Reset decisions' })).toBeEnabled()
+  })
+
+  it('an edit made after a fix keeps the way back to the cited values', async () => {
+    render(<Results />)
+    apply()
+    await act(async () => { answers[0](yearFixed) })
+    fireEvent.click(card('Wrong year study').getByRole('button', { name: 'Edit' }))
+    fireEvent.click(card('Wrong year study').getByRole('button', { name: 'Save edit' }))
+    fireEvent.click(card('Wrong year study').getByRole('button', { name: /Restore/ }))
+    expect(stored().selectedCheck.results[1]).toMatchObject({ year: 2016, status: 'warning' })
+    expect(api.verifyReferenceInCheck).toHaveBeenLastCalledWith(7, '2', { overrides: expect.objectContaining({ year: 2016 }) })
   })
 })
 

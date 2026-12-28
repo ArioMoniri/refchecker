@@ -473,6 +473,7 @@ export default function MainPanel({ banner = null }) {
                 key={`corrections-${selectedCheckId}`}
                 references={displayRefs}
                 isCheckComplete={hasEnded}
+                runStatus={isInProgress ? 'in_progress' : displayStatus}
               />
             </div>
             <div style={{ display: resultsTab === 'graph' ? 'block' : 'none' }}>

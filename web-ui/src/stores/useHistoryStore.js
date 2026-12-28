@@ -714,23 +714,22 @@ export const useHistoryStore = create((set, get) => ({
     get().selectBatch(batchId)
   },
 
-  // Replace one row of the selected check, found by the id the server knows it
-  // by. The history entry holds its own copy, which a later visit would show.
-  patchReference: (refId, update) => {
+  // Replace one row of one check, found by the id the server knows it by. The
+  // check need not be the one on screen: an answer can arrive after the reader
+  // opened another, where the same id is a different reference. The history
+  // entry holds its own copy, which a later visit would show.
+  patchReference: (checkId, refId, update) => {
     set(state => {
-      const check = state.selectedCheck
-      if (!check || !Array.isArray(check.results)) return {}
-      const patch = (results) => (Array.isArray(results)
-        ? results.map((r, i) => (
-          refRequestId(r, i) === String(refId) ? { ...update(r), index: r.index, server_ref_id: r.server_ref_id } : r
-        ))
-        : results)
-      const { [check.id]: _stale, ...detailCache } = state.detailCache
-      return {
-        selectedCheck: { ...check, results: patch(check.results) },
-        history: state.history.map(h => (h.id === check.id && h.results ? { ...h, results: patch(h.results) } : h)),
-        detailCache,
-      }
+      const patch = (check) => (check?.id === checkId && Array.isArray(check.results)
+        ? {
+            ...check,
+            results: check.results.map((r, i) => (
+              refRequestId(r, i) === String(refId) ? { ...update(r), index: r.index, server_ref_id: r.server_ref_id } : r
+            )),
+          }
+        : check)
+      const { [checkId]: _stale, ...detailCache } = state.detailCache
+      return { selectedCheck: patch(state.selectedCheck), history: state.history.map(patch), detailCache }
     })
   },
 
@@ -738,9 +737,9 @@ export const useHistoryStore = create((set, get) => ({
   // HealthBadge / list move the instant the user clicks Remove (displayRefs
   // reads selectedCheck.results for non-current checks). reloadCheck() reconciles
   // with the server afterwards.
-  optimisticRemoveReference: (refId) => {
+  optimisticRemoveReference: (checkId, refId) => {
     const { selectedCheck } = get()
-    if (!selectedCheck || !Array.isArray(selectedCheck.results)) return
+    if (selectedCheck?.id !== checkId || !Array.isArray(selectedCheck.results)) return
     const next = selectedCheck.results.filter((r, i) => refRequestId(r, i) !== String(refId))
     if (next.length !== selectedCheck.results.length) {
       set({ selectedCheck: { ...selectedCheck, results: next } })

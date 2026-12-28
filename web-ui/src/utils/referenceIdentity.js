@@ -10,11 +10,13 @@
 const isSet = (value) => value !== null && value !== undefined && value !== ''
 
 // Stored results can come from older versions; an empty entry in a list of
-// issues says nothing and would stop the page.
-const withoutEmptyIssues = (ref) => {
+// issues, or something that is not a list, cannot be shown and would stop the
+// page. The reference keeps its stored status.
+const withoutUnreadableIssues = (ref) => {
   const clean = {}
   for (const field of ['errors', 'warnings', 'suggestions']) {
-    if (Array.isArray(ref[field]) && ref[field].some((issue) => !issue)) clean[field] = ref[field].filter(Boolean)
+    if (isSet(ref[field]) && !Array.isArray(ref[field])) clean[field] = []
+    else if (Array.isArray(ref[field]) && ref[field].some((issue) => !issue)) clean[field] = ref[field].filter(Boolean)
   }
   return clean
 }
@@ -39,7 +41,7 @@ export function withServerRefIds(results) {
     const byId = isSet(r.id) && ids.get(String(r.id)) === 1
     const byIndex = isSet(r.index) && indexes.get(String(r.index)) === 1 && !ids.has(String(r.index))
     // No number of its own, or a shared one: name the position outright.
-    return { ...r, ...withoutEmptyIssues(r), server_ref_id: byId ? String(r.id) : byIndex ? String(r.index) : `pos:${position}` }
+    return { ...r, ...withoutUnreadableIssues(r), server_ref_id: byId ? String(r.id) : byIndex ? String(r.index) : `pos:${position}` }
   })
 }
 

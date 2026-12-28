@@ -17,6 +17,11 @@ describe('withServerRefIds', () => {
   it('drops empty issues that would stop the page', () => {
     expect(withServerRefIds([{ index: 1, errors: [null, { error_type: 'year' }] }])[0].errors).toEqual([{ error_type: 'year' }])
   })
+  it('replaces an issue list that is not a list, and leaves a missing one missing', () => {
+    const [ref] = withServerRefIds([{ index: 1, status: 'warning', errors: {}, warnings: 'oops' }])
+    expect(ref).toMatchObject({ status: 'warning', errors: [], warnings: [] })
+    expect(ref).not.toHaveProperty('suggestions')
+  })
 })
 
 describe('refRequestId', () => {

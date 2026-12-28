@@ -89,6 +89,10 @@ the reason.
   `refRequestId` for the server, which counts from 1 and keeps gaps after a removal. Never send
   `ref.index`: it is the position on screen.
 - What an action answers, an error or a list of suggestions, opens in the row it was started from.
+- An answer belongs to the check it was asked for. The reader may have opened another one since, where
+  the same number is a different reference: pass the check id along and drop what cannot be shown.
+- One request per reference at a time. `stores/useRecheckStore.js` knows which references are being
+  checked again; while one is, every action that would change it is disabled, in every tab.
 - Refreshing the open check leaves it on screen until the new data is there.
 - `CardBoundary` keeps one reference that cannot be drawn from taking the page with it.
 

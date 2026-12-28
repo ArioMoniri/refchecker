@@ -7,6 +7,7 @@ import {
 } from '../utils/api'
 import { useHistoryStore } from '../stores/useHistoryStore'
 import { useCheckStore } from '../stores/useCheckStore'
+import { useRecheckStore, useRunningRechecks } from '../stores/useRecheckStore'
 import { refNumber, refRequestId } from '../utils/referenceIdentity'
 
 /** Why a request failed, in words for the reader. */
@@ -17,11 +18,11 @@ export function failureReason(error) {
 }
 
 /**
- * Replace one row in whatever holds it. The live store is touched only when it
- * is showing the same check: its row numbers mean nothing for another one.
+ * Replace one row of one check in whatever holds it. Row numbers mean nothing
+ * for another check, and the reader may have opened one since.
  */
 export function patchReferenceRow(checkId, refId, update) {
-  useHistoryStore.getState().patchReference?.(refId, update)
+  useHistoryStore.getState().patchReference?.(checkId, refId, update)
   const live = useCheckStore.getState()
   if (live.currentCheckId === checkId) live.patchReference?.(refId, update)
 }
@@ -48,8 +49,8 @@ export default function useReferenceActions() {
   // Per-action in-flight tracking, so Re-verify and Suggest-alternative
   // (and Remove) on the same row don't clobber each other's busy
   // indicators when the user fires them concurrently (#18). Each Set
-  // holds the row idents currently running that action.
-  const [reverifyBusy, setReverifyBusy] = useState(() => new Set())
+  // holds the rows (check and reference) currently running that action.
+  // Re-verify is tracked in useRecheckStore, shared with the corrections.
   const [suggestBusy, setSuggestBusy] = useState(() => new Set())
   const [removeBusy, setRemoveBusy] = useState(() => new Set())
   // Global busy slot: '__add__' while Add-reference is in flight,
@@ -70,7 +71,14 @@ export default function useReferenceActions() {
   // {tone: 'error'|'info', text, refId}. With a refId the view shows it in that
   // row, where the reader clicked; without one, above the list.
   const [notice, setNotice] = useState(null)
+  const rechecks = useRunningRechecks(selectedCheckId)
+  const rowKey = (ident) => `${selectedCheckId}:${ident}`
+  // Every handler closes over the check it was started in. A panel, notice or
+  // undo entry that arrives after the reader opened another check is dropped:
+  // there it would name, and act on, a different reference.
+  const isStillOpen = () => useHistoryStore.getState().selectedCheckId === selectedCheckId
   const fail = (what, e, refId = null) => {
+    if (!isStillOpen()) return
     const reason = failureReason(e)
     setNotice({ tone: 'error', text: reason ? `${what}. ${reason}` : `${what}.`, refId })
   }
@@ -83,7 +91,7 @@ export default function useReferenceActions() {
 
   const reloadCheck = async () => {
     // The reader may have moved on to another check during a slow request.
-    if (!selectedCheckId || useHistoryStore.getState().selectedCheckId !== selectedCheckId) return
+    if (!selectedCheckId || !isStillOpen()) return
     // Force refetch — the store short-circuits same-id selects, but after a
     // Re-verify we need the freshly-updated reference list so the
     // HealthBadge + Summary tiles recompute against the new statuses.
@@ -134,7 +142,7 @@ export default function useReferenceActions() {
       // "already reference [N]" instead of a generic "Add failed".
       const r = e?.response
       if (r?.status === 409 && r?.data?.duplicate) {
-        setNotice({ tone: 'info', text: r.data.message || `Already reference [${r.data.existing_index}] in this check.` })
+        if (isStillOpen()) setNotice({ tone: 'info', text: r.data.message || `Already reference [${r.data.existing_index}] in this check.` })
         return null
       }
       fail("Couldn't add the reference", e)
@@ -148,7 +156,7 @@ export default function useReferenceActions() {
     if (!selectedCheckId) return
     setNotice(null)
     const ident = refRequestId(ref, i)
-    enterBusy(setRemoveBusy, ident)
+    enterBusy(setRemoveBusy, rowKey(ident))
     // Snapshot the ref so Undo can re-create it. We stash the metadata
     // the add endpoint needs, plus a synthetic key so the UI can render
     // a stable list of removed items.
@@ -171,19 +179,19 @@ export default function useReferenceActions() {
     const checkBefore = useHistoryStore.getState().selectedCheck
     const refsBefore = live.references
     if (isLive) live.removeReference(ident)
-    useHistoryStore.getState().optimisticRemoveReference?.(ident)
+    useHistoryStore.getState().optimisticRemoveReference?.(selectedCheckId, ident)
     try {
       await removeReferenceFromCheck(selectedCheckId, ident)
-      setRemovedRefs(prev => [snapshot, ...prev].slice(0, 20))
+      if (isStillOpen()) setRemovedRefs(prev => [snapshot, ...prev].slice(0, 20))
       await reloadCheck()
     } catch (e) {
-      if (isLive) useCheckStore.setState({ references: refsBefore })
-      if (checkBefore && useHistoryStore.getState().selectedCheckId === selectedCheckId) {
+      if (isLive && useCheckStore.getState().currentCheckId === selectedCheckId) useCheckStore.setState({ references: refsBefore })
+      if (checkBefore?.id === selectedCheckId && isStillOpen()) {
         useHistoryStore.setState({ selectedCheck: checkBefore })
       }
       fail("Couldn't remove this reference", e, ident)
     } finally {
-      leaveBusy(setRemoveBusy, ident)
+      leaveBusy(setRemoveBusy, rowKey(ident))
     }
   }
 
@@ -241,7 +249,7 @@ export default function useReferenceActions() {
     } catch (e) {
       // Roll back the optimistic restore and put the ref back in the trash.
       if (isLive) useCheckStore.getState().removeReference(optimisticId)
-      setRemovedRefs(prev => [snapshot, ...prev])
+      if (isStillOpen()) setRemovedRefs(prev => [snapshot, ...prev])
       fail("Couldn't restore the reference", e)
     } finally {
       setGlobalBusy(null)
@@ -254,36 +262,37 @@ export default function useReferenceActions() {
     if (!selectedCheckId) return
     setNotice(null)
     const ident = refRequestId(ref, i)
-    enterBusy(setSuggestBusy, ident)
-    latestSuggestRef.current = ident
+    enterBusy(setSuggestBusy, rowKey(ident))
+    latestSuggestRef.current = rowKey(ident)
     try {
       const res = await suggestAlternativeReference(selectedCheckId, ident)
       // Discard the result if the user has since started a newer Suggest
       // (e.g. clicked Suggest on a different row while this one was slow).
       // Without this, a slower earlier response can overwrite the panel
       // the user is actively reading.
-      if (latestSuggestRef.current === ident) {
+      if (isStillOpen() && latestSuggestRef.current === rowKey(ident)) {
         setSuggestFor({ ref_id: ident, candidates: res.data?.candidates || [] })
       }
     } catch (e) {
       fail("Couldn't look for alternatives", e, ident)
     } finally {
-      leaveBusy(setSuggestBusy, ident)
+      leaveBusy(setSuggestBusy, rowKey(ident))
     }
   }
 
   const handleReverify = async (ref, i) => {
-    if (!selectedCheckId) return
-    setNotice(null)
     const ident = refRequestId(ref, i)
-    enterBusy(setReverifyBusy, ident)
+    const { isRunning, start, finish } = useRecheckStore.getState()
+    if (!selectedCheckId || isRunning(selectedCheckId, ident)) return
+    setNotice(null)
+    start(selectedCheckId, ident)
     try {
       await verifyReferenceInCheck(selectedCheckId, ident)
       await reloadCheck()
     } catch (e) {
       fail("Couldn't re-verify this reference", e, ident)
     } finally {
-      leaveBusy(setReverifyBusy, ident)
+      finish(selectedCheckId, ident)
     }
   }
 
@@ -292,9 +301,9 @@ export default function useReferenceActions() {
   // sentinels keep working without touching those components.
   const busyKey = globalBusy
 
-  const isReverifying = (ident) => reverifyBusy.has(String(ident))
-  const isSuggesting = (ident) => suggestBusy.has(String(ident))
-  const isRemoving = (ident) => removeBusy.has(String(ident))
+  const isReverifying = (ident) => rechecks.isRunning(ident)
+  const isSuggesting = (ident) => suggestBusy.has(rowKey(ident))
+  const isRemoving = (ident) => removeBusy.has(rowKey(ident))
 
   return {
     selectedCheckId,

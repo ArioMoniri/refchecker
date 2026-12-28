@@ -176,7 +176,7 @@ test.describe('RefChecker Web UI', () => {
     await submitButton.click();
 
     // Should show cancel button (indicating checking state)
-    await expect(page.getByRole('button', { name: 'Cancel' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
   });
 
   test('isolates concurrent sessions, history clicks, and per-paper references', async ({ page }) => {

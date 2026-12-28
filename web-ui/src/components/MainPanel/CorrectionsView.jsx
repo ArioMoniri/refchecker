@@ -18,6 +18,8 @@ import {
 } from '../../utils/api'
 import { useStyleStore } from '../../stores/useStyleStore'
 import useReferenceActions, { failureReason, patchReferenceRow } from '../../hooks/useReferenceActions'
+import { useRecheckStore, useRunningRechecks } from '../../stores/useRecheckStore'
+import NoReferences from './NoReferences'
 import { wordDiff } from '../../utils/wordDiff'
 import { useCheckStore } from '../../stores/useCheckStore'
 import { computeReferenceStats, getEffectiveReferenceStatus } from '../../utils/referenceStatus'
@@ -137,7 +139,7 @@ const STYLE_FONT = {
   plaintext: "'Charter', 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Times New Roman', Times, Georgia, serif",
 }
 
-export default function CorrectionsView({ references, isCheckComplete = false }) {
+export default function CorrectionsView({ references, isCheckComplete = false, runStatus = isCheckComplete ? 'completed' : 'in_progress' }) {
   const format = useStyleStore(s => s.format)
   const setFormat = useStyleStore(s => s.setFormat)
   const styleOptions = useStyleStore(s => s.styleOptions)
@@ -181,7 +183,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
 
   // What the reader decided, per reference, keyed by the id the server knows it by:
   //   { status: 'applied', original, titles, check: 'running'|'done'|'failed', refused?, reason? }
-  //   { status: 'edited', text }  { status: 'rejected' }
+  //   { status: 'edited', text, original?, titles? }  { status: 'rejected' }
   // `original` is the row as it was at the click. The row changes when the
   // reference is checked again, so the cited text, the correction to export and
   // Restore are all read from `original`.
@@ -218,6 +220,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     notice,
     clearNotice,
   } = useReferenceActions()
+  const rechecks = useRunningRechecks(selectedCheckId)
 
   const statusFilter = useCheckStore(s => s.statusFilter)
   const summaryActive = statusFilter.length > 0
@@ -292,12 +295,18 @@ export default function CorrectionsView({ references, isCheckComplete = false })
   // Send the values shown under "Suggested correction" and check the reference
   // again with them. Until that answer is here the reference keeps its verdict:
   // accepting a correction is not a result, so it moves no count and no score.
+  // The caller has marked the reference as running, so no second request for it
+  // can overtake this one.
   const checkAgain = async (k, overrides) => {
-    const { data } = await verifyReferenceInCheck(selectedCheckId, k, { overrides })
-    if (!data?.reference) throw new Error('The server sent no result')
-    patchReferenceRow(selectedCheckId, k, () => data.reference)
-    // The check may have spent tokens: refresh the usage badge now.
-    window.dispatchEvent(new Event('refchecker:usage-changed'))
+    try {
+      const { data } = await verifyReferenceInCheck(selectedCheckId, k, { overrides })
+      if (!data?.reference) throw new Error('The server sent no result')
+      patchReferenceRow(selectedCheckId, k, () => data.reference)
+      // The check may have spent tokens: refresh the usage badge now.
+      window.dispatchEvent(new Event('refchecker:usage-changed'))
+    } finally {
+      useRecheckStore.getState().finish(selectedCheckId, k)
+    }
   }
   const metadataOf = (ref) => ({
     title: ref.title ?? '',
@@ -308,75 +317,99 @@ export default function CorrectionsView({ references, isCheckComplete = false })
     arxiv_id: ref.arxiv_id ?? '',
   })
 
-  const applyFix = async (ref, i) => {
+  // Applying and restoring have two steps: what changes here at the click, for
+  // every row at once, and the request, which may wait for its turn. In between
+  // the row counts as running, so no other action can cross it.
+  const isRunning = (k) => useRecheckStore.getState().isRunning(selectedCheckId, k)
+
+  /** Mark the correction as applied. Returns the request to send, or null. */
+  const beginApply = (ref, i) => {
     const k = keyFor(ref, i)
-    if (decisionFor(ref, i)?.status === 'applied') return
+    const before = decisionFor(ref, i)
+    if (before?.status === 'applied' || isRunning(k)) return null
     // The stored row, not the one filtered for the citation style: Restore must
     // bring back every issue it had.
-    const original = (references || []).find((r, j) => refRequestId(r, j) === k) || ref
+    const original = before?.original || (references || []).find((r, j) => refRequestId(r, j) === k) || ref
     const corrected = applyReferenceCorrections(ref)
     setDecision(k, {
       status: 'applied', original, titles: [original.title, corrected.title], check: selectedCheckId ? 'running' : 'failed',
     })
-    if (!selectedCheckId) return
-    try {
-      await checkAgain(k, metadataOf(corrected))
-      updateDecision(k, { check: 'done' })
-    } catch (e) {
-      // Without an answer the server may still store the correction.
-      updateDecision(k, { check: 'failed', refused: !!e?.response, reason: failureReason(e) })
+    if (!selectedCheckId) return null
+    useRecheckStore.getState().start(selectedCheckId, k)
+    return async () => {
+      try {
+        await checkAgain(k, metadataOf(corrected))
+        updateDecision(k, { check: 'done' })
+      } catch (e) {
+        // Without an answer the server may still store the correction.
+        updateDecision(k, { check: 'failed', refused: !!e?.response, reason: failureReason(e) })
+      }
     }
   }
 
-  // Put the cited values and their verdict back, here and on the server.
-  const restoreOriginal = async (ref, i) => {
+  /** Put the cited values and their verdict back here. Returns the request that does so on the server, or null. */
+  const beginRestore = (ref, i) => {
     const k = keyFor(ref, i)
     const decision = decisionFor(ref, i)
+    if (isRunning(k)) return null
     setDecision(k, null)
-    if (decision?.status !== 'applied') return
+    if (!decision?.original) return null
     patchReferenceRow(selectedCheckId, k, () => decision.original)
-    if (!selectedCheckId || decision.refused) return
-    try {
-      await checkAgain(k, metadataOf(decision.original))
-    } catch (e) {
-      setRestoreError(`The cited values are back on this screen, but the server may still have the correction. ${failureReason(e)}`.trim())
+    if (!selectedCheckId || decision.refused) return null
+    useRecheckStore.getState().start(selectedCheckId, k)
+    return async () => {
+      try {
+        await checkAgain(k, metadataOf(decision.original))
+      } catch (e) {
+        setRestoreError(`The cited values are back on this screen, but the server may still have the correction. ${failureReason(e)}`.trim())
+      }
     }
-  }
-
-  const rejectCorrection = async (ref, i) => {
-    const restored = restoreOriginal(ref, i)
-    setDecision(keyFor(ref, i), { status: 'rejected' })
-    await restored
   }
 
   // Four at a time, so a long list does not flood the sources.
-  const forEachRow = async (rows, action) => {
-    const queue = [...rows]
+  const send = async (requests) => {
+    const queue = requests.filter(Boolean)
     const worker = async () => {
-      while (queue.length) {
-        const { ref, i } = queue.shift()
-        await action(ref, i)
-      }
+      while (queue.length) await queue.shift()()
     }
     await Promise.all([worker(), worker(), worker(), worker()])
   }
+
+  const applyFix = (ref, i) => send([beginApply(ref, i)])
+  const restoreOriginal = (ref, i) => send([beginRestore(ref, i)])
+  const rejectCorrection = (ref, i) => {
+    const k = keyFor(ref, i)
+    if (isRunning(k)) return
+    const restore = beginRestore(ref, i)
+    setDecision(k, { status: 'rejected' })
+    send([restore])
+  }
+
   // Only rows with something to apply: a reference nobody could verify has no
   // found values, and an edited one already has the reader's own text.
   const applicable = filtered
     .map(({ ref }, i) => ({ ref, i }))
-    .filter(({ ref, i }) => !['applied', 'edited'].includes(decisionFor(ref, i)?.status) && hasReferenceCorrection(ref))
-  const applyAllVisible = () => forEachRow(applicable, applyFix)
-  const resetDecisions = async () => {
-    const applied = categorized.map(({ ref }, i) => ({ ref, i })).filter(({ ref, i }) => decisionFor(ref, i)?.status === 'applied')
-    setDecisions(prev => Object.fromEntries(Object.entries(prev).filter(([, d]) => d.status === 'applied')))
-    await forEachRow(applied, restoreOriginal)
+    .filter(({ ref, i }) => (
+      !['applied', 'edited'].includes(decisionFor(ref, i)?.status) && hasReferenceCorrection(ref) && !rechecks.isRunning(keyFor(ref, i))
+    ))
+  const applyAllVisible = () => send(applicable.map(({ ref, i }) => beginApply(ref, i)))
+  // Not while any of them is being checked: its answer would undo the reset.
+  const resetDecisions = () => {
+    if (rechecks.any) return
+    const restores = categorized.map(({ ref }, i) => beginRestore(ref, i))
+    setDecisions({})
+    send(restores)
   }
 
   const startEditing = (k, currentText) => {
     setEditingKey(k); setEditBuffer(currentText)
   }
   const saveEdit = (k) => {
-    setDecision(k, { status: 'edited', text: editBuffer })
+    // An edit of an applied correction keeps the way back to the cited values.
+    setDecisions(prev => {
+      const { original, titles, refused } = prev[k] || {}
+      return { ...prev, [k]: { status: 'edited', text: editBuffer, ...(original ? { original, titles, refused } : {}) } }
+    })
     setEditingKey(null); setEditBuffer('')
   }
   const cancelEdit = () => { setEditingKey(null); setEditBuffer('') }
@@ -411,6 +444,9 @@ export default function CorrectionsView({ references, isCheckComplete = false })
 
   const withoutResult = computeReferenceStats(references, isCheckComplete)?.withoutResult || 0
   if (categorized.length === 0) {
+    // A run that stopped before saving anything has shown nothing about the
+    // document: say so in the words of the References tab.
+    if (!references?.length && (runStatus === 'cancelled' || runStatus === 'error')) return <NoReferences runStatus={runStatus} />
     return (
       <div className="rc-card">
         {isCheckComplete && (withoutResult > 0 || !references?.length) ? (
@@ -579,7 +615,8 @@ export default function CorrectionsView({ references, isCheckComplete = false })
             className="rc-btn rc-control rc-btn-primary"
             type="button"
           >Apply all visible</button>
-          <button onClick={resetDecisions} disabled={appliedCount + rejectedCount === 0}
+          <button onClick={resetDecisions} disabled={appliedCount + rejectedCount === 0 || rechecks.any}
+            title={rechecks.any ? 'Available when no reference is being checked again' : 'Put the cited values back and forget every decision'}
             className="rc-btn rc-control rc-btn-outline"
             type="button"
           >Reset decisions</button>
@@ -678,7 +715,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
         {filtered.map(({ ref, tags }, i) => {
           const key = keyFor(ref, i)
           const decision = decisionFor(ref, i)
-          const checking = decision?.check === 'running'
+          const checking = rechecks.isRunning(key)
           const hasFix = decision?.status === 'applied' || hasReferenceCorrection(ref)
           const correctedStr = renderCorrected(ref, i)
           const citedStr = renderCited(ref, i)
@@ -714,6 +751,9 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     {decision && (
                       <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>· {decisionText(decision, getEffectiveReferenceStatus(ref, isCheckComplete))}</span>
                     )}
+                    {checking && decision?.check !== 'running' && (
+                      <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>· checking again</span>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 flex-wrap">
@@ -729,7 +769,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                       type="button"
                     >Don't apply</button>
                   )}
-                  <button onClick={() => startEditing(key, correctedStr)}
+                  <button onClick={() => startEditing(key, correctedStr)} disabled={checking}
                     className="rc-btn rc-btn-sm rc-btn-outline rc-control rc-toggle" aria-pressed={editingKey === key}
                     type="button"
                   >Edit</button>
@@ -741,7 +781,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                     <button onClick={() => restoreOriginal(ref, i)} disabled={checking}
                       className="rc-btn rc-btn-sm rc-btn-outline rc-control"
                       type="button"
-                      title={decision.status === 'edited' ? 'Discard your edit' : 'Put the cited values back and check the reference again'}
+                      title={!decision.original ? 'Discard your edit' : 'Put the cited values back and check the reference again'}
                     ><Icon name="undo" size={12} /> Restore</button>
                   )}
                   {tags.has('hallucination') && (() => {
@@ -849,7 +889,7 @@ export default function CorrectionsView({ references, isCheckComplete = false })
                         }}
                       />
                       <div className="flex gap-2">
-                        <button onClick={() => saveEdit(key)}
+                        <button onClick={() => saveEdit(key)} disabled={checking}
                           className="rc-btn rc-control rc-btn-primary"
                           type="button"
                         >Save edit</button>

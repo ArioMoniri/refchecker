@@ -60,6 +60,15 @@ describe('results of a run that is not whole', () => {
     show({ status: 'cancelled', total_refs: 0, processed_refs: 0, results: [] })
     expect(summary().getByText(/stopped early, before any result was saved/)).toBeInTheDocument()
     expect(screen.queryByText(/No references found/)).toBeNull()
+    // The same words on the References and the Corrections tab.
+    expect(screen.getAllByText(/No result was saved before it stopped/)).toHaveLength(2)
+    expect(screen.queryByText(/This check has no references/)).toBeNull()
+  })
+
+  it('failed before anything was saved: neither tab claims the document has no references', () => {
+    show({ status: 'error', total_refs: 0, processed_refs: 0, results: [] })
+    expect(screen.getAllByText(/It ended before any reference was saved/)).toHaveLength(2)
+    expect(screen.queryByText(/This check has no references/)).toBeNull()
   })
 
   it('cancelled, from a server that does not send processed_refs: not taken as fully checked', () => {
