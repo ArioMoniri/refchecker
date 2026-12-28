@@ -6,6 +6,44 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.21 · desktop v0.13.0 — every control checked, a complete command line, notices on cited works, chatbot-text traces
+
+**New**
+- **Notices on cited works**: **Check for retractions** also finds withdrawals, expressions of concern, corrections and the journal version of a cited preprint, from Crossref (with Retraction Watch), OpenAlex and arXiv. On the command line: `--check-retractions`. A lookup that fails is shown as "not answered", never as "none retracted".
+- **What stands at the cited place**: when no source has a reference, a note says which article is at the cited page or DOI, for example "Page 300 of volume 12 belongs to another article". A second note can name another article by the same first author in that volume. These notes are hints and never change a verdict.
+- **Leftover chatbot text**: finds citation codes, `utm_source=chatgpt.com` links and phrases such as "As an AI language model, I", and quotes each one with its page.
+- **Content Credentials**: validates the signature in a PDF and in its JPEG pictures, and names the signer. Pictures can also be checked for OpenAI's marks with your own OpenAI key; text is never sent.
+- **Claude, ChatGPT and Gemini text watermarks**: the app now says plainly that it cannot read them, why, and where to ask the vendor for access.
+- **Command line**: `--json`, `--report-file -`, `--paper -` (piped input), `--version`, separate keys for the model and the hallucination check, documented exit codes, and the AI-text and watermark checks. Results go to stdout and everything else to stderr. Ctrl-C keeps partial results.
+
+**Changed**
+- **References listed twice** are all checked and counted, on every path, and the later one names the first. Totals can be higher than before for such lists.
+- **Bulk runs** use the same comparison as single checks, and reuse a result only for the same citation.
+- **"Likely hallucinated" needs a search.** A model that did not search the web, or whose search failed, can no longer give that verdict, and no rule based on words in its explanation can raise one.
+- **Models**: prices and defaults follow the providers' current pages; an unknown price is shown as unknown. The default Azure deployment is `gpt-6-luna`. Only the model you chose judges hallucinations.
+- **Prompts** mark the text of a paper as data, so that it cannot give the model instructions.
+- **AI-text scores** are no longer given for text that is not in English, and are worded as scores, not as authorship.
+- **Research export schema 7**: `place_*`, `author_near_miss*`, `ref_issue` and `repeats_ref_index` columns, and counts per journal in `PREFIX.journals.csv`. `n_duplicates_removed` is always 0, because repeats are kept (`n_repeated_references`).
+- Verification logic version 16, so cached verdicts are checked again once.
+
+**Fixes**
+- Counts and statuses agree between the summary, lists, sidebar and exports. Undo puts a reference back in its place, and cancel says when it failed.
+- More citation styles are read correctly without a model, and different works with the same title are no longer skipped.
+- Citations assembled from Crossref fields keep the volume, issue and page.
+- A cited web page that does not answer is no longer called "non-existent".
+- Three AI-text detectors that always failed work again, and so does the side-by-side comparison.
+- A key goes only to the provider and address it was entered for. Deleting a model in use gives an error instead of switching provider.
+
+**Security and privacy**
+- Links from a paper can no longer make RefChecker open private network addresses, and only administrators of a shared server can use an internal model address.
+- On a shared server, sentences from one user's manuscript are no longer stored with shared references.
+- Titles of references can no longer run code in the 3D graph, and unsafe links are not made clickable in reports.
+- Requests to outside services no longer carry a developer's e-mail address.
+
+**Not measured or not tested**
+- No real language model was used in testing, only stand-ins. The accuracy of the model-based checks and of the AI-text detectors has not been measured.
+- The interface was tested in Chromium only.
+
 ### v3.4.20 · desktop v0.12.0 — new interface, citation check, full-text finder and dataset curator
 
 **New**
