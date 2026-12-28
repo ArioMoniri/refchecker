@@ -24,6 +24,11 @@ The newest build is first. For every build (including patch releases), see the
 - The CSV and JSONL exports of a check have three more columns: `unverified_kind`, `unverified_reason` and `notes`.
 - A check that stopped early says so and shows no citation health score.
 
+**Fixes**
+- **A source that did not answer is asked again.** The shared library used to store a timed-out lookup as the result, so later checks and **Re-verify** repeated it, and it could replace an earlier good result.
+- **Re-verify** keeps suggestions, the matched database and the source links.
+- A venue such as `CoRR, abs/1409.0473` is shown in full, and DOI links from OpenAlex records are no longer doubled.
+
 **Not measured**
 - The accuracy of the claim check and of the dataset curator has not been measured. Both were tested with a stand-in for the language model, not with a real one. Read the quoted passage before you act on a result.
 - The new interface was tested in Chromium only. Please report display problems in the desktop app, Safari or Firefox.

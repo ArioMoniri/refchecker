@@ -244,3 +244,23 @@ def test_ids_reach_neither_the_shared_library_nor_an_export(client):
     check = api.get(f"/api/history/{CHECK}").json()
     without = {**check, "results": [{k: v for k, v in r.items() if k not in ("uid", "cited_before_fix")} for r in check["results"]]}
     assert export.serialize_check_to_html(check) == export.serialize_check_to_html(without)
+
+
+def test_a_reference_checked_again_keeps_the_details_of_a_full_check(client, monkeypatch):
+    from refchecker.claims.tiers import existence_row
+
+    api, stored, _ = client
+    record = {"title": "Example study 2", "doi": "10.5555/two", "_matched_database": "Example index"}
+    hint = [{"info_type": "url", "info_details": "Reference could include arXiv URL: https://example.org/two"}]
+    monkeypatch.setattr(_Checker, "verify_reference", lambda self, ref: (dict(record), hint, "https://example.org/x"))
+    row = api.post(f"{URL}/2/verify").json()["reference"]
+    assert (row["status"], row["matched_database"]) == ("suggestion", "Example index")
+    assert row["suggestions"] == [{"suggestion_type": "url", "suggestion_details": hint[0]["info_details"]}]
+    assert {"type": "doi", "url": "https://doi.org/10.5555/two"} in row["authoritative_urls"]
+    assert existence_row(stored.raw()[1])["tier"] == "minor"
+
+    nothing = [{"error_type": "unverified", "error_details": "Verification timed out"}]
+    monkeypatch.setattr(_Checker, "verify_reference", lambda self, ref: (None, nothing, None))
+    row = api.post(f"{URL}/3/verify").json()["reference"]
+    assert (row["status"], row["errors"][0]["error_details"]) == ("unverified", "Verification timed out")
+    assert row["suggestions"] == [] and row["matched_database"] is None

@@ -38,6 +38,26 @@ NOT_CHECKED_REFERENCE_STATUSES = frozenset(
 LOOKUP_FAILURES = frozenset({"api_failure", "processing_failed", "check_failed"})
 
 
+_DID_NOT_ANSWER = re.compile(r"timed out|checker failures?:|all available checkers failed", re.I)
+
+
+def lookup_incomplete(ref: Dict[str, Any]) -> bool:
+    """True when a source failed before the reference was settled.
+
+    Such a result says nothing about the work, so it is never reused for
+    another check, and checking the reference again always asks the sources.
+    """
+    for issue in ref.get("errors") or []:
+        if not isinstance(issue, dict):
+            continue
+        kind = str(issue.get("error_type") or "").lower()
+        if kind in LOOKUP_FAILURES or kind == "timeout":
+            return True
+        if kind == "unverified" and _DID_NOT_ANSWER.search(str(issue.get("error_details") or "")):
+            return True
+    return False
+
+
 def base_reference_status(ref: Dict[str, Any]) -> str:
     """The stored status in its current spelling, '' when there is none."""
     status = str(ref.get("status") or "").strip().lower()

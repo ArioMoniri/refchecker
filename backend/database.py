@@ -22,6 +22,7 @@ from backend.reference_status import (
     effective_reference_status,
     is_citation_error,
     llm_found_the_cited_work,
+    lookup_incomplete,
 )
 
 # Module logger. Several call sites in this file (Seen-Refs backstop,
@@ -2686,6 +2687,21 @@ class Database:
             {k: v for k, v in ref.items() if k not in _PER_CHECK_REFERENCE_FIELDS}, default=str)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA busy_timeout=5000")
+            if lookup_incomplete(ref):
+                # A failed lookup is listed, but never replaces an earlier result.
+                cursor = await db.execute(
+                    """
+                    UPDATE verified_reference_identity
+                    SET times_seen = times_seen + 1, last_seen = CURRENT_TIMESTAMP,
+                        last_seen_check_id = COALESCE(?, last_seen_check_id),
+                        last_seen_paper_title = COALESCE(?, last_seen_paper_title)
+                    WHERE identity_key = ?
+                    """,
+                    (check_id, paper_title, ident),
+                )
+                if cursor.rowcount:
+                    await db.commit()
+                    return ident
             await db.execute(
                 """
                 INSERT INTO verified_reference_identity
@@ -2807,6 +2823,9 @@ class Database:
                 data["result"] = json.loads(data.get("result_json") or "{}")
             except Exception:
                 data["result"] = {}
+            # A source that did not answer is no verdict: ask again.
+            if lookup_incomplete(data["result"]):
+                return None
             # A work identity does not identify the citation's year. Reuse
             # only the verdict for the same year; otherwise run shared checks.
             if not self._cached_citation_year_matches(ref, data["result"]):

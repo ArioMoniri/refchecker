@@ -62,6 +62,14 @@ describe('kinds of unverified references', () => {
     expect(screen.queryByText(/not found|Error:/)).toBeNull()
   })
 
+  it('says the same for a lookup that timed out', () => {
+    render(<ReferenceCard index={0} isCheckComplete reference={{
+      title: 'Imaginary shunts', status: 'unverified', warnings: [], errors: [{ error_type: 'unverified', error_details: 'Verification timed out' }],
+    }} />)
+    expect(screen.getByText(/^Could not check: a source did not answer/)).toBeInTheDocument()
+    expect(screen.queryByText(/Could not verify/)).toBeNull()
+  })
+
   it('leaves works that are not public out of the health score', () => {
     const verified = { title: 'A', status: 'verified', errors: [], warnings: [] }
     const { rerender } = render(<HealthBadge references={[verified, notPublic]} />)

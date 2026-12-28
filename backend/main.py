@@ -8128,6 +8128,9 @@ async def verify_single_reference(
     # status icon contradicted the row's own status.
     status, sanitized = classify_verification_result(dict(target), verified_data, errors, url)
     ref_errors, ref_warnings = split_errors_and_warnings(sanitized)
+    # Why nothing was matched, as the batch path stores it.
+    ref_errors += [e for e in sanitized if e.get("error_type") == "unverified"
+                   and not e.get("is_warning") and not e.get("is_suggestion")]
 
     updated = dict(target)
     # A title read from the DOI record, the kind of a "not found", and notes:
@@ -8139,6 +8142,14 @@ async def verify_single_reference(
     updated["errors"] = ref_errors
     updated["warnings"] = ref_warnings
     updated["verified_url"] = url
+    # Suggestions, matched database and source links exactly as a full check
+    # stores them, so that a row checked again shows the same details.
+    formatter = ProgressRefChecker(llm_provider=None, use_llm=False)
+    formatter.enrich_enabled = False
+    row = formatter._format_verification_result(
+        stored_result_as_reference(target), target.get("index") or idx + 1, verified_data, errors, url)
+    for k in ("suggestions", "matched_database", "authoritative_urls"):
+        updated[k] = row[k]
     if verified_data:
         # Surface the canonical metadata in dedicated `verified_*` fields
         # rather than overwriting the cited title/authors/year. Mixing the
@@ -8158,7 +8169,6 @@ async def verify_single_reference(
             if verified_data.get(src_key):
                 updated[dst_key] = verified_data[src_key]
         updated["matched_db"] = verified_data.get("source") or updated.get("matched_db")
-        updated["authoritative_urls"] = [{"url": url}] if url else []
         # Display-ready enrichment payload — cited-by counts, reference
         # count, Field of Study, per-author ORCID/OpenAlex IDs, etc.
         # Pulled by the References tab to render the metadata strip.

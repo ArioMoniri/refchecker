@@ -163,9 +163,11 @@ const ReferenceCard = memo(function ReferenceCard({ reference, index, displayInd
 
   const kind = status === 'unverified' || (reference.unverified_kind === 'not_a_public_work' && status !== 'hallucination')
     ? reference.unverified_kind : null
-  const unverifiedDetails = reference.errors?.find(e => e?.error_type === 'unverified')?.error_details
+  const unverifiedIssue = reference.errors?.find(e => e?.error_type === 'unverified')
+  const timedOut = /^verification timed out/i.test(unverifiedIssue?.error_details || '') ? unverifiedIssue : null
+  const unverifiedDetails = timedOut ? null : unverifiedIssue?.error_details
   // The lookup itself failed: say so, and never that the work was not found.
-  const lookupFailure = unverifiedDetails ? null : reference.errors?.find(isLookupFailure)
+  const lookupFailure = unverifiedDetails ? null : (timedOut || reference.errors?.find(isLookupFailure))
   const noTitleRead = !hasTitle(reference) && !reference.cited_url && Boolean(originalReference?.raw_text)
 
   // Subscribe to the shared citation-style store so the card re-renders
