@@ -171,10 +171,12 @@ def test_ctrl_c_in_a_list_run_keeps_the_finished_papers_and_resumes(cli, capsys,
     request.addfinalizer(lambda: signal.signal(signal.SIGINT, previous))
     argv = ('--paper-list', 'papers.txt', '--no-llm', '--max-workers', '1', '--report-file', 'r.json')
 
+    checkpoint = tmp_path / 'r.checkpoint.jsonl'
+
     def interrupt():
         stopped.wait(20)
         deadline = time.monotonic() + 20
-        while not (tmp_path / 'r.checkpoint.jsonl').exists() and time.monotonic() < deadline:
+        while not (checkpoint.exists() and checkpoint.read_text().endswith('\n')) and time.monotonic() < deadline:
             time.sleep(0.05)
         os.kill(os.getpid(), signal.SIGINT)
 
