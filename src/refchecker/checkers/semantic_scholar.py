@@ -97,6 +97,7 @@ class NonArxivReferenceChecker:
         # Use a persistent session for connection reuse (TCP/TLS pooling)
         self._session = requests.Session()
         self._session.headers.update(self.headers)
+        self._memo: Dict[Tuple[str, str], Dict[str, Any]] = {}
         
         # Rate limiting parameters
         self.request_delay = 1.0  # Initial delay between requests (seconds)
@@ -273,13 +274,61 @@ class NonArxivReferenceChecker:
             return None
         return (data or {}).get('data', []) or []
 
+    #: Records fetched by id in batches, kept in memory (answers only, never misses).
+    MEMO_SIZE = 4096
+
+    def prefetch_papers(self, references: List[Dict[str, Any]]) -> int:
+        """Fetch the records of many cited arXiv ids in a few requests.
+
+        Only fills the memo the id lookups read; an id without a record goes
+        through the ordinary lookup, so results are the same without it. A
+        publication DOI is left out: Crossref answers for it first. Returns
+        the number of records fetched.
+        """
+        from refchecker.utils.cache_utils import cached_api_response
+        cache_dir = getattr(self, 'cache_dir', None)
+        wanted: Dict[str, Tuple[str, str]] = {}
+        for reference in references:
+            doi = str(reference.get('doi') or '').strip() or extract_doi_from_url(reference.get('url') or '') or ''
+            if doi and is_valid_doi_format(doi):
+                if doi.lower().startswith('10.48550/arxiv.'):
+                    wanted[f'DOI:{doi}'] = ('doi', doi)
+                continue
+            arxiv_id, _version = self._extract_arxiv_id_and_version(reference)
+            if arxiv_id:
+                wanted[f'ARXIV:{arxiv_id}'] = ('arxiv', arxiv_id)
+        ids = [name for name, (kind, value) in wanted.items() if (kind, value) not in self._memo
+               and cached_api_response(cache_dir, 'semantic_scholar', f'get_by_{kind}_{S2_FIELDS_CACHE_VERSION}', value) is None]
+        if len(ids) < 2:
+            return 0
+        found = 0
+        for start in range(0, len(ids), 500):      # the endpoint's limit
+            chunk = ids[start:start + 500]
+            try:
+                response = s2_request(self._session, 'POST', f'{self.base_url}/paper/batch', has_key=self._has_api_key(),
+                                      params={'fields': S2_PAPER_FIELDS}, json={'ids': chunk}, timeout=30)
+                records = response.json() if response.status_code == 200 else None
+            except (S2RequestFailed, ValueError) as exc:
+                logger.debug('Semantic Scholar batch failed: %s', exc)
+                continue
+            if not isinstance(records, list) or len(records) != len(chunk):
+                logger.debug('Semantic Scholar batch gave no usable answer (HTTP %s)', response.status_code)
+                continue
+            for name, record in zip(chunk, records):
+                if isinstance(record, dict):
+                    if len(self._memo) >= self.MEMO_SIZE:
+                        self._memo.pop(next(iter(self._memo)), None)
+                    self._memo[wanted[name]] = record
+                    found += 1
+        return found
+
     @logs_query('semantic_scholar', 'doi')
     def get_paper_by_doi(self, doi: str) -> Optional[Dict[str, Any]]:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         method = f"get_by_doi_{S2_FIELDS_CACHE_VERSION}"
-        hit = cached_api_response(getattr(self, 'cache_dir', None), 'semantic_scholar', method, doi)
+        hit = self._memo.get(('doi', doi)) or cached_api_response(getattr(self, 'cache_dir', None), 'semantic_scholar', method, doi)
         if hit is not None:
-            return hit
+            return dict(hit)
         result = self._get_paper_by_doi_uncached(doi)
         cache_api_response(getattr(self, 'cache_dir', None), 'semantic_scholar', method, doi, result)
         return result
@@ -309,9 +358,9 @@ class NonArxivReferenceChecker:
         from refchecker.utils.cache_utils import cached_api_response, cache_api_response
         clean_id = re.sub(r'v\d+$', '', arxiv_id.strip().rstrip('.'))
         method = f"get_by_arxiv_{S2_FIELDS_CACHE_VERSION}"
-        hit = cached_api_response(getattr(self, 'cache_dir', None), 'semantic_scholar', method, clean_id)
+        hit = self._memo.get(('arxiv', clean_id)) or cached_api_response(getattr(self, 'cache_dir', None), 'semantic_scholar', method, clean_id)
         if hit is not None:
-            return hit
+            return dict(hit)
         result = self._get_paper_by_arxiv_id_uncached(clean_id)
         cache_api_response(getattr(self, 'cache_dir', None), 'semantic_scholar', method, clean_id, result)
         return result

@@ -29,6 +29,7 @@ from refchecker.utils.arxiv_utils import get_bibtex_content
 from refchecker.utils.bibtex_parser import detect_bibtex_format
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
 from refchecker.utils.error_utils import is_note
+from refchecker.utils.repeated_references import KEY as REPEATS_KEY, mark_repeated_references, with_repeat_note
 from refchecker.utils.extraction_status import is_extraction_failure_record
 from refchecker.utils.text_utils import (
     detect_latex_bibliography_format,
@@ -97,12 +98,32 @@ def _normalize_cache_key(reference: Dict[str, Any]) -> Optional[tuple]:
     return (title, first_author_last, year)
 
 
+def _cited_fingerprint(reference: Dict[str, Any]) -> tuple:
+    """The cited fields a verdict is about, as the checker reads them.
+
+    Authors count by surname, so 'A. Roe' and 'Ann Roe' are one citation.
+    """
+    from refchecker.utils.reference_fixups import fixup_reference_fields
+    cited = dict(reference)
+    fixup_reference_fields(cited)
+
+    def letters(value: Any) -> str:
+        return re.sub(r'[\W_]+', '', str(value or '').casefold())
+
+    authors = cited.get('authors') or []
+    names = [str(name.get('name') if isinstance(name, dict) else name or '') for name in (authors if isinstance(authors, list) else [authors])]
+    surnames = tuple(letters(name.split(',')[0] if ',' in name else (name.split() or [''])[-1]) for name in names)
+    return (letters(cited.get('title')), surnames, str(cited.get('year') or ''), letters(cited.get('venue') or cited.get('journal')),
+            *(str(cited.get(key) or '').strip().rstrip('/').casefold() for key in ('doi', 'url', 'cited_url')))
+
+
 class BulkVerificationCache:
     """Thread-safe cross-paper cache for reference verification results.
 
     Keyed on normalized (title, first_author_last, year).  Stores the full
     (errors, url, verified_data) tuple so subsequent papers citing the same
-    reference skip the API calls entirely.
+    reference skip the API calls entirely. A citation that differs in another
+    field (venue, DOI, authors) is compared on its own.
     """
 
     def __init__(self) -> None:
@@ -119,13 +140,14 @@ class BulkVerificationCache:
         key = _normalize_cache_key(reference)
         if key is None:
             return None
+        entry = (key, _cited_fingerprint(reference))
         with self._lock:
-            if key in self._cache:
+            if entry in self._cache:
                 self.hits += 1
-                trace = self._traces.get(key)
+                trace = self._traces.get(entry)
                 if trace and not reference.get('_source_trace'):
                     reference['_source_trace'] = trace
-                return self._cache[key]
+                return self._cache[entry]
             self.misses += 1
             return None
 
@@ -133,11 +155,17 @@ class BulkVerificationCache:
         key = _normalize_cache_key(reference)
         if key is None or self._depends_on_citation_text(reference, result):
             return
+        entry = (key, _cited_fingerprint(reference))
         with self._lock:
-            self._cache[key] = result
+            self._cache[entry] = result
             trace = reference.get('_source_trace')
             if trace:
-                self._traces[key] = trace
+                self._traces[entry] = trace
+
+    def holds(self, reference: Dict[str, Any]) -> bool:
+        """True when :meth:`get` would answer. Not counted as a lookup."""
+        key = _normalize_cache_key(reference)
+        return key is not None and (key, _cited_fingerprint(reference)) in self._cache
 
     @staticmethod
     def _depends_on_citation_text(reference: Dict[str, Any], result: Any) -> bool:
@@ -196,6 +224,8 @@ class BulkPaperResult:
     used_regex_extraction: bool = False
     used_unreliable_extraction: bool = False
     extraction_problems: List[str] = field(default_factory=list)
+    #: Entries that repeat a work listed earlier: {'number', 'repeats', 'title'}
+    repeated_references: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -444,6 +474,9 @@ class BulkProgressReporter:
                 )
                 for problem in result.extraction_problems:
                     _safe_print(f'   ⚠️  Reference extraction: {problem}')
+
+                for entry in result.repeated_references:
+                    _safe_print_labeled('ℹ️ ', f"Reference {entry['number']} lists the same work as reference {entry['repeats']}: {entry['title']}")
 
                 # ── Show all references with errors/warnings ──
                 for ref_idx, error_entry in enumerate(result.errors, 1):
@@ -886,6 +919,8 @@ def _retry_indeterminate_references(
         )
         paper._input_spec = spec
         references = [reference_from_row(rows[position]) for position in positions]
+        for reference, position in zip(references, positions):
+            reference[REPEATS_KEY] = rows[position].get('repeats_ref_index') or None
         checker.batch_prefetch_arxiv_references(references)
         _batch_prefetch_ss_metadata(references, checker, verification_cache)
         _verify_bibliography_silent(checker, paper, references, debug_mode=debug_mode,
@@ -965,7 +1000,7 @@ def _process_bulk_paper_job(
         research_run = getattr(checker, 'research_run', None)
         checker.extraction_method = ''
         checker._last_reference_results = []
-        checker._research_duplicates_removed = 0
+        checker._repeated_references = 0
         checker._research_extraction_notes = []
         structured = _resolve_structured_spec(checker, job, research_run)
         if structured is not None:
@@ -1018,15 +1053,7 @@ def _process_bulk_paper_job(
             checker.total_papers_processed = 1
             return _build_bulk_result(checker, job, paper_id, title, start_time, source_url=source_url), []
 
-        if getattr(checker, 'claim_check', None) is not None:
-            # Citation numbers refer to the list before duplicates are merged.
-            for list_position, reference in enumerate(bibliography, 1):
-                reference['_list_position'] = list_position
-
-        if len(bibliography) > 1:
-            before_dedup = len(bibliography)
-            bibliography = checker._deduplicate_bibliography_entries(bibliography)
-            checker._research_duplicates_removed = before_dedup - len(bibliography)
+        checker._repeated_references = mark_repeated_references(bibliography)
 
         checker.total_papers_processed = 1
         checker.total_references_processed = len(bibliography)
@@ -1287,10 +1314,7 @@ def _process_structured_paper(
     checker._research_extraction_notes = list(structured.notes)
 
     bibliography = _parse_unstructured_references(checker, list(structured.references), extraction_batcher)
-    if len(bibliography) > 1:
-        before_dedup = len(bibliography)
-        bibliography = checker._deduplicate_bibliography_entries(bibliography)
-        checker._research_duplicates_removed = before_dedup - len(bibliography)
+    checker._repeated_references = mark_repeated_references(bibliography)
 
     checker.total_papers_processed = 1
     checker.total_references_processed = len(bibliography)
@@ -1344,7 +1368,8 @@ def _research_paper_context(checker: Any, job: BulkPaperJob, paper: Any, researc
         'extraction_method': getattr(checker, 'extraction_method', '') or '',
         'extraction_notes': '; '.join([*(getattr(checker, '_research_extraction_notes', None) or []),
                                        *(getattr(checker, 'extraction_problems', None) or [])]),
-        'n_duplicates_removed': getattr(checker, '_research_duplicates_removed', 0),
+        'n_duplicates_removed': 0,  # kept for readers of older exports: repeats stay in the list
+        'n_repeated_references': getattr(checker, '_repeated_references', 0),
         'strata': strata,
     }
 
@@ -1486,6 +1511,11 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
         used_regex_extraction=checker.used_regex_extraction,
         used_unreliable_extraction=checker.used_unreliable_extraction,
         extraction_problems=list(checker.extraction_problems),
+        repeated_references=[
+            {'number': number, 'repeats': reference[REPEATS_KEY], 'title': reference.get('title') or ''}
+            for number, (reference, _result, _cached) in enumerate(getattr(checker, '_last_reference_results', None) or [], 1)
+            if reference.get(REPEATS_KEY)
+        ],
     )
 
 
@@ -1780,264 +1810,24 @@ def _set_reference_extraction_fatal(checker: Any, message: str) -> None:
     logger.error(message)
 
 
-_SS_BATCH_URL = 'https://api.semanticscholar.org/graph/v1/paper/batch'
-_SS_BATCH_FIELDS = 'title,authors,year,externalIds,url,abstract,openAccessPdf,isOpenAccess,venue,publicationVenue,journal'
-_SS_BATCH_MAX = 500  # API limit
+def _batch_prefetch_ss_metadata(bibliography: Sequence[Dict[str, Any]], checker: Any, verification_cache: Optional[BulkVerificationCache]) -> int:
+    """Fetch the Semantic Scholar records of cited arXiv papers in a few requests.
 
-
-def _extract_ss_id(reference: Dict[str, Any]) -> Optional[str]:
-    """Extract a Semantic Scholar batch-compatible ID from a reference.
-
-    Returns 'ARXIV:xxxx.xxxxx' or 'DOI:10.xxx/yyy' if the reference has
-    a usable identifier, otherwise None.
+    The records only save the shared checker its own requests. The comparison
+    is the one every path uses: comparing here against the Semantic Scholar
+    record alone reported a title error for a preprint that Semantic Scholar
+    holds under the title of its journal version.
     """
-    # Try ArXiv ID from URL
-    url = reference.get('url', '')
-    if url:
-        import re as _re
-        arxiv_match = _re.search(r'arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5})', url, _re.IGNORECASE)
-        if arxiv_match:
-            return f'ARXIV:{arxiv_match.group(1)}'
-
-    # Try DOI
-    doi = reference.get('doi', '')
-    if doi:
-        clean = doi.strip()
-        if clean.startswith('http'):
-            from refchecker.utils.doi_utils import extract_doi_from_url
-            clean = extract_doi_from_url(clean) or ''
-        from refchecker.utils.doi_utils import is_valid_doi_format
-        if clean and clean.startswith('10.') and is_valid_doi_format(clean):
-            return f'DOI:{clean}'
-
-    return None
-
-
-def _batch_prefetch_ss_metadata(
-    bibliography: Sequence[Dict[str, Any]],
-    checker: Any,
-    verification_cache: Optional[BulkVerificationCache],
-) -> int:
-    """Resolve DOI / ArXiv ID references via the SS batch API.
-
-    For each reference with a known ID, fetches metadata in a single batch
-    call and runs the checker's comparison logic to produce the same
-    (errors, url, verified_data) tuple that verify_reference would return.
-    Results are injected into the verification_cache so the normal
-    verification loop skips these references entirely.
-
-    When a local Semantic Scholar database is configured, the batch API is
-    skipped — the local DB is faster, offline, and produces results
-    consistent with the single-paper CLI and WebUI paths.
-
-    Returns the number of references successfully pre-resolved.
-    """
-    if verification_cache is None:
-        return 0
-
-    # Skip batch API when a local DB is available — let verify_reference
-    # use the local DB so results are consistent across all modes.
-    if getattr(checker, 'db_path', None):
-        logger.debug('Skipping SS batch prefetch — local DB is configured')
-        return 0
-
-    # Collect batch-eligible references
-    id_map: Dict[int, str] = {}  # index -> SS ID
-    for index, ref in enumerate(bibliography):
-        # Skip if already cached
-        if verification_cache.get(ref) is not None:
-            continue
-        ss_id = _extract_ss_id(ref)
-        if ss_id:
-            id_map[index] = ss_id
-
-    if not id_map:
-        return 0
-
-    # Build headers (the key the checker was given, else the environment's)
-    headers: Dict[str, str] = {}
-    ss_api_key = getattr(checker, 'semantic_scholar_api_key', None) or os.getenv('SEMANTIC_SCHOLAR_API_KEY')
-    if ss_api_key:
-        headers['x-api-key'] = ss_api_key
-
-    # Batch request (respect 500-ID limit)
-    indices = list(id_map.keys())
-    resolved = 0
-
-    for batch_start in range(0, len(indices), _SS_BATCH_MAX):
-        batch_indices = indices[batch_start:batch_start + _SS_BATCH_MAX]
-        batch_ids = [id_map[i] for i in batch_indices]
-
-        try:
-            import requests as _requests
-            from refchecker.utils.semantic_scholar_http import S2RequestFailed, s2_request
-            try:
-                # Paced and retried like every other Semantic Scholar call.
-                resp = s2_request(
-                    _requests, 'POST', _SS_BATCH_URL, has_key=bool(ss_api_key),
-                    params={'fields': _SS_BATCH_FIELDS},
-                    json={'ids': batch_ids},
-                    headers=headers,
-                    timeout=30,
-                )
-            except S2RequestFailed as exc:
-                # The references fall through to per-reference verification,
-                # which records its own answer for each.
-                logger.debug('SS batch prefetch failed: %s', exc)
-                continue
-            if resp.status_code != 200:
-                logger.debug('SS batch prefetch failed: HTTP %d', resp.status_code)
-                continue
-
-            results = resp.json()
-            if not isinstance(results, list) or len(results) != len(batch_indices):
-                logger.debug('SS batch prefetch returned unexpected shape')
-                continue
-
-            for idx, paper_data in zip(batch_indices, results):
-                if paper_data is None:
-                    continue  # Not found — let normal verification handle it
-
-                ref = bibliography[idx]
-                if _settled_per_reference(checker, ref, paper_data):
-                    continue
-                # Run the checker's comparison logic against the batch result
-                try:
-                    errors = _compare_reference_with_ss_data(checker, ref, paper_data)
-                    # Build paper URL from SS data
-                    paper_url = None
-                    if paper_data.get('url'):
-                        paper_url = paper_data['url']
-                    elif paper_data.get('paperId'):
-                        from refchecker.utils.url_utils import construct_semantic_scholar_url
-                        paper_url = construct_semantic_scholar_url(paper_data['paperId'])
-
-                    result_tuple = (errors if errors else None, paper_url, paper_data)
-                    # Resolved by identifier in one batch call; record that for
-                    # reports, since the per-source cascade never runs for it.
-                    ref['_source_trace'] = {
-                        'queried': ['semantic_scholar_batch'], 'failed': [],
-                        'answers': {'semantic_scholar_batch': {'state': 'matched', 'reason': ''}},
-                    }
-                    verification_cache.put(ref, result_tuple)
-                    resolved += 1
-                except Exception as exc:
-                    logger.debug('SS batch comparison failed for index %d: %s', idx, exc)
-
-        except Exception as exc:
-            logger.debug('SS batch prefetch request failed: %s', exc)
-
-    if resolved:
-        logger.debug('SS batch prefetch resolved %d/%d references', resolved, len(id_map))
-
-    return resolved
-
-
-def _settled_per_reference(checker: Any, reference: Dict[str, Any], paper_data: Dict[str, Any]) -> bool:
-    """True when a title that differs from the batch record needs the full checker.
-
-    A badly parsed title is read from the DOI record, and a deposited entry
-    that may mix two references is searched for, in the per-reference path
-    that every path shares.
-    """
-    from refchecker.utils.text_utils import calculate_title_similarity
-    title = str(reference.get('title') or '')
-    if title and calculate_title_similarity(title, str(paper_data.get('title') or '')) >= 0.8:
-        return False
     hybrid = getattr(checker, 'non_arxiv_checker', None)
-    return bool(reference.get('deposit_source')) or (
-        hasattr(hybrid, 'would_repair_title') and hybrid.would_repair_title(reference, paper_data) is True)
-
-
-def _compare_reference_with_ss_data(checker: Any, reference: Dict[str, Any], paper_data: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
-    """Compare a reference against SS batch data and return errors list.
-
-    Uses the same comparison logic as the existing checkers but operates
-    on pre-fetched data instead of making API calls.
-    """
-    from refchecker.utils.text_utils import (
-        calculate_title_similarity,
-        compare_authors,
-        strip_latex_commands,
-        titles_align_with_subtitle_tolerance,
-    )
-    from refchecker.utils.error_utils import validate_year
-
-    errors: List[Dict[str, Any]] = []
-
-    # Title comparison
-    cited_title = strip_latex_commands(reference.get('title', '')).strip().lower()
-    actual_title = (paper_data.get('title') or '').strip().lower()
-    if cited_title and actual_title:
-        similarity = calculate_title_similarity(cited_title, actual_title)
-        # v0.7.68: tolerate cited-has-subtitle / actual-no-subtitle (and vice
-        # versa) — DOI already matched, so this isn't a real mismatch.
-        if similarity < 0.8 and titles_align_with_subtitle_tolerance(
-            reference.get('title', ''), paper_data.get('title', '')
-        ):
-            similarity = 1.0
-        if similarity < 0.8:
-            errors.append({
-                'error_type': 'title',
-                'error_details': f"Title mismatch:\n       cited:  {reference.get('title', '')}\n       actual: {paper_data.get('title', '')}",
-                'ref_title_correct': paper_data.get('title', ''),
-            })
-
-    # Author comparison
-    cited_authors = reference.get('authors', [])
-    actual_authors = paper_data.get('authors', [])
-    if cited_authors and actual_authors:
-        author_dicts = [{'name': a.get('name', '')} for a in actual_authors if a.get('name')]
-        match_result, error_msg = compare_authors(cited_authors, author_dicts)
-        if not match_result and error_msg:
-            correct_authors = ', '.join(a.get('name', '') for a in actual_authors[:5])
-            if len(actual_authors) > 5:
-                correct_authors += ' et al.'
-            errors.append({
-                'error_type': 'author',
-                'error_details': error_msg,
-                'ref_authors_correct': correct_authors,
-            })
-
-    # Year comparison
-    cited_year = reference.get('year')
-    actual_year = paper_data.get('year')
-    year_warning = validate_year(cited_year=cited_year, paper_year=actual_year, year_tolerance=1)
-    if year_warning:
-        errors.append(year_warning)
-
-    # Venue check (info-level: cite as arXiv but published at venue)
-    actual_venue = paper_data.get('venue', '')
-    cited_venue = (reference.get('venue', '') or reference.get('journal', '')).strip().lower()
-    if actual_venue and (not cited_venue or cited_venue in ('arxiv', 'arxiv preprint', 'arxiv.org', 'preprint')):
-        actual_venue_lower = actual_venue.lower().strip()
-        if actual_venue_lower and actual_venue_lower not in ('arxiv', 'arxiv.org', 'preprint', '') and not actual_venue_lower.startswith('arxiv'):
-            errors.append({
-                'warning_type': 'venue',
-                'warning_details': f"Paper was published at venue but cited as arXiv preprint:\n       cited:  arXiv\n       actual: {actual_venue}",
-                'ref_venue_correct': actual_venue,
-            })
-
-    # ArXiv ID check
-    arxiv_errors = checker.check_independent_arxiv_id_mismatch(reference, paper_data)
-    if arxiv_errors:
-        errors.extend(arxiv_errors)
-
-    # URL info
-    external_ids = paper_data.get('externalIds', {})
-    cited_url = reference.get('url', '')
-    if cited_url and external_ids.get('ArXiv'):
-        # Don't add URL info if ArXiv ID already matched
-        pass
-    elif not cited_url and external_ids.get('ArXiv'):
-        arxiv_url = f"https://arxiv.org/abs/{external_ids['ArXiv']}"
-        errors.append({
-            'info_type': 'url',
-            'info_details': f"Reference could include arXiv URL: {arxiv_url}",
-            'ref_url_correct': arxiv_url,
-        })
-
-    return errors if errors else None
+    prefetch = getattr(getattr(hybrid, 'semantic_scholar', None), 'prefetch_papers', None)
+    if not callable(prefetch) or getattr(checker, 'db_path', None):
+        return 0
+    wanted = [ref for ref in bibliography if verification_cache is None or not verification_cache.holds(ref)]
+    try:
+        return int(prefetch(wanted) or 0)
+    except Exception as exc:
+        logger.debug('Semantic Scholar prefetch failed: %s', exc)
+        return 0
 
 
 def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence[Dict[str, Any]], debug_mode: bool, verification_cache: Optional[BulkVerificationCache] = None) -> None:
@@ -2070,7 +1860,16 @@ def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence
     # Verify only uncached references
     fresh_results: Dict[int, Any] = {}
     if uncached_indices:
-        uncached_refs = [(index, bibliography[index]) for index in uncached_indices]
+        # The same citation listed twice is looked up once.
+        repeats: List[int] = []
+        if verification_cache is not None:
+            seen = set()
+            for index in uncached_indices:
+                cited = _cited_fingerprint(bibliography[index])
+                if cited in seen:
+                    repeats.append(index)
+                seen.add(cited)
+        uncached_refs = [(index, bibliography[index]) for index in uncached_indices if index not in repeats]
         if checker.enable_parallel and len(uncached_refs) > 1:
             with ThreadPoolExecutor(max_workers=checker.max_workers, thread_name_prefix='BulkReference') as executor:
                 future_map = {
@@ -2094,6 +1893,12 @@ def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence
             for idx, ref in uncached_refs:
                 if idx in fresh_results:
                     verification_cache.put(ref, fresh_results[idx])
+        for idx in repeats:
+            cached = verification_cache.get(bibliography[idx])
+            if cached is not None:
+                cached_results[idx] = cached
+            else:
+                fresh_results[idx] = _verify_ref(paper, bibliography[idx])
 
     # Merge cached + fresh in original order
     ordered_results = []
@@ -2102,6 +1907,9 @@ def _verify_bibliography_silent(checker: Any, paper: Any, bibliography: Sequence
             ordered_results.append(cached_results[index])
         else:
             ordered_results.append(fresh_results[index])
+
+    ordered_results = [(with_repeat_note(errors, reference), url, data)
+                       for reference, (errors, url, data) in zip(bibliography, ordered_results)]
 
     # Every reference with its result (verified ones included) for exports that
     # need a full denominator; the error dataset only keeps problem references.

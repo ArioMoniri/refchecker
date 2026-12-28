@@ -198,51 +198,11 @@ class TestEnhancedDeduplication:
         is_duplicate = self.checker._are_references_duplicates(seg1, seg2)
         assert is_duplicate, "References with same authors (different case) and substring titles should be duplicates"
     
-    def test_bibliography_entry_deduplication(self):
-        """Test case-insensitive deduplication of structured bibliography entries
-        
-        This tests the _deduplicate_bibliography_entries function which is applied
-        to all bibliography sources (BibTeX, LaTeX, etc.) to remove duplicates like
-        the AWQ paper appearing as both 'Awq:' and 'AWQ:' in the same bibliography.
-        """
-        bibliography = [
-            {
-                'title': 'Awq: Activation-aware weight quantization for on-device llm compression',
-                'authors': ['Ji Lin', 'Jiaming Tang'],
-                'venue': 'Machine Learning and Systems',
-                'year': '2024'
-            },
-            {
-                'title': 'Different Paper',
-                'authors': ['Other Author'],
-                'venue': 'Other Conference', 
-                'year': '2023'
-            },
-            {
-                # Same paper as first but different capitalization
-                'title': 'AWQ: Activation-aware Weight Quantization for On-Device LLM Compression',
-                'authors': ['Ji Lin', 'Jiaming Tang'],
-                'venue': 'Machine Learning and Systems',
-                'year': '2024'
-            }
-        ]
-        
-        deduplicated = self.checker._deduplicate_bibliography_entries(bibliography)
-        
-        # Should remove the duplicate (3 -> 2)
-        assert len(deduplicated) == 2, f"Expected 2 unique references, got {len(deduplicated)}"
-        
-        # Should keep the first occurrence and the different paper
-        titles = [ref['title'] for ref in deduplicated]
-        assert any('Awq:' in title for title in titles), "Should keep first AWQ occurrence"
-        assert any('Different Paper' in title for title in titles), "Should keep different paper"
-        assert not any(title.startswith('AWQ:') for title in titles), "Should not keep duplicate AWQ"
-
-    @pytest.mark.parametrize('second,kept', [
-        ({}, 1), ({'doi': '10.5555/b'}, 2), ({'doi': 'https://doi.org/10.5555/A'}, 1), ({'doi': '', 'year': 2001, 'authors': ['B Doe']}, 2),
-        ({'doi': '', 'year': 2001}, 1), ({'doi': '', 'authors': ['Alder, B.']}, 1), ({'doi': None, 'authors': [{'name': 'Ann Roe'}]}, 1),
-    ])
-    def test_works_that_share_a_title_are_both_checked(self, second, kept):
-        """'Editorial' by Roe 1999 and 'Editorial' by Doe 2001, or one title with two DOIs, are two entries."""
-        first = {'title': 'Editorial', 'authors': ['A Roe'], 'year': 1999, 'doi': '10.5555/a'}
-        assert len(self.checker._deduplicate_bibliography_entries([first, {**first, **second}])) == kept
+    def test_an_entry_the_list_prints_twice_stays_twice(self):
+        """Reading a list in overlapping parts repeats entries; a repeat in the list itself is another matter."""
+        line = 'Ann Roe*Ben Doe#Imaginary shunts in a fictional cohort#J Example Stud#2020'
+        text = 'Roe A, Doe B. Imaginary shunts in a fictional cohort. J Example Stud 2020.'
+        keep = self.checker._deduplicate_references_with_segment_matching
+        assert len(keep([line, line], text)) == 1
+        assert len(keep([line, line], f'[1] {text}\n[2] Other work.\n[3] {text}')) == 2
+        assert len(keep([line, line, line], f'[1] {text}\n[2] Other work.\n[3] {text}')) == 2

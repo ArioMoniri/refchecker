@@ -171,7 +171,7 @@ class LLMProvider(ABC):
             # Process chunks in parallel
             all_references = self._process_chunks_parallel(chunks, problems)
             
-            unique_references = self._without_duplicates(all_references)
+            unique_references = self._without_duplicates(all_references, bibliography_text)
             logger.debug(f"Extracted {len(unique_references)} unique references from {len(chunks)} chunks")
             unique_references = self._repair_truncated_arxiv_dois(unique_references, bibliography_text)
             return self._restore_et_al(unique_references, bibliography_text)
@@ -190,8 +190,12 @@ class LLMProvider(ABC):
         return list(getattr(self.__dict__.get('_problems'), 'items', None) or [])
 
     @staticmethod
-    def _without_duplicates(references: List[str]) -> List[str]:
-        """Overlapping passages give the same reference twice; keep the first."""
+    def _without_duplicates(references: List[str], source_text: str = '') -> List[str]:
+        """Overlapping passages give the same reference twice; keep the first.
+
+        An entry that *source_text* itself prints twice stays twice.
+        """
+        from refchecker.utils.repeated_references import listed_again
         # Remove duplicates while preserving order based on reference numbers
         seen_ref_nums = set()
         unique_references = []
@@ -216,7 +220,8 @@ class LLMProvider(ABC):
                     title_normalized = segments[1].strip().lower()
 
                     author_title_key = (author_normalized, title_normalized)
-                    if author_title_key not in seen_ref_nums:
+                    kept = sum(1 for other in unique_references if title_normalized in other.lower())
+                    if author_title_key not in seen_ref_nums or listed_again(title_normalized, kept, source_text):
                         seen_ref_nums.add(author_title_key)
                         unique_references.append(ref)
                     else:
@@ -243,7 +248,7 @@ class LLMProvider(ABC):
             if len(halves) > 1:
                 logger.info('LLM answer was cut off; asking again in %d parts', len(halves))
                 found = [ref for half in halves for ref in self._extract_passage(half, problems, splits + 1)]
-                return self._without_duplicates(found)
+                return self._without_duplicates(found, text)
             problems.append('The answer of the model was cut off, so references may be missing.')
         elif finish in ('refusal', 'filtered'):
             problems.append('The model declined to read a part of the reference list.')

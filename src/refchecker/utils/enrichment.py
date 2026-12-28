@@ -801,7 +801,7 @@ def _fetch_crossref_by_doi(doi: str) -> Dict[str, Any]:
     abstract, funder[]. Crossref wraps the record in a `message` envelope."""
     data = _http_get_json(
         f"https://api.crossref.org/works/{quote(doi, safe='')}",
-        headers={'User-Agent': 'refchecker/enrichment-backfill (mailto:support@refchecker.app)'},
+        headers={'User-Agent': 'RefChecker (https://github.com/markrussinovich/refchecker)'},
     )
     msg = (data or {}).get('message') if isinstance(data, dict) else None
     if not isinstance(msg, dict):

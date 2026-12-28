@@ -252,6 +252,17 @@ def check_notices(references: Any, lookups: Optional[Lookups] = None) -> Dict[st
     }
 
 
+def attach_notices(references: List[Dict[str, Any]], result: Dict[str, Any]) -> None:
+    """Keep the outcome on each reference as ``retraction``, for the citation check.
+
+    ``retracted`` is None when nothing answered: "not checked" is not "not retracted".
+    """
+    for ref, item in zip((ref for ref in references if isinstance(ref, dict)), result['results']):
+        status = item['status']
+        known = status not in (STATUS_UNKNOWN, STATUS_NO_ID, STATUS_TITLE_DIFFERS)
+        ref['retraction'] = {'status': status, 'retracted': status in (STATUS_RETRACTED, STATUS_WITHDRAWN) if known else None}
+
+
 def _apply_doi(item: Dict[str, Any], crossref: Any, openalex: Any) -> None:
     doi = item['doi']
     record, work = crossref.found.get(doi), openalex.found.get(doi)

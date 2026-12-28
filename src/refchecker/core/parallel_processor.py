@@ -13,6 +13,7 @@ from threading import Thread, Lock
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional, Tuple, Callable
+from refchecker.utils.repeated_references import with_repeat_note
 from refchecker.utils.text_utils import deduplicate_urls
 
 logger = logging.getLogger(__name__)
@@ -182,7 +183,7 @@ class ParallelReferenceProcessor:
                     # Create result
                     result = ReferenceResult(
                         index=work_item.index,
-                        errors=errors,
+                        errors=with_repeat_note(errors, work_item.reference),
                         url=url,
                         processing_time=processing_time,
                         reference=work_item.reference,
