@@ -452,6 +452,8 @@ a[href^="mailto:"]:hover {
   animation: rcFlash var(--dur-signal) var(--ease);
 }
 mark.rc-flash { outline-offset: 0; border-radius: 2px; }
+/* A mark on a PDF page can be one short number: the ring goes round it, not over it. */
+[data-span].rc-flash, [data-find].rc-flash { outline-offset: 2px; border-radius: 2px; }
 
 /* Add-to-references "document changes" preview (list-level diff chips). The
    document/PDF is never mutated — these only preview how the printed numbering
