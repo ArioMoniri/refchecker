@@ -298,3 +298,20 @@ def test_documented_options_exist_and_every_option_is_documented(cli, capsys, mo
     for command, rest in commands:
         used = set(re.findall(r'(?<![\w-])--[a-z][a-z0-9-]+', rest.split('#')[0].split('`')[0]))
         assert used <= (check if command.endswith('check') else single), (command, rest)
+
+
+@pytest.mark.parametrize('path', ['cli', 'web'])
+def test_the_hallucination_check_uses_only_the_chosen_provider_and_key(monkeypatch, path):
+    """The model searches the web itself; nothing else is asked, with a custom server either."""
+    monkeypatch.setenv('OPENAI_API_KEY', 'other-key')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'other-key')
+    if path == 'cli':
+        verifier = ArxivReferenceChecker(llm_config={
+            'provider': 'openai', 'model': 'm', 'api_key': 'own-key', 'endpoint': 'http://127.0.0.1:9/v1',
+        }).report_builder.llm_verifier
+    else:
+        from backend.refchecker_wrapper import ProgressRefChecker
+        verifier = ProgressRefChecker(use_llm=False, hallucination_provider='openai', hallucination_model='m',
+                                      hallucination_api_key='own-key', hallucination_endpoint='http://127.0.0.1:9/v1').hallucination_verifier
+    assert (verifier.provider, verifier.api_key, verifier.model) == ('openai', 'own-key', 'm')
+    assert str(verifier.client.base_url).startswith('http://127.0.0.1:9/')

@@ -1116,6 +1116,8 @@ async def _ensure_allowed_endpoint(provider: Optional[str], endpoint: Optional[s
     endpoint = (endpoint or "").strip()
     if not endpoint or not is_multiuser_mode() or endpoint == resolve_endpoint(_normalize_llm_provider_name(provider)):
         return
+    if user_id is None and not get_available_providers():
+        return      # no way to sign in is set up yet: the one local user, who is an administrator
     user = await db.get_user_by_id(user_id) if user_id else None
     if user and user.get("is_admin"):
         return
@@ -2612,13 +2614,11 @@ async def _can_access_presence_room(room_id: str, user_id: int) -> bool:
     """Whether ``user_id`` may join a presence room (R26).
 
     ``batch-{id}`` rooms are gated on owner-or-team-member access to that batch.
-    Any other room id keeps the prior authenticated-only behaviour (the caller
-    has already validated the JWT)."""
-    if not room_id.startswith("batch-"):
-        return True
-    batch_id = room_id[len("batch-"):]
+    There are no other rooms. One without a gate would show the name and the
+    address of everyone in it to any account."""
+    batch_id = room_id[len("batch-"):] if room_id.startswith("batch-") else ""
     if not batch_id:
-        return True
+        return False
     try:
         team_ids = await db.get_user_team_ids(user_id)
         summary = await db.get_batch_summary_accessible(
@@ -2677,8 +2677,7 @@ async def presence_endpoint(websocket: WebSocket, room_id: str):
 
     # Gate batch rooms on accessible-batch membership (R26): a user may only
     # join a `batch-{id}` room if they own that batch or belong to the team it
-    # is shared with. Non-batch rooms (e.g. a bare check id) keep the prior
-    # authenticated-only behaviour.
+    # is shared with.
     if not await _can_access_presence_room(room_id, token_data.user_id):
         await websocket.close(code=4003, reason="Not authorized for this room")
         return
@@ -3072,6 +3071,22 @@ async def run_check(
     provider = user_row.get("provider") if user_row else None
     email_domain = extract_email_domain(user_row.get("email")) if user_row else None
     start_monotonic = time.perf_counter()
+    # The results on the reader's screen, the latest counts, and how many results are stored.
+    accumulated_results: List[Dict[str, Any]] = []
+    latest_summary: Dict[str, Any] = {}
+    result_count = 0
+    last_save_count = 0
+
+    async def save_progress() -> None:
+        nonlocal last_save_count
+        saving = result_count
+        await db.update_check_progress(
+            check_id=check_id, results=list(accumulated_results),
+            **{key: latest_summary.get(key, 0) for key in (
+                "total_refs", "errors_count", "warnings_count", "suggestions_count", "unverified_count", "hallucination_count",
+                "refs_with_errors", "refs_with_warnings_only", "refs_with_suggestions_only", "refs_verified")})
+        last_save_count = saving
+
     try:
         # Resolve local checker database paths from environment/settings
         db_paths = await _get_configured_database_paths()
@@ -3090,18 +3105,21 @@ async def run_check(
         else:
             logger.warning(f"WebSocket not connected after 3s for session {session_id}, proceeding anyway")
 
-        # Track accumulated results for incremental saving
-        accumulated_results = []
-        result_count = 0
-        last_save_count = 0  # Track when we last saved to reduce lock contention
-
         # Create progress callback that also saves to DB
         async def progress_callback(event_type: str, data: dict):
-            nonlocal accumulated_results, result_count, last_save_count
+            nonlocal accumulated_results, latest_summary, result_count
             if event_type == "reference_result" and data.get("index"):
                 # The uid the finished list gives this reference (see
                 # with_reference_uids), so a row keeps it from its first result.
                 data["uid"] = f"r{data['index']}"
+            # Before it is sent: the reader may stop the check on seeing it.
+            if event_type == "reference_result":
+                # A later result for the same reference replaces the earlier one.
+                accumulated_results = [
+                    r for r in accumulated_results
+                    if data.get("index") is None or r.get("index") != data["index"]
+                ] + [data]
+                result_count += 1
             # Always include check_id so the frontend can reliably route messages
             data_with_id = {**data, "check_id": check_id}
             await manager.send_message(session_id, event_type, data_with_id)
@@ -3111,36 +3129,13 @@ async def run_check(
             # them, not just the owner's session. No-op unless someone's present.
             await _broadcast_check_event_to_batch_room(check_id, event_type, data)
 
-            # Save reference results to DB as they come in
-            if event_type == "reference_result":
-                # A later result for the same reference replaces the earlier one.
-                accumulated_results = [
-                    r for r in accumulated_results
-                    if data.get("index") is None or r.get("index") != data["index"]
-                ] + [data]
-                result_count += 1
-
             # Save progress to DB every 3 references to reduce lock contention
             if event_type == "summary_update":
-                current_count = result_count
+                latest_summary = data
                 # Save every 3 references, or on first result
-                if current_count - last_save_count >= 3 or (current_count == 1 and last_save_count == 0):
+                if result_count - last_save_count >= 3 or (result_count == 1 and last_save_count == 0):
                     try:
-                        await db.update_check_progress(
-                            check_id=check_id,
-                            total_refs=data.get("total_refs", 0),
-                            errors_count=data.get("errors_count", 0),
-                            warnings_count=data.get("warnings_count", 0),
-                            suggestions_count=data.get("suggestions_count", 0),
-                            unverified_count=data.get("unverified_count", 0),
-                            hallucination_count=data.get("hallucination_count", 0),
-                            refs_with_errors=data.get("refs_with_errors", 0),
-                            refs_with_warnings_only=data.get("refs_with_warnings_only", 0),
-                            refs_with_suggestions_only=data.get("refs_with_suggestions_only", 0),
-                            refs_verified=data.get("refs_verified", 0),
-                            results=accumulated_results
-                        )
-                        last_save_count = current_count
+                        await save_progress()
                     except Exception as e:
                         logger.warning(f"Failed to save progress: {e}")
 
@@ -3311,6 +3306,12 @@ async def run_check(
 
     except asyncio.CancelledError:
         logger.info(f"Check cancelled: {session_id}")
+        if result_count > last_save_count:
+            # What the reader saw before stopping is kept.
+            try:
+                await save_progress()
+            except Exception as e:  # noqa: BLE001 - the status below matters more
+                logger.warning(f"Failed to save progress: {type(e).__name__}")
         completed_at = utcnow_sqlite()
         duration_ms = int((time.perf_counter() - start_monotonic) * 1000)
         await db.update_check_status(
@@ -7975,10 +7976,11 @@ async def add_reference_to_check(
         "arxiv_id": payload.arxiv_id,
         "cited_url": cited_url,
         "status": "pending",
+        "entered_by_hand": True,
         "errors": [],
         "warnings": [],
         "suggestions": [],
-        **{field: (payload.from_paper or {})[field] for field in _FROM_THE_PAPER if (payload.from_paper or {}).get(field)},
+        **{field:(payload.from_paper or {})[field] for field in _FROM_THE_PAPER if (payload.from_paper or {}).get(field)},
     }
     if not payload.uid:
         new_ref["suggestions"].append({"message": "Added by hand and not verified yet. Use Re-verify to check it.", "error_type": "manual"})
@@ -8223,7 +8225,7 @@ async def verify_single_reference(
         updated = dict(cached["result"])
         updated["id"] = target.get("id")
         # What belongs to this check's own row, not to the shared library.
-        for k in _FROM_THE_PAPER:
+        for k in (*_FROM_THE_PAPER, "entered_by_hand"):
             if k in target:
                 updated[k] = target[k]
         updated["from_cache"] = True
@@ -8670,7 +8672,7 @@ def _candidate_key(title: Optional[str], doi: Optional[str], arxiv: Optional[str
 
 @app.post("/api/papers/similar")
 async def find_similar_papers(req: _SimilarPapersRequest, current_user: UserInfo = Depends(require_user)):
-    """Surface up to N papers similar to the current one across four
+    """Surface up to N papers similar to the current one across three
     sources, then actively verify the survivors so each candidate row
     arrives with a known real/fake status, not just metadata.
 
@@ -8682,10 +8684,7 @@ async def find_similar_papers(req: _SimilarPapersRequest, current_user: UserInfo
       2. **OpenAlex** — for each user ref with a DOI we can resolve to
          an OpenAlex Work, query Works that *cite* it; tally overlap
          the same way (true co-citation, OpenAlex side).
-      3. **Web search** — runs the user's configured web-search
-         provider (OpenAI / Anthropic / Gemini) on the paper title
-         plus "related papers"; cited URLs become candidates.
-      4. **LLM** — asks the default LLM "given these references,
+      3. **LLM** — asks the default LLM "given these references,
          suggest 5 papers that build on or sit alongside this work."
 
     After dedup (by DOI / arXiv / normalized title), each candidate is
@@ -8895,17 +8894,15 @@ async def _verify_candidates_in_place(candidates: list) -> None:
         if checker is not None and (row.get("doi") or row.get("arxiv_id") or row.get("title")):
             async with sem:
                 try:
-                    verified_data, _errors, url = await asyncio.to_thread(
-                        checker.verify_reference,
-                        {
-                            "title": row.get("title"),
-                            "authors": row.get("authors"),
-                            "year": row.get("year"),
-                            "doi": row.get("doi"),
-                            "arxiv_id": row.get("arxiv_id"),
-                            "venue": row.get("venue"),
-                        },
-                    )
+                    cited = {
+                        "title": row.get("title"),
+                        "authors": row.get("authors"),
+                        "year": row.get("year"),
+                        "doi": row.get("doi"),
+                        "arxiv_id": row.get("arxiv_id"),
+                        "venue": row.get("venue"),
+                    }
+                    verified_data, errors, url = await asyncio.to_thread(checker.verify_reference, dict(cited))
                     if verified_data:
                         row["was_verified"] = True
                         row["verified_status"] = "verified"
@@ -8915,18 +8912,7 @@ async def _verify_candidates_in_place(candidates: list) -> None:
                             row["arxiv_id"] = verified_data["arxiv_id"]
                         if not row.get("url") and url:
                             row["url"] = url
-                        try:
-                            await db.upsert_verified_reference({
-                                "doi": row.get("doi"),
-                                "arxiv_id": row.get("arxiv_id"),
-                                "title": row.get("title"),
-                                "year": row.get("year"),
-                                "status": "verified",
-                                "verified_url": url,
-                                "matched_db": (verified_data.get("source") if isinstance(verified_data, dict) else None),
-                            })
-                        except Exception:
-                            pass
+                        await _add_verified_candidate(row, cited, verified_data, errors, url)
                     else:
                         # No record found — likely fake or just missing.
                         row["verified_status"] = "unverified"
@@ -8935,6 +8921,24 @@ async def _verify_candidates_in_place(candidates: list) -> None:
                     row["verified_status"] = "unknown"
 
     await asyncio.gather(*[_verify_one(c) for c in candidates])
+
+
+async def _add_verified_candidate(found: Dict[str, Any], cited: Dict[str, Any], verified_data: Any, errors: Any,
+                                  url: Optional[str]) -> None:
+    """Keep a similar paper in the library, when the record found has the very fields the candidate names.
+
+    A model may have named the candidate, and a wrong title with a real DOI
+    also finds a record: that is no verdict for later checks to reuse.
+    """
+    status, _issues = classify_verification_result(cited, verified_data, errors, url)
+    if status != "verified":
+        return
+    try:
+        await db.upsert_verified_reference({
+            **{k: found.get(k) for k in _CITED_FIELDS}, "status": status, "verified_url": url,
+            "matched_db": verified_data.get("source") if isinstance(verified_data, dict) else None})
+    except Exception as e:  # noqa: BLE001 - the list of similar papers does not depend on it
+        logger.debug("A similar paper was not added to the library: %s", type(e).__name__)
 
 
 async def _find_similar_papers_impl(req: _SimilarPapersRequest, current_user: UserInfo):
@@ -9293,17 +9297,15 @@ async def _find_similar_papers_impl(req: _SimilarPapersRequest, current_user: Us
         if not pre_verified and checker is not None and (p.get("doi") or p.get("arxiv_id") or p.get("title")):
             async with sem:
                 try:
-                    verified_data, errors, url = await asyncio.to_thread(
-                        checker.verify_reference,
-                        {
-                            "title": p.get("title"),
-                            "authors": p.get("authors"),
-                            "year": p.get("year"),
-                            "doi": p.get("doi"),
-                            "arxiv_id": p.get("arxiv_id"),
-                            "venue": p.get("venue"),
-                        },
-                    )
+                    cited = {
+                        "title": p.get("title"),
+                        "authors": p.get("authors"),
+                        "year": p.get("year"),
+                        "doi": p.get("doi"),
+                        "arxiv_id": p.get("arxiv_id"),
+                        "venue": p.get("venue"),
+                    }
+                    verified_data, errors, url = await asyncio.to_thread(checker.verify_reference, dict(cited))
                     if verified_data:
                         verification_status = "verified"
                         was_verified = True
@@ -9315,15 +9317,7 @@ async def _find_similar_papers_impl(req: _SimilarPapersRequest, current_user: Us
                         if not p.get("url") and url:
                             p["url"] = url
                         # Persist to global cache so the next request is instant
-                        try:
-                            await db.upsert_verified_reference({
-                                **p,
-                                "status": "verified",
-                                "verified_url": url,
-                                "matched_db": (verified_data.get("source") if isinstance(verified_data, dict) else None),
-                            })
-                        except Exception:
-                            pass
+                        await _add_verified_candidate(p, cited, verified_data, errors, url)
                     else:
                         # No data found — likely fake or just missing
                         verification_status = "unverified"
@@ -10392,16 +10386,35 @@ class _AddSeenReferenceRequest(BaseModel):
     paper_title: Optional[str] = None
 
 
+async def _reference_for_library(req: _AddSeenReferenceRequest, current_user: UserInfo) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    """The server's own copy of the reference in the request and its check, else the citation without any result."""
+    ident = db.reference_identity_key(req.reference)
+    if ident and req.check_id is not None:
+        try:
+            check = await _get_accessible_check_or_404(req.check_id, current_user)
+        except HTTPException:
+            check = {}
+        for stored in check.get("results") or []:
+            if isinstance(stored, dict) and db.reference_identity_key(stored) == ident and (
+                    not req.reference.get("uid") or stored.get("uid") == req.reference["uid"]):
+                return stored, {"check_id": req.check_id, "paper_title": check.get("paper_title")}
+    return {**{k: req.reference.get(k) for k in (*_CITED_FIELDS, "cited_url")}, "status": "unchecked"}, {}
+
+
 @app.post("/api/references/seen")
 async def add_seen_reference(req: _AddSeenReferenceRequest,
                              current_user: UserInfo = Depends(require_user)):
     """'Add to Library' — persist a single reference (with its enrichment blob)
     into the global identity-keyed Seen-References cache. Idempotent: repeated
-    adds bump times_seen. Returns {added, times_seen}; added=False when the ref
-    has no safe identity key (DOI/arXiv/normalized title) so nothing is stored."""
+    adds change nothing. Returns {added, times_seen}; added=False when the ref
+    has no safe identity key (DOI/arXiv/normalized title) so nothing is stored.
+
+    Later checks reuse what the library says, so the result is never taken from
+    the request: it is the one stored in the named check, if the user may read
+    that check. Otherwise the reference is listed as not checked."""
     try:
-        ref = req.reference if isinstance(req.reference, dict) else {}
-        ident = await db.upsert_verified_reference(ref, check_id=req.check_id, paper_title=req.paper_title)
+        ref, seen_in = await _reference_for_library(req, current_user)
+        ident = await db.upsert_verified_reference(ref, **seen_in)
         if not ident:
             return {"added": False, "times_seen": 0, "reason": "no identity key"}
         return {"added": True, "times_seen": await db.times_reference_seen(ref) or 1}

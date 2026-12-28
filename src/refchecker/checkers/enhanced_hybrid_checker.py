@@ -28,6 +28,7 @@ Usage:
 import logging
 import os
 import random
+import re
 import requests
 import threading
 import time
@@ -646,7 +647,8 @@ class EnhancedHybridReferenceChecker:
         if 'non-existent' in subreason:
             return f'Non-existent web page: {web_url}'
         if 'could not be accessed' in subreason:
-            return f'Cited URL could not be accessed to confirm the reference: {web_url}'
+            why = re.search(r'\(.+\)$', subreason)
+            return f"Cited URL could not be accessed to confirm the reference{f' {why[0]}' if why else ''}: {web_url}"
         if 'URL references paper' in subreason:
             return f'Paper not verified but URL references paper: {web_url}'
         return f'Cited URL does not reference this paper: {web_url}'

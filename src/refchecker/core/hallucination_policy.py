@@ -1003,7 +1003,6 @@ def should_check_hallucination(error_entry: Dict[str, Any]) -> bool:
 def assess_hallucination(
     error_entry: Dict[str, Any],
     llm_client: Any,
-    web_searcher: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
     """Assess whether a reference is likely hallucinated using an LLM.
 
@@ -1013,8 +1012,6 @@ def assess_hallucination(
         The consolidated error entry with reference metadata and errors.
     llm_client : LLMHallucinationVerifier
         An initialized LLM client with an ``assess`` method.
-    web_searcher : optional
-        Web search checker; the LLM decides if a search would help.
 
     Returns
     -------
@@ -1033,7 +1030,7 @@ def assess_hallucination(
     try:
         # The verifier's assess() checks its disk cache before requiring
         # a live API key, so this works even without an API key in CI.
-        result = llm_client.assess(error_entry, web_searcher=web_searcher)
+        result = llm_client.assess(error_entry)
         if (
             result
             and result.get('verdict') == 'UNCERTAIN'
@@ -1290,7 +1287,6 @@ def pre_screen_hallucination(
 def run_hallucination_check(
     error_entry: Dict[str, Any],
     llm_client: Any = None,
-    web_searcher: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
     """Unified hallucination check — single entry point for CLI, WebUI, and report builder.
 
@@ -1305,8 +1301,6 @@ def run_hallucination_check(
         ref_authors_correct, ref_year_cited, ref_venue_cited, original_reference.
     llm_client : optional
         LLMHallucinationVerifier instance (or None to skip LLM).
-    web_searcher : optional
-        Web search checker passed to the LLM verifier.
 
     Returns
     -------
@@ -1342,7 +1336,7 @@ def run_hallucination_check(
             type(llm_client).__name__,
         )
         llm_result = assess_hallucination(
-            error_entry, llm_client=llm_client, web_searcher=web_searcher,
+            error_entry, llm_client=llm_client,
         )
         if llm_result:
             logger.debug(
@@ -1727,7 +1721,6 @@ def _rerun_hallucination_for_reverified_errors(
     reference: Optional[Dict[str, Any]],
     assessment: Dict[str, Any],
     llm_client: Any,
-    web_searcher: Any,
     standard_refchecker: Optional[Callable[[Dict[str, Any]], Any]],
     assessment_round: int,
 ) -> Optional[Dict[str, Any]]:
@@ -1778,7 +1771,6 @@ def _rerun_hallucination_for_reverified_errors(
         new_assessment = run_hallucination_check(
             error_entry,
             llm_client=llm_client,
-            web_searcher=web_searcher,
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug('Second-pass hallucination check failed: %s', exc)
@@ -1801,7 +1793,6 @@ def _rerun_hallucination_for_reverified_errors(
         reference=reference,
         standard_refchecker=standard_refchecker,
         llm_client=llm_client,
-        web_searcher=web_searcher,
         _assessment_round=assessment_round + 1,
     )
 
@@ -1812,7 +1803,6 @@ def apply_hallucination_verdict(
     reference: Optional[Dict[str, Any]] = None,
     standard_refchecker: Optional[Callable[[Dict[str, Any]], Any]] = None,
     llm_client: Any = None,
-    web_searcher: Any = None,
     _assessment_round: int = 0,
 ) -> Dict[str, Any]:
     """Apply a hallucination assessment verdict to a reference result.
@@ -1957,7 +1947,7 @@ def apply_hallucination_verdict(
             result['status'] = 'error' if remaining_errors else 'verified'
             if remaining_errors:
                 rerun = _rerun_hallucination_for_reverified_errors(
-                    result, reference, assessment, llm_client, web_searcher,
+                    result, reference, assessment, llm_client,
                     standard_refchecker, _assessment_round,
                 )
                 if rerun is not None:
@@ -2037,7 +2027,7 @@ def apply_hallucination_verdict(
                 result['status'] = 'error' if remaining_errors else 'verified'
                 if remaining_errors:
                     rerun = _rerun_hallucination_for_reverified_errors(
-                        result, reference, assessment, llm_client, web_searcher,
+                        result, reference, assessment, llm_client,
                         standard_refchecker, _assessment_round,
                     )
                     if rerun is not None:

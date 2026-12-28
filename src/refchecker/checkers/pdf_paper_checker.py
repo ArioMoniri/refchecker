@@ -16,7 +16,7 @@ from fuzzywuzzy import fuzz
 from bs4 import BeautifulSoup
 
 from refchecker.utils.text_utils import normalize_text, calculate_title_similarity
-from refchecker.utils.url_utils import get_public, public_session
+from refchecker.utils.url_utils import ResponseTooLarge, get_public, public_session
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +135,8 @@ class PDFPaperChecker:
             else:
                 return None, errors, url
                 
+        except ResponseTooLarge as e:
+            return None, [{"error_type": "unverified", "error_details": f"paper not verified; cited URL could not be accessed ({e})"}], url
         except Exception as e:
             logger.error(f"Error verifying PDF reference {url}: {e}")
             return None, [{"error_type": "unverified", "error_details": "PDF processing error"}], url
@@ -153,7 +155,7 @@ class PDFPaperChecker:
         try:
             logger.debug(f"Downloading PDF from: {url}")
             
-            response = get_public(url, self.session, timeout=timeout, stream=True)
+            response = get_public(url, self.session, timeout=timeout)
             response.raise_for_status()
             
             # Check if content is actually a PDF
@@ -173,6 +175,8 @@ class PDFPaperChecker:
                 logger.debug("Downloaded content doesn't appear to be a valid PDF")
                 return None
                 
+        except ResponseTooLarge:
+            raise
         except Exception as e:
             logger.error(f"Failed to download PDF from {url}: {e}")
             return None
@@ -251,6 +255,8 @@ class PDFPaperChecker:
             logger.debug("No PDF links found in page")
             return None
             
+        except ResponseTooLarge:
+            raise
         except Exception as e:
             logger.error(f"Error searching for PDF links in {url}: {e}")
             return None

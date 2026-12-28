@@ -46,7 +46,7 @@ def test_shared_likely_deferral_policy_for_verified_or_zero_overlap():
 
 def test_cache_only_llm_unavailable_is_not_an_assessment():
     class CacheOnlyVerifier:
-        def assess(self, _error_entry, web_searcher=None):
+        def assess(self, _error_entry):
             return {
                 'verdict': 'UNCERTAIN',
                 'explanation': 'LLM not available.',

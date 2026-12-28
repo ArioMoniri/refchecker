@@ -546,7 +546,6 @@ def evaluate_item(checker: Any, item: BenchmarkItem) -> BenchmarkOutcome:
             assessment = run_hallucination_check(
                 entry,
                 llm_client=getattr(report_builder, 'llm_verifier', None),
-                web_searcher=getattr(report_builder, 'web_searcher', None),
             )
         except Exception as exc:
             logger.warning('Hallucination check failed for %s: %s', item.item_id, exc)

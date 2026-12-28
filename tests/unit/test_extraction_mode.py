@@ -86,4 +86,3 @@ def test_only_the_chosen_model_judges_a_reference(monkeypatch):
     checker = ArxivReferenceChecker(llm_config={'provider': 'vllm', 'model': 'm', 'hallucination_provider': 'openai',
                                                 'hallucination_model': 'example-model', 'skip_initialization': True, 'disabled': False})
     assert checker.report_builder.llm_verifier.model == 'example-model'
-    assert checker.report_builder.web_searcher is None

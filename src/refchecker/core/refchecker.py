@@ -7202,7 +7202,6 @@ class ArxivReferenceChecker:
                     reference=reference,
                     standard_refchecker=lambda found_ref: self.verify_reference_standard(None, found_ref),
                     llm_client=self.report_builder.llm_verifier,
-                    web_searcher=self.report_builder.web_searcher,
                 )
                 return applied.get('hallucination_assessment', assessment), applied
             
@@ -7301,7 +7300,6 @@ class ArxivReferenceChecker:
                         reference=reference,
                         standard_refchecker=lambda found_ref: self.verify_reference_standard(None, found_ref),
                         llm_client=self.report_builder.llm_verifier,
-                        web_searcher=self.report_builder.web_searcher,
                     )
                     precomputed_hallucination = applied.get('hallucination_assessment', precomputed_hallucination)
                     if error_entry_record is not None:
@@ -7624,7 +7622,6 @@ class ArxivReferenceChecker:
         assessment = run_hallucination_check(
             error_entry,
             llm_client=self.report_builder.llm_verifier,
-            web_searcher=self.report_builder.web_searcher,
         )
 
         if not assessment:
@@ -7638,7 +7635,6 @@ class ArxivReferenceChecker:
             reference=reference,
             standard_refchecker=lambda found_ref: self.verify_reference_standard(None, found_ref),
             llm_client=self.report_builder.llm_verifier,
-            web_searcher=self.report_builder.web_searcher,
         )
         assessment = applied.get('hallucination_assessment', assessment)
 
@@ -7718,7 +7714,6 @@ class ArxivReferenceChecker:
         result = run_hallucination_check(
             error_entry,
             llm_client=self.report_builder.llm_verifier,
-            web_searcher=self.report_builder.web_searcher,
         )
         if result:
             logger.debug(

@@ -36,7 +36,7 @@ def test_primary_blog_page_can_confirm_cited_contact_author(monkeypatch):
     </body></html>
     """
 
-    with patch("refchecker.checkers.crossref.requests.get", return_value=_page_response(page)):
+    with patch("refchecker.checkers.crossref.get_public", return_value=_page_response(page)):
         verified_data, errors, url = checker.verify_reference({
             "title": "The XML Markup Evaluation Corpus",
             "authors": ["Garnett, A."],
@@ -58,7 +58,7 @@ def test_unrelated_cited_author_is_not_confirmed_by_primary_blog_page(monkeypatc
     <body><p>Published by PKP Communications.</p></body></html>
     """
 
-    with patch("refchecker.checkers.crossref.requests.get", return_value=_page_response(page)):
+    with patch("refchecker.checkers.crossref.get_public", return_value=_page_response(page)):
         verified_data, errors, _ = checker.verify_reference({
             "title": "The XML Markup Evaluation Corpus",
             "authors": ["Unrelated, U."],
