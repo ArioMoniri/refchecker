@@ -1332,6 +1332,19 @@ class EnhancedHybridReferenceChecker:
             for error in errors or []
         )
 
+    @staticmethod
+    def _disputes_the_publication(reference, errors) -> bool:
+        """True when the record names another venue, or a year more than one off."""
+        for error in errors or []:
+            kind = error.get('error_type') or error.get('warning_type')
+            if kind == 'venue' and 'mismatch' in str(error.get('error_details') or error.get('warning_details') or '').lower():
+                return True
+            if kind == 'year':
+                years = [re.match(r'\s*(\d{4})', str(value or '')) for value in (reference.get('year'), error.get('ref_year_correct'))]
+                if all(years) and abs(int(years[0].group(1)) - int(years[1].group(1))) > 1:
+                    return True
+        return False
+
     def _is_identifier_anchored_match(self, reference, verified_data) -> bool:
         """True when the match was selected by an identifier the citation carries."""
         if not isinstance(verified_data, dict):
@@ -1362,8 +1375,11 @@ class EnhancedHybridReferenceChecker:
         contradiction, the other sources are asked; a source that holds a
         record agreeing with the citation settles it.  Identifier-anchored
         matches are exempt: the citation itself selected that record.
+
+        The same holds for a record of the right work with another venue or
+        year: often a reprint, or a journal name misspelled in one index.
         """
-        if not self._has_identity_errors(errors):
+        if not self._has_identity_errors(errors) and not self._disputes_the_publication(reference, errors):
             return False
         return not self._is_identifier_anchored_match(reference, verified_data)
 
