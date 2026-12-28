@@ -10,9 +10,20 @@ import os
 import re
 from typing import Any, Dict, Optional
 
+from refchecker.config.settings import shared_server
+
 _COMPLETIONS = re.compile(r'/(?:chat/completions|completions|responses|models)$')
 
 AZURE_API_VERSION_DEFAULT = '2024-10-21'
+
+
+def _no_redirects() -> Dict[str, Any]:
+    """On a server with several accounts an endpoint is checked before use, so it may not point elsewhere later."""
+    if not shared_server():
+        return {}
+    import openai
+
+    return {'http_client': openai.DefaultHttpxClient(follow_redirects=False)}
 
 
 def clean_endpoint(endpoint: Optional[str]) -> str:
@@ -68,13 +79,13 @@ def openai_client(provider: str, api_key: Optional[str], endpoint: Optional[str]
             raise ValueError('Azure OpenAI needs the endpoint of your resource')
         if not is_azure_v1(endpoint):
             return openai.AzureOpenAI(api_key=api_key, api_version=azure_api_version(config),
-                                      azure_endpoint=azure_resource(endpoint), **kwargs)
+                                      azure_endpoint=azure_resource(endpoint), **_no_redirects(), **kwargs)
         return azure_v1_client(api_key, endpoint, **kwargs)
     if provider == 'vllm':
         # A local server usually needs no key, but the SDK insists on one.
         return openai.OpenAI(api_key=api_key or 'EMPTY', base_url=vllm_base_url(endpoint or 'http://localhost:8000'), **kwargs)
     if endpoint:
-        kwargs['base_url'] = clean_endpoint(endpoint)
+        kwargs.update(base_url=clean_endpoint(endpoint), **_no_redirects())
     return openai.OpenAI(api_key=api_key, **kwargs)
 
 
@@ -85,4 +96,4 @@ def azure_v1_client(api_key: Optional[str], endpoint: str, **kwargs: Any):
     """
     import openai
 
-    return openai.OpenAI(api_key=api_key, base_url=f'{azure_resource(endpoint)}/openai/v1/', **kwargs)
+    return openai.OpenAI(api_key=api_key, base_url=f'{azure_resource(endpoint)}/openai/v1/', **_no_redirects(), **kwargs)

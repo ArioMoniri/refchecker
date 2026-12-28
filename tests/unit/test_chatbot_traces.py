@@ -130,3 +130,11 @@ def test_what_people_say_in_interviews_is_not_strong_evidence():
 def test_a_note_to_self_is_only_worth_a_look():
     traces, _ = ct.find_traces("Widgets are common [cite: 12, 14].")
     assert [t["level"] for t in traces] == ["check"]
+
+
+def test_a_long_text_full_of_codes_is_searched_in_seconds():
+    import time
+    started = time.monotonic()
+    found, _skipped = ct.find_traces('word turn0search1\n' * 100_000)
+    assert len(found) == 100_000 and [found[0]['line'], found[-1]['line']] == [1, 100_000]
+    assert time.monotonic() - started < 20

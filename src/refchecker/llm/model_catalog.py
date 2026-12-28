@@ -34,6 +34,7 @@ from refchecker.config.settings import (
     LLM_PROVIDERS,
     resolve_api_key,
     resolve_endpoint,
+    shared_server,
 )
 
 logger = logging.getLogger(__name__)
@@ -138,7 +139,9 @@ def _http_get_json(url: str, *, headers: Optional[Dict[str, str]] = None,
                    params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     import requests
 
-    response = requests.get(url, headers=headers or {}, params=params, timeout=REQUEST_TIMEOUT)
+    # A checked endpoint may not point elsewhere (see ``refchecker.llm.clients``).
+    options = {"allow_redirects": False} if shared_server() else {}
+    response = requests.get(url, headers=headers or {}, params=params, timeout=REQUEST_TIMEOUT, **options)
     if response.status_code != 200:
         detail = ""
         try:

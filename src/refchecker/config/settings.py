@@ -65,6 +65,11 @@ def endpoint_for_key(provider: str, api_key: Optional[str], endpoint: Optional[s
     return resolve_endpoint(provider)
 
 
+def shared_server() -> bool:
+    """Whether the web app serves several accounts (``REFCHECKER_MULTIUSER``)."""
+    return os.getenv('REFCHECKER_MULTIUSER', '').strip().lower() in ('1', 'true', 'yes')
+
+
 def llm_only_extraction() -> bool:
     """Whether BibTeX and LaTeX reference lists go to the LLM instead of the parser.
 

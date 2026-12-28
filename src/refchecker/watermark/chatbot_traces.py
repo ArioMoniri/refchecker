@@ -26,6 +26,7 @@ person or addressed to the reader.
 import logging
 import re
 import unicodedata
+from bisect import bisect
 from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -164,20 +165,26 @@ def find_traces(text: Optional[str]) -> Tuple[List[Dict[str, object]], int]:
     for kind, level, pattern in _RULES:
         for m in pattern.finditer(norm):
             start, end = m.span()
-            if any(s < end and start < e for s, e in taken):
+            # The spans in ``taken`` are sorted and do not overlap each other.
+            at = bisect(taken, (start, end))
+            if (at and taken[at - 1][1] > start) or (at < len(taken) and taken[at][0] < end):
                 continue
-            taken.append((start, end))
+            taken.insert(at, (start, end))
             if kind != "link" and _is_quoted(norm, start, end):
                 skipped += 1
                 continue
             found.append({
                 "kind": kind, "label": _KINDS[kind], "level": level,
                 "match": m.group(0).strip()[:300], "quote": _quote(norm, start, end)[:500],
-                "line": raw.count("\n", 0, where[start]) + 1, "_at": start,
+                "line": 1, "_at": start,
             })
     found.sort(key=lambda item: item["_at"])
+    line = counted = 0
     for item in found:
-        del item["_at"]
+        position = where[item.pop("_at")]
+        line += raw.count("\n", counted, position)
+        counted = position
+        item["line"] = line + 1
     return found, skipped
 
 

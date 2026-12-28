@@ -37,7 +37,7 @@ from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
 from refchecker.utils.error_utils import MERGE_FIELDS, apply_reference_updates, result_remarks
 from refchecker.utils.extraction_status import build_extraction_status
-from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
+from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url, get_public
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.repeated_references import mark_repeated_references, mark_result
 from refchecker.services.pdf_processor import PDFProcessor
@@ -2182,10 +2182,9 @@ class ProgressRefChecker:
                         await self.emit_progress("extracting", {
                             "message": f"Fetching {paper_source[:80]}…"
                         })
-                        import requests as _requests
                         try:
                             resp = await asyncio.to_thread(
-                                _requests.get,
+                                get_public,
                                 paper_source,
                                 **{
                                     "headers": {
@@ -2200,7 +2199,6 @@ class ProgressRefChecker:
                                         "Accept": "text/html,application/xhtml+xml",
                                     },
                                     "timeout": 30,
-                                    "allow_redirects": True,
                                 },
                             )
                             resp.raise_for_status()
@@ -2823,9 +2821,8 @@ class ProgressRefChecker:
                 return ""
             pdf_path = get_cached_artifact_path(self.cache_dir, src, "ai_body.pdf", create_dir=True)
             if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) == 0:
-                import requests as _req
                 resp = await asyncio.to_thread(
-                    _req.get, src,
+                    get_public, src,
                     headers={
                         # Some publishers (Springer/BMC) 403 a bare UA; send a
                         # realistic browser UA while still identifying ourselves.
@@ -2837,7 +2834,6 @@ class ProgressRefChecker:
                         "Accept": "application/pdf,*/*",
                     },
                     timeout=60,
-                    allow_redirects=True,
                 )
                 if resp.status_code != 200:
                     return ""
