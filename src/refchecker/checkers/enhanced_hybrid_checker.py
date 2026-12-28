@@ -2339,7 +2339,23 @@ class EnhancedHybridReferenceChecker:
         if not getattr(self, 'pubmed', None):
             return None
         from refchecker.core.locator_check import LocatorChecker
-        return LocatorChecker(pubmed=self.pubmed, email=self.contact_email, use_crossref=bool(self.crossref))
+        return LocatorChecker(pubmed=self._place_checker().remembering(self.pubmed), email=self.contact_email,
+                              use_crossref=bool(self.crossref))
+
+    def _place_checker(self):
+        """The one place checker of this instance: it keeps answers and pauses failing sources."""
+        from refchecker.core.place_check import PlaceChecker
+        return self.__dict__.setdefault('_place_checker_instance', PlaceChecker(
+            crossref=getattr(self, 'crossref', None), datacite=getattr(self, 'datacite', None)))
+
+    def find_cited_place(self, reference: Dict[str, Any], started: Optional[float] = None) -> Dict[str, Any]:
+        """What stands at the cited page and DOI of an unmatched reference (see core.place_check). Never raises."""
+        from refchecker.core.place_check import LATEST_START
+        failed = [entry.get('name') for entry in (reference.get('_source_trace') or {}).get('failed') or []]
+        return self._place_checker().check(
+            reference, pubmed=getattr(self, 'pubmed', None), use_crossref=bool(getattr(self, 'crossref', None)),
+            email=getattr(self, 'contact_email', None), unavailable=failed,
+            deadline=None if started is None else started + LATEST_START)
 
     def _try_locator_match(self, reference, attempted_apis, failed_apis):
         """Find a citation with a translated title by its place in the journal."""
@@ -2391,6 +2407,7 @@ class EnhancedHybridReferenceChecker:
         This is the single entry point used by CLI, WebUI, and bulk paths.
         All verification logic lives here so every mode gets identical results.
         """
+        started = time.monotonic()
         # Repair field swaps (venue-as-title, author-list-as-title, citation
         # tail stored as the venue) before anything compares these fields.
         # Applied here rather than in a caller because this is the one point
@@ -2443,7 +2460,10 @@ class EnhancedHybridReferenceChecker:
             except Exception as e:
                 logger.debug("Cross-attribution skipped: %s", e)
 
-        return verified_data, errors, url
+        # Still unmatched: say what stands at the cited page and DOI.
+        from refchecker.core.place_check import remark_on_unmatched
+        return verified_data, remark_on_unmatched(
+            reference, verified_data, errors, lambda: self.find_cited_place(reference, started)), url
 
     def _open_source_trace(self, attempted_apis, failed_apis) -> None:
         """Remember the live attempt/failure lists of the verification running on this thread."""

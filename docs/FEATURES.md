@@ -32,6 +32,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Capability | Web | Desktop | CLI | API | Notes |
 |---|:---:|:---:|:---:|:---:|---|
 | Reference verification (S2 / OpenAlex / CrossRef / DBLP / ACL) | ✅ | ✅ | ✅ | ✅ | Core engine; identical results across surfaces |
+| What stands at the cited page and DOI of an unmatched reference | ✅ note on the card | ✅ | ✅ note | ✅ `reference_notes` | A remark, never a verdict; also in bulk, exports and the research export. See [below](#cited-page-and-doi) |
 | LLM extraction (Anthropic / OpenAI / Google / Azure / vLLM) | ✅ | ✅ | ✅ `--llm-provider` | ✅ | `--no-llm` for regex/structural only |
 | Live model list (query the provider for its current models) | ✅ | ✅ | ✅ `--list-models [PROVIDER]` | ✅ `POST /api/llm-configs/models` | Any model id can still be typed; a built-in list is shown, and labelled, only when the provider cannot be queried |
 | Hallucination detection (deep web search) | ✅ | ✅ | ✅ `--check-hallucinations` | ✅ | Needs a web-search-capable provider |
@@ -83,6 +84,26 @@ refchecker-webui check --paper ./paper.pdf --json
 academic-refchecker --paper 1706.03762
 academic-refchecker --paper ./paper.pdf --llm-provider anthropic
 ```
+
+### Cited page and DOI
+
+When no source has a reference, RefChecker looks up what is published at the
+cited journal, volume and page, and which work the cited DOI names. The finding is
+one sentence under the reference, the same in the web app, the CLI, bulk runs
+and exports:
+
+```
+❓ Could not verify: Barriers of the moon
+ℹ️  Note: Page 300 of volume 12 belongs to another article: “Gadget calibration in imaginary wards” (pages 295-305, doi:10.5555/jem.12.295).
+```
+
+A second note names another article by the same first author in that journal and
+volume, in case the citation mixed up two works. Both are hints to check by
+hand. They do not change the status, the counts or the hallucination verdict. When
+the evidence is not clear, for example because the authors overlap or page
+numbers repeat in each issue, the note says so. Nothing is shown when nothing
+was found or a source did not answer. The rules and the export columns are in
+[RESEARCH.md](RESEARCH.md#cited-page-and-doi).
 
 ### Hallucination detection
 

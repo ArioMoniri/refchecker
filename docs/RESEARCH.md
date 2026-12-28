@@ -405,6 +405,7 @@ Progress goes to stderr, one line per finished paper with an ETA:
 | `PREFIX.papers.jsonl` / `.csv` | One row per paper: status, failure reason, extraction method, counts. |
 | `PREFIX.summary.json` | Overall, per venue/year, per extraction method, per reference type, and exclusion counts. |
 | `PREFIX.summary.csv` | The venue/year table. |
+| `PREFIX.journals.csv` | Per journal: how many references give a place that can be looked up, which fields are missing, and what the lookups found. See [Cited page and DOI](#cited-page-and-doi). |
 | `PREFIX.manifest.json` | Tool version, git SHA, options, thresholds, model ids, seed, input hash, sessions, API call counts, LLM usage. |
 | `PREFIX.checkpoint.jsonl` | Resume state. Keep it with the outputs. |
 
@@ -519,7 +520,11 @@ A reproducible report states:
 ### `PREFIX.references.*`
 
 In CSV, list fields are joined with `; ` and `sources_failed` is written as
-`name:reason` pairs. `schema_version` is 6. Version 6 added the
+`name:reason` pairs. `schema_version` is 7. Version 7 added the `place_*` and
+`author_near_miss*` columns at the end of the row and `PREFIX.journals.csv`; no older
+column was renamed. It also reads "Doe J" as the surname Doe in
+`near_miss_agree`, `near_miss_conflict` and `first_author_match`, where it used to
+read J. Version 6 added the
 outcomes `not_a_public_work` and `not_indexed_expected` with `outcome_reason`,
 the `title_*` repair columns, `matched_by` and the `merge_*` columns. `n_not_found`
 no longer includes those two outcomes: compare the summary's
@@ -584,6 +589,15 @@ and `n_low_confidence`, and renamed the paper status
 | `flagged`, `flag_basis` | Candidate for manual review, and why (`not_found`, `not_indexed_expected` or `hallucination_likely`). |
 | `from_cache` | The result was reused from an identical reference in another paper of this run. |
 | `checked_at` | UTC timestamp. |
+| `place_testable`, `place_missing_fields` | For every row, from the citation alone: whether it gives a place that can be looked up (a DOI, or a journal, volume and first page outside a supplement), and which of `journal`, `volume`, `first_page` and `doi` are missing. |
+| `place_result` | One result for the printed page and the printed DOI. See [Cited page and DOI](#cited-page-and-doi). |
+| `place_text` | The finding in the words shown to users. |
+| `place_supplement_not_excluded` | `true` when the page belongs to another article and the issue numbers could not be compared: a supplement with its own page numbers could hold the cited work. |
+| `place_page_result`, `place_page_reason`, `place_page_title`, `place_page_pages`, `place_page_doi`, `place_page_source` | The result for the printed page, why, and the article found there. |
+| `place_doi_result`, `place_doi_reason`, `place_doi_title`, `place_doi_source` | The result for the printed DOI, why, and the work it names. |
+| `author_near_miss`, `author_near_miss_count` | Whether the cited first author has another article in the same journal and volume, within a year of the cited year: `found`, `several`, `none`, `lookup_failed`, `not_checkable` or `not_checked`. |
+| `author_near_miss_title`, `author_near_miss_pages`, `author_near_miss_doi`, `author_near_miss_source`, `author_near_miss_text` | That article (with several, the one with the closest title). A hint, never a match. |
+| `place_query` | The queries needed for these columns, in order. An answer that is already known is not asked for again. |
 | `stratum_<column>` | Extra columns from a CSV paper list (JSONL only). |
 
 ### `PREFIX.papers.*`
@@ -652,6 +666,63 @@ article at the cited place does not have the cited first author. It runs in the 
 uses the same contact details and per-host spacing as the verification
 sources, and runs again on rows that the `--retry-indeterminate` pass leaves
 `not_found`.
+
+### Cited page and DOI
+
+For every reference that was searched for and has no match (`not_found`,
+`not_indexed_expected` and `indeterminate` rows), and for one whose printed DOI
+led to a different work, RefChecker looks up what stands at the printed page and
+which work the printed DOI names. The CLI, the WebUI and bulk runs show the same
+sentence as a note, for example: Page 300 of volume 12 belongs to another
+article: "Title" (pages 295-305, doi:10.5555/example).
+
+| `place_result` | Meaning |
+|---|---|
+| `cited_work` | A work with the cited title is there. The verification missed it, or another field is wrong. |
+| `other_work` | The page or the DOI belongs to another work. |
+| `mixed` | One of the two is the cited work's and the other is not. |
+| `unclear` | Something is there, but it may be the cited work or may only share the page. `place_page_reason` says why. |
+| `ambiguous` | Page numbers repeat in the volume and the citation gives no issue that would decide. |
+| `not_registered` | doi.org says that the DOI does not exist, and the page gave nothing more. |
+| `nothing_indexed` | Every source answered and lists nothing there. |
+| `lookup_failed` | A source did not answer. This says nothing about the reference. |
+| `not_checkable` | The citation gives no such place (see `place_missing_fields`), it is in a supplement, or the volume is too large to read. |
+| `not_checked` | No lookup ran, because the reference was matched or was not searched for. |
+
+"Belongs to another article" is said only when all of these hold: the journal is
+the same one, the year is within one year, no author can be on both lists, the
+titles differ, and the two works cannot simply share a page. The issue numbers
+must also agree, or the volume must number its pages through. An article that
+starts on the cited page is `unclear` when the citation gives no last page,
+because a letter or a news item may stand on the same page. E-locators such as
+`e123` are compared as article numbers.
+
+There is no result "impossible". The indexes leave out supplements, letters and
+whole issues, so they cannot show that a page does not exist. Only a DOI can be
+ruled out, by doi.org.
+
+Limits:
+
+- A statement about a page can still be wrong when the source has wrong page
+  numbers, or when the cited item is a short one inside the page range of a longer
+  article and is missing from the index. Treat it as a reason to look the work up.
+- A matched reference is not looked up. Its `place_doi_result` is filled only
+  from the record that matched, when that record has the printed DOI.
+- Results reused from a cache written by an older version have no note until the
+  reference is verified again.
+- `place_page_*` and `locator_*` answer similar questions with different rules and
+  can differ. The `locator_*` rules are unchanged.
+
+The findings never verify a reference, change its status or outcome, count as an
+error or reach the hallucination check. Lookups use PubMed and Crossref (and
+DataCite and doi.org for a DOI) within the usual request spacing. Answers are
+kept for the run, a source that fails twice in a row is left alone for 30 seconds,
+and no request is sent for a reference after 25 seconds.
+
+`PREFIX.journals.csv`, and `place_testability_by_journal` in the summary, count the
+rows per journal twice: by the journal of the citing paper (`journal_role`
+`citing`) and by the cited journal (`cited`). Use `n_testable` as the denominator
+when you compare journals: some journals print no volume or page.
 
 ### Reference types
 
