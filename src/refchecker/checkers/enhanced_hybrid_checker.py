@@ -2953,7 +2953,9 @@ class EnhancedHybridReferenceChecker:
                         })
                         url_msg = self._url_failure_message(subreason, web_url)
                         errors_out.append({
-                            'error_type': 'url' if 'URL references paper' not in subreason else 'unverified',
+                            # An unread page is no evidence against the reference.
+                            'error_type': 'unverified' if 'URL references paper' in subreason
+                            or 'could not be accessed' in subreason else 'url',
                             'error_details': url_msg,
                         })
                     else:

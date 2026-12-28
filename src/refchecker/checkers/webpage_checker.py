@@ -697,8 +697,9 @@ class WebPageChecker:
         
         # Make request to check if page exists
         response = self._respectful_request(web_url)
-        if response is None:
-            return None, [{"error_type": "unverified", "error_details": "non-existent web page"}], web_url
+        if response is None or response.status_code == 429 or response.status_code >= 500:
+            # No answer (offline, timeout, outage) says nothing about the page.
+            return None, [{"error_type": "unverified", "error_details": self.BLOCKED_URL_DETAIL}], web_url
         
         if response.status_code == 404:
             return None, [{"error_type": "unverified", "error_details": "non-existent web page"}], web_url
