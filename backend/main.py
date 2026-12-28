@@ -6151,6 +6151,11 @@ async def delete_check(
         user_id = get_user_id_filter(current_user)
         success = await db.delete_check(check_id, user_id=user_id)
         if success:
+            # A run that is still going would spend lookups and tokens on nothing.
+            for meta in list(active_checks.values()):
+                if meta.get("check_id") == check_id:
+                    meta["cancel_event"].set()
+                    meta["task"].cancel()
             claims_api.delete_check_data([check_id])
             return {"message": "Check deleted successfully"}
         else:

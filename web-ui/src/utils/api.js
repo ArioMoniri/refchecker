@@ -190,6 +190,7 @@ export const getCheckDetail = (id) => api.get(`/history/${id}`).then((response) 
 ))
 export const deleteCheck = (id) => api.delete(`/history/${id}`)
 export const updateCheckLabel = (id, label) => api.patch(`/history/${id}`, { custom_label: label })
+export const deleteBatch = (batchId) => api.delete(`/batch/${batchId}`)
 export const updateBatchLabel = (batchId, label) => api.patch(`/batch/${batchId}`, { batch_label: label })
 // R26: share the whole batch with a team (team_id 0 unshares) via the extended PATCH.
 export const shareBatchWithTeam = (batchId, teamId) =>
@@ -642,6 +643,7 @@ export default {
   getCheckDetail,
   deleteCheck,
   updateCheckLabel,
+  deleteBatch,
   updateBatchLabel,
   recheck,
   createWebSocket,

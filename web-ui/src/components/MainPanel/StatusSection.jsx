@@ -5,10 +5,13 @@ import { useDocViewerStore } from '../../stores/useDocViewerStore'
 import { useShallow } from 'zustand/react/shallow'
 import * as api from '../../utils/api'
 import { logger } from '../../utils/logger'
+import { errorText } from '../../utils/errorText'
+import { openPaper } from '../../stores/useInputRequestStore'
 import { countLabel } from '../../utils/formatters'
 import { useGesturePinchZoom } from '../../utils/useGesturePinchZoom'
 import { VerticalZoomControls, FindBar } from '../common/ViewerControls'
 import GlassSurface from '../common/GlassSurface'
+import Notice from '../common/Notice'
 import Icon, { Spinner } from '../common/Icon'
 import { useFocusTrap } from '../common/layers'
 import lazyPanel from '../common/lazyPanel'
@@ -766,7 +769,6 @@ export default function StatusSection() {
     stats: checkStoreStats,
     aiDetection: checkStoreAiDetection,
     cancelCheck: storeCancelCheck,
-    setError,
   } = useCheckStore(useShallow(s => ({
     status: s.status,
     statusMessage: s.statusMessage,
@@ -779,9 +781,9 @@ export default function StatusSection() {
     stats: s.stats,
     aiDetection: s.aiDetection,
     cancelCheck: s.cancelCheck,
-    setError: s.setError,
   })))
-  const { selectedCheck, selectedCheckId, isLoadingDetail, updateHistoryProgress, history } = useHistoryStore()
+  const { selectedCheck, selectedCheckId, isLoadingDetail, updateHistoryProgress, history, fetchHistory } = useHistoryStore()
+  const [cancelProblem, setCancelProblem] = useState(null)
 
   // Get the history item for the current check (may have the correct title from addToHistory)
   const historyItem = history.find(h => h.id === selectedCheckId)
@@ -820,9 +822,10 @@ export default function StatusSection() {
     // Current session: use live WebSocket data from checkStore
     displayStatus = checkStoreStatus
     // Use checkStore title if available and not "Unknown Paper", else fall back to history item or selectedCheck
-    displayTitle = checkStorePaperTitle && checkStorePaperTitle !== 'Unknown Paper' 
-      ? checkStorePaperTitle 
-      : (historyItem?.paper_title || selectedCheck?.paper_title || checkStorePaperTitle)
+    // A name the user gave comes first, as in the sidebar.
+    const liveTitle = checkStorePaperTitle && checkStorePaperTitle !== 'Unknown Paper' ? checkStorePaperTitle : null
+    displayTitle = historyItem?.custom_label || selectedCheck?.custom_label || liveTitle
+      || (historyItem?.paper_title || selectedCheck?.paper_title || checkStorePaperTitle)
     // Use checkStore source if available, else fall back to history item or selectedCheck
     displaySource = checkStorePaperSource || historyItem?.paper_source || selectedCheck?.paper_source
     displayMessage = checkStoreMessage
@@ -1240,6 +1243,9 @@ export default function StatusSection() {
 
   // Can cancel if this check is in progress AND we have a session_id for it
   const canCancel = isInProgress && viewedCheckSessionId
+  // Only a source that can be fetched again; an upload or pasted text is not kept as one.
+  const canCheckAgain = ['completed', 'cancelled', 'error'].includes(displayStatus)
+    && /^https?:\/\/|^(arxiv:)?\d{4}\.\d{4,5}(v\d+)?$/i.test(displaySource || '')
 
   return (
     <section className="rc-card p-4" aria-label="Paper">
@@ -1394,6 +1400,11 @@ export default function StatusSection() {
             <span>{displayMessage}</span>
           </p>
         </div>
+        {canCheckAgain && (
+          <Button size="pill" variant="outline" onClick={() => openPaper(displaySource)} title="Start a new check of this paper with the current settings. This one stays in the history.">
+            Check again
+          </Button>
+        )}
         {canCancel && (
           /* In-progress Cancel control — shared pill primitive (BUTTON_DESIGN
              §4.6 contract). variant="outline" so it matches the action family;
@@ -1404,6 +1415,7 @@ export default function StatusSection() {
             style={{ color: 'var(--color-error)', border: '1px solid var(--color-error)' }}
             onClick={async () => {
               if (!viewedCheckSessionId) return
+              setCancelProblem(null)
               try {
                 logger.info('StatusSection', `Cancelling check ${viewedCheckSessionId}`)
                 await api.cancelCheck(viewedCheckSessionId)
@@ -1416,15 +1428,9 @@ export default function StatusSection() {
                   storeCancelCheck()
                 }
               } catch (error) {
-                logger.error('StatusSection', 'Failed to cancel', error)
-                // Still mark as cancelled since the check may have already finished
-                if (selectedCheckId) {
-                  updateHistoryProgress(selectedCheckId, { status: 'cancelled' })
-                }
-                if (viewedCheckSessionId === sessionId) {
-                  storeCancelCheck()
-                }
-                setError(error.response?.data?.detail || error.message || 'Failed to cancel')
+                // The server no longer runs it: it ended before the request arrived.
+                if (error.response?.status === 404) fetchHistory()
+                else setCancelProblem(`This check is still running. ${errorText(error)}`)
               }
             }}
           >
@@ -1432,6 +1438,8 @@ export default function StatusSection() {
           </Button>
         )}
       </div>
+
+      {cancelProblem && isInProgress && <Notice tone="error" className="mt-3" onDismiss={() => setCancelProblem(null)}>{cancelProblem}</Notice>}
 
       {/* Progress bar for in-progress checks */}
       {isInProgress && (

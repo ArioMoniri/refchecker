@@ -50,7 +50,7 @@ export default function FileDropZone({
         <input
           ref={inputRef}
           type="file"
-          onChange={onFileSelect}
+          onChange={(e) => { onFileSelect(e); e.target.value = '' }}
           accept=".pdf,.txt,.tex,.latex,.bib,.bbl,.docx,.odt,.rtf,.md,.markdown,.html,.htm"
           className="hidden"
           disabled={disabled}
@@ -100,7 +100,7 @@ export default function FileDropZone({
               className="text-sm"
               style={{ color: 'var(--color-text-muted)' }}
             >
-              PDF, DOCX, ODT, RTF, TXT, TeX, BibTeX (.bib, .bbl), Markdown or HTML, up to 200 MB
+              PDF, DOCX, ODT, RTF, TXT, TeX, BibTeX (.bib, .bbl), Markdown or HTML, up to 25 MB
             </p>
           </div>
         )}

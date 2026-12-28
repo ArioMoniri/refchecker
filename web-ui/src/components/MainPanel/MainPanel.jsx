@@ -24,12 +24,14 @@ import { useShallow } from 'zustand/react/shallow'
 import { applyStatusFilter, computeReferenceStats, correctionTags } from '../../utils/referenceStatus'
 import { applyStyleToReference } from '../../utils/styleIssues'
 import { CITATION_STYLES, listCustomCitationStyles } from '../../utils/formatters'
+import { openPaper } from '../../stores/useInputRequestStore'
 import { useViewStore } from '../../stores/useViewStore'
 import CitationCheckLauncher from '../CitationCheck/CitationCheckLauncher'
 import GlassBar from '../common/GlassBar'
 import GlassSurface from '../common/GlassSurface'
 import SegmentedControl from '../common/SegmentedControl'
 import Icon from '../common/Icon'
+import Notice from '../common/Notice'
 import lazyPanel from '../common/lazyPanel'
 import { scrollBehavior } from '../../utils/motion'
 
@@ -106,7 +108,7 @@ export default function MainPanel({ banner = null }) {
     clearStatusFilter: s.clearStatusFilter,
     statusFilter: s.statusFilter,
   })))
-  const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch } = useHistoryStore()
+  const { selectedCheck, selectedCheckId, isLoadingDetail, selectedBatchId, backToBatch, detailError, selectCheck } = useHistoryStore()
   // Subscribe so the tab badges re-evaluate the style-aware corrections
   // count whenever the user flips the citation style dropdown.
   const activeStyle = useStyleStore(s => s.format)
@@ -150,7 +152,9 @@ export default function MainPanel({ banner = null }) {
   const showInput = isNewRefcheckSelected || !isViewingCheck
   
   // Show content when viewing any check
-  const showContent = isViewingCheck
+  // Without the check itself there is nothing true to say about it.
+  const couldNotOpen = isViewingCheck && detailError?.id === selectedCheckId && !selectedCheck?.results
+  const showContent = isViewingCheck && !couldNotOpen
 
   // Unified data source - all checks treated equally
   // Source from selectedCheck for ANY selected check (current or not)
@@ -351,6 +355,16 @@ export default function MainPanel({ banner = null }) {
         )}
         {showInput && <FieldGuide />}
 
+        {couldNotOpen && (
+          <Notice
+            tone="error"
+            title="This check could not be opened"
+            action={<button type="button" className="rc-btn rc-btn-outline rc-control" onClick={() => selectCheck(selectedCheckId, { force: true })}>Retry</button>}
+          >
+            {detailError.message}
+          </Notice>
+        )}
+
         {/* Status Section */}
         {showContent && (
           <StatusSection />
@@ -507,13 +521,7 @@ export default function MainPanel({ banner = null }) {
                 paperSource={displayPaperSource}
                 checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
                 onCheckPaper={(source) => {
-                  // Switch UI to "New refcheck" so the input panel is visible,
-                  // then dispatch the URL to InputSection which auto-submits.
-                  useHistoryStore.getState().selectCheck?.(-1)
-                  const url = String(source || '').match(/^https?:\/\//)
-                    ? source
-                    : `https://arxiv.org/abs/${source}`
-                  window.dispatchEvent(new CustomEvent('refchecker:check-url', { detail: { url } }))
+                  openPaper(/^https?:\/\//.test(String(source || '')) ? source : `https://arxiv.org/abs/${source}`)
                 }}
               />}
             </div>

@@ -1050,7 +1050,8 @@ class Database:
                 "refs_with_errors, refs_with_warnings_only, refs_with_suggestions_only, refs_verified, "
                 "llm_provider, llm_model, hallucination_provider, hallucination_model, "
                 "status, source_type, batch_id, batch_label, "
-                "bibliography_source_kind, original_filename, results_json"
+                "bibliography_source_kind, original_filename, results_json, "
+                "(SELECT COUNT(*) FROM check_history b WHERE b.batch_id = check_history.batch_id) AS batch_total"
             )
             if user_id is not None:
                 query = f"""

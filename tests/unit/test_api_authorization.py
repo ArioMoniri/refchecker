@@ -117,6 +117,25 @@ def test_check_mutations_are_user_scoped(auth_db):
     assert cancel_event.is_set()
 
 
+def test_deleting_a_running_check_stops_it(auth_db):
+    api_main, db = auth_db
+    owner = _run(_create_user(api_main, db, "owner-delete"))
+    check_id = _run(db.create_pending_check(
+        paper_title="Running", paper_source="refs.bib", source_type="text", user_id=owner.id,
+    ))
+    task, other_task = _DummyTask(), _DummyTask()
+    for name, running, owns in (("mine", task, check_id), ("another", other_task, check_id + 1)):
+        api_main.active_checks[name] = {
+            "task": running, "cancel_event": asyncio.Event(), "check_id": owns, "user_id": owner.id,
+        }
+
+    _run(api_main.delete_check(check_id, owner))
+
+    assert task.cancel_called
+    assert api_main.active_checks["mine"]["cancel_event"].is_set()
+    assert not other_task.cancel_called
+
+
 def test_batch_routes_are_user_scoped(auth_db):
     api_main, db = auth_db
     owner = _run(_create_user(api_main, db, "owner-batch"))
