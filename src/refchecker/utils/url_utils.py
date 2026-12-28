@@ -10,6 +10,7 @@ import logging
 import ipaddress
 import re
 import socket
+import time
 from typing import List, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
 
@@ -157,6 +158,44 @@ def _refuse_non_public_host(url: str, session: requests.Session) -> None:
         _ensure_public_ip(hostname)
 
 
+MAX_PAGE_BYTES = 10 * 1024 * 1024
+MAX_PDF_BYTES = 60 * 1024 * 1024
+#: The paper that is checked.
+MAX_PAPER_BYTES = 100 * 1024 * 1024
+_MAX_READ_SECONDS = 120.0
+
+
+class ResponseTooLarge(requests.exceptions.RequestException):
+    """The file exists and is larger than is read. ``str()`` says so to the user."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f'the file is too large to check, more than {limit // (1024 * 1024)} MB')
+
+
+class AddressNotPublic(requests.exceptions.InvalidURL):
+    """The address, or one it redirects to, is not on the public internet."""
+
+
+def _read_body(response: requests.Response, limit: int) -> None:
+    """Read the body of a streamed response, and stop at *limit* bytes (counted after decompression)."""
+    chunks, size, stop_at = [], 0, time.monotonic() + _MAX_READ_SECONDS
+    try:
+        if int(response.headers.get('content-length') or 0) > limit:
+            raise ResponseTooLarge(limit)
+        for chunk in response.iter_content(64 * 1024):
+            size += len(chunk)
+            if size > limit:
+                raise ResponseTooLarge(limit)
+            if time.monotonic() > stop_at:
+                raise requests.exceptions.ReadTimeout('the file did not arrive in time')
+            chunks.append(chunk)
+    except BaseException:
+        response.close()
+        raise
+    response._content = b''.join(chunks)
+    response._content_consumed = True
+
+
 def public_session() -> requests.Session:
     """A session for addresses that come from a paper or a user: it connects to public hosts only."""
     from refchecker.retrieval.fetch import pin_session
@@ -167,9 +206,10 @@ def public_session() -> requests.Session:
 def get_public(url: str, session: Optional[requests.Session] = None, **kwargs) -> requests.Response:
     """GET *url*, following redirects, and refuse any hop to a non-public host.
 
-    *session* must come from :func:`public_session`. A refusal is a
-    ``requests.exceptions.InvalidURL``, so callers handle it like any other
-    failed request.
+    *session* must come from :func:`public_session`. A refusal
+    (:class:`AddressNotPublic`) and a file above the size limit
+    (:class:`ResponseTooLarge`) are request exceptions, so callers handle them
+    like any other failed request.
     """
     from refchecker.retrieval.fetch import FetchError
 
@@ -180,13 +220,15 @@ def get_public(url: str, session: Optional[requests.Session] = None, **kwargs) -
     for _ in range(_MAX_REDIRECTS + 1):
         try:
             _refuse_non_public_host(current, session)
-            response = session.get(current, allow_redirects=False, **kwargs)
+            response = session.get(current, allow_redirects=False, stream=True, **kwargs)
         except requests.exceptions.RequestException:
             raise
         except (FetchError, ValueError) as exc:
-            raise requests.exceptions.InvalidURL(str(exc)) from exc
+            raise AddressNotPublic(str(exc)) from exc
         location = response.headers.get('location') if _is_redirect_response(response.status_code) else None
         if not location:
+            is_pdf = 'pdf' in response.headers.get('content-type', '').lower() or urlparse(current).path.lower().endswith('.pdf')
+            _read_body(response, MAX_PDF_BYTES if is_pdf else MAX_PAGE_BYTES)
             return response
         response.close()
         current = urljoin(current, location)
@@ -249,6 +291,7 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                             timeout=(connect_timeout, timeout),
                             headers=headers,
                             allow_redirects=False,
+                            stream=True,
                         )
                         if _is_redirect_response(response.status_code):
                             location = response.headers.get('location')
@@ -288,6 +331,7 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                     continue
 
                 response.raise_for_status()
+                _read_body(response, MAX_PAPER_BYTES)
 
                 content_type = response.headers.get('content-type', '').lower()
                 if 'application/pdf' not in content_type and not current_url.lower().endswith('.pdf'):

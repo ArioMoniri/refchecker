@@ -16,6 +16,12 @@ class _FakeResponse:
         self.headers = headers or {'content-type': 'application/pdf'}
         self.content = content
 
+    def iter_content(self, size):
+        yield self.content
+
+    def close(self):
+        pass
+
     def raise_for_status(self):
         if self.status_code >= 400:
             raise requests.HTTPError(f"status={self.status_code}")
