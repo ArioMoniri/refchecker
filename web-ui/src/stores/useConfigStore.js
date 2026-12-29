@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { logger } from '../utils/logger'
 import * as api from '../utils/api'
+import { useKeyStore } from './useKeyStore'
 
 const EXTRACTION_SELECTION_KEY = 'refchecker_selected_extraction_llm'
 const HALLUCINATION_SELECTION_KEY = 'refchecker_selected_hallucination_llm'
@@ -175,10 +176,15 @@ export const useConfigStore = create((set, get) => ({
   updateConfig: async (id, updates) => {
     set({ isLoading: true, error: null })
     try {
-      logger.info('ConfigStore', `Updating config ${id}`, updates)
+      logger.info('ConfigStore', `Updating config ${id}`, { provider: updates.provider, model: updates.model })
+      const previous = get().configs.find(c => c.id === id)
       const response = await api.updateLLMConfig(id, updates)
       const updatedConfig = response.data
-      
+      if (previous && updatedConfig?.provider && previous.provider !== updatedConfig.provider) {
+        // The key kept in this browser belongs to the previous provider.
+        useKeyStore.getState().deleteKey(`llm:${id}`)
+      }
+
       set(state => ({
         configs: state.configs.map(c => c.id === id ? updatedConfig : c),
         isLoading: false
@@ -198,23 +204,26 @@ export const useConfigStore = create((set, get) => ({
     try {
       logger.info('ConfigStore', `Deleting config ${id}`)
       await api.deleteLLMConfig(id)
-      
+      useKeyStore.getState().deleteKey(`llm:${id}`)
+      const wasDefault = get().selectedConfigId === id
+
       set(state => {
         const newConfigs = state.configs.filter(c => c.id !== id)
+        const fallbackId = newConfigs.find(isUsableConfig)?.id || null
         const newSelectedId = state.selectedConfigId === id 
-          ? (newConfigs[0]?.id || null) 
+          ? fallbackId 
           : state.selectedConfigId
         const newExtractionId = state.selectedExtractionConfigId === id
-          ? (newConfigs[0]?.id || null)
+          ? fallbackId
           : state.selectedExtractionConfigId
         const newHallucinationId = state.selectedHallucinationConfigId === id
-          ? (newConfigs.find(c => hallucinationCapableProviders.includes(c.provider))?.id || null)
+          ? (newConfigs.find(c => hallucinationCapableProviders.includes(c.provider) && isUsableConfig(c))?.id || null)
           : state.selectedHallucinationConfigId
         const newChatId = state.selectedChatConfigId === id
-          ? (newConfigs[0]?.id || null)
+          ? fallbackId
           : state.selectedChatConfigId
         const newSummaryId = state.selectedSummaryConfigId === id
-          ? (newConfigs[0]?.id || null)
+          ? fallbackId
           : state.selectedSummaryConfigId
         setStoredSelection(EXTRACTION_SELECTION_KEY, newExtractionId)
         setStoredSelection(HALLUCINATION_SELECTION_KEY, newHallucinationId)
@@ -230,7 +239,16 @@ export const useConfigStore = create((set, get) => ({
           isLoading: false
         }
       })
-      
+
+      // The server uses its own default for work without a selection.
+      const newDefaultId = get().selectedConfigId
+      if (wasDefault && newDefaultId != null) {
+        try {
+          await api.setDefaultLLMConfig(newDefaultId)
+        } catch (error) {
+          logger.error('ConfigStore', 'Failed to set the default config after a deletion', error)
+        }
+      }
       logger.info('ConfigStore', 'Config deleted')
     } catch (error) {
       logger.error('ConfigStore', 'Failed to delete config', error)
@@ -247,6 +265,7 @@ export const useConfigStore = create((set, get) => ({
       set({ selectedConfigId: id, selectedExtractionConfigId: id })
     } catch (error) {
       logger.error('ConfigStore', 'Failed to set default config', error)
+      set({ error: error.response?.data?.detail || error.message })
     }
   },
 
@@ -258,6 +277,7 @@ export const useConfigStore = create((set, get) => ({
       set({ selectedConfigId: id, selectedExtractionConfigId: id })
     } catch (error) {
       logger.error('ConfigStore', 'Failed to set extraction config', error)
+      set({ error: error.response?.data?.detail || error.message })
     }
   },
 

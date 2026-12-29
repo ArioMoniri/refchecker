@@ -33,6 +33,7 @@ from refchecker.__version__ import __version__
 from refchecker.curation import prompts, units, verify
 from refchecker.curation.pricing import call_cost
 from refchecker.curation.schema import Schema, SchemaError, load_schema
+from refchecker.llm.errors import classify
 from refchecker.curation.textmatch import NORMALIZER_VERSION
 from refchecker.llm import completion, usage_tracker
 from refchecker.retrieval import FinderOptions, UploadedFile, find_full_text, models as rm
@@ -884,6 +885,8 @@ def propose_schema(provider: Any, request: str) -> Tuple[Schema, Dict[str, Any]]
     """
     if not request.strip():
         raise RunError('Describe the table first.')
+    if len(request.strip()) > prompts.MAX_REQUEST_CHARS:
+        raise RunError(f'The description is longer than {prompts.MAX_REQUEST_CHARS} characters. Shorten it.')
     system, user = prompts.schema_prompt(request, secrets.token_hex(6))
     question, reason = user, ''
     replies = []
@@ -893,7 +896,7 @@ def propose_schema(provider: Any, request: str) -> Tuple[Schema, Dict[str, Any]]
         except completion.ProviderUnavailable as exc:
             raise RunError(f'{exc}.') from exc
         except Exception as exc:  # each SDK has its own error types
-            raise RunError(f'The provider did not answer ({_short(exc, completion.error_status(exc))}).') from exc
+            raise RunError(classify(exc).message) from exc
         replies.append({**asdict(reply), 'cost_usd': call_cost(completion.model_id(provider), reply.input_tokens,
                                                                reply.output_tokens, reply.cost_usd)})
         try:

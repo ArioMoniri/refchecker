@@ -7,6 +7,8 @@ import random
 import time
 from typing import Any, Callable, TypeVar
 
+from .errors import QUOTA, classify, log_text
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
@@ -31,7 +33,7 @@ def call_google_with_retry(call: Callable[[], T], *, purpose: str) -> T:
             logger.debug(
                 'Google %s transient error (%s); retrying in %.1fs (%d/%d)',
                 purpose,
-                exc,
+                log_text(exc),
                 wait_time,
                 attempt + 2,
                 GOOGLE_RETRY_ATTEMPTS,
@@ -78,6 +80,12 @@ def extract_google_response_text(response: Any) -> str:
 
 def is_google_retryable_error(exc: Exception) -> bool:
     """Return True for transient Google/API transport errors worth retrying."""
+    failure = classify(exc)
+    if failure.kind == QUOTA:
+        return False
+    if failure.status is not None:
+        # Digits in the text ("max 500 items") say nothing once there is a status.
+        return failure.retryable
     text = str(exc).lower()
     return (
         '429' in text

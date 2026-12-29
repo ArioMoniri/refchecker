@@ -10,8 +10,12 @@ The Web UI provides a real-time interface for checking references in single pape
 
 - If an extraction LLM provider is configured, RefChecker uses it for higher-quality extraction from PDFs and unusual bibliography formats.
 - If no extraction LLM is configured, PDF extraction can fall back to GROBID.
-- Hallucination checks use a separate hallucination LLM selection when one is configured. The hallucination provider must be web-search capable: OpenAI, ChatGPT, Anthropic, Google, or Azure.
+- Hallucination checks use a separate hallucination LLM selection when one is configured. The hallucination provider must be web-search capable: OpenAI, ChatGPT, Anthropic, Google, Azure, or LiteLLM.
 - Local vLLM can be selected for extraction, but it is not offered for hallucination checks because local models cannot perform live web search.
+
+- **Reference Extraction** in Settings decides who reads BibTeX files and LaTeX reference lists: *Cascade* uses the parser first, *LLM only* asks the extraction model. The command line and bulk runs take the same choice from `REFCHECKER_EXTRACTION_MODE` (`cascade` or `llm-only`).
+- A setting that an environment variable fixes (`REFCHECKER_CACHE_DIR`, `REFCHECKER_DB_PATH`, `SEMANTIC_SCHOLAR_API_KEY`, `PAPERCLIP_API_KEY`) cannot be changed in Settings; the page names the variable.
+- An `OPENAI_CHAT_ENDPOINT` in the environment is used with the key in the environment only. A key entered in Settings goes to the endpoint of its own configuration, or to OpenAI.
 
 GROBID details:
 

@@ -248,6 +248,7 @@ class ReportBuilder:
             'papers_extraction_failed': sum(
                 1 for record in records if is_extraction_failure_record(record)
             ),
+            'incomplete_extractions': list(stats.get('incomplete_extractions') or []),
         }
 
         flagged_records = [
@@ -423,6 +424,8 @@ class ReportBuilder:
         extraction_failed = summary.get('papers_extraction_failed', 0)
         if extraction_failed:
             f.write(f'Extraction failed:    {extraction_failed} paper(s)\n')
+        for entry in summary.get('incomplete_extractions') or []:
+            f.write(f"Incomplete list:      {entry['source']}: {' '.join(entry['problems'])}\n")
         f.write('=' * 70 + '\n\n')
 
         if not records:

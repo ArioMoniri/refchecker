@@ -1,6 +1,6 @@
 import ProgressTrack from '../common/ProgressTrack'
 import { shareFromMessage } from '../../utils/progress'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import DetectorFinder from './DetectorFinder'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useKeyStore } from '../../stores/useKeyStore'
@@ -32,6 +32,7 @@ const ISSUES_URL = 'https://github.com/markrussinovich/refchecker'
 export default function SettingsPanel({ theme, onThemeChange }) {
   const {
     settings,
+    error: settingsError,
     isLoading,
     version,
     isSettingsOpen,
@@ -41,6 +42,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
     initialSection,
   } = useSettingsStore()
   const [activeSection, setActiveSection] = useState('General')
+  const sectionTop = useRef(null)
+  const [concurrencyEmpty, setConcurrencyEmpty] = useState(false)
   const [solidChrome, setSolidChrome] = useState(getReduceTransparency)
 
   // Honor deep-links from the onboarding banner (and anywhere else that
@@ -389,7 +392,6 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         setCacheDirLocal(path)
         setCacheDirError(null)
         setCacheDirSuccess('Default cache directory created.')
-        updateSetting('cache_dir', path)
       } else if (setting === 'db_path') {
         setDbPathLocal(path)
         setDbPathError(null)
@@ -418,7 +420,8 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         setCacheDirError(result.detail || 'Failed to save')
       } else {
         setCacheDirSuccess(result.message || 'Saved')
-        updateSetting('cache_dir', cacheDirLocal)
+        setCacheDirLocal(result.value)
+        fetchSettings()
       }
     } catch (err) {
       setCacheDirError(err.message || 'Failed to save')
@@ -1368,6 +1371,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             </div>
           </div>
           <select
+              aria-label={settings.extraction_mode.label || 'Reference Extraction'}
               value={settings.extraction_mode.value || 'cascade'}
               onChange={(e) => handleSettingChange('extraction_mode', e.target.value)}
               className="rc-select" style={{ minWidth: '180px', width: 'auto' }}
@@ -1414,10 +1418,16 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         </div>
         <input
           type="number"
-          value={settings.max_concurrent_checks?.value ?? 6}
+          aria-label={settings.max_concurrent_checks?.label || 'Concurrent Checks'}
+          value={concurrencyEmpty ? '' : settings.max_concurrent_checks?.value ?? 6}
           min={settings.max_concurrent_checks?.min ?? 1}
           max={settings.max_concurrent_checks?.max ?? 20}
-          onChange={(e) => handleSettingChange('max_concurrent_checks', e.target.value)}
+          onChange={(e) => {
+            // An empty box is a number being typed, not a value to save.
+            setConcurrencyEmpty(e.target.value === '')
+            if (e.target.value !== '') handleSettingChange('max_concurrent_checks', e.target.value)
+          }}
+          onBlur={() => setConcurrencyEmpty(false)}
           className="rc-input text-center" style={{ width: '80px' }}
         />
       </div>
@@ -1860,7 +1870,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           Hallucination LLM
         </div>
         <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
-          Used for hallucination checks that require web-capable providers: OpenAI, Google, Anthropic, or Azure OpenAI.
+          Used for hallucination checks that require web-capable providers: OpenAI, ChatGPT, Google, Anthropic, Azure OpenAI, or LiteLLM.
         </div>
         <div className="mt-3 max-w-sm">
           <LLMSelector mode="hallucination" />
@@ -1914,6 +1924,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
             <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
               Optional. Increases rate limits for reference verification.
             </div>
+            {!multiuser && ssEnvKey && (
+              <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+                Set by the environment variable SEMANTIC_SCHOLAR_API_KEY.
+              </div>
+            )}
             {multiuser && (
               <div className="text-[13px] mt-0.5" style={{ color: 'var(--color-text-secondary)' }}>
                 {ssEnvKey
@@ -1924,13 +1939,15 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           </div>
           {!ssIsEditing && (
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => setSsIsEditing(true)}
-                className="rc-btn rc-btn-ghost rc-control"
-              >
-                {ssHasKey ? 'Edit' : 'Set'}
-              </button>
-              {(multiuser ? hasKey('semantic_scholar') : ssHasKey) && (
+              {(multiuser || !ssEnvKey) && (
+                <button
+                  onClick={() => setSsIsEditing(true)}
+                  className="rc-btn rc-btn-ghost rc-control"
+                >
+                  {ssHasKey ? 'Edit' : 'Set'}
+                </button>
+              )}
+              {(multiuser ? hasKey('semantic_scholar') : ssHasKey && !ssEnvKey) && (
                 <button
                   onClick={handleSsDelete}
                   disabled={ssIsSaving}
@@ -2004,6 +2021,7 @@ export default function SettingsPanel({ theme, onThemeChange }) {
                 style={{ color: 'var(--color-link)' }}
               >paperclip.gxl.ai/keys</a>.
               {' '}The next check picks it up automatically.
+              {!multiuser && pcEnvKey && ' Set by the environment variable PAPERCLIP_API_KEY.'}
               {multiuser && (pcEnvKey
                 ? ' A server-provided key is active for all users; a key you set here is stored in this browser only and overrides it for your checks.'
                 : ' Stored in this browser only.')}
@@ -2011,13 +2029,15 @@ export default function SettingsPanel({ theme, onThemeChange }) {
           </div>
           {!pcIsEditing && (
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => setPcIsEditing(true)}
-                className="rc-btn rc-btn-ghost rc-control"
-              >
-                {pcHasKey ? 'Edit' : 'Set'}
-              </button>
-              {(multiuser ? hasKey('paperclip') : pcHasKey) && (
+              {(multiuser || !pcEnvKey) && (
+                <button
+                  onClick={() => setPcIsEditing(true)}
+                  className="rc-btn rc-btn-ghost rc-control"
+                >
+                  {pcHasKey ? 'Edit' : 'Set'}
+                </button>
+              )}
+              {(multiuser ? hasKey('paperclip') : pcHasKey && !pcEnvKey) && (
                 <button
                   onClick={handlePcDelete}
                   disabled={pcIsSaving}
@@ -2091,7 +2111,11 @@ export default function SettingsPanel({ theme, onThemeChange }) {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveSection(item.id)}
+                onClick={() => {
+                  setActiveSection(item.id)
+                  // The scroll position belongs to the section that was left.
+                  sectionTop.current?.scrollIntoView?.()
+                }}
                 className="rc-nav-item"
                 aria-current={activeSection === item.id ? 'page' : undefined}
               >
@@ -2111,6 +2135,10 @@ export default function SettingsPanel({ theme, onThemeChange }) {
         <div className="flex items-center gap-2 py-4 rc-hint" role="status"><Spinner /> Loading settings</div>
       ) : (
         <>
+          <div ref={sectionTop} />
+          {settingsError && (
+            <div role="alert" className="text-sm mb-2" style={{ color: 'var(--color-error)' }}>{settingsError}</div>
+          )}
           {activeSection === 'General' && renderGeneralSection()}
           {activeSection === 'LLM' && renderLLMSection()}
           {activeSection === 'API Keys' && renderAPIKeysSection()}

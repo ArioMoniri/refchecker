@@ -650,6 +650,8 @@ class Database:
             await db.execute("ALTER TABLE check_history ADD COLUMN refs_verified INTEGER DEFAULT 0")
         if "extraction_method" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN extraction_method TEXT")
+        if "extraction_note" not in columns:
+            await db.execute("ALTER TABLE check_history ADD COLUMN extraction_note TEXT")
         if "thumbnail_path" not in columns:
             await db.execute("ALTER TABLE check_history ADD COLUMN thumbnail_path TEXT")
         if "bibliography_source_path" not in columns:
@@ -1289,7 +1291,8 @@ class Database:
                                     failure_class: Optional[str] = None,
                                     refs_with_suggestions_only: int = 0,
                                     ai_detection: Optional[Dict[str, Any]] = None,
-                                    watermark: Optional[Dict[str, Any]] = None) -> bool:
+                                    watermark: Optional[Dict[str, Any]] = None,
+                                    extraction_note: Optional[str] = None) -> bool:
         """Update a check with its results. If paper_title is None, don't update it."""
         async with aiosqlite.connect(self.db_path) as db:
             updates = []
@@ -1313,6 +1316,7 @@ class Database:
                 "results_json = ?",
                 "status = ?",
                 "extraction_method = ?",
+                "extraction_note = ?",
             ])
             params.extend([
                 total_refs,
@@ -1328,6 +1332,7 @@ class Database:
                 json.dumps(with_reference_uids(results)),
                 status,
                 extraction_method,
+                extraction_note,
             ])
 
             if completed_at is not None:
@@ -1850,12 +1855,13 @@ class Database:
         if model is not None:
             updates.append("model = ?")
             params.append(model)
+        # An empty endpoint or key clears the stored one.
         if endpoint is not None:
             updates.append("endpoint = ?")
-            params.append(endpoint)
+            params.append(endpoint or None)
         if api_key is not None:
             updates.append("api_key_encrypted = ?")
-            params.append(encrypt_secret(api_key))
+            params.append(encrypt_secret(api_key) if api_key else None)
 
         if not updates:
             return False
@@ -1903,8 +1909,12 @@ class Database:
                     "UPDATE llm_configs SET is_default = 1 WHERE id = ?",
                     (config_id,)
                 )
+            if not cursor.rowcount:
+                # Unknown id: keep the previous default.
+                await db.rollback()
+                return False
             await db.commit()
-            return cursor.rowcount > 0
+            return True
 
     async def get_default_llm_config(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Get the default LLM configuration, optionally filtered by user."""

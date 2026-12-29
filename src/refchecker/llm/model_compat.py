@@ -35,6 +35,22 @@ _RANGE_ERROR = re.compile(r"too large|too small|at most|at least|less than|great
 # text, so the small caps used for short answers return empty responses.
 OPENAI_REASONING_MIN_OUTPUT_TOKENS = 25000
 ANTHROPIC_THINKING_MIN_OUTPUT_TOKENS = 16000
+# Gemini counts its thinking in max_output_tokens as well.
+GOOGLE_THINKING_MIN_OUTPUT_TOKENS = 16000
+
+# Why a model stopped, in one spelling for every provider.
+STOP = "stop"
+LENGTH = "length"
+REFUSAL = "refusal"
+FILTERED = "filtered"
+UNKNOWN = "unknown"
+
+_FINISH = {
+    "stop": STOP, "end_turn": STOP, "stop_sequence": STOP, "completed": STOP,
+    "length": LENGTH, "max_tokens": LENGTH, "model_context_window_exceeded": LENGTH, "max_output_tokens": LENGTH,
+    "refusal": REFUSAL, "content_filter": FILTERED, "safety": FILTERED, "recitation": FILTERED,
+    "prohibited_content": FILTERED, "blocklist": FILTERED, "spii": FILTERED,
+}
 
 # (provider, model) -> {param: None (drop) | new name}
 _learned: Dict[Tuple[str, str], Dict[str, Optional[str]]] = {}
@@ -198,12 +214,44 @@ def anthropic_thinks_by_default(model: Optional[str]) -> bool:
     return version is None or version >= (5, 0)
 
 
+def finish_reason(value: Any) -> str:
+    """STOP, LENGTH, REFUSAL, FILTERED or UNKNOWN for any provider's stop reason."""
+    text = str(getattr(value, "value", None) or getattr(value, "name", None) or value or "").lower()
+    return _FINISH.get(text.rsplit(".", 1)[-1], UNKNOWN)
+
+
+def response_finish_reason(response: Any) -> str:
+    """Why the model stopped, read from a response of any supported SDK."""
+    if getattr(response, "stop_reason", None):                      # Anthropic Messages
+        return finish_reason(response.stop_reason)
+    choices = getattr(response, "choices", None)
+    if choices:                                                     # Chat Completions, LiteLLM
+        if getattr(getattr(choices[0], "message", None), "refusal", None):
+            return REFUSAL
+        return finish_reason(getattr(choices[0], "finish_reason", None))
+    if hasattr(response, "candidates"):                             # Gemini
+        candidates = response.candidates or []
+        return finish_reason(getattr(candidates[0], "finish_reason", None)) if candidates else FILTERED
+    details = getattr(response, "incomplete_details", None)         # Responses API
+    return finish_reason(getattr(details, "reason", None) or getattr(response, "status", None))
+
+
+def litellm_token_budget(model: Optional[str], requested: int) -> int:
+    """Output cap for a LiteLLM id, by the family named in it."""
+    name = (model or "").lower()
+    if "claude" in name:
+        return output_token_budget("anthropic", model, requested)
+    return output_token_budget("google" if "gemini" in name else "openai", model, requested)
+
+
 def output_token_budget(provider: str, model: Optional[str], requested: int) -> int:
     """Raise small output caps for models whose reasoning counts against them."""
     if provider == "anthropic":
         if anthropic_thinks_by_default(model):
             return max(requested, ANTHROPIC_THINKING_MIN_OUTPUT_TOKENS)
         return requested
+    if provider == "google":
+        return max(requested, GOOGLE_THINKING_MIN_OUTPUT_TOKENS)
     if is_openai_reasoning_model(model):
         return max(requested, OPENAI_REASONING_MIN_OUTPUT_TOKENS)
     return requested

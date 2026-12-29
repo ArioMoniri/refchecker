@@ -917,7 +917,9 @@ def _merge_env_llm_configs(configs: list[Dict[str, Any]]) -> list[Dict[str, Any]
         if env_config:
             enriched["env_key_available"] = True
             enriched["env_endpoint_available"] = env_config.get("env_endpoint_available", False)
-            if not enriched.get("endpoint") and env_config.get("endpoint"):
+            if not enriched.get("endpoint") and env_config.get("endpoint") and not (
+                provider == "openai" and enriched.get("has_key")
+            ):
                 enriched["endpoint"] = env_config["endpoint"]
                 enriched["endpoint_source"] = "environment"
             if not enriched.get("has_key"):
@@ -956,6 +958,26 @@ def _env_llm_config_from_id(config_id: LLMConfigId) -> Optional[Dict[str, Any]]:
     return _env_llm_config_for_provider(provider)
 
 
+async def _llms_of_check(original: Dict[str, Any], user_id: Optional[int]) -> tuple[tuple, tuple]:
+    """Provider, model, key and endpoint of an earlier check's two models.
+
+    A history row has only the provider and the model. The key and the endpoint
+    come from the saved configuration of that model, else from the environment.
+    """
+    configs = await db.get_llm_configs(user_id=user_id)
+
+    async def resolve(provider: Optional[str], model: Optional[str], hallucination: bool) -> tuple:
+        if not provider:
+            return None, None, None, None
+        saved = next((c["id"] for c in configs if c["provider"] == provider and (c.get("model") or None) == (model or None)), None)
+        return await _resolve_llm_config_for_request(
+            user_id=user_id, use_llm=True, llm_config_id=saved, llm_provider=provider, llm_model=model, api_key=None,
+            require_hallucination_capable=hallucination)
+
+    return (await resolve(original.get("llm_provider"), original.get("llm_model"), False),
+            await resolve(original.get("hallucination_provider"), original.get("hallucination_model"), True))
+
+
 async def _resolve_llm_config_for_request(
     *,
     user_id: int,
@@ -978,16 +1000,28 @@ async def _resolve_llm_config_for_request(
     if llm_config_id:
         config = _env_llm_config_from_id(llm_config_id)
         if not config and not _is_env_llm_config_id(llm_config_id):
-            config = await db.get_llm_config_by_id(int(llm_config_id), user_id=user_id)
+            try:
+                config = await db.get_llm_config_by_id(int(llm_config_id), user_id=user_id)
+            except (TypeError, ValueError):
+                config = None
         if config:
-            if not effective_api_key:
-                effective_api_key = config.get('api_key')
-            endpoint = config.get('endpoint')
             provider = config.get('provider', provider)
+            if _is_env_llm_config_id(llm_config_id):
+                # The environment's own key, not one saved for the same provider.
+                # Its endpoint is resolved below, together with the key.
+                from refchecker.config.settings import resolve_api_key
+                effective_api_key = effective_api_key or resolve_api_key(provider)
+            else:
+                effective_api_key = effective_api_key or config.get('api_key')
+                endpoint = config.get('endpoint')
             model = config.get('model') or model
             logger.info(f"Using LLM config {llm_config_id}: {provider}/{model}")
         else:
-            logger.warning(f"LLM config {llm_config_id} not found")
+            # Going on would silently use another provider.
+            raise HTTPException(
+                status_code=400,
+                detail="The selected model configuration no longer exists. Choose another one in Settings.",
+            )
 
     _ensure_allowed_web_llm_provider(provider)
 
@@ -1012,12 +1046,12 @@ async def _resolve_llm_config_for_request(
         )
 
     if provider:
-        from refchecker.config.settings import resolve_api_key, resolve_endpoint
+        from refchecker.config.settings import endpoint_for_key, resolve_api_key
 
         if not effective_api_key and provider != "chatgpt":
+            _refuse_env_key_for_foreign_endpoint(provider, endpoint)
             effective_api_key = resolve_api_key(provider)
-        if not endpoint:
-            endpoint = resolve_endpoint(provider)
+        endpoint = endpoint_for_key(provider, effective_api_key, endpoint)
     if provider == "chatgpt":
         endpoint = None
 
@@ -1045,29 +1079,27 @@ async def _reuse_provider_key_for_new_config(
     return None
 
 
-def _is_invalid_model_error(error: Exception) -> bool:
-    """Return True for provider errors that mean the requested model is invalid."""
-    message = str(error)
-    error_lower = message.lower()
-    status_code = getattr(error, 'status_code', None)
-    if status_code is None and getattr(error, 'response', None) is not None:
-        status_code = getattr(error.response, 'status_code', None)
+def _unavailable_message(provider: str) -> str:
+    """Why a provider cannot be used before any request was sent."""
+    from refchecker.config.settings import provider_requirements
 
-    mentions_model = 'model' in error_lower
-    invalid_model_terms = (
-        'not found',
-        'does not exist',
-        'invalid model',
-        'model_not_found',
-        'not_found_error',
-        'unsupported model',
-    )
-    # A 400 that merely mentions "model" (unsupported parameter, context
-    # length, ...) is not an unknown model; only 404 or explicit wording is.
-    return mentions_model and (
-        status_code == 404
-        or any(term in error_lower for term in invalid_model_terms)
-    )
+    return f"Provider '{provider}' is not available. {provider_requirements(provider)}"
+
+
+def _llm_http_error(error: Exception, context: str, *secrets: Optional[str]) -> HTTPException:
+    """502 with what the provider reported; keys never reach the log or the answer."""
+    from refchecker.llm.errors import classify, log_text
+
+    logger.error("%s: %s", context, log_text(error, *secrets))
+    return HTTPException(status_code=502, detail=classify(error).message)
+
+
+def _refuse_env_key_for_foreign_endpoint(provider: str, endpoint: Optional[str]) -> None:
+    """In a multi-user deployment the server's own key only goes to the server's own endpoint."""
+    from refchecker.config.settings import resolve_api_key, resolve_endpoint
+
+    if is_multiuser_mode() and endpoint and endpoint != resolve_endpoint(provider) and resolve_api_key(provider):
+        raise HTTPException(status_code=400, detail="Enter an API key for this endpoint.")
 
 
 async def _validate_llm_connection_or_raise(
@@ -1076,45 +1108,43 @@ async def _validate_llm_connection_or_raise(
     model: Optional[str],
     api_key: Optional[str],
     endpoint: Optional[str] = None,
-) -> None:
-    """Validate an LLM provider/model/key combination before persisting it."""
+) -> Optional[str]:
+    """Send one small request. Returns a warning, None when all is well, or raises 400."""
+    from refchecker.llm import errors
+    from refchecker.llm.base import create_llm_provider
+
     _ensure_allowed_web_llm_provider(provider)
+    provider = _normalize_llm_provider_name(provider)
+    if not api_key:
+        _refuse_env_key_for_foreign_endpoint(provider, endpoint)
+    values = {"model": model, "api_key": api_key, "endpoint": endpoint}
+
+    def test():
+        llm_provider = create_llm_provider(provider, {key: value for key, value in values.items() if value})
+        if not llm_provider or not llm_provider.is_available():
+            return False
+        # A model may answer this with nothing; only an error counts.
+        llm_provider._call_llm("Respond with only the word 'ok'.")
+        return True
 
     try:
-        from refchecker.llm.base import create_llm_provider
-
-        llm_config = {}
-        if model:
-            llm_config['model'] = model
-        if api_key:
-            llm_config['api_key'] = api_key
-        if endpoint:
-            llm_config['endpoint'] = endpoint
-
-        llm_provider = create_llm_provider(provider, llm_config)
-        if not llm_provider:
-            raise HTTPException(status_code=400, detail=f"Failed to create {provider} provider")
-        if hasattr(llm_provider, 'is_available') and not llm_provider.is_available():
-            raise HTTPException(status_code=400, detail=f"Provider '{provider}' is not available")
-
-        llm_provider._call_llm("Respond with only the word 'ok'.")
+        if not await asyncio.to_thread(test):
+            raise HTTPException(status_code=400, detail=_unavailable_message(provider))
     except HTTPException:
         raise
     except Exception as exc:
-        error_msg = str(exc)
-        error_lower = error_msg.lower()
-        logger.error("LLM validation failed: %s", error_msg)
-
-        if _is_invalid_model_error(exc):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid model name. The model '{model}' was not found for provider '{provider}'.",
-            )
-        if "401" in error_msg or "unauthorized" in error_lower or ("invalid" in error_lower and "api" in error_lower and "key" in error_lower):
-            raise HTTPException(status_code=400, detail="Invalid API key")
-        if "429" in error_msg or "quota" in error_lower or "rate limit" in error_lower or "rate-limit" in error_lower or "rate_limit" in error_lower or "billing" in error_lower:
-            return
-        raise HTTPException(status_code=400, detail=f"Validation failed: {error_msg}")
+        failure = errors.classify(exc)
+        logger.error("LLM validation failed: %s", errors.log_text(exc, api_key))
+        if failure.kind in (errors.QUOTA, errors.RATE_LIMIT):
+            # The provider knows the key; the configuration can be saved.
+            return f"The API key was accepted, but: {failure.message}"
+        if failure.kind == errors.MODEL_NOT_FOUND:
+            raise HTTPException(status_code=400, detail=(
+                f"The model '{model}' was not found at this provider and endpoint. Check the name and the endpoint.")) from exc
+        if failure.kind == errors.AUTH:
+            raise HTTPException(status_code=400, detail="Invalid API key: the provider did not accept it.") from exc
+        raise HTTPException(status_code=400, detail=failure.message) from exc
+    return None
 
 
 def _require_admin(current_user: UserInfo) -> None:
@@ -1311,6 +1341,8 @@ class LLMConfigValidate(BaseModel):
     model: Optional[str] = None
     api_key: Optional[str] = None
     endpoint: Optional[str] = None
+    # Saved configuration whose stored key should be tested.
+    config_id: Optional[LLMConfigId] = None
 
 
 class CheckLabelUpdate(BaseModel):
@@ -1479,6 +1511,13 @@ async def _run_startup_tasks() -> None:
     except Exception as e:
         logger.warning(f"Failed to load concurrency setting, using default: {e}")
         await init_limiter(DEFAULT_MAX_CONCURRENT)
+
+    try:
+        extraction_mode = await db.get_setting("extraction_mode")
+        if extraction_mode:
+            os.environ["REFCHECKER_EXTRACTION_MODE"] = extraction_mode
+    except Exception as e:
+        logger.warning(f"Failed to load the extraction mode setting, using the default: {e}")
 
     # Reconcile orphaned in_progress checks left behind by a previous process
     # (a run_check task that died — or the server restarted — between the last
@@ -3170,6 +3209,7 @@ async def run_check(
             bibliography_source_kind=bibliography_source_kind,
             ai_detection=result.get("ai_detection"),
             watermark=result.get("watermark"),
+            extraction_note=" ".join(result.get("extraction_problems") or []) or None,
         )
 
         await _log_usage_event_safe(
@@ -3602,6 +3642,9 @@ class _ArticleSummaryRequest(BaseModel):
 
 class _ArticleChatRequest(_ArticleSummaryRequest):
     messages: List[Dict[str, str]] = []
+    # Text of one cited reference to answer from instead of the checked article.
+    reference_text: Optional[str] = Field(default=None, max_length=2_000_000)
+    reference_source: str = "pdf"
 
 
 async def _resolve_article_assistant(req: _ArticleSummaryRequest, user_id: int, check_id=None):
@@ -3644,15 +3687,14 @@ async def summarize_article(
             return {"summary": None, "source": "none",
                     "detail": "No article text is available to summarize."}
         assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user), check_id=check_id)
-        if not assistant.available:
-            raise HTTPException(status_code=400, detail="LLM provider unavailable (missing API key?).")
+        if not await asyncio.to_thread(lambda: assistant.available):
+            raise HTTPException(status_code=400, detail=_unavailable_message(assistant.provider))
         result = await asyncio.to_thread(assistant.summarize, grounding, source)
         return result
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error summarizing check {check_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _llm_http_error(e, f"Error summarizing check {check_id}") from e
 
 
 @app.post("/api/check/{check_id}/chat")
@@ -3668,22 +3710,24 @@ async def chat_article(
     When no paper text is available (source='none') the feature is disabled."""
     try:
         check = await _get_owned_check_or_404(check_id, current_user)
-        grounding, source = await _resolve_chat_grounding(check_id, check)
+        if (req.reference_text or "").strip():
+            grounding, source = req.reference_text, req.reference_source
+        else:
+            grounding, source = await _resolve_chat_grounding(check_id, check)
         if source == "none":
             return {"answer": None, "source": "none",
                     "detail": "No article text is available to chat about."}
         if not req.messages:
             raise HTTPException(status_code=400, detail="No message provided.")
         assistant = await _resolve_article_assistant(req, get_user_id_filter(current_user), check_id=check_id)
-        if not assistant.available:
-            raise HTTPException(status_code=400, detail="LLM provider unavailable (missing API key?).")
+        if not await asyncio.to_thread(lambda: assistant.available):
+            raise HTTPException(status_code=400, detail=_unavailable_message(assistant.provider))
         result = await asyncio.to_thread(assistant.chat, req.messages, grounding, source)
         return result
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in article chat for {check_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _llm_http_error(e, f"Error in article chat for {check_id}") from e
 
 
 # --------------------------------------------------------------------------- #
@@ -3725,7 +3769,7 @@ async def get_reference_fulltext(
     """
     try:
         await _get_owned_check_or_404(check_id, current_user)
-        from refchecker.utils.reference_fulltext import get_reference_fulltext as _get_ft
+        from refchecker.utils.reference_fulltext import _MAX_FULLTEXT_CHARS, get_reference_fulltext as _get_ft
         reference = {
             "doi": req.doi,
             "verified_doi": req.verified_doi,
@@ -3735,6 +3779,8 @@ async def get_reference_fulltext(
         }
         text, source = await asyncio.to_thread(_get_ft, reference)
         if source == "pdf" and text:
+            if len(text) >= _MAX_FULLTEXT_CHARS:
+                text += "\n[The paper is longer; the rest was left out here]"
             return {"source": "pdf", "grounding": text}
         # Honest fallback — no full text resolved; FE keeps the TL;DR disclaimer.
         return {"source": "tldr", "grounding": None}
@@ -5209,8 +5255,8 @@ async def recheck(
             "url" if source.startswith("http") or "arxiv" in source.lower() else "file"
         )
         
-        llm_provider = original.get("llm_provider", "anthropic")
-        llm_model = original.get("llm_model")
+        extraction, hallucination = await _llms_of_check(original, user_id)
+        llm_provider, llm_model, api_key, endpoint = extraction
 
         if not await _acquire_user_check_slot(user_id):
             await _log_usage_event_safe(
@@ -5242,6 +5288,8 @@ async def recheck(
             source_type=source_type,
             llm_provider=llm_provider,
             llm_model=llm_model,
+            hallucination_provider=hallucination[0],
+            hallucination_model=hallucination[1],
             original_filename=original.get("original_filename"),
             user_id=user_id,
             started_at=utcnow_sqlite(),
@@ -5283,11 +5331,15 @@ async def recheck(
                 source_type,
                 llm_provider,
                 llm_model,
-                None,  # no API key for recheck (not available without re-auth)
-                None,  # no endpoint for recheck
+                api_key,
+                endpoint,
                 True,
                 cancel_event,
                 user_id,
+                hallucination_provider=hallucination[0],
+                hallucination_model=hallucination[1],
+                hallucination_api_key=hallucination[2],
+                hallucination_endpoint=hallucination[3],
                 # AI-generated-text detection is intentionally NOT replayed on
                 # recheck: it is a live client-side preference (useAiDetectionStore),
                 # never persisted per-check, so there is nothing to restore. A
@@ -6114,19 +6166,22 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
         new_label = f"Re-check: {original_label}"
         
         checks = []
-        for original in original_checks:
+        # Before the first check starts, so that a missing model starts none.
+        models = [await _llms_of_check(original, user_id) for original in original_checks]
+        for original, (extraction, hallucination) in zip(original_checks, models):
             session_id = str(uuid.uuid4())
             source = original["paper_source"]
             source_type = original.get("source_type", "url")
-            llm_provider = original.get("llm_provider", "anthropic")
-            llm_model = original.get("llm_model")
-            
+            llm_provider, llm_model, api_key, endpoint = extraction
+
             check_id = await db.create_pending_check(
                 paper_title=original.get("paper_title", "Re-checking..."),
                 paper_source=source,
                 source_type=source_type,
                 llm_provider=llm_provider,
                 llm_model=llm_model,
+                hallucination_provider=hallucination[0],
+                hallucination_model=hallucination[1],
                 batch_id=new_batch_id,
                 batch_label=new_label,
                 original_filename=original.get("original_filename"),
@@ -6137,7 +6192,11 @@ async def recheck_batch(batch_id: str, current_user: UserInfo = Depends(require_
             task = asyncio.create_task(
                 run_check(
                     session_id, check_id, source, source_type,
-                    llm_provider, llm_model, None, None, True, cancel_event, user_id
+                    llm_provider, llm_model, api_key, endpoint, True, cancel_event, user_id,
+                    hallucination_provider=hallucination[0],
+                    hallucination_model=hallucination[1],
+                    hallucination_api_key=hallucination[2],
+                    hallucination_endpoint=hallucination[3],
                 )
             )
             active_checks[session_id] = {
@@ -6376,27 +6435,31 @@ async def update_llm_config(
 
         # In single-user mode, store the API key in the database
         store_key = config.api_key if not is_multiuser_mode() else None
-        validation_provider = config.provider or existing_config.get('provider')
-        validation_model = config.model if config.model is not None else existing_config.get('model')
-        validation_endpoint = config.endpoint if config.endpoint is not None else existing_config.get('endpoint')
-        validation_key = store_key or existing_config.get('api_key')
-        provider_changed = config.provider is not None and config.provider != existing_config.get('provider')
-        model_changed = config.model is not None and config.model != existing_config.get('model')
-        endpoint_changed = config.endpoint is not None and config.endpoint != existing_config.get('endpoint')
-        key_changed = bool(store_key)
-        if validation_key and not is_multiuser_mode() and (provider_changed or model_changed or endpoint_changed or key_changed):
+        provider = config.provider or existing_config.get('provider')
+        provider_changed = provider != existing_config.get('provider')
+        # The model, endpoint and key of the previous provider are not kept for
+        # another one, and a null endpoint clears the stored one.
+        model = config.model if config.model is not None or provider_changed else existing_config.get('model')
+        endpoint_sent = 'endpoint' in config.model_fields_set or provider_changed
+        endpoint = ((config.endpoint if endpoint_sent else existing_config.get('endpoint')) or '').strip()
+        if provider_changed and not store_key:
+            store_key = await _reuse_provider_key_for_new_config(provider=provider, user_id=user_id) or ''
+        key = store_key if store_key is not None else existing_config.get('api_key')
+        changed = (provider_changed or bool(store_key) or model != existing_config.get('model')
+                   or endpoint != (existing_config.get('endpoint') or ''))
+        if key and changed and not is_multiuser_mode():
             await _validate_llm_connection_or_raise(
-                provider=validation_provider,
-                model=validation_model,
-                api_key=validation_key,
-                endpoint=validation_endpoint,
+                provider=provider,
+                model=model,
+                api_key=key,
+                endpoint=endpoint or None,
             )
         success = await db.update_llm_config(
             config_id=config_id,
             name=config.name,
             provider=config.provider,
-            model=config.model,
-            endpoint=config.endpoint,
+            model=(model or '') if provider_changed else config.model,
+            endpoint=endpoint,
             api_key=store_key,
             user_id=user_id,
         )
@@ -6471,112 +6534,31 @@ async def validate_llm_config(
     _ensure_allowed_web_llm_provider(config.provider)
     user_id = get_user_id_filter(current_user)
 
-    # Map providers to their required packages
-    PROVIDER_PACKAGES = {
-        "anthropic": ("anthropic", "pip install anthropic"),
-        "openai": ("openai", "pip install openai"),
-        "chatgpt": ("openai", "pip install openai"),
-        "google": ("google.genai", "pip install google-genai"),
-        "gemini": ("google.genai", "pip install google-genai"),
-        "litellm": ("litellm", "pip install 'academic-refchecker[litellm]'"),
-    }
-    
-    # Check if required package is installed for this provider
-    provider_lower = config.provider.lower()
-    if provider_lower in PROVIDER_PACKAGES:
-        module_name, install_cmd = PROVIDER_PACKAGES[provider_lower]
+    provider = _normalize_llm_provider_name(config.provider)
+    api_key = (config.api_key or "").strip() or None
+    endpoint = (config.endpoint or "").strip() or None
+    if not api_key and config.config_id is not None and not _is_env_llm_config_id(config.config_id):
+        # The browser never gets a stored key back, so it names the saved configuration.
         try:
-            __import__(module_name.split('.')[0])
-        except ImportError:
-            raise HTTPException(
-                status_code=400, 
-                detail=f"The '{config.provider}' provider requires the '{module_name.split('.')[0]}' package. "
-                       f"Please install it with: {install_cmd}"
-            )
-    
-    try:
-        import sys
-        from pathlib import Path
-        sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-        from refchecker.llm.base import create_llm_provider
-        
-        # Build config
-        llm_config = {}
-        if config.model:
-            llm_config['model'] = config.model
-        effective_api_key = config.api_key
-        if provider_lower == "chatgpt" and not effective_api_key:
-            from refchecker.llm.chatgpt_auth import get_access_token
-            try:
-                effective_api_key = await asyncio.to_thread(
-                    get_access_token,
-                    _chatgpt_credential_owner(user_id),
-                )
-            except Exception as exc:
-                raise HTTPException(status_code=401, detail=str(exc)) from exc
-        if effective_api_key:
-            llm_config['api_key'] = effective_api_key
-        if config.endpoint:
-            llm_config['endpoint'] = config.endpoint
-        
-        # Try to create provider
-        provider = create_llm_provider(config.provider, llm_config)
-        if not provider:
-            raise HTTPException(status_code=400, detail=f"Failed to create {config.provider} provider")
-        
-        # Check if provider is available (has required client initialized)
-        if hasattr(provider, 'is_available') and not provider.is_available():
-            # Provider was created but client failed to initialize
-            if provider_lower in PROVIDER_PACKAGES:
-                _, install_cmd = PROVIDER_PACKAGES[provider_lower]
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Provider '{config.provider}' is not available. "
-                           f"Make sure the required package is installed: {install_cmd}"
-                )
-            raise HTTPException(status_code=400, detail=f"Provider '{config.provider}' is not available")
-        
-        # Make a simple test call using _call_llm
-        test_response = provider._call_llm("Respond with only the word 'ok'.")
-        
-        # If we get here without an exception, the API key and model are valid.
-        # Some models return empty text for trivial prompts (e.g. when a
-        # system prompt tells them to extract references), so we treat
-        # empty-but-no-error as success.
-        return {"valid": True, "message": "Connection successful"}
-            
-    except HTTPException:
-        raise
-    except Exception as e:
-        error_msg = str(e)
-        error_lower = error_msg.lower()
-        logger.error(f"LLM validation failed: {error_msg}")
+            saved = await db.get_llm_config_by_id(int(config.config_id), user_id=user_id)
+        except (TypeError, ValueError):
+            saved = None
+        if saved and _normalize_llm_provider_name(saved.get("provider")) == provider:
+            api_key = saved.get("api_key")
+    if not api_key and provider == "chatgpt":
+        from refchecker.llm.chatgpt_auth import get_access_token
+        try:
+            api_key = await asyncio.to_thread(get_access_token, _chatgpt_credential_owner(user_id))
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if not api_key and provider != "chatgpt":
+        api_key = await _reuse_provider_key_for_new_config(provider=provider, user_id=user_id)
 
-        # 429 / quota / rate-limit errors mean the key IS valid but the
-        # account has a billing or rate issue.  Return success with a warning
-        # so the user can still save the config.
-        # NOTE: match "rate limit" / "rate-limit" instead of bare "rate" to
-        # avoid false positives (e.g. "generateContent" contains "rate").
-        if "429" in error_msg or "quota" in error_lower or "exceeded" in error_lower or "rate limit" in error_lower or "rate-limit" in error_lower or "rate_limit" in error_lower or "billing" in error_lower:
-            warning = "API key is valid, but the account has a quota or rate-limit issue. Check your plan and billing details."
-            logger.info(f"LLM validation passed with warning: {warning}")
-            return {"valid": True, "message": "Connection validated (with warning)", "warning": warning}
-        elif _is_invalid_model_error(e):
-            raise HTTPException(status_code=400, detail=f"Invalid model name. The model '{config.model}' was not found.")
-        elif "401" in error_msg or "unauthorized" in error_lower or "invalid" in error_lower and "api" in error_lower and "key" in error_lower:
-            raise HTTPException(status_code=400, detail="Invalid API key")
-        elif "'NoneType'" in error_msg:
-            # This usually means the provider library isn't installed
-            if provider_lower in PROVIDER_PACKAGES:
-                _, install_cmd = PROVIDER_PACKAGES[provider_lower]
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"The '{config.provider}' provider requires additional packages. "
-                           f"Please install with: {install_cmd}"
-                )
-            raise HTTPException(status_code=400, detail=f"Provider initialization failed. Check that required packages are installed.")
-        else:
-            raise HTTPException(status_code=400, detail=f"Validation failed: {error_msg}")
+    warning = await _validate_llm_connection_or_raise(
+        provider=provider, model=config.model, api_key=api_key, endpoint=endpoint)
+    if warning:
+        return {"valid": True, "message": "Connection validated (with warning)", "warning": warning}
+    return {"valid": True, "message": "Connection successful"}
 
 
 # Semantic Scholar API Key endpoints
@@ -6714,6 +6696,12 @@ async def get_semantic_scholar_key_status(current_user: UserInfo = Depends(requi
             "message": "Semantic Scholar API keys are encrypted in the browser cache and are not stored on the server",
         }
 
+    if os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
+        return {
+            "has_key": True,
+            "storage": "environment",
+            "message": "Semantic Scholar API key set by the environment variable SEMANTIC_SCHOLAR_API_KEY",
+        }
     has_key = await db.has_setting("semantic_scholar_api_key")
     return {
         "has_key": has_key,
@@ -6736,6 +6724,8 @@ async def set_semantic_scholar_key(
     api_key = (data.api_key or "").strip()
     if not api_key:
         raise HTTPException(status_code=400, detail="API key cannot be empty")
+    if os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
+        raise _set_by_environment("SEMANTIC_SCHOLAR_API_KEY")
     await db.set_setting("semantic_scholar_api_key", api_key)
     return {
         "has_key": True,
@@ -6764,6 +6754,20 @@ class PaperclipKeyUpdate(BaseModel):
     api_key: str
 
 
+def _set_by_environment(name: str) -> HTTPException:
+    """A value saved here would be ignored, because the variable takes precedence."""
+    return HTTPException(
+        status_code=409,
+        detail=f"This is set by the environment variable {name}, which takes precedence. Change it there.",
+    )
+
+
+async def _paperclip_key_from_environment() -> bool:
+    """Whether PAPERCLIP_API_KEY was set outside the app (a stored key is copied into it)."""
+    value = os.getenv("PAPERCLIP_API_KEY")
+    return bool(value) and value != await db.get_setting("paperclip_api_key")
+
+
 @app.get("/api/settings/paperclip")
 async def get_paperclip_key_status(current_user: UserInfo = Depends(require_user)):
     """Return Paperclip API key storage status."""
@@ -6780,6 +6784,12 @@ async def get_paperclip_key_status(current_user: UserInfo = Depends(require_user
             "has_key": False,
             "storage": "browser-only",
             "message": "Paperclip API keys are stored in the browser cache only",
+        }
+    if await _paperclip_key_from_environment():
+        return {
+            "has_key": True,
+            "storage": "environment",
+            "message": "Paperclip API key set by the environment variable PAPERCLIP_API_KEY",
         }
     has_key = await db.has_setting("paperclip_api_key")
     return {
@@ -6807,6 +6817,8 @@ async def set_paperclip_key(
     api_key = (data.api_key or "").strip()
     if not api_key:
         raise HTTPException(status_code=400, detail="API key cannot be empty")
+    if await _paperclip_key_from_environment():
+        raise _set_by_environment("PAPERCLIP_API_KEY")
     await db.set_setting("paperclip_api_key", api_key)
     # Propagate to the running process's env so the next check picks it
     # up without restarting the sidecar.
@@ -6826,6 +6838,8 @@ async def delete_paperclip_key(current_user: UserInfo = Depends(require_user)):
             status_code=410,
             detail="Paperclip API keys are stored in the browser cache only",
         )
+    if await _paperclip_key_from_environment():
+        raise _set_by_environment("PAPERCLIP_API_KEY")
     await db.delete_setting("paperclip_api_key")
     os.environ.pop("PAPERCLIP_API_KEY", None)
     return {
@@ -6919,9 +6933,9 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "default": str(DEFAULT_MAX_CONCURRENT),
                 "type": "number",
                 "label": "Max Concurrent Checks",
-                "description": "Maximum number of references to check simultaneously across all papers",
+                "description": "Number of references checked at the same time in one check. A change applies to the next check.",
                 "min": 1,
-                "max": 20,
+                "max": 50,
                 "section": "Performance"
             },
             "update_check": {
@@ -6936,7 +6950,7 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "default": "cascade",
                 "type": "select",
                 "label": "Reference Extraction",
-                "description": "Cascade: try regex/BibTeX/GROBID first and only fall back to LLM for messy or unrecognized entries (uses fewer tokens). LLM-only: send every reference to the LLM unconditionally.",
+                "description": "How BibTeX and LaTeX reference lists are read. Cascade: the built-in parser first, and the LLM only when its result looks wrong (fewer tokens). LLM only: always the LLM. References in the text of a PDF go to the LLM whenever a model is selected.",
                 "options": ["cascade", "llm-only"],
                 "section": "Performance"
             },
@@ -6963,7 +6977,7 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
                 "default": "",
                 "type": "text",
                 "label": "Cache Directory",
-                "description": "Directory for caching PDFs, extracted bibliographies, and LLM responses to speed up repeated checks",
+                "description": "Directory for caching PDFs, extracted bibliographies, and LLM responses to speed up repeated checks. Empty: a folder in the app's data directory.",
                 "section": "Database"
             }
         
@@ -6972,8 +6986,8 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
         for key, config in settings_config.items():
             if key == "db_path":
                 value = (
-                    os.environ.get("REFCHECKER_DATABASE_DIRECTORY")
-                    or os.environ.get("REFCHECKER_DB_PATH")
+                    os.environ.get("REFCHECKER_DB_PATH")
+                    or os.environ.get("REFCHECKER_DATABASE_DIRECTORY")
                     or await db.get_setting(key)
                 )
             elif key == "cache_dir":
@@ -6992,7 +7006,7 @@ async def get_all_settings(current_user: UserInfo = Depends(require_user)):
             if config["type"] == "number":
                 settings[key]["min"] = config.get("min")
                 settings[key]["max"] = config.get("max")
-            if config["type"] == "sources":
+            if "options" in config:
                 settings[key]["options"] = config["options"]
             if key == "db_path":
                 resolved_db_path = await _get_configured_semantic_scholar_db_path()
@@ -7018,6 +7032,13 @@ async def update_setting(
         if setting_key not in valid_keys:
             raise HTTPException(status_code=400, detail=f"Unknown setting: {setting_key}")
         
+        for name in {
+            "db_path": ("REFCHECKER_DB_PATH", "REFCHECKER_DATABASE_DIRECTORY"),
+            "cache_dir": ("REFCHECKER_CACHE_DIR",),
+        }.get(setting_key, ()):
+            if os.environ.get(name):
+                raise _set_by_environment(name)
+
         # Apply setting-specific validation
         if setting_key == "max_concurrent_checks":
             try:
@@ -7134,8 +7155,9 @@ async def update_setting(
             if not path:
                 await db.set_setting(setting_key, "")
                 logger.info("Cleared cache_dir setting")
-                return {"key": setting_key, "value": "", "message": "Cache disabled"}
+                return {"key": setting_key, "value": "", "message": "The default cache directory is used"}
             # Create the directory if it doesn't exist
+            path = str(Path(path).expanduser())
             try:
                 os.makedirs(path, exist_ok=True)
             except Exception as e:
@@ -8166,6 +8188,8 @@ async def verify_single_reference(
                    and not e.get("is_warning") and not e.get("is_suggestion")]
 
     updated = dict(target)
+    # No model looks at this result; the next full check asks the chosen one.
+    updated.pop("hallucination_checked_by", None)
     # A title read from the DOI record, the kind of a "not found", and notes:
     # the same fields the batch path returns.
     from refchecker.utils.error_utils import apply_reference_updates, result_remarks
@@ -8229,6 +8253,78 @@ async def verify_single_reference(
         pass
 
     return {"reference": updated, "from_cache": False}
+
+
+async def _default_llm_provider(user_id: Optional[int]):
+    """The user's default model, set up as for a check. None when there is none."""
+    from refchecker.llm.base import create_llm_provider
+
+    config = await db.get_default_llm_config(user_id=user_id)
+    config_id = config["id"] if config else next(
+        (entry["id"] for entry in _merge_env_llm_configs([]) if entry.get("is_default")), None)
+    if config_id is None:
+        return None
+    name, model, api_key, endpoint = await _resolve_llm_config_for_request(
+        user_id=user_id, use_llm=True, llm_config_id=config_id, llm_provider=None, llm_model=None, api_key=None)
+    values = {"model": model, "api_key": api_key, "endpoint": endpoint}
+    provider = create_llm_provider(name, {key: value for key, value in values.items() if value})
+    return provider if provider and await asyncio.to_thread(provider.is_available) else None
+
+
+async def _run_llm_task(check_id: Optional[int], task, *args):
+    """Run *task* on a worker thread, with its tokens counted for *check_id*."""
+    def run():
+        from refchecker.llm import usage_tracker
+        usage_tracker.set_current_check(str(check_id) if check_id is not None else None)
+        try:
+            return task(*args)
+        finally:
+            usage_tracker.set_current_check(None)
+    return await asyncio.to_thread(run)
+
+
+async def _confirm_paper(title: str) -> Optional[Dict[str, Any]]:
+    """The OpenAlex or Crossref record with this title, or None."""
+    import httpx
+    from refchecker.utils.text_utils import calculate_title_similarity
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        for source, url, params in (
+            ("openalex", "https://api.openalex.org/works",
+             {"search": title, "per-page": 5, "select": "id,title,doi,publication_year,authorships"}),
+            ("crossref", "https://api.crossref.org/works",
+             {"query.bibliographic": title, "rows": 5, "select": "DOI,title,author,issued,container-title"}),
+        ):
+            try:
+                response = await client.get(url, params=params)
+                response.raise_for_status()
+                data = response.json()
+            except (httpx.HTTPError, ValueError) as e:
+                logger.debug("%s could not confirm a suggested paper: %s", source, type(e).__name__)
+                continue
+            if source == "openalex":
+                records = [{
+                    "title": work.get("title"),
+                    "authors": [name for name in ((a.get("author") or {}).get("display_name")
+                                                  for a in work.get("authorships") or []) if name],
+                    "year": work.get("publication_year"),
+                    "doi": (work.get("doi") or "").replace("https://doi.org/", "") or None,
+                    "url": work.get("doi") or work.get("id"),
+                } for work in data.get("results") or []]
+            else:
+                records = [{
+                    "title": (item.get("title") or [None])[0],
+                    "authors": [name for name in (f"{a.get('given') or ''} {a.get('family') or ''}".strip()
+                                                  for a in item.get("author") or []) if name],
+                    "year": ((item.get("issued") or {}).get("date-parts") or [[None]])[0][0],
+                    "doi": item.get("DOI"),
+                    "venue": (item.get("container-title") or [None])[0],
+                    "url": f"https://doi.org/{item['DOI']}" if item.get("DOI") else None,
+                } for item in (data.get("message") or {}).get("items") or []]
+            for record in records:
+                if record["title"] and calculate_title_similarity(title, record["title"]) >= 0.95:
+                    return {"arxiv_id": None, **record}
+    return None
 
 
 @app.post("/api/history/{check_id}/references/{ref_id}/suggest-alternative")
@@ -8425,111 +8521,27 @@ async def suggest_alternative_reference(
     except Exception as e:
         logger.debug("Suggest-alt overlap pass skipped: %s", e)
 
-    # LLM augmentation: ask the user's configured default LLM what real
-    # paper the cited reference probably is. Often it can resolve cases
-    # where S2 title-search misses (e.g. mangled author lists, wrong
-    # year, hallucinated venue).
-    llm_candidates = []
+    # The user's default model may recognise a paper that a title search
+    # misses. It answers from memory, so only papers a database confirms are
+    # offered: a made-up suggestion must not replace a made-up reference.
+    confirmed = []
     try:
-        default_cfg = await db.get_default_llm_config(user_id=user_id)
-        if default_cfg and default_cfg.get("provider"):
-            import sys
-            from pathlib import Path
-            sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-            from refchecker.llm.base import create_llm_provider
-
-            llm_config = {}
-            if default_cfg.get("model"):
-                llm_config["model"] = default_cfg["model"]
-            if default_cfg.get("api_key"):
-                llm_config["api_key"] = default_cfg["api_key"]
-            if default_cfg.get("endpoint"):
-                llm_config["endpoint"] = default_cfg["endpoint"]
-            provider = create_llm_provider(default_cfg["provider"], llm_config)
-            if provider and (not hasattr(provider, "is_available") or provider.is_available()):
-                authors = target.get("authors")
-                if isinstance(authors, list):
-                    authors_str = ", ".join(str(a) for a in authors[:10])
-                else:
-                    authors_str = str(authors or "")
-                prompt = (
-                    "You are helping resolve a likely-hallucinated academic citation.\n"
-                    "Given the (possibly wrong) reference below, identify up to 3 REAL "
-                    "papers the author probably meant. For each, return strict JSON "
-                    "with fields: title, authors (array of strings), year (int), "
-                    "venue, doi (or null), arxiv_id (or null), reason (one short "
-                    "sentence on why this is the likely match).\n\n"
-                    f"Title: {title}\n"
-                    f"Authors: {authors_str}\n"
-                    f"Year: {target.get('year') or 'unknown'}\n"
-                    f"Venue: {target.get('venue') or 'unknown'}\n\n"
-                    "Respond with ONLY a JSON array of objects, no prose, no markdown."
-                )
-                # Tag this call under the `suggest` flow so the $ badge's
-                # per-flow breakdown attributes it correctly. The
-                # FlowScope's thread-local doesn't cross asyncio.to_thread,
-                # so set it INSIDE the worker, same pattern as
-                # `_run_llm_similar` further down this file.
-                _cid_for_suggest_alt = check_id
-                def _run_suggest_alt_llm():
-                    try:
-                        from refchecker.llm import usage_tracker as _ut
-                        if _cid_for_suggest_alt is not None:
-                            _ut.set_current_check(str(_cid_for_suggest_alt))
-                        with _ut.FlowScope("suggest"):
-                            return provider._call_llm(prompt)
-                    except Exception:
-                        return provider._call_llm(prompt)
-                try:
-                    raw = await asyncio.to_thread(_run_suggest_alt_llm)
-                except Exception as e:
-                    logger.debug("LLM suggest-alt call failed: %s", e)
-                    raw = None
-                if raw:
-                    import json as _json, re as _re
-                    text = raw.strip()
-                    # Strip code fences if present
-                    m = _re.search(r"\[.*\]", text, _re.DOTALL)
-                    if m:
-                        text = m.group(0)
-                    try:
-                        parsed = _json.loads(text)
-                        if isinstance(parsed, list):
-                            for item in parsed[:3]:
-                                if not isinstance(item, dict):
-                                    continue
-                                t = item.get("title")
-                                if not t:
-                                    continue
-                                doi_v = item.get("doi")
-                                arxiv_v = item.get("arxiv_id")
-                                url_v = None
-                                if doi_v:
-                                    url_v = f"https://doi.org/{doi_v}"
-                                elif arxiv_v:
-                                    url_v = f"https://arxiv.org/abs/{arxiv_v}"
-                                llm_candidates.append({
-                                    "title": t,
-                                    "authors": item.get("authors") or [],
-                                    "year": item.get("year"),
-                                    "venue": item.get("venue"),
-                                    "doi": doi_v,
-                                    "arxiv_id": arxiv_v,
-                                    "url": url_v,
-                                    "reason": item.get("reason"),
-                                    "source": "llm",
-                                })
-                    except Exception as e:
-                        logger.debug("Failed to parse LLM suggest-alt output: %s", e)
+        provider = await _default_llm_provider(user_id)
+        if provider:
+            from refchecker.llm.side_tasks import suggest_intended_paper
+            for candidate in await _run_llm_task(check_id, suggest_intended_paper, provider, target):
+                record = await _confirm_paper(candidate["title"])
+                if record:
+                    confirmed.append({**record, "reason": candidate["reason"], "source": "llm"})
     except Exception as e:
-        logger.debug("LLM suggest-alt augmentation skipped: %s", e)
+        from refchecker.llm.errors import log_text
+        logger.warning("The model could not suggest an alternative: %s", log_text(e))
 
-    # Put LLM candidates first when present (they typically explain themselves
-    # with `reason`), then fall back to S2 title-search matches.
+    seen_titles = {(c.get("title") or "").strip().lower() for c in confirmed}
     return {
         "reference_id": ref_id,
         "cited_title": title,
-        "candidates": llm_candidates + suggestions,
+        "candidates": confirmed + [s for s in suggestions if (s.get("title") or "").strip().lower() not in seen_titles],
     }
 
 
@@ -8994,140 +9006,16 @@ async def _find_similar_papers_impl(req: _SimilarPapersRequest, current_user: Us
 
     # ── Source 3: LLM ───────────────────────────────────────────────
     try:
-        default_cfg = await db.get_default_llm_config(user_id=user_id)
-        if default_cfg and default_cfg.get("provider"):
-            import sys
-            from pathlib import Path
-            sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-            from refchecker.llm.base import create_llm_provider
-
-            llm_config = {}
-            if default_cfg.get("model"):
-                llm_config["model"] = default_cfg["model"]
-            if default_cfg.get("api_key"):
-                llm_config["api_key"] = default_cfg["api_key"]
-            if default_cfg.get("endpoint"):
-                llm_config["endpoint"] = default_cfg["endpoint"]
-            provider = create_llm_provider(default_cfg["provider"], llm_config)
-            if provider and (not hasattr(provider, "is_available") or provider.is_available()):
-                # Prime with up to 15 bibliography rows so the LLM can
-                # actually pick up the subject area. Earlier 10-row cap
-                # was too thin for narrow-topic case reports (the LLM
-                # would default to broad methodology papers like PRISMA).
-                top_refs = []
-                for r in refs[:15]:
-                    bits = [r.get("title"), str(r.get("year") or "")]
-                    a = r.get("authors")
-                    if isinstance(a, list):
-                        bits.append(", ".join(a[:3]))
-                    top_refs.append(" — ".join(b for b in bits if b))
-                # Tighter prompt: explicitly demand topic specificity and
-                # forbid methodology / reporting-guideline references that
-                # apply to any paper in the field. Asks the LLM to think
-                # about what the input paper is actually ABOUT (from its
-                # title + bibliography) and pull papers that overlap on
-                # the specific subject matter.
-                prompt = (
-                    f"Source paper title: {req.paper_title or '(unknown)'}\n\n"
-                    "Its bibliography includes:\n"
-                    + "\n".join(f"- {t}" for t in top_refs)
-                    + "\n\nIdentify what specific topic this paper is about (read the "
-                      "title + bibliography), then suggest up to 5 OTHER real academic "
-                      "papers that are NARROWLY on that same specific topic.\n\n"
-                      "STRICT RULES:\n"
-                      "1. Do NOT suggest methodology papers (PRISMA, CARE guidelines, "
-                      "STROBE, CONSORT, etc.) — those apply to every paper in a field "
-                      "and are not topic-similar.\n"
-                      "2. Do NOT suggest generic reviews unless the source paper IS itself "
-                      "a generic review on the same topic.\n"
-                      "3. Prefer papers that likely share specific references with the "
-                      "input (clinical case series of the same condition, the seminal "
-                      "papers the input cites, follow-up studies extending the input's "
-                      "findings).\n"
-                      "4. Each suggestion must include a DOI when one exists — papers "
-                      "without DOIs are usually too obscure to be useful.\n\n"
-                      "Return strict JSON array of objects with: title, authors (array), "
-                      "year (int), venue, doi (or null), arxiv_id (or null), reason "
-                      "(one specific sentence on why this paper is topically narrow). "
-                      "Respond with ONLY the JSON array, no prose or markdown."
-                )
-                # Tag this LLM call as the `suggest` flow so the $ badge's
-                # per-flow breakdown attributes the cost to the Similar
-                # Papers tab rather than dumping it into "other". The
-                # FlowScope's thread-local doesn't cross asyncio.to_thread,
-                # so we set it INSIDE the worker function — same pattern
-                # as the re-verify path uses.
-                _cid_for_suggest = check_id
-                def _run_llm_similar():
-                    try:
-                        from refchecker.llm import usage_tracker as _ut
-                        # threading.local doesn't cross asyncio.to_thread.
-                        # Without re-binding check_id inside the worker the
-                        # suggest-flow cost lands in the "default" bucket and
-                        # the $ badge silently under-counts.
-                        if _cid_for_suggest is not None:
-                            _ut.set_current_check(str(_cid_for_suggest))
-                        with _ut.FlowScope("suggest"):
-                            return provider._call_llm(prompt)
-                    except Exception:
-                        # Fall back to unflagged call if usage_tracker is unavailable.
-                        return provider._call_llm(prompt)
-                try:
-                    raw = await asyncio.to_thread(_run_llm_similar)
-                except Exception as e:
-                    logger.debug("LLM similar-papers call failed: %s", e)
-                    raw = None
-                if raw:
-                    import json as _json
-                    import re as _re
-                    text = raw.strip()
-                    m = _re.search(r"\[.*\]", text, _re.DOTALL)
-                    if m:
-                        text = m.group(0)
-                    try:
-                        parsed = _json.loads(text)
-                        if isinstance(parsed, list):
-                            # Reporting-guideline / methodology titles
-                            # that LLMs love to suggest regardless of the
-                            # actual paper topic. These match any clinical
-                            # paper but don't share specific references
-                            # with it. Filter aggressively.
-                            _GENERIC_TITLE_TOKENS = (
-                                'prisma', 'preferred reporting items',
-                                'care guidelines', 'care checklist',
-                                'consort statement', 'strobe statement',
-                                'consort 2010', 'spirit 2013', 'tripod',
-                                'reporting guidelines for',
-                                'systematic review of systematic reviews',
-                            )
-                            for item in parsed[:5]:
-                                if not isinstance(item, dict) or not item.get("title"):
-                                    continue
-                                title_lc = item["title"].lower()
-                                if any(tok in title_lc for tok in _GENERIC_TITLE_TOKENS):
-                                    logger.debug("LLM similar-papers: skipping generic methodology title %r", item["title"])
-                                    continue
-                                doi_v = item.get("doi")
-                                arxiv_v = item.get("arxiv_id")
-                                url_v = None
-                                if doi_v:
-                                    url_v = f"https://doi.org/{doi_v}"
-                                elif arxiv_v:
-                                    url_v = f"https://arxiv.org/abs/{arxiv_v}"
-                                _merge({
-                                    "title": item.get("title"),
-                                    "authors": item.get("authors") or [],
-                                    "year": item.get("year"),
-                                    "venue": item.get("venue"),
-                                    "doi": doi_v,
-                                    "arxiv_id": arxiv_v,
-                                    "url": url_v,
-                                    "reason": item.get("reason"),
-                                }, "llm", shared=0)
-                    except Exception as e:
-                        logger.debug("Failed to parse LLM similar-papers output: %s", e)
+        provider = await _default_llm_provider(user_id)
+        if provider:
+            from refchecker.llm.side_tasks import suggest_similar_papers
+            for candidate in await _run_llm_task(check_id, suggest_similar_papers, provider, req.paper_title, refs):
+                record = await _confirm_paper(candidate["title"])
+                if record:
+                    _merge({**record, "reason": candidate["reason"]}, "llm", shared=0)
     except Exception as e:
-        logger.debug("LLM similar-papers source skipped: %s", e)
+        from refchecker.llm.errors import log_text
+        logger.warning("The model could not suggest similar papers: %s", log_text(e))
 
     # ── Rank: shared first, multi-source as tiebreak, then llm/web ──
     # Pre-rank by co-citation count so we have a candidate pool, but the
@@ -10715,6 +10603,9 @@ async def auto_create_path_setting(req: _AutoPathRequest, current_user: UserInfo
     key = (req.setting or "").strip()
     if key not in ("cache_dir", "db_path"):
         raise HTTPException(status_code=400, detail="`setting` must be 'cache_dir' or 'db_path'")
+    for name in ("REFCHECKER_CACHE_DIR",) if key == "cache_dir" else ("REFCHECKER_DB_PATH", "REFCHECKER_DATABASE_DIRECTORY"):
+        if os.environ.get(name):
+            raise _set_by_environment(name)
     base = get_data_dir()
     target = base / ("cache" if key == "cache_dir" else "databases")
     try:
@@ -10726,8 +10617,6 @@ async def auto_create_path_setting(req: _AutoPathRequest, current_user: UserInfo
     except Exception as e:
         logger.exception("Failed to persist %s setting", key)
         raise HTTPException(status_code=500, detail=str(e))
-    if key == "db_path":
-        os.environ["REFCHECKER_DATABASE_DIRECTORY"] = str(target)
     return {"setting": key, "path": str(target)}
 
 
@@ -10786,7 +10675,6 @@ async def trigger_database_download(req: _DBDownloadRequest, current_user: UserI
         await db.set_setting("db_path", str(target_dir))
     except Exception:
         logger.warning("Could not persist db_path setting", exc_info=True)
-    os.environ["REFCHECKER_DATABASE_DIRECTORY"] = str(target_dir)
 
     started: list[str] = []
     for db_name in requested:

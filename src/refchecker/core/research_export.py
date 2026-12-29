@@ -97,7 +97,7 @@ logger = logging.getLogger(__name__)
 #    titles read from the DOI record (title_*), matched_by, the second work
 #    of a possible deposit merge (merge_*), locator_same_first_author.
 # 7: place_* (what stands at the cited page and DOI, and whether that could
-#    be tested), author_near_miss*, and PREFIX.journals.csv.
+#    be tested), author_near_miss*, ref_issue, and PREFIX.journals.csv.
 SCHEMA_VERSION = 7
 #: Cited years before routine MEDLINE indexing (1966): a database negative is
 #: weak evidence for them (``pre_indexing_era``).
@@ -166,7 +166,7 @@ def is_transient_failure(reason: Optional[str]) -> bool:
 REFERENCE_COLUMNS = [
     'schema_version', 'paper_id', 'input_spec', 'paper_title', 'paper_year', 'paper_venue', 'paper_url',
     'extraction_method', 'extraction_confidence', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
-    'ref_doi', 'ref_arxiv_id', 'ref_url', 'ref_volume', 'ref_first_page', 'reference_type', 'academic_like',
+    'ref_doi', 'ref_arxiv_id', 'ref_url', 'ref_volume', 'ref_issue', 'ref_first_page', 'reference_type', 'academic_like',
     'pre_indexing_era',
     'outcome', 'outcome_reason', 'outcome_reason_text', 'verdict', 'error_codes', 'minor_error_codes', 'warning_codes', 'info_codes', 'error_details',
     'matched_source', 'matched_id', 'matched_url', 'matched_title', 'matched_authors', 'matched_year',
@@ -975,6 +975,7 @@ def build_reference_row(
         'ref_arxiv_id': _arxiv_id(reference),
         'ref_url': reference.get('url') or reference.get('cited_url') or '',
         'ref_volume': locator[1],
+        'ref_issue': str(reference.get('cited_issue') or reference.get('issue') or reference.get('number') or '').strip(),
         'ref_first_page': locator[2],
         'reference_type': reference_type,
         'academic_like': reference_type in ACADEMIC_TYPES,
@@ -1111,6 +1112,8 @@ def reference_from_row(row: Dict[str, Any]) -> Dict[str, Any]:
     reference['url'] = row.get('ref_url') or ''
     if row.get('ref_volume'):
         reference['cited_volume'] = str(row['ref_volume'])
+    if row.get('ref_issue'):
+        reference['cited_issue'] = str(row['ref_issue'])
     if row.get('ref_first_page'):
         reference['cited_first_page'] = str(row['ref_first_page'])
     if row.get('ref_url'):

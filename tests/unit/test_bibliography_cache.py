@@ -40,13 +40,13 @@ def test_bibliography_cache_ignores_legacy_unscoped_file(tmp_path):
 
 
 def test_bibliography_cache_filename_is_llm_specific():
-    assert bibliography_cache_filename("OpenAIProvider:gpt-4.1:refparse-v5") != bibliography_cache_filename("OpenAIProvider:gpt-4o:refparse-v5")
-    assert bibliography_cache_filename("OpenAIProvider:gpt-4.1:refparse-v5").startswith("bibliography_")
+    assert bibliography_cache_filename("OpenAIProvider:gpt-4.1:refparse-v6") != bibliography_cache_filename("OpenAIProvider:gpt-4o:refparse-v6")
+    assert bibliography_cache_filename("OpenAIProvider:gpt-4.1:refparse-v6").startswith("bibliography_")
 
 
 def test_llm_cache_identity_from_extractor_includes_provider_model_and_endpoint():
-    assert llm_cache_identity_from_extractor(_Extractor()) == "_Provider:gpt-4.1:https://api.example.test/v1:refparse-v5"
-    assert llm_cache_identity_from_extractor(None) == "no_llm:refparse-v5:parser2"
+    assert llm_cache_identity_from_extractor(_Extractor()) == "_Provider:gpt-4.1:https://api.example.test/v1:refparse-v6"
+    assert llm_cache_identity_from_extractor(None) == "no_llm:refparse-v6:parser2"
 
 
 def test_bibliography_cache_ignores_previous_extraction_version(tmp_path):

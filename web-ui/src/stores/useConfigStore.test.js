@@ -231,4 +231,37 @@ describe('useConfigStore', () => {
     expect(result.current.selectedSummaryConfigId).toBe(11)
     expect(result.current.getSelectedExtractionConfig().id).toBe(11)
   })
+
+  it('drops the browser key of the previous provider when the provider changes', async () => {
+    const api = await import('../utils/api')
+    const { useConfigStore } = await import('./useConfigStore')
+    const { useKeyStore } = await import('./useKeyStore')
+    useKeyStore.getState().setKey('llm:1', 'old-provider-key')
+    useConfigStore.setState({ configs: [{ id: 1, provider: 'openai', model: 'm' }] })
+
+    api.updateLLMConfig.mockResolvedValueOnce({ data: { id: 1, provider: 'openai', model: 'm2' } })
+    await useConfigStore.getState().updateConfig(1, { model: 'm2' })
+    expect(useKeyStore.getState().getKey('llm:1')).toBe('old-provider-key')
+
+    api.updateLLMConfig.mockResolvedValueOnce({ data: { id: 1, provider: 'anthropic', model: 'm3' } })
+    await useConfigStore.getState().updateConfig(1, { provider: 'anthropic', model: 'm3' })
+    expect(useKeyStore.getState().getKey('llm:1')).toBeNull()
+  })
+
+  it('deleting the default model makes a usable one the default on the server too', async () => {
+    const api = await import('../utils/api')
+    const { useConfigStore } = await import('./useConfigStore')
+    useConfigStore.setState({
+      configs: [
+        { id: 1, provider: 'chatgpt', oauth_connected: false },
+        { id: 2, provider: 'openai' },
+        { id: 3, provider: 'google' },
+      ],
+      selectedConfigId: 2,
+      selectedExtractionConfigId: 2,
+    })
+    await useConfigStore.getState().deleteConfig(2)
+    expect(useConfigStore.getState().selectedConfigId).toBe(3)
+    expect(api.setDefaultLLMConfig).toHaveBeenCalledWith(3)
+  })
 })

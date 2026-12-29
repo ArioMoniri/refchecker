@@ -547,7 +547,8 @@ and `n_low_confidence`, and renamed the paper status
 | `extraction_method` | How the reference list was obtained (see above). |
 | `extraction_confidence` | `normal`, or `low` when the fields of this reference were split out of a free-text citation string by deterministic heuristics. |
 | `ref_index` | Position in the reference list, from 1. |
-| `raw_text` | Citation string as given by the source, when available. |
+| `raw_text` | Citation string as given by the source. When a source deposited separate fields and no string, it is assembled from them: `Doe (2020) Widget repair outcomes. J Example Med 12(3):300`. |
+| `ref_issue` | The cited issue, from the source's structured fields. |
 | `ref_title`, `ref_authors`, `ref_year`, `ref_venue`, `ref_doi`, `ref_arxiv_id`, `ref_url` | Parsed fields of the cited reference. |
 | `ref_volume`, `ref_first_page` | The cited volume and first page, from the source's structured fields (JATS `volume`/`fpage`, Crossref `volume`/`first-page`) or read from the citation string (`2015;26(2):123`, `26 (2015) 123`, `26(2), 123-130`). Used only by the [occupied-locator check](#occupied-locator-check); no checker compares them. |
 | `reference_type` | `paper`, `book`, `thesis`, `dataset`, `software`, `web`, `standard`, `report`, `meeting_abstract`, `guideline`, `instructions_for_use`, `regulatory`, `trial_registration` or `other`. Heuristic and descriptive only: it never changes the outcome or verdict. See [Reference types](#reference-types). |

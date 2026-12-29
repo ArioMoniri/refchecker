@@ -145,6 +145,12 @@ describe('StatusSection hallucination model display', () => {
     expect(screen.getByTestId('paper-authors')).toHaveTextContent('Authors for check 42')
   })
 
+  it('says when the reference list may be incomplete', () => {
+    historyState.selectedCheck = { ...historyState.selectedCheck, status: 'completed', total_refs: 1, extraction_note: 'The answer was cut off.' }
+    render(<StatusSection />)
+    expect(screen.getByRole('note')).toHaveTextContent('The reference list may be incomplete. The answer was cut off.')
+  })
+
   it('waits for source extraction, not verification completion, before looking up authors', () => {
     const { rerender } = render(<StatusSection />)
     expect(screen.queryByTestId('paper-authors')).not.toBeInTheDocument()
