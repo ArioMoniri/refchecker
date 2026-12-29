@@ -26,6 +26,7 @@ person or addressed to the reader.
 import logging
 import re
 import unicodedata
+from bisect import bisect
 from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -34,8 +35,8 @@ LEVEL_STRONG = "strong"
 LEVEL_CHECK = "check"
 
 NOTE = (
-    "A trace shows that this spot was copied from a chatbot, or that a chatbot supplied "
-    "the link. It does not show how much of the text a chatbot wrote, or whether that was "
+    "A trace means that this spot was probably copied from a chatbot, or that a chatbot supplied "
+    "the link, unless it says that it can have another cause. It does not show how much of the text a chatbot wrote, or whether that was "
     "allowed. Finding none means nothing, because traces are easily removed."
 )
 
@@ -72,12 +73,17 @@ _RULES: Tuple[Tuple[str, str, "re.Pattern[str]"], ...] = tuple(
         ("phrase", LEVEL_STRONG,
          rf"\bas an? {_AI}(?: language)?(?: model| assistant| chatbot)?(?: developed by \w+)?,? "
          r"I(?:'m| am| do| don't| cannot| can't| can| have| would| must)\b", re.I),
-        ("phrase", LEVEL_STRONG, rf"\bI(?: am|'m) (?:just |only |merely )?an? {_AI}(?: language)? (?:model|assistant)\b", re.I),
+        ("phrase", LEVEL_STRONG, rf"\bI(?: am|'m) (?:just |only |merely )?an? {_AI}(?: language)? (?:model|assistant)\b"
+         r"(?! (?:research|develop|engineer|specialist|expert|user|train(?:er|ing)|compan|vendor)\w*)", re.I),
         ("phrase", LEVEL_STRONG,
-         r"\bas of my (?:last|latest|most recent) (?:knowledge |training )?(?:data )?(?:update|cut-?off|training)\b", re.I),
-        ("phrase", LEVEL_STRONG,
-         r"\bI (?:do not|don't|cannot|can't) (?:have access to|access|browse) (?:the )?"
-         r"(?:real-?time (?:data|information|updates)|current events|patient-specific (?:data|information))\b", re.I),
+         r"\bas of my (?:last|latest|most recent) (?:(?:knowledge |training )(?:data )?(?:update|cut-?off)|cut-?off)\b", re.I),
+        # A nurse can say this of a course, a registrar of a list.
+        ("phrase", LEVEL_CHECK, r"\bas of my (?:last|latest|most recent) (?:data )?(?:update|training)\b", re.I),
+        # Interviewed staff say this too; a chatbot often names itself with it.
+        *(("phrase", level,
+           r"\bI (?:do not|don't|cannot|can't) (?:have access to|access|browse) (?:the )?"
+           r"(?:real-?time (?:data|information|updates)|current events|patient-specific (?:data|information))\b" + named, re.I)
+          for level, named in ((LEVEL_STRONG, r"(?=[^.!?]{0,80}\b(?:AI|language model)\b)"), (LEVEL_CHECK, ""))),
         ("phrase", LEVEL_STRONG,
          r"\bhere(?:'s| is) (?:an?|the|your) (?:\w+ )?(?:revised |polished |rewritten |improved |edited |possible )"
          r"[\w ,]{0,40}?(?:for|of) your (?:topic|text|paragraph|abstract|introduction|section|sentence|manuscript|paper|essay)\b", re.I),
@@ -164,20 +170,26 @@ def find_traces(text: Optional[str]) -> Tuple[List[Dict[str, object]], int]:
     for kind, level, pattern in _RULES:
         for m in pattern.finditer(norm):
             start, end = m.span()
-            if any(s < end and start < e for s, e in taken):
+            # The spans in ``taken`` are sorted and do not overlap each other.
+            at = bisect(taken, (start, end))
+            if (at and taken[at - 1][1] > start) or (at < len(taken) and taken[at][0] < end):
                 continue
-            taken.append((start, end))
+            taken.insert(at, (start, end))
             if kind != "link" and _is_quoted(norm, start, end):
                 skipped += 1
                 continue
             found.append({
                 "kind": kind, "label": _KINDS[kind], "level": level,
                 "match": m.group(0).strip()[:300], "quote": _quote(norm, start, end)[:500],
-                "line": raw.count("\n", 0, where[start]) + 1, "_at": start,
+                "line": 1, "_at": start,
             })
     found.sort(key=lambda item: item["_at"])
+    line = counted = 0
     for item in found:
-        del item["_at"]
+        position = where[item.pop("_at")]
+        line += raw.count("\n", counted, position)
+        counted = position
+        item["line"] = line + 1
     return found, skipped
 
 

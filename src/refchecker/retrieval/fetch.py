@@ -180,10 +180,15 @@ class ResponseCache:
 
 
 def _pinned_session() -> Any:
-    """A requests session whose sockets connect only to public addresses."""
+    import requests
+
+    return pin_session(requests.Session())
+
+
+def pin_session(session: Any) -> Any:
+    """Make the sockets of a requests session connect only to public addresses."""
     import socket
 
-    import requests
     from requests.adapters import HTTPAdapter
     from urllib3.connection import HTTPConnection, HTTPSConnection
     from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
@@ -236,7 +241,6 @@ def _pinned_session() -> Any:
             super().init_poolmanager(*args, **kwargs)
             self.poolmanager.pool_classes_by_scheme = {'http': PinnedHTTPPool, 'https': PinnedHTTPSPool}
 
-    session = requests.Session()
     session.mount('http://', PinnedAdapter(max_retries=0))
     session.mount('https://', PinnedAdapter(max_retries=0))
     return session

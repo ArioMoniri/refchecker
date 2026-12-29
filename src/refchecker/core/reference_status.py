@@ -47,6 +47,8 @@ def lookup_incomplete(ref: Dict[str, Any]) -> bool:
     Such a result says nothing about the work, so it is never reused for
     another check, and checking the reference again always asks the sources.
     """
+    if any(isinstance(note, dict) and note.get("code") == "place_lookup_failed" for note in ref.get("reference_notes") or []):
+        return True
     for issue in ref.get("errors") or []:
         if not isinstance(issue, dict):
             continue
@@ -247,7 +249,7 @@ def classify_verification_result(
     )
 
     if is_unverified:
-        from refchecker.checkers.web_search import is_academic_url
+        from refchecker.utils.url_utils import is_academic_url
 
         cited_url = reference.get('cited_url') or reference.get('url') or url or ''
         real_errors = [

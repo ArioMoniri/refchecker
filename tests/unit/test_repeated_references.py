@@ -18,7 +18,7 @@ BIB = '''@article{a, title={%s}, author={Roe, Ann and Doe, Ben}, journal={J Exam
 
 @pytest.mark.parametrize('second,same', [
     ({}, True), ({'title': TITLE.upper() + '.'}, True), ({'year': 2021}, True), ({'year': 2024}, False), ({'doi': '10.5555/b'}, False),
-    ({'doi': 'https://doi.org/10.5555/A'}, True), ({'authors': ['Alder, B.']}, True), ({'authors': ['Alder, B.'], 'year': 2021}, False),
+    ({'doi': 'https://doi.org/10.5555/A'}, True), ({'authors': ['Alder, B.']}, False), ({'authors': ['Alder, B.'], 'year': 2021}, False),
     ({'title': 'Editorial'}, False), ({'title': ''}, False),
 ])
 def test_same_work(second, same):
@@ -29,6 +29,24 @@ def test_same_work(second, same):
 def test_short_titles_need_the_same_author():
     first = {'title': 'Editorial', 'authors': ['Ann Roe'], 'year': 2020}
     assert not same_work(first, {**first, 'authors': ['Ben Doe']}) and same_work(first, dict(first))
+
+
+@pytest.mark.parametrize('one,other,same', [
+    ({'authors': ['Li X']}, {'authors': ['Wu Y']}, False), ({'authors': ['Li X']}, {'authors': ['X. Li']}, True),
+    ({'authors': ['Roe JA']}, {'authors': ['Doe JA']}, False), ({'authors': ['Anna Roe']}, {'authors': ['Anna Doe']}, False),
+    ({'authors': ['\u5c71\u7530 \u592a\u90ce']}, {'authors': ['\u9234\u6728 \u82b1\u5b50']}, False), ({'authors': ['Ann Roe']}, {'authors': []}, True),
+    ({'authors': ['Roe A'], 'venue': 'J Example Stud'}, {'authors': ['Roe A'], 'venue': 'Example Lancet'}, False),
+    ({'authors': ['Roe A'], 'volume': '1'}, {'authors': ['Roe A'], 'volume': '2'}, False),
+])
+def test_a_shared_title_is_not_enough(one, other, same):
+    """'Editorial' by two people, in two journals or in two volumes is two works."""
+    base = {'title': 'Editorial', 'year': 2020}
+    assert same_work({**base, **one}, {**base, **other}) is same
+
+
+def test_volumes_of_one_title_are_not_repeats():
+    book = {'title': 'A long handbook of invented devices', 'authors': ['Ann Roe'], 'year': 2020}
+    assert not same_work({**book, 'volume': '1'}, {**book, 'volume': '2'})
 
 
 def test_every_repeat_names_the_first_entry():
@@ -101,6 +119,13 @@ def test_single_bulk_and_web_report_the_same_entries(verified, web_results, tmp_
     for name in ('one', 'many'):
         records = json.loads((tmp_path / f'{name}.json').read_text())['records']
         assert [record['ref_title'] for record in records] == [TITLE.title()]
+
+
+def test_two_entries_of_one_list_are_not_an_earlier_check(web_results):
+    """Whatever finishes first: only a later check compares itself with this one."""
+    outcome, _db = web_results
+    assert 'cited_differently' not in str(outcome['references'])
+    assert outcome['summary']['warnings_count'] == 1
 
 
 def test_an_identical_repeat_is_looked_up_once_in_bulk(verified, tmp_path):

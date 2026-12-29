@@ -8,6 +8,7 @@ from typing import Dict, Optional, Tuple, List, Any
 from bs4 import BeautifulSoup
 import time
 from refchecker.utils.text_utils import strip_latex_commands
+from refchecker.utils.url_utils import AddressNotPublic, ResponseTooLarge, get_public, public_session
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,9 @@ class WebPageChecker:
         'ec.europa.eu': ('european commission', 'european union'),
     }
     
+    #: Why the last page was not read, when that says nothing about whether it exists.
+    _not_read: Optional[str] = None
+
     def __init__(self, request_delay: float = 1.0):
         """
         Initialize web page checker
@@ -28,7 +32,7 @@ class WebPageChecker:
             request_delay: Delay between requests to be respectful to servers
         """
         self.request_delay = request_delay
-        self.session = requests.Session()
+        self.session = public_session()
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -117,6 +121,7 @@ class WebPageChecker:
     
     def _respectful_request(self, url: str, timeout: int = 15) -> Optional[requests.Response]:
         """Make a respectful HTTP request with rate limiting"""
+        self._not_read = None
         current_time = time.time()
         time_since_last = current_time - self.last_request_time
         
@@ -125,10 +130,14 @@ class WebPageChecker:
         
         try:
             logger.debug(f"Making request to: {url}")
-            response = self.session.get(url, timeout=timeout, allow_redirects=True)
+            response = get_public(url, self.session, timeout=timeout)
             self.last_request_time = time.time()
             logger.debug(f"Request successful: {response.status_code}, content-type: {response.headers.get('content-type', 'unknown')}")
             return response
+        except (ResponseTooLarge, AddressNotPublic) as e:
+            reason = str(e) if isinstance(e, ResponseTooLarge) else 'its address is not on the public internet'
+            self._not_read = f'{self.BLOCKED_URL_DETAIL} ({reason})'
+            return None
         except requests.exceptions.RequestException as e:
             logger.debug(f"Request failed for {url}: {type(e).__name__}: {e}")
             return None
@@ -157,7 +166,7 @@ class WebPageChecker:
         # Fetch the web page
         response = self._respectful_request(web_url)
         if response is None:
-            return None, [{"error_type": "unverified", "error_details": "Could not fetch web page"}], web_url
+            return None, [{"error_type": "unverified", "error_details": self._not_read or "Could not fetch web page"}], web_url
         
         if response.status_code == 404:
             return None, [{"error_type": "unverified", "error_details": "Web page not found (404)"}], web_url
@@ -604,7 +613,7 @@ class WebPageChecker:
         # Make request to check if page exists
         response = self._respectful_request(web_url)
         if response is None:
-            return "non-existent web page"
+            return self._not_read or "non-existent web page"
         
         if response.status_code == 404:
             return "non-existent web page"
@@ -698,7 +707,7 @@ class WebPageChecker:
         # Make request to check if page exists
         response = self._respectful_request(web_url)
         if response is None:
-            return None, [{"error_type": "unverified", "error_details": "non-existent web page"}], web_url
+            return None, [{"error_type": "unverified", "error_details": self._not_read or "non-existent web page"}], web_url
         
         if response.status_code == 404:
             return None, [{"error_type": "unverified", "error_details": "non-existent web page"}], web_url

@@ -34,7 +34,6 @@ class ReportBuilder:
         report_file: Optional[str] = None,
         report_format: str = 'json',
         llm_verifier: Optional[Any] = None,
-        web_searcher: Optional[Any] = None,
         # Deprecated parameters kept for backward compatibility
         scan_mode: str = 'standard',
         only_flagged: bool = False,
@@ -42,7 +41,6 @@ class ReportBuilder:
         self.report_file = report_file
         self.report_format = report_format
         self.llm_verifier = llm_verifier
-        self.web_searcher = web_searcher
 
     def _derive_flag_level(self, assessment: Dict[str, Any]) -> str:
         """Map an assessment to a rollup severity level."""

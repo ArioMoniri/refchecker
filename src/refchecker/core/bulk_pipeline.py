@@ -101,7 +101,8 @@ def _normalize_cache_key(reference: Dict[str, Any]) -> Optional[tuple]:
 def _cited_fingerprint(reference: Dict[str, Any]) -> tuple:
     """The cited fields a verdict is about, as the checker reads them.
 
-    Authors count by surname, so 'A. Roe' and 'Ann Roe' are one citation.
+    Authors count by surname and first initial, as in the author comparison:
+    'A. Roe' and 'Ann Roe' are one citation, 'Bob Roe' and 'Doe A' are others.
     """
     from refchecker.utils.reference_fixups import fixup_reference_fields
     cited = dict(reference)
@@ -110,10 +111,19 @@ def _cited_fingerprint(reference: Dict[str, Any]) -> tuple:
     def letters(value: Any) -> str:
         return re.sub(r'[\W_]+', '', str(value or '').casefold())
 
+    def person(name: str) -> tuple:
+        words = re.sub(r'\.', ' ', name).split()
+        if ',' in name:
+            surname, given = name.split(',', 1)
+        elif len(words) > 1 and re.fullmatch(r'[A-Z]{1,3}', words[-1]) and not re.fullmatch(r'[A-Z]{1,3}', words[0]):
+            surname, given = ' '.join(words[:-1]), words[-1]     # 'Roe JA'
+        else:
+            surname, given = (words or [''])[-1], ' '.join(words[:-1])
+        return letters(surname), letters(given)[:1]
+
     authors = cited.get('authors') or []
     names = [str(name.get('name') if isinstance(name, dict) else name or '') for name in (authors if isinstance(authors, list) else [authors])]
-    surnames = tuple(letters(name.split(',')[0] if ',' in name else (name.split() or [''])[-1]) for name in names)
-    return (letters(cited.get('title')), surnames, str(cited.get('year') or ''), letters(cited.get('venue') or cited.get('journal')),
+    return (letters(cited.get('title')), tuple(map(person, names)), str(cited.get('year') or ''), letters(cited.get('venue') or cited.get('journal')),
             *(str(cited.get(key) or '').strip().rstrip('/').casefold() for key in ('doi', 'url', 'cited_url')))
 
 
@@ -308,13 +318,12 @@ class AsyncHallucinationPool:
             thread_name_prefix='HallucinationLLM',
         )
 
-    def submit(self, error_entry: Dict[str, Any], llm_verifier: Any, web_searcher: Any) -> Any:
+    def submit(self, error_entry: Dict[str, Any], llm_verifier: Any) -> Any:
         """Submit a hallucination check.  Returns a concurrent.futures.Future."""
         return self._executor.submit(
             run_hallucination_check,
             error_entry,
             llm_client=llm_verifier,
-            web_searcher=web_searcher,
         )
 
     def shutdown(self, wait: bool = True) -> None:
@@ -1976,7 +1985,6 @@ def _submit_hallucination_assessments_async(
     pairs are returned so the caller can collect them later.
     """
     llm_verifier = checker.report_builder.llm_verifier
-    web_searcher = checker.report_builder.web_searcher
     pending: List[tuple] = []
 
     for error_entry in checker.errors:
@@ -1995,7 +2003,7 @@ def _submit_hallucination_assessments_async(
                 and (getattr(llm_verifier, 'available', False) or getattr(llm_verifier, 'cache_dir', None))
             ):
                 # Defer to LLM instead of applying immediately
-                future = hallucination_pool.submit(filtered, llm_verifier, web_searcher)
+                future = hallucination_pool.submit(filtered, llm_verifier)
                 pending.append((checker, error_entry, future))
                 continue
             error_entry['hallucination_assessment'] = assessment
@@ -2009,7 +2017,7 @@ def _submit_hallucination_assessments_async(
         if not getattr(llm_verifier, 'available', False) and not getattr(llm_verifier, 'cache_dir', None):
             continue
 
-        future = hallucination_pool.submit(filtered, llm_verifier, web_searcher)
+        future = hallucination_pool.submit(filtered, llm_verifier)
         pending.append((checker, error_entry, future))
 
     return pending
@@ -2038,7 +2046,6 @@ def _finalize_hallucination_on_result(
                     reference=reference,
                     standard_refchecker=lambda found_ref, checker=checker: checker.verify_reference_standard(None, found_ref),
                     llm_client=getattr(checker.report_builder, 'llm_verifier', None) if hasattr(checker, 'report_builder') else None,
-                    web_searcher=getattr(checker.report_builder, 'web_searcher', None) if hasattr(checker, 'report_builder') else None,
                 )
                 error_entry['hallucination_assessment'] = applied.get('hallucination_assessment', assessment)
                 if applied.get('matched_database'):

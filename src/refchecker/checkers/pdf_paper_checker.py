@@ -16,6 +16,7 @@ from fuzzywuzzy import fuzz
 from bs4 import BeautifulSoup
 
 from refchecker.utils.text_utils import normalize_text, calculate_title_similarity
+from refchecker.utils.url_utils import ResponseTooLarge, get_public, public_session
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ class PDFPaperChecker:
     """
     
     def __init__(self):
-        self.session = requests.Session()
+        self.session = public_session()
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         })
@@ -134,6 +135,8 @@ class PDFPaperChecker:
             else:
                 return None, errors, url
                 
+        except ResponseTooLarge as e:
+            return None, [{"error_type": "unverified", "error_details": f"paper not verified; cited URL could not be accessed ({e})"}], url
         except Exception as e:
             logger.error(f"Error verifying PDF reference {url}: {e}")
             return None, [{"error_type": "unverified", "error_details": "PDF processing error"}], url
@@ -152,7 +155,7 @@ class PDFPaperChecker:
         try:
             logger.debug(f"Downloading PDF from: {url}")
             
-            response = self.session.get(url, timeout=timeout, stream=True)
+            response = get_public(url, self.session, timeout=timeout)
             response.raise_for_status()
             
             # Check if content is actually a PDF
@@ -172,6 +175,8 @@ class PDFPaperChecker:
                 logger.debug("Downloaded content doesn't appear to be a valid PDF")
                 return None
                 
+        except ResponseTooLarge:
+            raise
         except Exception as e:
             logger.error(f"Failed to download PDF from {url}: {e}")
             return None
@@ -189,7 +194,7 @@ class PDFPaperChecker:
         try:
             logger.debug(f"Searching for PDF links in page: {url}")
             
-            response = self.session.get(url, timeout=15)
+            response = get_public(url, self.session, timeout=15)
             response.raise_for_status()
             
             # Check if the response itself is a PDF (after redirects)
@@ -250,6 +255,8 @@ class PDFPaperChecker:
             logger.debug("No PDF links found in page")
             return None
             
+        except ResponseTooLarge:
+            raise
         except Exception as e:
             logger.error(f"Error searching for PDF links in {url}: {e}")
             return None

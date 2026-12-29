@@ -288,11 +288,11 @@ class TestCacheComparesTheCitation:
         from unittest.mock import AsyncMock
         from backend.database import db
         from backend.refchecker_wrapper import ProgressRefChecker
-        for name, answer in (('lookup_verified_reference', None), ('find_verified_by_fuzzy', None),
-                             ('cross_check_seen_refs', [{'diffs': [{'field': 'authors', 'cited': 'a', 'cached': 'b'}]}])):
+        for name, answer in (('lookup_verified_reference', None), ('find_verified_by_fuzzy', None)):
             monkeypatch.setattr(db, name, AsyncMock(return_value=answer))
         checker = ProgressRefChecker.__new__(ProgressRefChecker)
         checker.emit_progress, checker._check_cancelled = AsyncMock(), AsyncMock()
+        checker._seen_differently = {0: [{'diffs': [{'field': 'authors', 'cited': 'a', 'cached': 'b'}]}]}
 
         def check(kind):
             checker._check_reference_sync = lambda *_args: {'status': 'unverified', 'warnings': [], 'unverified_kind': kind}
@@ -300,5 +300,5 @@ class TestCacheComparesTheCitation:
             async def run():
                 return await checker._check_single_reference_with_limit(
                     {'title': 'Personal communication'}, 0, 1, asyncio.get_running_loop(), asyncio.Semaphore(1))
-            return _run(run())['warnings']
+            return _run(run()).get('reference_notes') or []
         assert check('not_a_public_work') == [] and check('unparsed_reference') == [] and len(check(None)) == 1

@@ -130,7 +130,7 @@ def test_nonmember_cannot_mutate_shared_batch(auth_db):
 
 def test_presence_room_access_gate(auth_db):
     """The presence room gate accepts a member and rejects a non-member for a
-    batch room, and lets non-batch rooms through."""
+    batch room, and there are no rooms without a gate."""
     api_main, db = auth_db
     owner = _run(_create_user(api_main, db, "owner-presence"))
     member = _run(_create_user(api_main, db, "member-presence"))
@@ -142,8 +142,8 @@ def test_presence_room_access_gate(auth_db):
     assert _run(api_main._can_access_presence_room(room, owner.id)) is True
     assert _run(api_main._can_access_presence_room(room, member.id)) is True
     assert _run(api_main._can_access_presence_room(room, stranger.id)) is False
-    # A non-batch room keeps the prior authenticated-only behaviour.
-    assert _run(api_main._can_access_presence_room("some-check-99", stranger.id)) is True
+    for ungated in ("some-check-99", "batch-", ""):
+        assert _run(api_main._can_access_presence_room(ungated, stranger.id)) is False
 
 
 def test_share_single_check_with_team_and_list(auth_db):

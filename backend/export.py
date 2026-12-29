@@ -191,7 +191,9 @@ def _ref_num(ref: Dict[str, Any]) -> str:
 
 
 def _ref_url(ref: Dict[str, Any]) -> Optional[str]:
-    url = ref.get("verified_url") or ref.get("cited_url") or ref.get("url")
+    # A cited address is text from a paper: "javascript:" must not become a link in a report.
+    url = next((value for value in (ref.get("verified_url"), ref.get("cited_url"), ref.get("url"))
+                if isinstance(value, str) and value.lower().startswith(("http://", "https://"))), None)
     if not url and ref.get("doi"):
         url = f'https://doi.org/{ref["doi"]}'
     return url or None
@@ -1024,7 +1026,7 @@ def _ai_section_html(ai: Dict[str, Any]) -> str:
     pages = ai.get("per_page_scores")
     pages = [p for p in pages if isinstance(p, dict)] if isinstance(pages, list) else []
     page_rows = "".join(
-        f'<div class="pagebar"><span class="pglbl">Part {p.get("page")}</span>'
+        f'<div class="pagebar"><span class="pglbl">Part {_e(p.get("page"))}</span>'
         f'<span class="track"><span class="fill" style="width:{round((p.get("score") or 0) * 100)}%;'
         f'background:{_BAND_COLOR.get(p.get("band"), "#888")}"></span></span>'
         f'<span class="pgval" style="color:{_BAND_COLOR.get(p.get("band"), "#888")}">{round((p.get("score") or 0) * 100)}</span></div>'

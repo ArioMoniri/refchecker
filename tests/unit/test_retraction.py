@@ -316,3 +316,60 @@ def test_other_input_types():
     with redirect_stdout(out):
         print('\n'.join(summary_lines(check_notices([{'title': TITLE, 'doi': '10.5555/a'}], _lookups(failed={'crossref': 'timeout'})))))
     assert '1 could not be checked (1 lookups got no answer' in out.getvalue()
+
+
+# -- statements that would be wrong about the cited work ---------------------
+
+RETRACTED = _update('retraction', [2020, 1, 1])
+
+
+def test_the_cited_doi_is_checked_too_when_the_match_has_another():
+    """The matched record is clean, the DOI the author printed is retracted."""
+    ref = {'doi': '10.5555/cited', 'verified_doi': '10.5555/matched'}
+    item = _one(ref, crossref=[_record('10.5555/matched'), _record('10.5555/cited', updates=[RETRACTED])])
+    assert item['status'] == 'retracted' and item['doi'] == '10.5555/cited'
+    item = _one(ref, crossref=[_record('10.5555/matched'), _record('10.5555/cited', 'Invented rivers of the north', [RETRACTED])])
+    assert item['status'] == 'title_differs' and item['doi'] == '10.5555/cited'
+    item = _one(ref, crossref=[_record('10.5555/matched', updates=[RETRACTED]), _record('10.5555/cited')])
+    assert item['status'] == 'retracted' and item['doi'] == '10.5555/matched'
+
+
+def test_a_record_of_another_work_does_not_clear_the_cited_one():
+    result = check_notices([{'title': 'Unrelated barriers of invented rivers', 'doi': '10.5555/a'}], _lookups(crossref=[_record('10.5555/a')]))
+    assert result['results'][0]['status'] == 'unknown' and result['counts']['clean'] == 0
+    assert 'the others have no record under this title' in '\n'.join(summary_lines(result))
+
+
+@pytest.mark.parametrize('cited', [f'Comment on: {TITLE}', f'Reply to "{TITLE}"', f'Letter to the editor: {TITLE}'])
+def test_a_comment_on_a_retracted_work_is_not_that_work(cited):
+    assert _one({'title': cited, 'doi': '10.5555/a'}, crossref=[_record('10.5555/a', updates=[RETRACTED])])['status'] == 'title_differs'
+
+
+def test_retraction_as_a_medical_word_does_not_acknowledge_a_notice():
+    title = 'Brain retraction injury and opioid withdrawal in a fictional cohort'
+    record = _record('10.5555/a', title, [RETRACTED])
+    ref = {'title': title, 'doi': '10.5555/a', 'raw_text': f'Roe A. {title}. J Example Stud 2020;1:1-2.'}
+    assert _one(ref, crossref=[record])['acknowledged'] is False
+    assert _one({**ref, 'raw_text': ref['raw_text'] + ' [Retracted]'}, crossref=[record])['acknowledged'] is True
+
+
+def test_a_partial_retraction_is_not_called_a_full_one():
+    result = check_notices([{'title': TITLE, 'doi': '10.5555/a'}],
+                           _lookups(crossref=[_record('10.5555/a', updates=[_update('partial_retraction', [2020, 1, 1])])]))
+    lines = summary_lines(result)
+    assert '  Retracted, in full or in part' in lines and any('Partial retraction 2020' in line for line in lines)
+
+
+@pytest.mark.parametrize('comment,status', [
+    ('The paper was withdrawn from an imaginary conference and is revised here', 'clean'),
+    ('This submission was withdrawn from ExampleConf 2020', 'clean'),
+    ('This paper has been withdrawn from arXiv', 'withdrawn'), ('This paper has been withdrawn by the authors', 'withdrawn'),
+])
+def test_a_withdrawn_conference_submission_is_not_a_withdrawn_paper(comment, status):
+    assert _one({'arxiv_id': '2101.00001'}, arxiv={'2101.00001': _paper(comment=comment)})['status'] == status
+
+
+def test_a_typing_error_and_a_missing_subtitle_are_still_the_same_work():
+    record = _record('10.5555/a', f'{TITLE}: a very long invented subtitle that goes on for many more words', [RETRACTED])
+    assert _one({'title': TITLE.replace('Imaginary', 'Imagnary'), 'doi': '10.5555/a'}, crossref=[record])['status'] == 'retracted'
+    assert _one({'title': 'Imaginary shunts in a real cohort of children', 'doi': '10.5555/a'}, crossref=[record])['status'] == 'title_differs'

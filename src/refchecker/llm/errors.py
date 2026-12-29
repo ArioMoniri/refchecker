@@ -107,7 +107,7 @@ _SECRET_PATTERNS = (
     re.compile(r'\bAIza[0-9A-Za-z_\-]{10,}'),
     re.compile(r'(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{8,}'),
     # Header, JSON and query spellings of a key.
-    re.compile(r'(?i)((?:x-)?(?:goog-)?api[-_ ]?key(?:\s+provided)?["\']?\s*[:=]\s*["\']?)[^\s"\'&,;}]{4,}'),
+    re.compile(r'(?i)((?:x-)?(?:goog-)?api[-_ ]?key(?:\s+provided)?["\']?\s*[:=]\s*["\']?)(?!\[key removed\])[^\s"\'&,;}]{4,}'),
     re.compile(r'(?i)([?&](?:key|token|access_token)=)[^\s"\'&]{4,}'),
 )
 

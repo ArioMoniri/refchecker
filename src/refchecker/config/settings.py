@@ -65,6 +65,11 @@ def endpoint_for_key(provider: str, api_key: Optional[str], endpoint: Optional[s
     return resolve_endpoint(provider)
 
 
+def shared_server() -> bool:
+    """Whether the web app serves several accounts (``REFCHECKER_MULTIUSER``)."""
+    return os.getenv('REFCHECKER_MULTIUSER', '').strip().lower() in ('1', 'true', 'yes')
+
+
 def llm_only_extraction() -> bool:
     """Whether BibTeX and LaTeX reference lists go to the LLM instead of the parser.
 
@@ -128,12 +133,6 @@ DEFAULT_HALLUCINATION_MODELS: Dict[str, str] = {
     'azure':     'gpt-6-luna',
     'vllm':      'meta-llama/Llama-3.1-8B-Instruct',
     'litellm':   'anthropic/claude-sonnet-4-6',
-}
-
-DEFAULT_WEB_SEARCH_MODELS: Dict[str, str] = {
-    'openai':    'gpt-6-luna',
-    'anthropic': 'claude-sonnet-4-6',
-    'google':    'gemini-3.1-flash-lite',
 }
 
 # Small curated list shown ONLY when a provider's live model list cannot be

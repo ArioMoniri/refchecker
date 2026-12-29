@@ -764,7 +764,6 @@ def test_run_and_return_hallucination_assessment_returns_assessment():
 
     mock_report_builder = MagicMock()
     mock_report_builder.llm_verifier = mock_llm
-    mock_report_builder.web_searcher = None
 
     # Build a minimal checker-like object with the method
     from refchecker.core.refchecker import ArxivReferenceChecker
@@ -797,7 +796,6 @@ def test_run_and_return_hallucination_assessment_returns_none_for_verified():
 
     mock_report_builder = MagicMock()
     mock_report_builder.llm_verifier = mock_llm
-    mock_report_builder.web_searcher = None
 
     from refchecker.core.refchecker import ArxivReferenceChecker
     checker = ArxivReferenceChecker.__new__(ArxivReferenceChecker)

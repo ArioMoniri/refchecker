@@ -118,3 +118,14 @@ def test_the_key_never_reaches_the_result(service, pdf):
     result = watermark.run_watermark_checks("t", openai_provenance=True, openai_api_key="sk-secret",
                                             pdf_path=pdf((300, "jpg")))
     assert result["openai_provenance"]["status"] == "not_detected" and "sk-secret" not in json.dumps(result)
+
+
+def test_pictures_over_the_limit_are_counted_but_not_decoded(service, pdf, monkeypatch):
+    seen, _answers = service
+    decoded = []
+    from refchecker.watermark import content_credentials as cc
+    original = cc.jpeg_bytes
+    monkeypatch.setattr(cc, "jpeg_bytes", lambda obj: decoded.append(1) or original(obj))
+    monkeypatch.setattr(op, "MAX_PICTURES", 2)
+    result = op.check_pdf(pdf(*[(200 + n, "jpg") for n in range(5)]), "sk-test")
+    assert (len(seen), len(decoded), result["over_limit"]) == (2, 2, 3)

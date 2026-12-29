@@ -6,6 +6,7 @@ import os
 import re
 import io
 import asyncio
+import hashlib
 import logging
 import tempfile
 import time
@@ -32,12 +33,13 @@ from backend.auth import is_multiuser_mode
 from backend.database import get_data_dir
 from backend.reference_status import classify_verification_result, split_errors_and_warnings
 
+from refchecker.config.settings import resolve_endpoint
 from refchecker.core.not_found_kind import NOTHING_SEARCHED_KINDS
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
 from refchecker.utils.error_utils import MERGE_FIELDS, apply_reference_updates, result_remarks
 from refchecker.utils.extraction_status import build_extraction_status
-from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
+from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url, get_public
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.repeated_references import mark_repeated_references, mark_result
 from refchecker.services.pdf_processor import PDFProcessor
@@ -1703,7 +1705,12 @@ class ProgressRefChecker:
         verifier = self.hallucination_verifier
         if not verifier or not getattr(verifier, 'available', False):
             return None
-        return f"{verifier.provider}/{verifier.model}"
+        name = f"{verifier.provider}/{verifier.model}"
+        endpoint = getattr(verifier, 'endpoint', None)
+        if endpoint and endpoint != resolve_endpoint(verifier.provider):
+            # Another server can answer differently under the same model name.
+            name += '@' + hashlib.sha256(endpoint.encode('utf-8')).hexdigest()[:12]
+        return name
 
     def _mark_hallucination_checked(self, result: Dict[str, Any]) -> None:
         """Note which model the finished result comes from (None: no model).
@@ -2182,10 +2189,9 @@ class ProgressRefChecker:
                         await self.emit_progress("extracting", {
                             "message": f"Fetching {paper_source[:80]}…"
                         })
-                        import requests as _requests
                         try:
                             resp = await asyncio.to_thread(
-                                _requests.get,
+                                get_public,
                                 paper_source,
                                 **{
                                     "headers": {
@@ -2200,7 +2206,6 @@ class ProgressRefChecker:
                                         "Accept": "text/html,application/xhtml+xml",
                                     },
                                     "timeout": 30,
-                                    "allow_redirects": True,
                                 },
                             )
                             resp.raise_for_status()
@@ -2823,9 +2828,8 @@ class ProgressRefChecker:
                 return ""
             pdf_path = get_cached_artifact_path(self.cache_dir, src, "ai_body.pdf", create_dir=True)
             if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) == 0:
-                import requests as _req
                 resp = await asyncio.to_thread(
-                    _req.get, src,
+                    get_public, src,
                     headers={
                         # Some publishers (Springer/BMC) 403 a bare UA; send a
                         # realistic browser UA while still identifying ourselves.
@@ -2837,7 +2841,6 @@ class ProgressRefChecker:
                         "Accept": "application/pdf,*/*",
                     },
                     timeout=60,
-                    allow_redirects=True,
                 )
                 if resp.status_code != 200:
                     return ""
@@ -3655,7 +3658,6 @@ class ProgressRefChecker:
                 reference=reference,
                 standard_refchecker=self._standard_refcheck_for_hallucination,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
             return ('resolved', updated)
         elif outcome == 'skip':
@@ -3786,7 +3788,6 @@ class ProgressRefChecker:
             assessment = run_hallucination_check(
                 error_entry,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
         if not assessment:
             return result
@@ -3811,7 +3812,6 @@ class ProgressRefChecker:
                 reference=reference,
                 standard_refchecker=self._standard_refcheck_for_hallucination,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
         return result
 
@@ -4000,16 +4000,16 @@ class ProgressRefChecker:
         # author surname, venue). Catches inconsistencies across
         # uploads — the same paper cited with wrong author/year in a
         # newer document — which is a strong tell for typos, swapped
-        # citations, or LLM hallucinations. Soft-fails: errors here
-        # never block the verification result.
+        # citations, or LLM hallucinations. It is a note: the earlier
+        # citation may be the wrong one, and the CLI and bulk paths have no
+        # earlier checks, so it must not change a count. Soft-fails: errors
+        # here never block the verification result.
         try:
-            from .database import db as _db
             # A citation of no public work, or without a title, names nothing
             # that an earlier citation could disagree with.
             xcheck = ([] if result.get("unverified_kind") in NOTHING_SEARCHED_KINDS
-                      else await _db.cross_check_seen_refs(reference))
+                      else (getattr(self, "_seen_differently", None) or {}).get(idx))
             if xcheck:
-                warnings_list = result.setdefault("warnings", [])
                 _FIELD_LABELS = {
                     "doi": "DOI",
                     "arxiv_id": "arXiv ID",
@@ -4027,18 +4027,13 @@ class ProgressRefChecker:
                         field = d.get("field")
                         label = _FIELD_LABELS.get(field, field)
                         field_summaries.append(
-                            f"{label} — here: {d.get('cited')} / previously: {d.get('cached')}"
+                            f"{label} here {d.get('cited')}, earlier {d.get('cached')}"
                         )
-                warnings_list.append({
-                    "warning_type": "cache_inconsistency",
-                    "warning_details": (
-                        "You cited this same title differently in an earlier "
-                        "check. Confirm which version is correct. "
-                        + "; ".join(field_summaries)
-                    ),
-                    "cached_matches": xcheck,
-                    "diffs": diffs,
-                })
+                result["reference_notes"] = [*(result.get("reference_notes") or []), {
+                    "code": "cited_differently",
+                    "text": ("An earlier check has this title with other details: " + "; ".join(field_summaries)
+                             + ". Confirm which version is correct."),
+                }]
         except Exception as _xc_err:
             logger.debug("cross_check_seen_refs skipped: %s", _xc_err)
 
@@ -4100,6 +4095,16 @@ class ProgressRefChecker:
         
         # Every listed entry is checked; a repeat names the entry it repeats.
         mark_repeated_references(references)
+
+        # Read before this check stores anything, so that two entries of one
+        # list are never "an earlier check" to each other.
+        self._seen_differently = {}
+        try:
+            from .database import db as _db
+            for idx, ref in enumerate(references):
+                self._seen_differently[idx] = await _db.cross_check_seen_refs(ref)
+        except Exception as _xc_err:  # noqa: BLE001
+            logger.debug("cross_check_seen_refs skipped: %s", _xc_err)
 
         # Create tasks for all references - they will be rate-limited by the per-session semaphore
         session_limiter = create_limiter()

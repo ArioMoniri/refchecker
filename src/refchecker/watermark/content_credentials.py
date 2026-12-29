@@ -116,7 +116,7 @@ def _ai_use(manifest: Dict, signer: Optional[str], generator: Optional[str]) -> 
             return _AI_SOURCE_TYPES[kind] + (f" ({_agent_name(action) or tool})" if tool else "")
     names = " ".join(filter(None, (signer, generator, tool))).lower()
     for marker, label in _AI_SERVICES:
-        if marker in names:
+        if re.search(rf"\b{marker}", names):       # not "Philanthropic"
             return f"made or processed with {label}"
     if any(_CLAUDE_TOOL.match(name) for name in (generator, tool) if name):
         return "made or processed with Claude"
@@ -287,7 +287,7 @@ def describe_item(item: Dict[str, object]) -> str:
     elif state == STATE_VALID:
         text = (f"{where} carries a signature in the name of {signer}. The file is unchanged since "
                 "signing, but the signer is not on the C2PA trust list, so the name itself is not confirmed.")
-        if "anthropic" in signer.lower():
+        if re.search(r"\banthropic\b", signer, re.IGNORECASE):
             text += (" Anthropic is not on that list; its own checker at claude.com/check-files can "
                      "confirm the original picture file.")
     elif state == STATE_INVALID:

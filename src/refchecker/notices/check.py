@@ -6,13 +6,15 @@ Rules that keep this from accusing anyone wrongly:
 * "No notice found" needs an answer. When Crossref did not answer, the result
   is ``unknown``, never clean.
 * When the record of the cited DOI has another title than the citation, its
-  notices are shown under ``title_differs`` and are not counted.
+  notices are shown under ``title_differs`` and are not counted. Without a
+  notice the result is ``unknown``: that record says nothing about the cited work.
 * A notice never changes the verification status of the reference.
 """
 
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from refchecker.utils.doi_utils import normalize_doi as _normalize_doi
@@ -55,9 +57,12 @@ _ACKNOWLEDGED = re.compile(r'\b(?:retracted|retraction|withdrawn|withdrawal)\b',
 # "This paper has been withdrawn by the authors", as arXiv shows it. It must open the
 # abstract or a sentence of the comments, so that a paper *about* a withdrawal is not taken for one.
 _WITHDRAWN_REMARK = (r'(?:(?:this|the|our)\s+)?(?:arxiv\s+)?(?:paper|article|submission|manuscript|preprint|work)\s+(?:has\s+been|is|was)\s+'
-                     r'(?:temporarily\s+)?withdrawn\b')
+                     r'(?:temporarily\s+)?withdrawn\b(?!\s+from\s+(?!arxiv))')   # "withdrawn from a conference" is not
 _WITHDRAWN_ABSTRACT = re.compile(rf'^\W*(?:{_WITHDRAWN_REMARK}|withdrawn\s*(?:[.:;]|$|by\b))', re.IGNORECASE)
 _WITHDRAWN_COMMENT = re.compile(rf'(?:^\W*|[.;:]\s+)(?:{_WITHDRAWN_REMARK}|withdrawn\s*(?:[.:;]|$|by\b))', re.IGNORECASE)
+# "Comment on: Widget repair" is not the work "Widget repair".
+_ABOUT_A_WORK = re.compile(r'^\W*(?:comments?|commentary|reply|response|re|letter|correspondence|erratum|corrigendum|correction)\b'
+                           r'(?:\s+(?:to|on|from|about|by)\b|\s*:)', re.IGNORECASE)
 _PREPRINT_VENUE = re.compile(
     r'\b(?:arxiv|biorxiv|medrxiv|chemrxiv|psyarxiv|socarxiv|ssrn|research\s*square|preprints?(?:\.org)?|corr|osf|'
     r'cold\s+spring\s+harbor\s+laboratory)\b', re.IGNORECASE)
@@ -90,7 +95,8 @@ def _arxiv_of(ref: Dict[str, Any]) -> str:
 
 
 def _identify(ref: Dict[str, Any]) -> Dict[str, Any]:
-    """Which record to ask for: ``doi`` or ``arxiv_id``, and the journal DOI already known for a cited preprint."""
+    """Which record to ask for: ``doi`` or ``arxiv_id``, the printed DOI when the match has another, and the
+    journal DOI already known for a cited preprint."""
     original = ref.get('original_reference') if isinstance(ref.get('original_reference'), dict) else {}
     matched = _matched_doi(ref)
     cited = normalize_doi(original.get('doi') if original else ref.get('doi')) or None
@@ -102,8 +108,9 @@ def _identify(ref: Dict[str, Any]) -> Dict[str, Any]:
             or bool(_PREPRINT_VENUE.search(_first(ref.get('venue') or ref.get('journal'))))
         cites_journal = bool(original and cited and not arxiv_id(cited))
         if not journal or (cites_arxiv and not cites_journal):
-            return {'doi': None, 'arxiv_id': arxiv, 'known_journal_doi': journal}
-    return {'doi': journal, 'arxiv_id': None if journal else arxiv or None, 'known_journal_doi': None}
+            return {'doi': None, 'arxiv_id': arxiv, 'known_journal_doi': journal, 'other_doi': None}
+    other = cited if cited and cited != journal and not arxiv_id(cited) else None
+    return {'doi': journal, 'arxiv_id': None if journal else arxiv or None, 'known_journal_doi': None, 'other_doi': other}
 
 
 def _first(value: Any) -> str:
@@ -123,14 +130,30 @@ def _same_title(cited: str, *records: Optional[str]) -> bool:
     cited = _clean_title(cited or '')
     if not cited or not titles:
         return True
+    titles = [title for title in titles if bool(_ABOUT_A_WORK.match(title)) == bool(_ABOUT_A_WORK.match(cited))]
     plain = lambda text: re.sub(r'[\W_]+', ' ', text.lower()).strip()  # noqa: E731
     for title in titles:
         short, long = sorted((plain(cited), plain(title)), key=len)
-        if len(short.split()) >= 4 and short in long:
-            return True         # a subtitle left out, on either side
+        # A subtitle left out, on either side, also with a typing error in the rest.
+        if len(short.split()) >= 4 and (short in long or SequenceMatcher(None, short, long[:len(short)]).ratio() >= 0.92):
+            return True
         if calculate_title_similarity(cited, title) >= MIN_TITLE_SIMILARITY:
             return True
     return False
+
+
+def _says_so(title: str, texts: Iterable[Any]) -> bool:
+    """True when the reference names the notice. "Brain retraction injury" in the title does not."""
+    if _clean_title(title) != title:
+        return True
+    words = r'\W+'.join(map(re.escape, re.findall(r'\w+', title)))
+    texts = [re.sub(words, ' ', str(text or ''), flags=re.IGNORECASE) if words else str(text or '') for text in texts]
+    return any(_ACKNOWLEDGED.search(text) for text in texts)
+
+
+def _seriousness(item: Dict[str, Any]) -> int:
+    order = [*_RANK, STATUS_TITLE_DIFFERS]
+    return order.index(item['status']) if item['status'] in order else len(order)
 
 
 def _date(update: Dict[str, Any]) -> str:
@@ -219,24 +242,29 @@ def check_notices(references: Any, lookups: Optional[Lookups] = None) -> Dict[st
             **_identify(ref), 'status': STATUS_NO_ID, 'notices': [], 'record_title': '', 'acknowledged': False, 'published': None,
         })
 
-    dois = list(dict.fromkeys(item['doi'] for item in items if item['doi']))
+    dois = list(dict.fromkeys(doi for item in items for doi in (item['doi'], item['other_doi']) if doi))
     arxiv_ids = list(dict.fromkeys(item['arxiv_id'] for item in items if item['arxiv_id']))
     crossref = lookups.crossref(dois) if dois else _empty()
     openalex = lookups.openalex(dois) if dois else _empty()
     arxiv = lookups.arxiv(arxiv_ids) if arxiv_ids else _empty()
 
     for item, ref in zip(items, refs):
-        journal_doi = item.pop('known_journal_doi')
+        journal_doi, other_doi = item.pop('known_journal_doi'), item.pop('other_doi')
         if item['doi']:
             _apply_doi(item, crossref, openalex)
+            if other_doi:
+                # A notice on the printed DOI must not be hidden by a clean match.
+                printed = {**item, 'doi': other_doi}
+                _apply_doi(printed, crossref, openalex)
+                if printed['notices'] and _seriousness(printed) < _seriousness(item):
+                    item.update(printed)
         elif item['arxiv_id']:
             _apply_arxiv(item, arxiv)
             if journal_doi and not (item['published'] or {}).get('doi'):
                 item['published'] = {'doi': journal_doi, 'source': 'the matched record'}
         if item['notices']:
             original = ref.get('original_reference') if isinstance(ref.get('original_reference'), dict) else {}
-            text = ' '.join(str(value or '') for value in (ref.get('title'), ref.get('raw_text'), original.get('raw_text'), original.get('note')))
-            item['acknowledged'] = bool(_ACKNOWLEDGED.search(text))
+            item['acknowledged'] = _says_so(ref.get('title') or '', (ref.get('raw_text'), original.get('raw_text'), original.get('note')))
         if item['published'] and not _cites_preprint(ref):
             item['published'] = None
 
@@ -275,11 +303,12 @@ def _apply_doi(item: Dict[str, Any], crossref: Any, openalex: Any) -> None:
     failed = {name: result.failed[doi] for name, result in (('Crossref', crossref), ('OpenAlex', openalex)) if doi in result.failed}
     if failed:
         item['lookup_failed'] = ', '.join(f'{name}: {reason}' for name, reason in failed.items())
+    titles = (_first((record or {}).get('title')), _first((record or {}).get('original-title')), _first((work or {}).get('display_name')))
     if notices:
-        titles = (_first((record or {}).get('title')), _first((record or {}).get('original-title')), _first((work or {}).get('display_name')))
         item['status'] = _status(notices) if _same_title(item['title'], *titles) else STATUS_TITLE_DIFFERS
-    elif 'Crossref' in failed or not (record or work):
-        # OpenAlex holds retractions only, so alone it cannot clear a work.
+    elif 'Crossref' in failed or not (record or work) or not _same_title(item['title'], *titles):
+        # OpenAlex holds retractions only, so alone it cannot clear a work, and
+        # the record of another work does not clear the cited one.
         item['status'] = STATUS_UNKNOWN
     else:
         item['status'] = STATUS_CLEAN
@@ -345,7 +374,7 @@ def published_text(published: Dict[str, Any]) -> str:
 
 
 _HEADINGS = (
-    (STATUS_RETRACTED, 'Retracted'), (STATUS_WITHDRAWN, 'Withdrawn or removed'), (STATUS_CONCERN, 'Expression of concern'),
+    (STATUS_RETRACTED, 'Retracted, in full or in part'), (STATUS_WITHDRAWN, 'Withdrawn or removed'), (STATUS_CONCERN, 'Expression of concern'),
     (STATUS_CORRECTED, 'Corrected'), (STATUS_TITLE_DIFFERS, 'Notice on a DOI whose record has a different title: check the DOI'),
 )
 
@@ -371,6 +400,6 @@ def summary_lines(result: Dict[str, Any]) -> List[str]:
         lines.append('  Cited as a preprint, published since')
         lines += [f"    [{item['index']}] {item['title']}: {published_text(item['published'])}" for item in published]
     if counts[STATUS_UNKNOWN]:
-        lines.append(f"  {counts[STATUS_UNKNOWN]} could not be checked ({result['lookup_failed']} lookups got no answer, the others have no record)")
+        lines.append(f"  {counts[STATUS_UNKNOWN]} could not be checked ({result['lookup_failed']} lookups got no answer, the others have no record under this title)")
     lines.append('  "No notice found" does not prove that a work was never corrected or retracted. Read the notice before you act.')
     return lines

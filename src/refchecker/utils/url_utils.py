@@ -10,6 +10,7 @@ import logging
 import ipaddress
 import re
 import socket
+import time
 from typing import List, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
 
@@ -37,6 +38,46 @@ _BLOCKED_HOST_SUFFIXES = (
 )
 _MAX_REDIRECTS = 5
 _NAT64 = ipaddress.ip_network('64:ff9b::/96')
+
+
+#: Publishers, preprint servers and indexes of scholarly works.
+ACADEMIC_DOMAINS = frozenset({
+    'arxiv.org',
+    'semanticscholar.org',
+    'scholar.google.com',
+    'openreview.net',
+    'aclanthology.org',
+    'proceedings.mlr.press',
+    'papers.nips.cc',
+    'proceedings.neurips.cc',
+    'ieee.org',
+    'ieeexplore.ieee.org',
+    'acm.org',
+    'dl.acm.org',
+    'springer.com',
+    'link.springer.com',
+    'sciencedirect.com',
+    'nature.com',
+    'wiley.com',
+    'onlinelibrary.wiley.com',
+    'plos.org',
+    'biorxiv.org',
+    'medrxiv.org',
+    'dblp.org',
+    'researchgate.net',
+    'academic.oup.com',
+    'pubmed.ncbi.nlm.nih.gov',
+})
+
+
+def is_academic_url(url: str) -> bool:
+    """Return True when *url* belongs to a known academic domain."""
+    try:
+        domain = urlparse(url).hostname or ''
+        domain = re.sub(r'^www\.', '', domain).lower()
+        return any(domain == d or domain.endswith('.' + d) for d in ACADEMIC_DOMAINS)
+    except Exception:
+        return False
 
 
 def _ensure_public_ip(ip_text: str) -> None:
@@ -86,6 +127,112 @@ def validate_remote_fetch_url(url: str) -> str:
         _ensure_public_ip(str(ip_obj))
 
     return url
+
+
+def _refuse_non_public_host(url: str, session: requests.Session) -> None:
+    """Check *url* without a lookup, except behind a proxy.
+
+    A direct connection is checked on the address it is made to, by the
+    session itself. A proxy makes the connection, so there the name is looked
+    up here; one that only the proxy can resolve is let through.
+    """
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or '').rstrip('.').lower()
+    if (parsed.scheme or '').lower() not in {'http', 'https'} or not hostname:
+        raise ValueError('Only HTTP(S) URLs are supported')
+    if hostname in _BLOCKED_HOSTS or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise ValueError(f'Refusing to fetch blocked host: {hostname}')
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        proxies = {**requests.utils.get_environ_proxies(url), **session.proxies}
+        if not requests.utils.select_proxy(url, proxies):
+            return
+        try:
+            addresses = {info[4][0] for info in socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)}
+        except (OSError, UnicodeError):
+            return
+        for address in addresses:
+            _ensure_public_ip(address)
+    else:
+        _ensure_public_ip(hostname)
+
+
+MAX_PAGE_BYTES = 10 * 1024 * 1024
+MAX_PDF_BYTES = 60 * 1024 * 1024
+#: The paper that is checked.
+MAX_PAPER_BYTES = 100 * 1024 * 1024
+_MAX_READ_SECONDS = 120.0
+
+
+class ResponseTooLarge(requests.exceptions.RequestException):
+    """The file exists and is larger than is read. ``str()`` says so to the user."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f'the file is too large to check, more than {limit // (1024 * 1024)} MB')
+
+
+class AddressNotPublic(requests.exceptions.InvalidURL):
+    """The address, or one it redirects to, is not on the public internet."""
+
+
+def _read_body(response: requests.Response, limit: int) -> None:
+    """Read the body of a streamed response, and stop at *limit* bytes (counted after decompression)."""
+    chunks, size, stop_at = [], 0, time.monotonic() + _MAX_READ_SECONDS
+    try:
+        if int(response.headers.get('content-length') or 0) > limit:
+            raise ResponseTooLarge(limit)
+        for chunk in response.iter_content(64 * 1024):
+            size += len(chunk)
+            if size > limit:
+                raise ResponseTooLarge(limit)
+            if time.monotonic() > stop_at:
+                raise requests.exceptions.ReadTimeout('the file did not arrive in time')
+            chunks.append(chunk)
+    except BaseException:
+        response.close()
+        raise
+    response._content = b''.join(chunks)
+    response._content_consumed = True
+
+
+def public_session() -> requests.Session:
+    """A session for addresses that come from a paper or a user: it connects to public hosts only."""
+    from refchecker.retrieval.fetch import pin_session
+
+    return pin_session(requests.Session())
+
+
+def get_public(url: str, session: Optional[requests.Session] = None, **kwargs) -> requests.Response:
+    """GET *url*, following redirects, and refuse any hop to a non-public host.
+
+    *session* must come from :func:`public_session`. A refusal
+    (:class:`AddressNotPublic`) and a file above the size limit
+    (:class:`ResponseTooLarge`) are request exceptions, so callers handle them
+    like any other failed request.
+    """
+    from refchecker.retrieval.fetch import FetchError
+
+    if session is None:
+        with public_session() as own:
+            return get_public(url, own, **kwargs)
+    current = url
+    for _ in range(_MAX_REDIRECTS + 1):
+        try:
+            _refuse_non_public_host(current, session)
+            response = session.get(current, allow_redirects=False, stream=True, **kwargs)
+        except requests.exceptions.RequestException:
+            raise
+        except (FetchError, ValueError) as exc:
+            raise AddressNotPublic(str(exc)) from exc
+        location = response.headers.get('location') if _is_redirect_response(response.status_code) else None
+        if not location:
+            is_pdf = 'pdf' in response.headers.get('content-type', '').lower() or urlparse(current).path.lower().endswith('.pdf')
+            _read_body(response, MAX_PDF_BYTES if is_pdf else MAX_PAGE_BYTES)
+            return response
+        response.close()
+        current = urljoin(current, location)
+    raise requests.exceptions.TooManyRedirects(f'Too many redirects for URL: {url}')
 
 
 def _is_redirect_response(status_code: int) -> bool:
@@ -144,6 +291,7 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                             timeout=(connect_timeout, timeout),
                             headers=headers,
                             allow_redirects=False,
+                            stream=True,
                         )
                         if _is_redirect_response(response.status_code):
                             location = response.headers.get('location')
@@ -183,6 +331,7 @@ def download_pdf_bytes(url: str, timeout: int = 60, max_retry_seconds: float = 6
                     continue
 
                 response.raise_for_status()
+                _read_body(response, MAX_PAPER_BYTES)
 
                 content_type = response.headers.get('content-type', '').lower()
                 if 'application/pdf' not in content_type and not current_url.lower().endswith('.pdf'):

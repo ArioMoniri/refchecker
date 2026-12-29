@@ -78,8 +78,8 @@ inconclusive it abstains (`unverified`) rather than guess.
 **A work listed twice.** Every listed entry is checked and counted, in the web
 app, on the command line and in bulk runs. The later entry carries the note
 "Same work as reference N, listed again", which is not counted as a warning. Two
-entries with one title are the same work unless their DOIs, or their authors and
-years, say otherwise. The research export names the first entry in
+entries with one title are the same work unless their DOI, first author, year
+(more than one apart) or volume says otherwise. The research export names the first entry in
 `repeats_ref_index`.
 
 ```bash
@@ -109,7 +109,8 @@ volume, in case the citation mixed up two works. Both are hints to check by
 hand. They do not change the status, the counts or the hallucination verdict. When
 the evidence is not clear, for example because the authors overlap or page
 numbers repeat in each issue, the note says so. Nothing is shown when nothing
-was found or a source did not answer. The rules and the export columns are in
+was found. When no source answered in time, the note says which lookup is missing, and
+the result is not reused for a later check. The rules and the export columns are in
 [RESEARCH.md](RESEARCH.md#cited-page-and-doi).
 
 ### Hallucination detection
@@ -146,12 +147,12 @@ published about each cited work since:
 
 | Status | Meaning |
 |---|---|
-| `retracted`, `withdrawn` | A retraction, withdrawal or removal notice, or a record title marked `RETRACTED:`, `WITHDRAWN:` or `REMOVED:` |
+| `retracted`, `withdrawn` | A retraction (also a partial one), withdrawal or removal notice, or a record title marked `RETRACTED:`, `WITHDRAWN:` or `REMOVED:` |
 | `concern` | An expression of concern |
 | `corrected` | A correction, erratum or corrigendum |
 | `title_differs` | There is a notice on the DOI, but the record has another title: check the DOI. Not counted as retracted |
-| `clean` | Crossref answered and has no notice |
-| `unknown` | No record, or a source did not answer (`lookup_failed` says which). Never shown as clean |
+| `clean` | Crossref answered, the record has the cited title, and it has no notice |
+| `unknown` | No record, a record with another title and no notice, or a source did not answer (`lookup_failed` says which). Never shown as clean |
 | `no_doi` | No DOI or arXiv id, cited or matched |
 
 A work cited as a preprint is also reported when it has a journal version
@@ -217,13 +218,14 @@ Three clearly-scoped discovery modes over **real OpenAlex** data:
 
 Each candidate is rescored by per-candidate reference-overlap and can be expanded
 to reveal **which shared works** drive the match (the common-works detail). Similar
-candidates from Semantic Scholar / OpenAlex / web-search / your LLM are deduped
+candidates from Semantic Scholar / OpenAlex / your LLM are deduped
 with source badges and **re-verified** before display. Web/desktop only.
 
 ### Seen-library graphs (radial + 3D)
 
 Every verified reference is persisted to a global identity cache (DOI / arXiv /
-normalized-title key). The library renders as a **radial graph** (clickable DOIs,
+normalized-title key). What it says about a reference comes from RefChecker's own
+checks only; a reference that you add without one is listed as not checked. The library renders as a **radial graph** (clickable DOIs,
 full article info on hover) and an **Obsidian-style 3D force-directed graph**
 (node size = times seen, edges = shared authors / venue). Web/desktop only.
 

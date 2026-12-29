@@ -63,7 +63,9 @@ NEAR_MISS_NONE = 'none'
 AT_THE_PLACE = 'at the cited journal, volume and page'
 PLACE_NOTE = 'cited_place'
 NEAR_MISS_NOTE = 'author_near_miss'
-PLACE_NOTE_CODES = frozenset({PLACE_NOTE, NEAR_MISS_NOTE})
+#: No answer in time (a source failed, or the time for the reference was used up), so nothing can be said of the place.
+PLACE_FAILED_NOTE = 'place_lookup_failed'
+PLACE_NOTE_CODES = frozenset({PLACE_NOTE, NEAR_MISS_NOTE, PLACE_FAILED_NOTE})
 
 #: Read from the citation alone, for every reference.
 TESTABILITY_COLUMNS = ['place_testable', 'place_missing_fields']
@@ -326,7 +328,7 @@ def _share_a_name(cited: Sequence[str], found: Sequence[str], raw_text: str) -> 
 def compare_work(reference: Dict[str, Any], record: Dict[str, Any]) -> Tuple[str, str]:
     """``(cited_work | other_work | unclear, reason)`` for a record found by place or DOI."""
     from refchecker.checkers.locator_match import _shared_words, same_first_author
-    from refchecker.core.not_found_kind import is_non_latin
+    from refchecker.core.not_found_kind import _NON_LATIN_RE, is_non_latin
     from refchecker.utils.text_utils import calculate_title_similarity
     title, raw_text = str(reference.get('title') or ''), str(reference.get('raw_text') or '')
     titles = [str(value) for value in (record.get('title'), record.get('vernacular_title')) if value]
@@ -343,7 +345,8 @@ def compare_work(reference: Dict[str, Any], record: Dict[str, Any]) -> Tuple[str
     cited, found = _person_names(reference.get('authors')), _person_names(record.get('authors'))
     if not cited or not found or _GROUP_RE.search(cited[0]) or _GROUP_RE.search(found[0]):
         return UNCLEAR, 'authors_unknown'
-    if is_non_latin(' '.join([title] + cited)) != is_non_latin(' '.join(titles[:1] + found)):
+    if is_non_latin(' '.join([title] + cited)) != is_non_latin(' '.join(titles[:1] + found)) \
+            or bool(_NON_LATIN_RE.search(''.join(cited))) != bool(_NON_LATIN_RE.search(''.join(found))):
         return UNCLEAR, 'other_script'
     if _share_a_name(cited, found, raw_text):
         return UNCLEAR, 'shared_author'
@@ -1032,10 +1035,21 @@ def near_miss_sentence(row: Dict[str, Any]) -> str:
             f'The closest title is {article}. The citation may mean one of them. This is a hint, not a match.')
 
 
+def failed_sentence(row: Dict[str, Any]) -> str:
+    """Which lookups got no answer: silence would read as "nothing found"."""
+    failed = [name for column, name in (('place_page_result', 'the cited page'), ('place_doi_result', 'the cited DOI'),
+                                        ('author_near_miss', 'other articles by the first author')) if row.get(column) == LOOKUP_FAILED]
+    if not failed:
+        return ''
+    listed = ' and '.join(filter(None, (', '.join(failed[:-1]), failed[-1])))
+    return f'No source answered in time, so {listed} could not be looked up. Check again later.'
+
+
 def notes(row: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The findings as notes on the result (see ``error_utils.is_note``)."""
     return [{'info_type': code, 'info_details': text, 'note': True}
-            for code, text in ((PLACE_NOTE, row['place_text']), (NEAR_MISS_NOTE, row['author_near_miss_text'])) if text]
+            for code, text in ((PLACE_NOTE, row['place_text']), (NEAR_MISS_NOTE, row['author_near_miss_text']),
+                               (PLACE_FAILED_NOTE, failed_sentence(row))) if text]
 
 
 def _doi_names_another_work(errors: Optional[Sequence[Dict[str, Any]]]) -> bool:

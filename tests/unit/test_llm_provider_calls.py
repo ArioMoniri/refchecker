@@ -6,6 +6,7 @@ parameters) and what the user is told when the provider fails.
 
 import logging
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -231,6 +232,50 @@ def test_a_failed_check_says_why_and_does_not_ask_again(name, mode, words, serve
     assert len({call['path'] for call in server.calls}) == 1
 
 
+def _likely(blocks):
+    text = 'EXPLANATION: No such paper.\nLINK: NONE\nVERDICT: LIKELY'
+    return SimpleNamespace(
+        content=[*blocks, SimpleNamespace(type='text', text=text, citations=None)],                             # Anthropic
+        output=[*blocks, SimpleNamespace(type='message', content=[SimpleNamespace(text=text, annotations=[])])])     # OpenAI
+
+
+@pytest.mark.parametrize('name, blocks, verdict', [
+    ('anthropic', [], 'UNCERTAIN'),
+    ('anthropic', [SimpleNamespace(type='web_search_tool_result', content=SimpleNamespace(error_code='unavailable'))], 'UNCERTAIN'),
+    ('anthropic', [SimpleNamespace(type='web_search_tool_result', content=[])], 'LIKELY'),
+    ('openai', [], 'UNCERTAIN'), ('openai', [SimpleNamespace(type='web_search_call', status='failed')], 'UNCERTAIN'),
+    ('openai', [SimpleNamespace(type='web_search_call', status='completed')], 'LIKELY'),
+])
+@pytest.mark.parametrize('entry', [ENTRY, {**ENTRY, 'error_type': 'multiple', '_original_errors': [
+    {'error_type': 'unverified'}, {'error_type': 'doi', 'error_details': 'DOI is not registered'}]}])
+def test_a_model_that_did_not_use_its_search_cannot_accuse(name, blocks, verdict, entry, monkeypatch):
+    """Offering the search tool is not a search: the model may skip it, or the search may fail."""
+    verifier = LLMHallucinationVerifier(provider=name, api_key=KEY, model='example-model')
+    answer = _likely(blocks)
+    if name == 'anthropic':
+        monkeypatch.setattr('refchecker.llm.providers.anthropic_message', lambda *_a, **_k: answer)
+    else:
+        client = SimpleNamespace(responses=SimpleNamespace(create=lambda **_k: answer))
+        client.with_options = lambda **_k: client
+        verifier.client = verifier._responses_client = client
+    assert verifier.assess(entry)['verdict'] == verdict
+
+
+@pytest.mark.parametrize('queries, verdict', [(None, 'UNCERTAIN'), (['"Example study of nothing"'], 'LIKELY')])
+def test_gemini_must_have_searched_before_it_accuses(queries, verdict, monkeypatch):
+    verifier = LLMHallucinationVerifier(provider='google', api_key=KEY, model='example-model')
+    answer = SimpleNamespace(text='EXPLANATION: No such paper.\nVERDICT: LIKELY', candidates=[SimpleNamespace(
+        grounding_metadata=SimpleNamespace(grounding_chunks=None, search_entry_point=None, web_search_queries=queries), content=None)])
+    monkeypatch.setattr(verifier, '_google_generate_content_with_retry', lambda **_k: answer)
+    monkeypatch.setattr('refchecker.llm.hallucination_verifier.extract_google_response_text', lambda response: response.text)
+    assert verifier.assess(ENTRY)['verdict'] == verdict
+
+
+def test_no_search_no_accusation_whatever_the_finding():
+    downgrade = LLMHallucinationVerifier._downgrade_unsearched_likely
+    assert downgrade('LIKELY', '')[0] == 'UNCERTAIN' and downgrade('UNLIKELY', 'x') == ('UNLIKELY', 'x')
+
+
 # --- redaction ---------------------------------------------------------------
 
 @pytest.mark.parametrize('text', [
@@ -244,6 +289,7 @@ def test_anything_that_looks_like_a_key_is_removed(text):
 
 def test_a_given_key_is_removed_whatever_it_looks_like():
     assert redact_secrets('failed for plainword', 'plainword') == 'failed for [key removed]'
+    assert redact_secrets('Incorrect API key provided: sk-example0123') == 'Incorrect API key provided: [key removed]'
     assert redact_secrets('The model example-model does not exist') == 'The model example-model does not exist'
 
 

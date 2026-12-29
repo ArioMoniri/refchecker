@@ -24,7 +24,12 @@ GROBID does. For Vancouver strings (`Alder B, Birch C. Title. J Example.
   authors, or the list starts at 1 and its first entry ends as a sentence does.
 - When no title can be read, the title stays empty. The authors, year and DOI
   are kept, and the DOI is still looked up. Without an identifier the
-  reference is `not_checked` with the code `unparsed_reference`.
+  reference is `not_checked` with the code `unparsed_reference`. The same code
+  is given to an unmatched citation in a non-Latin script that could not be
+  split into authors, title and journal.
+- A group author ("ARDSNet", "EXAMPLE Investigators") cannot be compared with a
+  record that lists persons, nor the reverse. The result has a note that says so,
+  and no author error.
 
 Fields read this way have `extraction_confidence` `low`.
 
