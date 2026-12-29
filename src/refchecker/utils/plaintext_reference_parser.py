@@ -394,7 +394,7 @@ def _merge_surname_first_pieces(pieces: List[str], original: str) -> List[str]:
         return pieces
 
     def initials_only(piece):
-        tokens = piece.replace('.', '. ').split()
+        tokens = re.sub(r'\.(?!-)', '. ', piece).split()   # "J.P." and "C.-S."
         return bool(tokens) and all(_is_initials(t) for t in tokens)
 
     def single_word(piece):
@@ -425,6 +425,18 @@ def _merge_surname_first_pieces(pieces: List[str], original: str) -> List[str]:
                 merged.append(pieces[i])
                 i += 1
         return merged
+
+    # "OpenShunt, Roe, A., Doe, B." - a group before surname-first pairs
+    rest = pieces[1:]
+    if len(rest) >= 2 and len(rest) % 2 == 0 and all(initials_only(p) for p in rest[1::2]) \
+            and not any(_is_initials(t) for p in [pieces[0], *rest[0::2]] for t in p.split()):
+        return [pieces[0], *(f'{given(rest[i + 1])} {rest[i]}' for i in range(0, len(rest), 2))]
+
+    # "Roe, Parth, Doe, J. P." - the initials show that the list is surname-first
+    if len(pieces) % 2 == 0 and odd_initials and even_words == len(pieces) // 2 \
+            and all(initials_only(p) or (single_word(p) and not p.isupper()) for p in pieces[1::2]) \
+            and all(single_word(p) for p in pieces[0::2]):
+        return [f'{given(pieces[i + 1])} {pieces[i]}' for i in range(0, len(pieces), 2)]
 
     # "Deng, Li, Li, Jinyu, Huang, Jui-Ting" - surname-first with full given names:
     # an even number of pieces, each a single word (optionally + initial), and the
@@ -483,13 +495,20 @@ def extract_identifiers(text: str) -> Dict[str, str]:
     return result
 
 
+_VISITED_RE = re.compile(
+    r'[(\[]\s*(?:last\s+)?(?:visited|accessed|retrieved)\b[^)\]]{0,40}(?:[)\]]|$)'
+    r'|\b(?:last\s+)?(?:visited|accessed|retrieved)\s*(?:on\b|:)\s*[\w ,/.\-]{4,24}$', re.I)
+
+
 def extract_year(text: str) -> Optional[int]:
     """Pick the publication year from a reference string.
 
     Preference: parenthesised year, year at the very end, last plausible year.
     Digits belonging to arXiv ids, DOIs, URLs and page ranges are ignored.
     """
-    scrubbed = _URL_RE.sub(' ', text)
+    # "(visited on 05/14/2025)", "[accessed 3 May 2024]", "Accessed: 2024-05-03."
+    scrubbed = _VISITED_RE.sub(' ', text)
+    scrubbed = _URL_RE.sub(' ', scrubbed)
     scrubbed = _DOI_RE.sub(' ', scrubbed)
     scrubbed = re.sub(r'(?:arxiv[:\s]\s*|abs/)\d{4}\.\d{4,5}(?:v\d+)?', ' ', scrubbed, flags=re.I)
     scrubbed = re.sub(r'\b\d{4}\.\d{4,5}\b', ' ', scrubbed)
@@ -505,7 +524,9 @@ def extract_year(text: str) -> Optional[int]:
     candidates = [y for y in candidates if 1600 <= y <= 2035]
     if candidates:
         return candidates[-1]
-    return None
+    # A web page often has no other date than the visit.
+    return extract_year(_VISITED_RE.sub(lambda m: re.sub(r'(?i)visited|accessed|retrieved', '', m[0]), text)) \
+        if _VISITED_RE.search(text) else None
 
 
 # ---------------------------------------------------------------------------
@@ -559,6 +580,28 @@ def _clean_title(title: str) -> str:
     return title
 
 
+# APA lists 19 authors, an ellipsis and the last one: "Penchev, I., … Hussenot, L. (2025)"
+# (also "...", ". . ." and "?" from broken encodings)
+_ELIDED_AUTHORS_RE = re.compile(r',\s*(?:…|\.\s?\.\s?\.|\?)\s*,?\s*(?:(?:&|and)\s+)?(?=[^\W\d_][\w\'’\- ]*,\s+[A-Z]\.)')
+
+
+def _is_apa_author_list(text: str) -> bool:
+    """``roe, parth, & Doe, J. P.`` or ``OpenShunt, Roe, A.`` directly before ``(2025).``
+
+    Used only where a year in parentheses already marks the end of the list, so
+    lowercase names and group names may stand in it: at least one
+    ``Surname, I.`` pair, and no piece long enough to be a title.
+    """
+    text = text.strip()
+    if len(text) > 1500 or not re.search(r"[^\W\d_][\w'’\-]+,\s+(?:[A-Z]\.?[\s-]*)+(?:,|$|\s*(?:&|and|et)\s)", text):
+        return False
+    pieces = _split_author_pieces(re.sub(r'\s+et\.?\s*al\.?$', '', text))
+    return len(pieces) >= 2 and all(
+        len(piece.split()) <= 4 and not re.search(r'\d|[:"“”?!/]|[a-z]{3}\.\s', piece)
+        and not any(word.lower().strip('.') in _LOWERCASE_STOPWORDS for word in piece.split() if len(word.strip('.')) > 1)
+        for piece in pieces)
+
+
 def _preclean_citation(body: str) -> str:
     """Repair layout quirks of single citation strings before parsing.
 
@@ -585,9 +628,18 @@ def _preclean_citation(body: str) -> str:
     body = re.sub(r',?\s+(?:and|&)\s+(et\.?\s*al\b\.?)', r' \1', body, flags=re.I)
     # "Y. et al. Wang." / "Zhenyu et al. Huang." (given name, et al, surname)
     body = re.sub(r'^([A-Z][\w\-]*\.?)\s+et\.?\s*al\.?\s+([A-Z][\w\'’\-]+)\.\s+', r'\1 \2 et al. ', body)
-    # APA lists abbreviated with an ellipsis before the last author:
-    # "Penchev, I., … Hussenot, L. (2025)" (also "..." and "?" from broken encodings)
-    body = re.sub(r',\s*(?:…|\.\.\.|\?)\s+(?=[A-Z][\w\'’\-]+,\s+[A-Z]\.)', ', ', body)
+    # formatting tags left in deposited citations ("<i>J Example Stud</i> <b>11</b>")
+    body = re.sub(r'</?(?:i|b|em|strong|sub|sup|span|italic|bold)(?:\s[^<>]{0,80})?>', '', body, flags=re.I)
+    # "A. Roe; B. C. Doe, Title": semicolons between names that have their initials first
+    names = re.match(r"(?:(?:[A-Z]\.[\s-]?)+[A-Z][\w'’\-]+(?:\s[A-Z][\w'’\-]+)?[;,]\s+){2,}", body)
+    if names and ';' in names[0]:
+        body = names[0].replace(';', ',') + body[names.end():]
+    # "Roe, A., et al., Title" -> "Roe, A., et al. Title"
+    body = re.sub(r'(\bet\.?\s*al)\.?,\s+(?=["“]?[A-Z][a-z])', r'\1. ', body, count=1)
+    # "Roe, A., Doe, B., & al., et. (2025)" (reference managers that read "et al." as a name)
+    body = re.sub(r'(?:,|\s)\s*(?:&|and)?\s*al\.?,\s*et\.?(?=\s*\(' + _YEAR + r'|\.\s)', ' et al', body)
+    body = _ELIDED_AUTHORS_RE.sub(', ', body)
+    body = re.sub(r'(?<=\b[A-Z]\.)&(?=\s?[A-Z])', ' & ', body)
     # version numbers split by text extraction: "Qwen2. 5 technical report" -> "Qwen2.5 technical report"
     body = re.sub(r'\b([A-Za-z][\w\-]*\d)\. (\d{1,2})(?=\s+[a-z])', r'\1.\2', body)
     # missing space after the period that ends the author list ("Andrew Y. Ng.Dynamic pooling")
@@ -604,16 +656,25 @@ def _preclean_citation(body: str) -> str:
 def clean_venue(venue: str, year: Optional[int] = None) -> str:
     """Reduce a venue fragment to the venue name (drop year, pages, volume tails)."""
     venue = _collapse(venue)
+    # Proceedings with their editors, series and publisher (biblatex "Proceedings of X. CIKM ’21.
+    # New York, NY, USA: ACM, Oct. 2021"): the name ends at the first of these.
+    if re.match(r'(?:in\s*:?\s+)?(?:\d{4}\s+)?(?:\w+\s+)?proc(?:eedings|\.)', venue, re.I):
+        venue = re.split(r"\.\s+(?:Ed(?:ited|s?\.)\s+by\s|[A-Z][\w\-&/ ]{1,20}\s?[’'‘?]\s?\d{2}\b"
+                         r"|(?:[A-Z][\w\-]+\s?){1,3},\s[^:.]{2,30}:\s)", venue, 1)[0]
     venue = _URL_RE.sub('', venue)
     venue = re.sub(r'\b(?:(?:doi|DOI)\s*:?\s*10\.\S+|10\.\d{4,9}/\S+)', '', venue)
     venue = re.sub(r'^(?:In|in)\s*:?\s+', '', venue)
     venue = re.sub(r'^(?:Proc\.|Proceedings)\s+of\s+the\s+', 'Proceedings of the ', venue)
     # year tails: ", 2017." / "(2017)" / " 2017"
     venue = re.sub(r'[,.]?\s*\(?\b' + _YEAR_SUFFIX + r'\)?\s*[.,;]*\s*$', '', venue)
+    venue = re.sub(r'[.,]\s*' + _YEAR + r'\s*[.,;:]\s*\d+\b.*$', '', venue)    # "Example Lancet, 2010. 375(97): p. 2"
+    serial = re.search(r'[.,;]?\s*\b(?:e-?)?(?:ISSN|ISBN)\b.*$', venue, re.I)
+    if serial:
+        venue = re.sub(r'[,.]?\s*\(?\b' + _YEAR_SUFFIX + r'\)?\s*[.,;]*\s*$', '', venue[:serial.start()])
     # pages / volume tails
-    venue = re.sub(r',?\s*(?:pages?|pp\.?)\s*[\d\w]+(?:\s*[–—-]+\s*[\d\w]+)?.*$', '', venue, flags=re.I)
+    venue = re.sub(r',?\s*\b(?:pages?\b|pp\b\.?|pp?(?=\d))\s*[\d\w]+(?:\s*[–—-]+\s*[\d\w]+)?.*$', '', venue, flags=re.I)
     venue = re.sub(r',?\s*(?:vol(?:ume)?\.?\s*)?\d+\s*(?:\([^)]*\))?\s*[:,]\s*[\w\d]+(?:\s*[–—-]+\s*[\w\d]+)?\s*[.,]*\s*$', '', venue, flags=re.I)
-    venue = re.sub(r',?\s*(?:vol(?:ume)?\.?|no\.?)\s*\d+.*$', '', venue, flags=re.I)
+    venue = re.sub(r',?\s*\b(?:vol(?:ume)?\.?|no\.?)\s*\d+.*$', '', venue, flags=re.I)
     venue = re.sub(r',\s*\d+\s*(?:\([^)]*\))?\s*$', '', venue)
     venue = re.sub(r'[,.]?\s*\(?\b' + _YEAR_SUFFIX + r'\)?\s*[.,;]*\s*$', '', venue)
     venue = re.sub(r'[.,]\s*\d+\s*[–—-]{1,2}\s*\d+\s*\.?$', '', venue)
@@ -669,7 +730,8 @@ def _find_author_boundary(text: str) -> Tuple[int, bool]:
         last = tokens[-1] if tokens else ''
         if _is_initials(last) and (len(last.replace('.', '')) <= 2 or '.' in last):
             previous = tokens[-2] if len(tokens) >= 2 else ''
-            comma_form = previous.endswith(',')
+            # "M. Doe, H. Alder, Title": the initial belongs to the next name
+            comma_form = previous.endswith(',') and not _is_given_first_list(prefix)
             best_weak = end
             if comma_form:
                 rest = text[end:].lstrip()
@@ -701,6 +763,69 @@ def _is_given_first_list(prefix: str) -> bool:
     of the author list, so such a boundary must not be used as a fallback.
     """
     return any(_GIVEN_FIRST_PIECE_RE.match(piece) for piece in _split_author_pieces(prefix))
+
+
+_JOURNAL_AND_LOCATOR_RE = re.compile(
+    r"(?:(?:[A-Z][\w'’\-]*\.\s?){2,}(?:[A-Z]\s)?\d|(?:(?:[A-Z][\w'’\-]*|of|the|and|&|in|for|on)\s){1,9}\d{1,4}(?:\([^)]{1,9}\))?,\s*[\w–\-]+\s*\(" + _YEAR + r'\))')
+
+
+_JOURNAL_BETWEEN_COMMAS_RE = re.compile(
+    r'(?:and\s)?[A-Z][\w\-]*\.?(?:\s(?:[A-Z][\w\-]*\.?|of|the|and|&)){0,7}\s?,\s+(?:' + _YEAR + r',\s+)?[A-Z]?\d{1,4}(?:\(\w+\))?,\s+\w*\d')
+
+
+def _split_colon_after_authors(body: str) -> Optional[Tuple[str, str, str]]:
+    """``Roe, A., Doe, B.: Title. Venue``: authors, title and the rest."""
+    match = re.match(r'([^:]{3,1500}?)\s*:\s+(?=\S)', body)
+    if not match:
+        return None
+    head = re.sub(r'\s*\(eds?\.?\)$', '', match.group(1)).strip()
+    plain = re.sub(r',?\s+et\.?\s*al\.?$', '', head)
+    # Every surname has its initials: "Shunts, Cohorts and Vitamin D: a review" does not.
+    pieces = [re.sub(r'\.(?!-)', '. ', piece).split() for piece in _split_author_pieces(plain)]
+    initials = [[_is_initials(token) for token in piece] for piece in pieces]
+    if len(plain.split()) < 2 or not all(
+            any(has) or (i + 1 < len(initials) and all(initials[i + 1])) for i, has in enumerate(initials)) \
+            or re.match(r'(?:vitamin|hepatitis|type|group|part|phase|grade|class|section|appendix|chapter)\b', plain, re.I) or not (looks_like_author_list(plain) or _is_apa_author_list(plain)):
+        return None
+    rest = body[match.end():]
+    if _JOURNAL_AND_LOCATOR_RE.match(rest):
+        return head, '', rest
+    title, venue = _split_title_venue(rest)
+    if not venue:
+        title = re.sub(r'\s*\(' + _YEAR + r'\)[.\s]*$', '', title)
+    return head, title, venue
+
+
+def _split_comma_authors_sentence_title(body: str) -> Optional[Tuple[str, str, str]]:
+    """``A. Roe, B.C. Doe, Title words. Journal 12, 34 (2018)``: authors, title and the rest.
+
+    ``None`` when the title ends at a comma instead (``Title, Phys. Rev. B 41``).
+    """
+    end = 0
+    for match in re.finditer(r'(.+?)\s*,\s+', body):
+        # "J. L. Roe, J. Example Chem., 2010, 128, 1": a journal, and no title
+        if end and _JOURNAL_BETWEEN_COMMAS_RE.match(body[end:]):
+            return body[:end].rstrip(', '), '', body[end:]
+        names = re.split(r'\s+(?:and|&)\s+', re.sub(r'^(?:and|&)\s+', '', match.group(1)))
+        if not all(re.match(r'(?:[A-Z\u00c0-\u00de]\.[\s-]*)+[^\s.]', name) and _is_name_piece(name) for name in names):
+            break
+        end = match.end()
+    if not end:
+        return None
+    # "Title, Example Lett., 2007, 91, 124102"
+    placed = re.match(r'(.{10,}?),\s+([A-Z][^,]{2,90}),\s+' + _YEAR + r',\s+\w{0,3}\d', body[end:])
+    if placed:
+        return body[:end].rstrip(', '), placed.group(1), placed.group(2)
+    title, venue = _split_title_venue(body[end:])
+    words = len(re.findall(r'[^\W\d_]{3,}', title))
+    if not venue and words >= 5 and re.search(r'[\w)] \(' + _YEAR + r'\)[.\s]*$', title) \
+            and not re.search(r',\s+[A-Z]|\d', title[:-8]):      # "Title (2018)"
+        return body[:end].rstrip(', '), re.sub(r'\s*\(' + _YEAR + r'\)[.\s]*$', '', title), ''
+    last_part = title.rstrip('. ').rsplit(', ', 1)[1:]
+    if not venue or not re.search(r'\d', venue) or words < 3 \
+            or re.search(r',\s+in:?\s', title) or (last_part and re.match(r'[A-Z]', last_part[0]) and len(last_part[0].split()) <= 3):
+        return None
+    return body[:end].rstrip(', '), title, venue
 
 
 def _prefix_may_grow_into_author_list(prefix: str) -> bool:
@@ -867,6 +992,7 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
     body = raw
     if strip_label:
         label, body = _strip_label(raw)
+    elided = bool(_ELIDED_AUTHORS_RE.search(body))
     body = _preclean_citation(body.strip()).strip()
 
     identifiers = extract_identifiers(body)
@@ -902,13 +1028,30 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
             venue = body[quoted.end():].strip(' ,.')
             layout = 'quoted-title'
 
+    # 1b. "Author, A., Author, B.: Title. Venue 9(8), 17–35 (1997)" (Springer)
+    if not layout:
+        split = _split_colon_after_authors(body)
+        if split:
+            authors_text, title, venue = split
+            layout = 'colon-after-authors'
+
+    # 1c. "Example Health Organization (EHO) (2021). Title."
+    org = None if layout else re.match(r'^([^.]{4,90}?)\s*\((' + _YEAR + r')[a-z]?\)[.,:]\s+(\S+(?:\s+\S+){2,})$', body)
+    if org and _ORG_WORDS.search(org.group(1)) and not _VENUE_LIKE_START.match(org.group(3)) \
+            and all(word[0].isupper() for word in re.findall(r"[^\W\d_][\w'’\-]{3,}", org.group(1)) if word not in ('with', 'from')) \
+            and not looks_like_author_list(org.group(1)):
+        authors_text, year = org.group(1), int(org.group(2))
+        title, venue = _split_title_venue(org.group(3))
+        layout = 'organisation-year'
+
     # 2. "Authors. 2018. Title. Venue" (ACL / ACM) and "Authors (2018). Title." (APA)
     if not layout:
         acl = re.match(r'^(.{2,}?)[.,]\s+\(?(' + _YEAR + r')[a-z]?\)?[.,:]\s+(.+)$', body)
-        apa = re.match(r'^(.{2,}?)[.,]?\s*\((' + _YEAR + r')[a-z]?(?:,\s*[A-Za-z]+\.?(?:\s+\d+)?)?\)[.,:]?\s+(.+)$', body)
+        apa = re.match(r'^(.{2,}?)[.,]?\s*\((' + _YEAR + r')[a-z]?(?:,\s*[A-Za-z]+\.?(?:\s+\d+(?:\s*[–-]\s*(?:[A-Za-z]+\s+)?\d+)?)?)?\)[.,:]?\s+(.+)$', body)
         # APA first: "(2025, October)." would otherwise leave "October)." as the title
         for match in (apa, acl):
             if match and (looks_like_author_list(match.group(1)) or
+                          (match is apa and _is_apa_author_list(match.group(1))) or
                           (match is acl and _is_commaless_name_run(match.group(1)))):
                 authors_text = match.group(1)
                 year = int(match.group(2))
@@ -917,6 +1060,10 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
                 break
 
     # 3. "Authors. Title. Venue, year."
+    split = None if layout else _split_comma_authors_sentence_title(body)
+    if split and not split[1]:      # "A. Roe, B. Doe, J. Example Chem., 2010, 128, 1"
+        authors_text, title, venue = split
+        layout = 'comma-sentence'
     if not layout:
         end, found = _find_author_boundary(body)
         if not found:
@@ -929,6 +1076,12 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
             authors_text = body[:end].rstrip('. ')
             title, venue = _split_title_venue(body[end:])
             layout = 'sentence'
+
+    # 3b. "A. Author, B. Author, Title. Journal 12, 34 (2018)."
+    if not layout:
+        if split:
+            authors_text, title, venue = split
+            layout = 'comma-sentence'
 
     # 4. comma layout (physics): "A. Author, B. Author, Title, Journal 12, 34 (2018)."
     if not layout:
@@ -974,7 +1127,7 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
         layout = 'title-only'
 
     title = _clean_title(title)
-    if title and layout in ('sentence', 'title-only') and is_journal_before_locator(title, venue):
+    if title and layout in ('sentence', 'title-only', 'colon-after-authors') and is_journal_before_locator(title, venue):
         # "Alder B. J Example Radiol. 2015;10:100" names no title.
         title, venue = '', title
     if title:
@@ -984,8 +1137,13 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
     elif layout == 'organisation-author':
         # "The Gemma Team and Google" -> two organisations
         authors = [a.strip() for a in re.split(r'\s+(?:and|&)\s+', authors_text) if a.strip()]
+    elif layout == 'organisation-year':
+        authors = [authors_text]
     else:
         authors = split_author_names(authors_text) if authors_text else []
+        if elided and layout == 'year-after-authors' and len(authors) > 1 and authors[-1] != 'et al':
+            # The list leaves authors out; without this the count would be read as an error.
+            authors.append('et al')
     venue_clean = clean_venue(venue, year)
     if re.fullmatch(r'(?:arXiv|CoRR|abs/[\d.]+|arXiv preprint|preprint)?[\s:,]*', venue_clean or '', re.I) and identifiers['arxiv_id']:
         venue_clean = 'arXiv'

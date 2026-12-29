@@ -50,9 +50,57 @@ describe('RetractionCheck — R33 styling + R52 idle↔busy stability', () => {
     const pill = screen.getByRole('button')
     const idleGeom = geom(pill)
     fireEvent.click(pill)
-    await screen.findByText(/No retractions found in OpenAlex/i)
+    await screen.findByText(/No notices found/i)
     // Color reports status; geometry never changed (R52).
     expect(pill.style.backgroundColor).toBe('var(--status-success-fill)')
     expect(geom(pill)).toEqual(idleGeom)
+  })
+})
+
+describe('RetractionCheck results', () => {
+  const run = async (results) => {
+    getCheckRetractions.mockResolvedValue({ data: { results } })
+    render(<RetractionCheck checkId={CHECK_ID} references={[{ arxiv_id: '2101.00001' }]} />)
+    fireEvent.click(screen.getByRole('button'))
+    await screen.findByText(/references looked up/)
+    return screen.getByRole('button')
+  }
+  const notice = (label) => ({ kind: 'x', label, date: '2020-02-03', url: 'https://doi.org/10.5555/n', sources: ['Crossref (Retraction Watch)'] })
+
+  it('lists each kind of notice with its date, link and source', async () => {
+    const pill = await run([
+      { index: 1, title: 'Imaginary shunts', doi: '10.5555/a', status: 'retracted', acknowledged: true, notices: [notice('Retraction')] },
+      { index: 2, title: 'Invented rivers', doi: '10.5555/b', status: 'concern', notices: [notice('Expression of concern')] },
+      { index: 3, title: 'Other work', doi: '10.5555/c', status: 'title_differs', record_title: 'Fictional cohort', notices: [notice('Retraction')] },
+    ])
+    expect(pill.style.backgroundColor).toBe('var(--status-error-fill)')
+    expect(pill).toHaveTextContent('1 retracted — re-check')
+    expect(screen.getByRole('region', { name: 'Retracted' })).toHaveTextContent('Retraction, 2020-02-03')
+    expect(screen.getByRole('region', { name: 'Retracted' })).toHaveTextContent('The reference already says so.')
+    expect(screen.getByRole('region', { name: 'Expression of concern' })).toHaveTextContent('Invented rivers')
+    expect(screen.getByText('The record is titled: Fictional cohort')).toBeInTheDocument()
+    expect(screen.getAllByRole('link', { name: 'Read the notice' })[0]).toHaveAttribute('href', 'https://doi.org/10.5555/n')
+  })
+
+  it('is not green when a source did not answer', async () => {
+    const pill = await run([
+      { index: 1, doi: '10.5555/a', status: 'clean', notices: [] },
+      { index: 2, doi: '10.5555/b', status: 'unknown', lookup_failed: 'Crossref: timeout', notices: [] },
+      { index: 3, doi: '10.5555/c', status: 'unknown', notices: [] },
+      { index: 4, status: 'no_doi', notices: [] },
+    ])
+    expect(pill).toHaveTextContent('Not all checked — re-check')
+    expect(pill.style.backgroundColor).toBe('var(--status-warning-fill)')
+    expect(screen.getByText(/1 of 4 references looked up/)).toHaveTextContent('1 had no DOI or arXiv id · 1 not in these sources · 1 got no answer, run it again')
+  })
+
+  it('shows the published version of a cited preprint and its notice', async () => {
+    const pill = await run([{
+      index: 1, title: 'Imaginary shunts', arxiv_id: '2101.00001', status: 'clean', notices: [],
+      published: { doi: '10.5555/j', url: 'https://doi.org/10.5555/j', venue: 'J Example Stud', year: 2021, status: 'retracted', notices: [notice('Retraction')] },
+    }])
+    expect(screen.getByRole('region', { name: 'Cited as a preprint, published since' })).toHaveTextContent('J Example Stud, 2021')
+    expect(screen.getByText(/The published version: Retraction/)).toBeInTheDocument()
+    expect(pill.style.backgroundColor).toBe('var(--status-warning-fill)')
   })
 })

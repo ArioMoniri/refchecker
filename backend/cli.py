@@ -19,7 +19,7 @@ The ``check`` subcommand reuses the real backend implementations — it never
 forks or re-implements the verification, hallucination, retraction, gap-finder,
 inline-citation, enrichment, or AI-detection logic. It calls exactly the code
 the web/API layer calls (``backend.refchecker_wrapper.ProgressRefChecker``,
-``backend.retraction.check_retractions``,
+``refchecker.notices.check_notices``,
 ``backend.inline_citation_checker.inline_citation_report``,
 ``backend.gap_finder.find_gaps``).
 """
@@ -327,7 +327,8 @@ def build_check_parser(subparsers=None):
 
     # --- retraction check (R56) --------------------------------------------
     parser.add_argument("--check-retractions", action="store_true",
-                        help="Flag cited references that OpenAlex reports as retracted (real signal only)")
+                        help="Look up retractions, withdrawals, expressions of concern, corrections and journal versions "
+                             "of cited preprints (Crossref with Retraction Watch, OpenAlex, arXiv)")
 
     # --- gap-finder / co-citation suggestions (R56) ------------------------
     parser.add_argument("--suggest-missing", action="store_true",
@@ -955,8 +956,8 @@ async def _analyze_paper(args):
 
     # --- retraction screening ----------------------------------------------
     if args.check_retractions:
-        from backend.retraction import check_retractions
-        output["retractions"] = check_retractions(refs)
+        from refchecker import notices
+        output["retractions"] = notices.check_notices(refs)
 
     # --- gap-finder / co-citation suggestions ------------------------------
     if args.suggest_missing:
@@ -1027,12 +1028,9 @@ def _print_human_report(output):
     rt = output.get("retractions")
     if rt is not None:
         print()
-        print(f"Retractions: {rt.get('retracted', 0)} retracted of "
-              f"{rt.get('with_doi', 0)} with DOI ({rt.get('checked', 0)} checked, "
-              f"source={rt.get('source')})")
-        for item in (rt.get("results") or []):
-            if item.get("status") == "retracted":
-                print(f"  - RETRACTED [{item.get('index')}]: {item.get('title')}")
+        from refchecker.notices import summary_lines as notice_lines
+        for line in notice_lines(rt):
+            print(line)
 
     sg = output.get("suggestions")
     if sg is not None:

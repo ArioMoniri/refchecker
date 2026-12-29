@@ -419,7 +419,7 @@ export const publishCheck = (checkId, { adapter = 'github_gist', token = '', pub
   }, { timeout: 30000 })
 // Citation health + retraction (real signals).
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
-export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { timeout: 45000 })
+export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { timeout: 120000 })
 export const getCheckGaps = (checkId) => api.get(`/check/${checkId}/gaps`, { timeout: 60000 })
 // "Send to Zotero" — items are pre-mapped client-side (formatters
 // .referencesToZoteroItems); the backend relays them to a locally-running
