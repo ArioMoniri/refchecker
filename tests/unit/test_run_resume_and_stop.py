@@ -232,6 +232,18 @@ def test_retrying_failed_answers_asks_the_source_and_not_the_stored_results(whol
     assert retried['references_retried'] > 0 and retried['still_failed'] == 0
 
 
+def test_a_retry_pass_that_is_stopped_keeps_every_row_and_goes_on(whole, folder):
+    assert folder.run(*EXPORT, down='dblp.org').returncode == 0
+    before = folder.files()['references.jsonl']
+    stopped = folder.run(*EXPORT, '--retry-indeterminate', '--disable-parallel', signal_after=4, delay=0.05)
+    assert stopped.returncode == 4 and 'resume with the same command' in stopped.stderr
+    assert len(folder.files()['references.jsonl']) == len(before)
+    done = folder.run(*EXPORT, '--retry-indeterminate')
+    assert done.returncode == 0, done.stderr
+    outcomes = [[row['outcome'] for row in files['references.jsonl']] for files in (folder.files(), whole.files())]
+    assert outcomes[0] == outcomes[1] != [row['outcome'] for row in before]
+
+
 # -- stopping --------------------------------------------------------------------------------------
 
 def test_sigterm_finishes_running_lookups_saves_and_resumes(whole, folder):
