@@ -2,7 +2,7 @@
 name = "refchecker-desktop"
 version = "0.1.0"
 description = "RefChecker Desktop"
-authors = ["Ario Moniri <moniriario@gmail.com>"]
+authors = ["Ario Moniri"]
 edition = "2021"
 rust-version = "1.77"
 
