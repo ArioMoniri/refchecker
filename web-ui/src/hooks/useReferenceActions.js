@@ -27,7 +27,11 @@ export function patchReferenceRow(checkId, refId, update) {
   if (live.currentCheckId === checkId) live.patchReference?.(refId, update)
 }
 
-const EMPTY_NEW = { title: '', authors: '', year: '', doi: '', arxiv_id: '' }
+const EMPTY_NEW = { title: '', authors: '', year: '', venue: '', doi: '', arxiv_id: '' }
+const trimmed = (value) => String(value ?? '').trim() || null
+// What the paper itself says about a reference. Verifying it again cannot bring
+// these back, so Undo returns them with it.
+const FROM_THE_PAPER = ['original_reference', 'citation_contexts', 'citation_context', 'citation_count', 'cited_before_fix']
 
 // Add/remove an ident from a Set state without mutating the previous value
 // (zustand-style immutable update so React re-renders pick it up).
@@ -119,30 +123,23 @@ export default function useReferenceActions() {
     return true
   }
 
-  const handleAddRef = async (override) => {
+  /** Add one reference: `entry` is what the form shows, with authors as a list. */
+  const handleAddRef = async (entry) => {
     if (!selectedCheckId) return null
     setNotice(null)
     setGlobalBusy('__add__')
-    // Accept an optional override patch so callers can pass in fields
-    // that the parent's `newRef` state hasn't received yet (the "Add by
-    // DOI" panel resolves a DOI on click — setNewRef is async, so by
-    // the time handleAddRef reads its closure of `newRef`, the new DOI
-    // hasn't landed yet. The override merges deterministically over the
-    // closure's `newRef`, closing that race).
-    const eff = { ...newRef, ...(override || {}) }
     try {
       const res = await addReferenceToCheck(selectedCheckId, {
-        title: (eff.title || '').trim() || null,
-        authors: (eff.authors || '').trim()
-          ? eff.authors.split(',').map(s => s.trim()).filter(Boolean)
-          : null,
-        year: eff.year ? parseInt(eff.year, 10) : null,
-        doi: (eff.doi || '').trim() || null,
-        arxiv_id: (eff.arxiv_id || '').trim() || null,
+        title: trimmed(entry.title),
+        authors: entry.authors?.length ? entry.authors : null,
+        year: Number(entry.year) || null,
+        venue: trimmed(entry.venue),
+        doi: trimmed(entry.doi),
+        arxiv_id: trimmed(entry.arxiv_id),
+        cited_url: trimmed(entry.cited_url),
       })
       const addedId = res?.data?.reference?.uid ?? res?.data?.reference?.id ?? null
-      setShowAdd(false)
-      setNewRef(EMPTY_NEW)
+      if (isStillOpen()) { setShowAdd(false); setNewRef(EMPTY_NEW) }
       // Kick off live re-verification on the new ref so the UI doesn't
       // sit on a permanent 'pending'.
       if (addedId != null) {
@@ -191,6 +188,8 @@ export default function useReferenceActions() {
       doi: ref.doi || '',
       arxiv_id: ref.arxiv_id || '',
       venue: ref.venue || '',
+      cited_url: ref.cited_url || '',
+      fromPaper: Object.fromEntries(FROM_THE_PAPER.filter((field) => ref[field]).map((field) => [field, ref[field]])),
     }
     // Drop the row at once, from the store that draws it, and keep both lists
     // so a refused delete can put it back.
@@ -202,7 +201,7 @@ export default function useReferenceActions() {
     useHistoryStore.getState().optimisticRemoveReference?.(selectedCheckId, ident)
     try {
       await removeReferenceFromCheck(selectedCheckId, ident)
-      if (isStillOpen()) setRemovedRefs(prev => [snapshot, ...prev].slice(0, 20))
+      if (isStillOpen()) setRemovedRefs(prev => [snapshot, ...prev])
       await reloadCheck()
     } catch (e) {
       if (isLive && useCheckStore.getState().currentCheckId === selectedCheckId) useCheckStore.setState({ references: refsBefore })
@@ -253,6 +252,8 @@ export default function useReferenceActions() {
         doi: (snapshot.doi || '').trim() || null,
         arxiv_id: (snapshot.arxiv_id || '').trim() || null,
         venue: (snapshot.venue || '').trim() || null,
+        cited_url: snapshot.cited_url || null,
+        from_paper: snapshot.fromPaper,
         // The same reference as before, so an answer still on its way finds it.
         uid: snapshot.uid || null,
         // Send the original position so the backend inserts there,

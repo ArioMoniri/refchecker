@@ -1,3 +1,4 @@
+import { errorText } from '../../utils/errorText'
 import { useEffect, useState } from 'react'
 import { getPaperAuthors } from '../../utils/api'
 import { AuthorsLine } from '../ReferenceCard/ReferenceCard'
@@ -16,7 +17,7 @@ export default function PaperAuthors({ checkId }) {
       .catch(error => {
         if (active) setResult({
           loading: false, data: null,
-          error: error?.response?.data?.detail || error.message || 'Unable to load paper authors.',
+          error: errorText(error),
         })
       })
     return () => { active = false }
@@ -26,7 +27,7 @@ export default function PaperAuthors({ checkId }) {
   return (
     <div className="text-[13px] mt-1" style={{ color: 'var(--color-text-secondary)' }}>
       {result.loading ? (
-        <span role="status">Preloading paper authors and profiles...</span>
+        <span role="status">Looking up the authors of this paper…</span>
       ) : result.error ? (
         <span role="alert">Author details unavailable. {result.error}</span>
       ) : result.data?.available && authors.length > 0 ? (

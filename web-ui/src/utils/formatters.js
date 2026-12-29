@@ -1034,6 +1034,16 @@ export async function copyToClipboard(text) {
  * @param {object} params - Export parameters
  * @returns {string} Plain text formatted report
  */
+/** A finding on one line: what differs, then the cited and the found value. */
+const issueOnOneLine = (issue) => {
+  const line = formatIssueLine(issue).replace(/\s+/g, ' ').trim()
+  const values = [['cited', issue?.cited_value], ['actual', issue?.actual_value]]
+    .filter(([, value]) => value && !line.includes(String(value).replace(/\s+/g, ' ').trim()))
+  return values.length ? `${line.replace(/[.:]$/, '')}: ${values.map(([name, value]) => `${name}: ${value}`).join(' ')}` : line
+}
+
+const suggestionLine = (s) => (typeof s === 'string' ? s : s?.suggestion_details || formatIssueLine(s))
+
 export function exportResultsAsPlainText({ paperTitle, paperSource, stats, references }) {
   const lines = []
   
@@ -1050,8 +1060,8 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
   lines.push('-'.repeat(30))
   lines.push(`Total References: ${stats.total_refs || 0}`)
   lines.push(`Verified: ${stats.refs_verified ?? stats.verified_count ?? 0}`)
-  lines.push(`Errors: ${stats.errors_count || 0}`)
-  lines.push(`Warnings: ${stats.warnings_count || 0}`)
+  lines.push(`With errors: ${stats.refs_with_errors ?? 0}`)
+  lines.push(`With warnings: ${stats.refs_with_warnings_only ?? 0}`)
   lines.push(`Unverified: ${stats.unverified_count ?? 0}`)
   const { notPublic, notIndexed } = unverifiedKindCounts(references)
   if (notPublic > 0) lines.push(`  Of which not public works: ${notPublic}`)
@@ -1079,14 +1089,15 @@ export function exportResultsAsPlainText({ paperTitle, paperSource, stats, refer
       
       if (ref.errors?.length > 0) {
         ref.errors.filter(e => e.error_type !== 'unverified').forEach(e => {
-          lines.push(`    ERROR: ${e.error_details || e.error_type}`)
+          lines.push(`    ERROR: ${issueOnOneLine(e)}`)
         })
       }
       if (ref.warnings?.length > 0) {
         ref.warnings.forEach(w => {
-          lines.push(`    WARNING: ${formatIssueLine(w)}`)
+          lines.push(`    WARNING: ${issueOnOneLine(w)}`)
         })
       }
+      ref.suggestions?.forEach(s => lines.push(`    SUGGESTION: ${suggestionLine(s)}`))
       const unverifiedError = ref.errors?.find(e => e.error_type === 'unverified')
       if (unverifiedError && (status === 'UNVERIFIED' || status === 'HALLUCINATION')) {
         lines.push(`    ${unverifiedLine(ref, unverifiedError, 'Could not verify: ')}`)
@@ -1228,7 +1239,18 @@ export function exportResultsAsBibtex({ references }) {
     return '% No references found'
   }
 
-  const entries = references.map((ref, index) => exportReferenceAsBibtex(ref, index))
+  // Two works by the same author in one year that start with the same word get
+  // the same key, and BibTeX keeps only one of them.
+  const used = new Set()
+  const entries = references.map((ref, index) => {
+    const entry = exportReferenceAsBibtex(ref, index)
+    const key = /^@\w+\{([^,]+),/.exec(entry)?.[1]
+    if (!key) return entry
+    let unique = key
+    for (let n = 0; used.has(unique.toLowerCase()); n++) unique = `${key}${n < 26 ? String.fromCharCode(97 + n) : n}`
+    used.add(unique.toLowerCase())
+    return unique === key ? entry : entry.replace(`{${key},`, () => `{${unique},`)
+  })
   return entries.join('\n\n')
 }
 
@@ -1267,7 +1289,11 @@ function _flattenReferenceForReport(ref, index, paperTitle, paperSource) {
     hallucination_link: ref.hallucination_assessment?.link || '',
     unverified_kind: (listsKind && ref.unverified_kind) || '',
     unverified_reason: (listsKind && ref.unverified_reason) || '',
-    notes: (ref.reference_notes || []).map(note => note.text),
+    // The CLI report has no column for suggestions; here they travel as notes.
+    notes: [
+      ...(ref.reference_notes || []).map(note => note.text),
+      ...(ref.suggestions || []).map(s => `Suggestion: ${suggestionLine(s)}`),
+    ],
   }
 }
 
@@ -2002,6 +2028,12 @@ export function exportCorrectionsOnly(references, format) {
   }).join('\n\n')
 }
 
+/** Why a reference is in the diff: its findings and, first, a likely-hallucinated verdict. */
+const diffIssues = (ref) => [
+  ref.status === 'hallucination' && `Likely hallucinated${ref.hallucination_assessment?.explanation ? `: ${ref.hallucination_assessment.explanation}` : ''}`,
+  ...[...(ref.errors || []), ...(ref.warnings || [])].map(issueOnOneLine),
+].filter(Boolean)
+
 export function exportDiffAsMarkdown({ paperTitle, references, style = 'apa', options = null }) {
   const lines = []
   if (paperTitle) lines.push(`# Reference corrections for "${paperTitle}"\n`)
@@ -2019,8 +2051,7 @@ export function exportDiffAsMarkdown({ paperTitle, references, style = 'apa', op
     lines.push('')
     lines.push(`**Corrected:** ${corrected}`)
     if ((r.errors || []).length || (r.warnings || []).length) {
-      const issues = [...(r.errors || []), ...(r.warnings || [])]
-        .map(e => e.error_details || e.warning_details || e.error_type || e.warning_type).filter(Boolean).join('; ')
+      const issues = diffIssues(r).join('; ')
       if (issues) lines.push(`\n_Issues: ${issues}_`)
     }
     lines.push('')
@@ -2039,8 +2070,7 @@ export function exportDiffAsCsv({ references, style = 'apa', options = null }) {
     const corrected = hasReferenceCorrection(r)
       ? exportReferenceAsStyle(_correctedShellForDiff(r), style, i, options)
       : 'No verified correction available; review manually.'
-    const issues = [...(r.errors || []), ...(r.warnings || [])]
-      .map(e => e.error_details || e.warning_details || e.error_type || e.warning_type).filter(Boolean).join(' | ')
+    const issues = diffIssues(r).join(' | ')
     rows.push([i + 1, r.status || '', _csvField(cited), _csvField(corrected), _csvField(issues)].join(','))
   }
   return rows.join('\n')
@@ -2058,4 +2088,11 @@ export function exportCorrectedListAsStyle(references, style, options = null) {
       options,
     ))
     .join('\n\n')
+}
+
+/** Text as an element: the graph library writes a string label into the page as HTML. */
+export function textLabel(text) {
+  const el = document.createElement('span')
+  el.textContent = text
+  return el
 }

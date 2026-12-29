@@ -80,7 +80,7 @@ npm run dev
 
 - Real-time progress updates over WebSockets
 - ArXiv IDs/URLs, file uploads, and bulk ZIP or multi-file workflows
-- History sidebar with re-run and deletion controls
+- History sidebar with rename and deletion controls; “Check again” on a check started from a URL or ArXiv ID
 - Export as Markdown, plain text, or BibTeX
 - Per-reference links to Semantic Scholar, DOI, and ArXiv
 - API-backed verification via Semantic Scholar, OpenAlex, CrossRef, DBLP, and ACL Anthology

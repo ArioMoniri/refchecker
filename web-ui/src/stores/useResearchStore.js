@@ -12,6 +12,9 @@ export const useResearchStore = create((set) => ({
   selectedRunId: null,
   // Bumped whenever a run is created elsewhere, so an open list refreshes.
   refreshToken: 0,
+  // The run on screen as it is now, so its row in the list says the same.
+  shownRun: null,
+  setShownRun: (shownRun) => set({ shownRun }),
 
   open: (tab = 'research', runId = null) =>
     set((state) => ({ isOpen: true, tab, selectedRunId: runId, refreshToken: state.refreshToken + 1 })),

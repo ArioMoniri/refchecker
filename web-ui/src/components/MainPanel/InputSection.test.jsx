@@ -300,7 +300,7 @@ describe('InputSection when a check cannot start', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(reason)
     expect(field).toHaveValue('hello world')
-    expect(field).toHaveFocus()
+    await waitFor(() => expect(field).toHaveFocus())
     expect(field).toHaveAccessibleDescription(expect.stringContaining(reason))
     // The page still has its selection, so it does not go blank.
     expect(mocks.clearSelection).not.toHaveBeenCalled()

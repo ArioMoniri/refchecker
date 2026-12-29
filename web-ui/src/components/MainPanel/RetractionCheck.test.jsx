@@ -35,17 +35,17 @@ describe('RetractionCheck — R33 styling + R52 idle↔busy stability', () => {
     const idleGeom = geom(pill)
     // The longest real label (25 chars) is reserved by the sizer so the label
     // slot is never undersized (no `ch` jump).
-    expect(sizerLabels()).toContain('No retractions — re-check')
+    expect(sizerLabels()).toContain('None retracted — re-check')
 
     fireEvent.click(pill)
     await waitFor(() => expect(pill.querySelector('.animate-spin')).toBeTruthy())
     // R52: geometry byte-for-byte identical busy vs idle; sizer still reserving.
     expect(geom(pill)).toEqual(idleGeom)
-    expect(sizerLabels()).toContain('No retractions — re-check')
+    expect(sizerLabels()).toContain('None retracted — re-check')
   })
 
   it('a clean result recolors the pill to status-success but keeps identical geometry', async () => {
-    getCheckRetractions.mockResolvedValue({ data: { results: [], with_doi: 2 } })
+    getCheckRetractions.mockResolvedValue({ data: { results: [{ index: 1, doi: '10.5555/a', status: 'clean' }, { index: 2, doi: '10.5555/b', status: 'clean' }], with_doi: 2 } })
     render(<RetractionCheck checkId={CHECK_ID} references={refsWithDoi} />)
     const pill = screen.getByRole('button')
     const idleGeom = geom(pill)
@@ -54,6 +54,26 @@ describe('RetractionCheck — R33 styling + R52 idle↔busy stability', () => {
     // Color reports status; geometry never changed (R52).
     expect(pill.style.backgroundColor).toBe('var(--status-success-fill)')
     expect(geom(pill)).toEqual(idleGeom)
+  })
+
+  it('never reads as clean when no reference could be checked', async () => {
+    getCheckRetractions.mockResolvedValue({ data: { results: [{ index: 1, doi: '10.5555/a', status: 'unknown', lookup_failed: 'offline' }, { index: 2, status: 'no_doi' }] } })
+    render(<RetractionCheck checkId={CHECK_ID} references={refsWithDoi} />)
+    const pill = screen.getByRole('button')
+    fireEvent.click(pill)
+    expect(await screen.findByText(/No reference could be checked. 0 of 2/)).toHaveTextContent('1 had no DOI or arXiv id · 1 got no answer, run it again')
+    expect(pill.style.backgroundColor).toBe('var(--status-warning-fill)')
+    expect(pill).toHaveTextContent('Not checked — try again')
+  })
+
+  it('is not green when no reference has an identifier', async () => {
+    getCheckRetractions.mockResolvedValue({ data: { results: [{ index: 1, status: 'no_doi' }] } })
+    render(<RetractionCheck checkId={CHECK_ID} references={refsWithDoi} />)
+    const pill = screen.getByRole('button')
+    fireEvent.click(pill)
+    await screen.findByText(/No reference could be checked/)
+    expect(pill.style.backgroundColor).toBe('var(--outline-fill)')
+    expect(pill).toHaveTextContent('Not checked — try again')
   })
 })
 

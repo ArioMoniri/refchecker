@@ -107,3 +107,31 @@ def test_missing_check_is_404(add_ref_client):
     client, _captured = add_ref_client
     resp = client.post("/api/history/999/references", json={"title": "x"})
     assert resp.status_code == 404
+
+
+def test_undo_returns_what_the_paper_says_and_accepts_a_duplicate(add_ref_client):
+    """Undo of Remove: same uid, same bibliography text, even for a repeated work."""
+    client, captured = add_ref_client
+    kept = {"original_reference": {"raw_text": "Roe J. BERT Pretraining."}, "citation_contexts": [{"sentence": "As shown [2]."}]}
+    resp = _post(client, {
+        "title": "BERT Pretraining", "uid": "r7", "insert_at_index": 0, "cited_url": "https://example.org/a",
+        "from_paper": {**kept, "status": "verified", "errors": "not a field the paper gives"},
+    })
+    assert resp.status_code == 200
+    first = captured["replaced"][0]
+    assert first["uid"] == "r7" and first["cited_url"] == "https://example.org/a"
+    assert {k: first[k] for k in kept} == kept
+    assert (first["status"], first["errors"], first["suggestions"]) == ("pending", [], [])
+
+
+def test_duplicate_names_the_number_on_screen(add_ref_client, monkeypatch):
+    """Stored numbers have gaps after a removal; the screen counts rows."""
+    from backend import main as backend_main
+
+    async def _refs(check_id, user_id=None):
+        return [{"id": "a", "index": 1, "title": "First"}, {"id": "c", "index": 3, "title": "Third"}]
+
+    monkeypatch.setattr(backend_main.db, "get_check_references", _refs)
+    client, _ = add_ref_client
+    body = _post(client, {"title": "third"}).json()
+    assert body["existing_index"] == 2 and "[2]" in body["message"]

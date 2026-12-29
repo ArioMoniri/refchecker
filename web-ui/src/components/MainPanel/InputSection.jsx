@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Button from '../common/Button'
 import Notice from '../common/Notice'
 import SegmentedControl from '../common/SegmentedControl'
@@ -13,6 +13,9 @@ import { watermarkRequestValues } from '../../stores/useWatermarkStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useFileUpload } from '../../hooks/useFileUpload'
 import * as api from '../../utils/api'
+import { errorText } from '../../utils/errorText'
+import { addBulkFiles, isZip, MAX_BATCH } from '../../utils/bulkFiles'
+import { openFiles, useInputRequestStore } from '../../stores/useInputRequestStore'
 import { logger } from '../../utils/logger'
 import { getConfigApiKey } from '../../utils/llmRequestFields'
 import lazyPanel from '../common/lazyPanel'
@@ -123,8 +126,7 @@ export default function InputSection() {
     if (submitError) formRef.current?.querySelector('[data-check-input], #check-error')?.focus()
   }, [submitError])
   const failToStart = (error, fallback) => {
-    const detail = error?.response?.data?.detail
-    setSubmitError({ text: (typeof detail === 'string' && detail) || error?.message || fallback })
+    setSubmitError({ text: error ? errorText(error) : fallback })
   }
   
   const { 
@@ -144,37 +146,40 @@ export default function InputSection() {
   
   const fileUpload = useFileUpload()
 
-  // Drag-drop on the whole window + "Open With → RefChecker" from the OS
-  // both push the file in via this DOM event so we don't duplicate the
-  // submit pipeline.
+  const [bulkMessages, setBulkMessages] = useState([])
+  const addFiles = useCallback((files) => {
+    const next = addBulkFiles(bulkFiles, files)
+    setBulkFiles(next.files)
+    setBulkMessages(next.messages)
+  }, [bulkFiles])
+
+  // A paper handed over from elsewhere: a drop on the window, "Open with", a
+  // similar paper. One paper starts at once; several wait in the Bulk list.
+  const request = useInputRequestStore(s => s.request)
+  const takeRequest = useInputRequestStore(s => s.take)
   useEffect(() => {
-    const onOpenFile = (e) => {
-      const f = e.detail?.file
-      if (!f) return
-      setInputMode('file')
-      const ok = fileUpload.handleFile(f)
-      // Flag for auto-submit once the file lands in state. We don't call
-      // handleSubmit synchronously because the new file isn't yet
-      // visible in the closure.
-      if (ok) setPendingAutoSubmit(true)
-    }
-    window.addEventListener('refchecker:open-file', onOpenFile)
-
-    const onCheckUrl = (e) => {
-      const url = e.detail?.url
-      if (!url) return
+    if (!request) return
+    takeRequest()
+    setSubmitError(null)
+    if (request.url) {
       setInputMode('url')
-      setInputValue(url)
-      setPendingAutoSubmit(true)
+      setInputValue(request.url)
+      setPendingAutoSubmit('url')
+      return
     }
-    window.addEventListener('refchecker:check-url', onCheckUrl)
-
-    return () => {
-      window.removeEventListener('refchecker:open-file', onOpenFile)
-      window.removeEventListener('refchecker:check-url', onCheckUrl)
+    const { files } = request
+    const fillingList = inputMode === 'bulk' && bulkMode === 'files' && !researchExport
+    if (files.length > 1 || isZip(files[0].name) || fillingList) {
+      setInputMode('bulk')
+      setBulkMode('files')
+      setResearchExport(false)
+      addFiles(files)
+      return
     }
+    setInputMode('file')
+    if (fileUpload.handleFile(files[0])) setPendingAutoSubmit('file')
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [request])
 
   const handleSubmit = async () => {
     // Validate input
@@ -197,7 +202,7 @@ export default function InputSection() {
     try {
       // Get selected LLM configs
       const config = getSelectedExtractionConfig?.() || getSelectedConfig()
-      const hallucinationConfig = getSelectedHallucinationConfig?.() || config
+      const hallucinationConfig = getSelectedHallucinationConfig?.() || null
       
       // Sanitize URL input to handle duplicated URLs (e.g., from double paste)
       const sanitizedUrl = inputMode === 'url' ? sanitizeUrlInput(inputValue) : null
@@ -318,7 +323,7 @@ export default function InputSection() {
   // closures don't reference it before its declaration (React Compiler flags
   // use-before-declare even though the effect only fires post-mount).
   useEffect(() => {
-    if (pendingAutoSubmit && fileUpload.file && !isSubmitting) {
+    if (pendingAutoSubmit === 'file' && fileUpload.file && !isSubmitting) {
       setPendingAutoSubmit(false)
       handleSubmit()
     }
@@ -326,7 +331,7 @@ export default function InputSection() {
   }, [pendingAutoSubmit, fileUpload.file, isSubmitting])
 
   useEffect(() => {
-    if (pendingAutoSubmit && inputMode === 'url' && inputValue && !isSubmitting) {
+    if (pendingAutoSubmit === 'url' && inputMode === 'url' && inputValue && !isSubmitting) {
       setPendingAutoSubmit(false)
       handleSubmit()
     }
@@ -351,7 +356,7 @@ export default function InputSection() {
 
     try {
       const config = getSelectedExtractionConfig?.() || getSelectedConfig()
-      const hallucinationConfig = getSelectedHallucinationConfig?.() || config
+      const hallucinationConfig = getSelectedHallucinationConfig?.() || null
       const { addToHistory } = useHistoryStore.getState()
       const keyStore = useKeyStore.getState()
       const llmKey = getConfigApiKey(keyStore, config)
@@ -452,6 +457,7 @@ export default function InputSection() {
       // Clear bulk inputs
       setBulkUrls('')
       setBulkFiles([])
+      setBulkMessages([])
 
     } catch (error) {
       logger.error('InputSection', 'Failed to start bulk check', error)
@@ -503,11 +509,7 @@ export default function InputSection() {
     if (files.length === 0) return
     e.preventDefault()
     e.stopPropagation()
-    // Route through the same custom event GlobalDropZone uses so the
-    // existing onOpenFile listener handles state + auto-submit.
-    window.dispatchEvent(new CustomEvent('refchecker:open-file', {
-      detail: { file: files[0], sourceLabel: files[0].name },
-    }))
+    openFiles(files)
   }
 
   const canSubmit = !isChecking && !isComplete && inputMode !== 'bulk'
@@ -643,7 +645,9 @@ export default function InputSection() {
             bulkUrls={bulkUrls}
             setBulkUrls={setBulkUrls}
             bulkFiles={bulkFiles}
-            setBulkFiles={setBulkFiles}
+            onAddFiles={addFiles}
+            messages={bulkMessages}
+            setBulkFiles={(files) => { setBulkFiles(files); setBulkMessages([]) }}
             disabled={isChecking}
           />
         )}
@@ -672,7 +676,7 @@ export default function InputSection() {
             onClick={handleBulkSubmit}
             loading={isSubmitting}
             disabled={
-              (bulkMode === 'urls' && !bulkUrls.trim()) ||
+              (bulkMode === 'urls' && (!bulkUrls.trim() || bulkUrls.split('\n').filter(u => u.trim()).length > MAX_BATCH)) ||
               (bulkMode === 'files' && bulkFiles.length === 0)
             }
           >

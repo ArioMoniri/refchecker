@@ -1,29 +1,9 @@
 import { useState, useCallback, useRef } from 'react'
 import { logger } from '../utils/logger'
+import { isPaperFile, PAPER_EXTENSIONS } from '../utils/bulkFiles'
 import { formatFileSize } from '../utils/formatters'
 
 const MAX_FILE_SIZE = 200 * 1024 * 1024 // 200MB
-const ALLOWED_TYPES = [
-  'application/pdf',
-  'text/plain',
-  'text/x-tex',
-  'application/x-tex',
-  'application/x-latex',
-  'application/x-bibtex',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // docx
-  'application/vnd.oasis.opendocument.text', // odt
-  'application/rtf',
-  'text/markdown',
-  'text/html',
-]
-// Accepted by the upload endpoint directly (.pdf/.txt/.tex/.bib/.bbl) or
-// converted to text server-side before being routed through the pipeline
-// (.docx/.odt/.rtf/.md/.html — see backend _maybe_convert_to_text).
-const ALLOWED_EXTENSIONS = [
-  '.pdf', '.txt', '.tex', '.latex', '.bib', '.bbl',
-  '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
-]
-
 /**
  * Hook for file upload with drag-and-drop support
  * @returns {object} File upload state and handlers
@@ -42,15 +22,8 @@ export function useFileUpload() {
       return msg
     }
 
-    // Check extension
-    const fileName = file.name.toLowerCase()
-    const hasValidExtension = ALLOWED_EXTENSIONS.some(ext => fileName.endsWith(ext))
-    
-    // Check MIME type (be lenient since some systems don't set it correctly)
-    const hasValidType = ALLOWED_TYPES.includes(file.type) || file.type === ''
-    
-    if (!hasValidExtension && !hasValidType) {
-      const msg = `Invalid file type. Allowed: PDF, DOCX, ODT, RTF, TXT, TEX, LaTeX, BibTeX (.bib/.bbl), Markdown, HTML`
+    if (!isPaperFile(file.name)) {
+      const msg = `${file.name} is not a format RefChecker reads. Use PDF, DOCX, ODT, RTF, TXT, TeX, BibTeX (.bib, .bbl), Markdown or HTML.`
       logger.warn('useFileUpload', msg)
       return msg
     }
@@ -131,8 +104,8 @@ export function useFileUpload() {
     handleDragOver,
     handleDrop,
     handleInputChange,
-    // Direct File ingest. Used by the Tauri `refchecker:open-file`
-    // listener in InputSection — that path hands us a Blob/File built
+    // Direct File ingest. Used by the Tauri file hand-over
+    // in InputSection — that path hands us a Blob/File built
     // from a dropped path, NOT a DOM drag event, so `handleDrop`
     // (which expects e.dataTransfer) doesn't fit. The hook always had
     // this internally but never exported it, leaving every Tauri-side
@@ -141,6 +114,6 @@ export function useFileUpload() {
     handleFile,
     clearFile,
     maxFileSize: MAX_FILE_SIZE,
-    allowedExtensions: ALLOWED_EXTENSIONS,
+    allowedExtensions: PAPER_EXTENSIONS,
   }
 }

@@ -1,3 +1,4 @@
+import { errorText } from '../utils/errorText'
 import { useEffect, useRef, useState } from 'react'
 import { useDebugStore } from '../stores/useDebugStore'
 import { useAuthStore } from '../stores/useAuthStore'
@@ -55,7 +56,7 @@ export default function DebugPanel() {
       await clearCache()
       setNotice({ tone: 'success', text: 'The verification cache is empty.' })
     } catch (err) {
-      setNotice({ tone: 'error', text: `Couldn't clear the cache. ${err.response?.data?.detail || err.message}` })
+      setNotice({ tone: 'error', text: `Couldn't clear the cache. ${errorText(err)}` })
     } finally {
       setClearing(null)
     }
@@ -76,7 +77,7 @@ export default function DebugPanel() {
       // Reload to refresh history panel
       window.location.reload()
     } catch (err) {
-      setNotice({ tone: 'error', text: `Couldn't clear the data. ${err.response?.data?.detail || err.message}` })
+      setNotice({ tone: 'error', text: `Couldn't clear the data. ${errorText(err)}` })
     } finally {
       setClearing(null)
     }

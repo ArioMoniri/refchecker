@@ -23,11 +23,11 @@ def test_failed_lookup_is_asked_again_and_keeps_an_earlier_result(tmp_path, issu
         db = Database(str(tmp_path / 'library.db'))
         await db.init_db()
         failed = {**WORK, 'status': 'unverified', 'errors': [issue]}
-        assert await db.upsert_verified_reference(failed)
+        assert await db.upsert_verified_reference(failed, check_id=1)
         assert await db.count_verified_references() == 1      # listed
         assert await db.lookup_verified_reference(WORK) is None  # not reused
-        await db.upsert_verified_reference({**WORK, 'status': 'verified', 'errors': []})
-        await db.upsert_verified_reference(failed)
+        await db.upsert_verified_reference({**WORK, 'status': 'verified', 'errors': []}, check_id=2)
+        await db.upsert_verified_reference(failed, check_id=3)
         row = await db.lookup_verified_reference(WORK)
         assert row['status'] == 'verified' and row['times_seen'] == 3
     asyncio.run(run())

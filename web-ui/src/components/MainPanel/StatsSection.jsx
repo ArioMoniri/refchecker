@@ -250,11 +250,14 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
   const handleExport = (format) => {
     setShowExportMenu(false)
     setExportMessage('')
+    // The file says what the page shows: the same verdicts, and no issue for a
+    // difference the citation style allows.
+    const shown = styleFilteredReferences.map(r => ({ ...r, status: getEffectiveReferenceStatus(r, true) }))
     const sortedRefs = sortReferencesForExport(
-      exportMode === 'original' ? references.map(asCitedReference) : references, sortMode,
+      exportMode === 'original' ? shown.map(asCitedReference) : shown, sortMode,
     )
 
-    // 'diff' mode short-circuits format: there are only two file shapes
+    // 'diff' mode short-circuits format: the menu offers only two file shapes
     // (markdown and csv) that make sense for a side-by-side report.
     if (exportMode === 'diff') {
       if (format === 'csv') {
@@ -286,7 +289,19 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
         `${baseFilename}-corrections-only.${extension}`, mime)
       return
     }
-    const data = { paperTitle, paperSource, stats, references: correctedRefs }
+    const { references: perVerdict, issues } = summaryCounts
+    const shownStats = {
+      total_refs: totalRefs,
+      refs_verified: perVerdict.verified,
+      refs_with_errors: perVerdict.errors,
+      refs_with_warnings_only: perVerdict.warnings,
+      unverified_count: perVerdict.unverified,
+      hallucination_count: perVerdict.hallucinated,
+      errors_count: issues.errors,
+      warnings_count: issues.warnings,
+      suggestions_count: issues.suggestions,
+    }
+    const data = { paperTitle, paperSource, stats: shownStats, references: correctedRefs }
 
     switch (format) {
       case 'markdown':
@@ -325,7 +340,7 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
   // writes — regardless of the "What to export" selector, so a wrong as-cited
   // value is never pushed into the user's library.
   const correctedRefsForZotero = () => (
-    sortReferencesForExport(references, sortMode).map(applyReferenceCorrections)
+    sortReferencesForExport(styleFilteredReferences, sortMode).map(applyReferenceCorrections)
   )
 
   // RIS download of those same entries: the universal reference-manager
@@ -406,7 +421,7 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
               {/* Capped and truncated: with four or five filters active the
                   label would otherwise crowd out the left-hand badges. */}
               <span className="truncate">
-                Filtered: {statusFilter.join(', ')}
+                Filtered: {statusFilter.map(id => VERDICTS[id]?.label || id).join(', ')}
               </span>
               <Icon name="close" size={14} />
             </button>
@@ -468,6 +483,7 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
               </div>
               <MenuSeparator />
               <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('markdown')}>Markdown (.md)</MenuItem>
+              {exportMode !== 'diff' && <>
               <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('text')}>Plain Text (.txt)</MenuItem>
               <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('bibtex')}>BibTeX (.bib)</MenuItem>
               <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('ris')} hint="For Zotero, EndNote, Mendeley, Rayyan, Papers and RefWorks">RIS (.ris)</MenuItem>
@@ -479,6 +495,7 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
                 Send to Zotero
               </MenuItem>
               <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('jsonl')}>JSONL (.jsonl)</MenuItem>
+              </>}
               <MenuItem icon={<Icon name="download" />} onClick={() => handleExport('csv')}>CSV (.csv)</MenuItem>
             </GlassMenu>
           </div>
@@ -516,7 +533,7 @@ export default function StatsSection({ stats, isComplete, runStatus = isComplete
             </button>
           )
         })}
-        <span className="rc-verdict-total">of {processedRefs}</span>
+        {processedRefs > 0 && <span className="rc-verdict-total">of {processedRefs}</span>}
       </div>
       {(hiddenByStyle > 0 || alsoElsewhere > 0) && (
         <p className="rc-hint mt-2">

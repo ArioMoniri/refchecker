@@ -190,6 +190,7 @@ export const getCheckDetail = (id) => api.get(`/history/${id}`).then((response) 
 ))
 export const deleteCheck = (id) => api.delete(`/history/${id}`)
 export const updateCheckLabel = (id, label) => api.patch(`/history/${id}`, { custom_label: label })
+export const deleteBatch = (batchId) => api.delete(`/batch/${batchId}`)
 export const updateBatchLabel = (batchId, label) => api.patch(`/batch/${batchId}`, { batch_label: label })
 // R26: share the whole batch with a team (team_id 0 unshares) via the extended PATCH.
 export const shareBatchWithTeam = (batchId, teamId) =>
@@ -311,6 +312,9 @@ export const listSeenReferences = (limit = 200, offset = 0, q = null) =>
 // global Seen-References cache. Idempotent; returns {added, times_seen}.
 export const addSeenReference = (reference, checkId = null, paperTitle = null) =>
   api.post('/references/seen', { reference, check_id: checkId, paper_title: paperTitle })
+// Whether the library holds this reference: { in_library, times_seen }.
+export const lookupSeenReference = (reference) =>
+  api.post('/references/seen/lookup', { reference })
 // Journal/venue metadata for the venue-name hover (OpenAlex /sources + DOAJ
 // guidelines). Soft-fails to { available: false }; never fabricates.
 export const getVenueProfile = ({ venue_id = null, issn = null, venue_name = null } = {}) =>
@@ -416,7 +420,7 @@ export const publishCheck = (checkId, { adapter = 'github_gist', token = '', pub
   api.post(`/export/${checkId}/publish`, {
     adapter, token, public: isPublic, include, corrections, summary,
     filtered_refs: Array.isArray(filteredRefs) && filteredRefs.length ? filteredRefs : undefined,
-  }, { timeout: 30000 })
+  }, { timeout: 90000 })
 // Citation health + retraction (real signals).
 export const getCheckHealth = (checkId) => api.get(`/check/${checkId}/health`, { timeout: 15000 })
 export const getCheckRetractions = (checkId) => api.get(`/check/${checkId}/retractions`, { timeout: 120000 })
@@ -642,6 +646,7 @@ export default {
   getCheckDetail,
   deleteCheck,
   updateCheckLabel,
+  deleteBatch,
   updateBatchLabel,
   recheck,
   createWebSocket,

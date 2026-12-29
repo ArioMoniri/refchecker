@@ -1,5 +1,8 @@
 import { useCallback, useRef, useState } from 'react'
 import { fetchOpenReviewList } from '../../utils/api'
+import { MAX_BATCH } from '../../utils/bulkFiles'
+import { errorText } from '../../utils/errorText'
+import Notice from '../common/Notice'
 import Icon from '../common/Icon'
 import SegmentedControl from '../common/SegmentedControl'
 
@@ -13,46 +16,23 @@ export default function BulkInputZone({
   setBulkUrls,
   bulkFiles,
   setBulkFiles,
+  onAddFiles,
+  messages = [],
   disabled,
 }) {
   const fileInputRef = useRef(null)
 
   const handleFileChange = useCallback((e) => {
-    const files = Array.from(e.target.files || [])
-    // Filter to only supported file types
-    const validFiles = files.filter(f => {
-      const ext = f.name.toLowerCase()
-      return ext.endsWith('.pdf') || ext.endsWith('.txt') ||
-             ext.endsWith('.tex') || ext.endsWith('.latex') ||
-             ext.endsWith('.bib') || ext.endsWith('.bbl') ||
-             ext.endsWith('.docx') || ext.endsWith('.odt') ||
-             ext.endsWith('.rtf') ||
-             ext.endsWith('.md') || ext.endsWith('.markdown') ||
-             ext.endsWith('.html') || ext.endsWith('.htm') ||
-             ext.endsWith('.zip')
-    })
-    setBulkFiles(prev => [...prev, ...validFiles].slice(0, 50)) // Max 50 files
-  }, [setBulkFiles])
+    onAddFiles(Array.from(e.target.files || []))
+    // Without this the browser stays silent when the same file is picked again.
+    e.target.value = ''
+  }, [onAddFiles])
 
   const handleDrop = useCallback((e) => {
     e.preventDefault()
     e.stopPropagation()
-    if (disabled) return
-    
-    const files = Array.from(e.dataTransfer?.files || [])
-    const validFiles = files.filter(f => {
-      const ext = f.name.toLowerCase()
-      return ext.endsWith('.pdf') || ext.endsWith('.txt') ||
-             ext.endsWith('.tex') || ext.endsWith('.latex') ||
-             ext.endsWith('.bib') || ext.endsWith('.bbl') ||
-             ext.endsWith('.docx') || ext.endsWith('.odt') ||
-             ext.endsWith('.rtf') ||
-             ext.endsWith('.md') || ext.endsWith('.markdown') ||
-             ext.endsWith('.html') || ext.endsWith('.htm') ||
-             ext.endsWith('.zip')
-    })
-    setBulkFiles(prev => [...prev, ...validFiles].slice(0, 50))
-  }, [disabled, setBulkFiles])
+    if (!disabled) onAddFiles(Array.from(e.dataTransfer?.files || []))
+  }, [disabled, onAddFiles])
 
   const handleDragOver = useCallback((e) => {
     e.preventDefault()
@@ -60,8 +40,8 @@ export default function BulkInputZone({
   }, [])
 
   const removeFile = useCallback((index) => {
-    setBulkFiles(prev => prev.filter((_, i) => i !== index))
-  }, [setBulkFiles])
+    setBulkFiles(bulkFiles.filter((_, i) => i !== index))
+  }, [bulkFiles, setBulkFiles])
 
   const clearAllFiles = useCallback(() => {
     setBulkFiles([])
@@ -84,7 +64,7 @@ export default function BulkInputZone({
       const res = await fetchOpenReviewList(venue, orStatus)
       const data = res.data
       const all = data.papers || []
-      const limited = all.slice(0, 50) // existing batch endpoint cap
+      const limited = all.slice(0, MAX_BATCH)
       setBulkUrls(limited.join('\n'))
       setOrResult({
         count: all.length,
@@ -92,7 +72,7 @@ export default function BulkInputZone({
         display_name: data.display_name,
       })
     } catch (e) {
-      setOrError(e.response?.data?.detail || e.message || 'Failed to fetch')
+      setOrError(errorText(e))
     } finally {
       setOrFetching(false)
     }
@@ -113,7 +93,7 @@ export default function BulkInputZone({
       {bulkMode === 'urls' && (
         <div>
           {/* OpenReview venue scanner — replaces the textarea with the
-              fetched list (capped at 50, the batch limit). */}
+              fetched list (capped at the batch limit). */}
           <fieldset className="mb-4">
             <legend className="rc-label mb-1">Scan an OpenReview venue</legend>
             <div className="flex gap-2 items-center flex-wrap">
@@ -154,7 +134,7 @@ export default function BulkInputZone({
                 {orResult.display_name}: fetched {orResult.count} papers,
                 loaded {orResult.used} into the list below
                 {orResult.count > orResult.used && (
-                  <> (50 at a time; run more batches to cover the rest)</>
+                  <> (one batch holds at most {MAX_BATCH})</>
                 )}
                 .
               </div>
@@ -176,8 +156,8 @@ export default function BulkInputZone({
               style={{ color: 'var(--color-text-muted)' }}
             >
               {urlCount} paper{urlCount !== 1 ? 's' : ''} to check
-              {urlCount > 1000 && (
-                <span style={{ color: 'var(--color-warning)' }}> (max 1000, will be truncated)</span>
+              {urlCount > MAX_BATCH && (
+                <span role="alert" style={{ color: 'var(--color-error)' }}>. One batch holds at most {MAX_BATCH}: remove {urlCount - MAX_BATCH}.</span>
               )}
             </p>
           )}
@@ -211,9 +191,12 @@ export default function BulkInputZone({
               className="text-sm mt-1"
               style={{ color: 'var(--color-text-muted)' }}
             >
-              PDF, TXT, TeX, BibTeX, DOCX, Markdown, HTML: up to 50 files, or a ZIP archive
+              PDF, DOCX, ODT, RTF, TXT, TeX, BibTeX, Markdown or HTML, up to {MAX_BATCH} files of 25 MB each, or one ZIP archive
             </p>
           </div>
+          {messages.length > 0 && (
+            <Notice tone="warning" className="mt-3">{messages.join(' ')}</Notice>
+          )}
 
           {/* File list */}
           {bulkFiles.length > 0 && (

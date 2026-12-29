@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { buildReferenceSummary, computeReferenceStats, getEffectiveReferenceStatus, llmFoundMetadataMatchesCitation } from './referenceStatus'
+import { applyStatusFilter, buildReferenceSummary, computeReferenceStats, getEffectiveReferenceStatus, llmFoundMetadataMatchesCitation } from './referenceStatus'
 
 describe('referenceStatus', () => {
   it('treats LLM-found matching metadata as verified, not hallucinated', () => {
@@ -289,5 +289,32 @@ describe('a reference without a result is never a pass', () => {
     expect(stats).toMatchObject({ totalProcessed: 2, verified: 1, withoutResult: 4 })
     const summary = buildReferenceSummary({ references, isComplete: true })
     expect(summary).toMatchObject({ totalRefs: 5, processedRefs: 2 })
+  })
+})
+
+describe('Summary chips', () => {
+  const issue = (error_type) => ({ error_type, error_details: 'x' })
+  const references = [
+    { status: 'verified' },
+    { status: 'warning', warnings: [issue('year')] },
+    { status: 'error', errors: [issue('author')], warnings: [issue('year')], suggestions: [issue('venue')] },
+    { status: 'unverified', errors: [issue('unverified')] },
+    { status: 'unverified', errors: [issue('api_failure')] },
+    { status: 'hallucination', errors: [issue('unverified')], hallucination_assessment: { verdict: 'LIKELY' } },
+    { status: 'hallucination', errors: [], hallucination_assessment: { verdict: 'LIKELY' } },
+    { status: 'suggestion', suggestions: [issue('venue')] },
+    { status: 'pending' },
+  ]
+
+  it.each([true, false])('list exactly as many references as they count (complete: %s)', (complete) => {
+    const counts = buildReferenceSummary({ references, isComplete: complete }).references
+    const listed = (filter) => applyStatusFilter(references, [filter], complete).length
+    expect({
+      verified: listed('verified'), errors: listed('error'), warnings: listed('warning'),
+      suggestions: listed('suggestion'), unverified: listed('unverified'), hallucinated: listed('hallucination'),
+    }).toEqual({
+      verified: counts.verified, errors: counts.errors, warnings: counts.warnings,
+      suggestions: counts.suggestions, unverified: counts.unverified, hallucinated: counts.hallucinated,
+    })
   })
 })

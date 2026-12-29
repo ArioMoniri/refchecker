@@ -5,6 +5,7 @@ import { useActionGrid } from './ActionPanelGrid'
 import { getArticleSummary, postArticleChat, postReferenceFulltext } from '../../utils/api'
 import { useConfigStore } from '../../stores/useConfigStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
+import { errorText } from '../../utils/errorText'
 import Button from '../common/Button'
 import IconButton from '../common/IconButton'
 import LabelSizer from '../common/LabelSizer'
@@ -168,7 +169,7 @@ function ReferenceGroundingBanner({ grounding, fetching, hasFullText }) {
     ? 'this reference’s abstract'
     : grounding === 'claim'
       ? 'this reference’s one-line claim (TL;DR)'
-      : 'this reference’s title and metadata only'
+      : 'this reference’s title and metadata'
   return (
     <div className="text-xs mt-2 mb-2 rounded-md px-2.5 py-1.5"
       style={{ color: 'var(--color-warning)', background: 'var(--color-bg-tertiary)', border: '1px solid var(--color-warning)' }}>
@@ -256,7 +257,11 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
         // Honest fallback: keep the TL;DR disclaimer verbatim, never fabricate.
         if (!cancelled) setRefFullText({ fetching: false, fullText: null, done: true })
       })
-    return () => { cancelled = true }
+    // Closed before the answer: the next opening asks again.
+    return () => {
+      cancelled = true
+      setRefFullText(prev => (prev.done ? prev : { fetching: false, fullText: null, done: false }))
+    }
     // refIdentityKey changes only when the reference itself changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isRefMode, checkId, refIdentityKey])
@@ -316,7 +321,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
       const res = await getArticleSummary(checkId, summaryConfigPayload())
       setSum({ loading: false, data: res.data, error: null })
     } catch (e) {
-      setSum({ loading: false, data: null, error: e?.response?.data?.detail || e?.message || 'Summarize failed' })
+      setSum({ loading: false, data: null, error: errorText(e) })
     } finally {
       // Summarize spends LLM tokens — nudge the live LLM usage badge to refresh
       // immediately instead of waiting for its next poll (R47).
@@ -345,7 +350,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
       setMessages([...nextMessages, { role: 'assistant', content: d.answer || '' }])
       setChat({ loading: false, error: null })
     } catch (e) {
-      setChat({ loading: false, error: e?.response?.data?.detail || e?.message || 'Chat failed' })
+      setChat({ loading: false, error: errorText(e) })
     } finally {
       // Chat spends LLM tokens — refresh the live LLM usage badge right away
       // so the per-flow breakdown ticks up during follow-ups (R47).
@@ -382,7 +387,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
               {isRefMode && hasChatModel && <ReferenceGroundingBanner grounding={refContext.grounding} fetching={refFullText.fetching} hasFullText={hasRefFullText} />}
               {!hasChatModel && <NoModelEmptyState verb="summarize" />}
               {hasChatModel && !summary && (
-                <Button size="pill" variant="outline" onClick={runSummary} loading={sum.loading}>
+                <Button size="pill" variant="outline" onClick={runSummary} loading={sum.loading} disabled={refFullText.fetching}>
                   <LabelSizer candidates={[
                     'Summarizing…',
                     isRefMode ? 'Summarize this reference' : 'Summarize this article',
@@ -473,7 +478,7 @@ export default function ArticleAssistant({ checkId, reference = null, label = nu
                     resize Send; the spinner shows in its icon slot while sending,
                     and the label width is reserved (BUTTON_DESIGN §3.4d). */}
                 <Button size="pill" variant="primary" onClick={sendChat} loading={chat.loading}
-                  disabled={!input.trim() || !hasChatModel}
+                  disabled={!input.trim() || !hasChatModel || refFullText.fetching}
                   style={{ minWidth: 64 }}>
                   <LabelSizer candidates={['Send', 'Sending…']}>{chat.loading ? 'Sending…' : 'Send'}</LabelSizer>
                 </Button>

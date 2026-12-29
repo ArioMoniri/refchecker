@@ -314,6 +314,8 @@ describe('workspace', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Upload the full text for these references' }))
     expect(within(dialog).getByRole('tab', { name: /References/ })).toHaveAttribute('aria-selected', 'true')
     expect(within(dialog).getByRole('button', { name: /could not check$/ })).toHaveAttribute('aria-pressed', 'true')
+    // The control the link promises is on screen, not inside a closed row.
+    expect(within(dialog).getByRole('button', { name: 'Upload the full text' })).toBeInTheDocument()
   })
 
   it('shows why a claim has no result, and what a failed model call left undone', async () => {
