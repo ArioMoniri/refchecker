@@ -8,6 +8,7 @@ of a normal run. Settings, all from the environment:
 ``RUN_SIGNAL_AFTER``  SIGTERM at the start of this lookup (``RUN_SIGNALS=2``: twice)
 ``RUN_DELAY``         seconds per lookup
 ``RUN_WORKERS``       papers at a time (default 1)
+``RUN_DOWN``          host that answers with HTTP 503
 """
 
 import json
@@ -62,6 +63,8 @@ def answer(url):
     parts = urlsplit(url)
     query = {key: values[0] for key, values in parse_qs(parts.query).items()}
     host, path = parts.hostname or '', unquote(parts.path)
+    if host == os.environ.get('RUN_DOWN'):
+        return 503, {}
     if host == 'api.crossref.org':
         paper = re.fullmatch(r'/works/10\.5555/paper\.(\d+)', path)
         if paper:

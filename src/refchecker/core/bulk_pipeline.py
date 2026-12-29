@@ -189,6 +189,12 @@ class BulkVerificationCache:
             if trace:
                 self._traces[entry] = trace
 
+    def update(self, other: 'BulkVerificationCache') -> None:
+        """Take over the results of *other*, which are newer."""
+        with self._lock:
+            self._cache.update(other._cache)
+            self._traces.update(other._traces)
+
     def holds(self, reference: Dict[str, Any]) -> bool:
         """True when :meth:`get` would answer. Not counted as a lookup."""
         key = _normalize_cache_key(reference)
@@ -794,9 +800,12 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
     if research_run is not None and research_run.export is not None and research_run.retry_indeterminate:
         # Before new papers: re-ask the sources that could not answer for
         # references of papers already in the export.
+        # Results of an earlier session may hold the failed answers, so they are not used here.
+        asked_again = BulkVerificationCache()
         _retry_indeterminate_references(
-            config, research_run, verification_cache, hallucination_pool, debug_mode=debug_mode,
+            config, research_run, asked_again, hallucination_pool, debug_mode=debug_mode,
         )
+        verification_cache.update(asked_again)
 
     if remaining == 0:
         announce('All papers already completed in checkpoint. Generating final report.')
@@ -806,9 +815,6 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
 
     out_of_time = False
     if remaining > 0:
-        # Process up to 3 papers concurrently. Higher values cause API rate-limit
-        # contention that negates the parallelism benefit. 3 workers provide good
-        # I/O overlap while keeping API call rates within limits.
         paper_worker_count = min(PAPER_WORKERS, remaining)
         # Per-API semaphores inside EnhancedHybridChecker now handle rate limiting
         # independently for each API, so we no longer need a global semaphore.

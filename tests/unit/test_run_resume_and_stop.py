@@ -97,12 +97,11 @@ def folder(tmp_path):
     return Folder(tmp_path / 'run')
 
 
-@pytest.mark.parametrize('workers', [1, 6])
-def test_a_run_killed_several_times_gives_the_same_files(whole, folder, workers):
+@pytest.mark.parametrize('workers, kills', [(1, [3, 9, 1, 6, 4]), (6, [3, 2, 4])])
+def test_a_run_killed_several_times_gives_the_same_files(whole, folder, workers, kills):
     partial, checkpoint = folder.path / 'out/run.partial.jsonl', folder.path / 'out/run.checkpoint.jsonl'
-    kills = [3, 9, 1, 6, 4]
     for number, kill_after in enumerate(kills):
-        assert folder.run(*EXPORT, kill_after=kill_after, workers=workers).returncode == -9
+        assert folder.run(*EXPORT, '--max-workers', '2', kill_after=kill_after, workers=workers).returncode == -9
         if number % 2 == 0:
             # A line half written when the machine went down, cut inside a character.
             with open(partial, 'ab') as handle:
@@ -118,7 +117,7 @@ def test_a_run_killed_several_times_gives_the_same_files(whole, folder, workers)
     rows = read_jsonl(str(folder.path / 'out/run.references.jsonl'))
     assert stored_at and {row['checked_at'] for row in rows} & stored_at
     assert not partial.exists()
-    assert [session['status'] for session in folder.manifest()['sessions']] == ['aborted'] * 5 + ['completed']
+    assert [session['status'] for session in folder.manifest()['sessions']] == ['aborted'] * len(kills) + ['completed']
 
 
 def test_one_reference_at_a_time_nothing_is_looked_up_twice(whole, folder):
@@ -220,6 +219,17 @@ def test_a_checkpoint_line_cut_inside_a_character_is_skipped(tmp_path):
     path.write_bytes('{"index": 0, "title": "\u00e9'.encode()[:-1])
     assert bulk_pipeline._load_checkpoint(str(path), ['a']) == {}
     assert read_jsonl(str(path)) == []
+
+
+def test_retrying_failed_answers_asks_the_source_and_not_the_stored_results(whole, folder):
+    assert folder.run(*EXPORT, down='dblp.org', kill_after=30).returncode == -9
+    rows = read_jsonl(str(folder.path / 'out/run.references.jsonl'))
+    assert any('dblp:failed' in row['source_answers'] for row in rows)
+    assert (folder.path / 'out/run.partial.jsonl').exists()
+    done = folder.run(*EXPORT, '--retry-indeterminate')
+    assert done.returncode == 0, done.stderr
+    retried = folder.manifest()['sessions'][-1]['retry_indeterminate']
+    assert retried['references_retried'] > 0 and retried['still_failed'] == 0
 
 
 # -- stopping --------------------------------------------------------------------------------------

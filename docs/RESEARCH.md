@@ -344,7 +344,7 @@ Run the same command again after a stop, a crash or a kill. Finished papers
 (`PREFIX.checkpoint.jsonl`) are skipped. Unfinished papers go on where they
 were: every reference is saved in `PREFIX.partial.jsonl` as soon as it is
 looked up, so only the references being looked up at that moment are looked up
-again. The files of a resumed run are the same as those of a run that was
+again (with the defaults at most 36: 6 papers with `--max-workers` 6 each). The files of a resumed run are the same as those of a run that was
 never stopped, apart from times and the order in which sources answered. A row
 keeps the time of its lookup (`checked_at`).
 
