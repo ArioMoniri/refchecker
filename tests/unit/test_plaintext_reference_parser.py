@@ -9,6 +9,7 @@ import unicodedata
 import pytest
 
 from refchecker.utils.plaintext_reference_parser import (
+    parse_citation_string,
     EXTRACTION_METHOD,
     dehyphenate_line_breaks,
     looks_like_author_list,
@@ -304,3 +305,136 @@ def test_labels_with_a_bracket_are_not_part_of_the_reference():
     refs = parse_plaintext_references(f'1) {_ENTRY_A}\n2) {_ENTRY_B}')
     assert [ref['title'] for ref in refs] == ['Outcomes of imaginary shunts in a cohort', 'Imaginary shunts revisited']
     assert [ref['bibitem_label'] for ref in refs] == ['1', '2']
+
+
+# -- reference styles that were read wrongly (author lists, visit dates, proceedings tails) --
+
+_NINETEEN = ('Roe, A., Doe, B., Alder, C., Birch, D., Cedar, E., Elm, F., Fir, G., Hazel, H., Ivy, I., Juniper, J., '
+             'Larch, K., Maple, L., Oak, M., Pine, N., Rowan, O., Spruce, P., Sorrel, Q., Teak, R., Willow, S., ')
+
+
+@pytest.mark.parametrize('mark', ['… ', '... ', '. . . ', '… & ', '…, ', '? '])
+def test_an_elided_author_list_is_marked_as_incomplete(mark):
+    ref = parse_citation_string(f'{_NINETEEN}{mark}Yew, Z. (2025). Imaginary Shunts Technical Report. J Example Stud, 3(2), 1-9.')
+    assert ref['title'] == 'Imaginary Shunts Technical Report'
+    assert ref['authors'][:2] == ['A. Roe', 'B. Doe'] and ref['authors'][-2:] == ['Z. Yew', 'et al'] and len(ref['authors']) == 21
+
+
+def test_an_elided_author_list_matches_the_full_one():
+    from refchecker.utils.text_utils import compare_authors
+    ref = parse_citation_string(f'{_NINETEEN}… Yew, Z. (2025). Imaginary Shunts Technical Report. J Example Stud, 3(2), 1-9.')
+    everyone = ref['authors'][:19] + ['Nora Extra', 'Paul Further', 'Zoe Yew']
+    assert compare_authors(ref['authors'], everyone)[0]
+    assert not compare_authors(ref['authors'], everyone[1:])[0]
+    assert compare_authors(['OpenShunt', 'A. Roe', 'et al'], ['OpenShunt Team', 'Ann Roe', 'Ben Doe'])[0]
+    assert not compare_authors(['OtherShunt', 'A. Roe', 'et al'], ['OpenShunt Team', 'Ann Roe', 'Ben Doe'])[0]
+
+
+@pytest.mark.parametrize('head,authors', [
+    ('OpenShunt, Roe, A., Doe, B., & Alder, C.', ['OpenShunt', 'A. Roe', 'B. Doe', 'C. Alder']),
+    ('roe, parth, & Doe, J. P.', ['parth roe', 'J. P. Doe']),
+    ('Roe, A., Doe, B., & al., et.', ['A. Roe', 'B. Doe', 'et al']),
+    ('Roe, C.-S., & Doe, J.', ['C.-S. Roe', 'J. Doe']),
+    ('Roe, M. E.& Doe, E. R.', ['M. E. Roe', 'E. R. Doe']),
+])
+def test_apa_author_lists_before_the_year(head, authors):
+    ref = parse_citation_string(f'{head} (2025). Parsing imaginary shunts with models. J Example Stud, 3(2), 1-9.')
+    assert (ref['title'], ref['authors'], ref['venue']) == ('Parsing imaginary shunts with models', authors, 'J Example Stud')
+
+
+def test_a_title_before_the_year_is_not_an_author_list():
+    ref = parse_citation_string('Imaginary shunts, a review of the fictional evidence, A. (2025). J Example Stud, 3(2), 1-9.')
+    assert 'Imaginary shunts' in ref['title']
+
+
+@pytest.mark.parametrize('text,authors,title,venue', [
+    ('A.T. Roe, M. Doe, H.M. Alder, Structural relations in imaginary metals. J. Example Phys. B 41, 81–89 (1990)',
+     ['A.T. Roe', 'M. Doe', 'H.M. Alder'], 'Structural relations in imaginary metals', 'J. Example Phys. B'),
+    ('A. Roe, C.N. Doé, (1012) twinning of fictional crystals. Example Mater. 57(18), 21–30 (2009)',
+     ['A. Roe', 'C.N. Doé'], '(1012) twinning of fictional crystals', 'Example Mater'),
+    ('A. Roe, J. Quinta da Doe, Twinning, slip and imaginary strain. Example Mater. 57(18), 21–30 (2009)',
+     ['A. Roe', 'J. Quinta da Doe'], 'Twinning, slip and imaginary strain', 'Example Mater'),
+    ('A. Roe, H. Alder, Structural relations in imaginary metals, Example Rev. B 41 (1990) 8127',
+     ['A. Roe', 'H. Alder'], 'Structural relations in imaginary metals', None),
+    ('A. Roe, T. Alder, The case for an imaginary algorithm, in: Proceedings of the 2020 Example Conference on Shunts, 2020, pp. 1–6.',
+     ['A. Roe', 'T. Alder'], 'The case for an imaginary algorithm', 'Proceedings of the 2020 Example Conference on Shunts'),
+    ('A. Roe, M. Doe, and H. Alder. Imaginary shunts, a review. J Example Stud, 3(2):1-9, 2019.',
+     ['A. Roe', 'M. Doe', 'H. Alder'], 'Imaginary shunts, a review', 'J Example Stud'),
+    ('A. Roe, W. J. Doe, and B. Alder, Annu. Rev. Exampl., 7, 83 (2020).', ['A. Roe', 'W. J. Doe', 'B. Alder'], '', None),
+])
+def test_author_lists_with_initials_first_and_commas(text, authors, title, venue):
+    ref = parse_citation_string(text)
+    assert (ref['authors'], ref['title']) == (authors, title)
+    assert venue is None or ref['venue'] == venue
+
+
+@pytest.mark.parametrize('tail,year', [
+    ('Sept. 2019. url: https://example.org/x (visited on 05/14/2025).', 2019), ('2019. https://example.org/x [Accessed 3 May 2024]', 2019),
+    ('2019. https://example.org/x. Last accessed on 15 April 2024.', 2019), ('https://example.org/x (accessed 11 May 2024).', 2024),
+])
+def test_the_visit_date_is_not_the_year_when_there_is_another(tail, year):
+    assert parse_citation_string(f'Roe, A. Imaginary shunts in a fictional cohort. J Example Stud, {tail}')['year'] == year
+
+
+@pytest.mark.parametrize('tail', [
+    'CIKM ’21. New York, NY, USA: Example Press, Oct. 2021, pp. 86–95.', 'Ed. by Anna Doe and Paul Alder. Varna, Bulgaria: Example Ltd., Oct. 2021.',
+    'New York, NY, USA: Example Press, 2021, pp. 86–95.',
+])
+def test_proceedings_end_before_editors_series_and_publisher(tail):
+    ref = parse_citation_string(f'Anna Roe et al. “Mining imaginary shunts”. In: Proceedings of the 30th Example Conference on Shunts. {tail}')
+    assert ref['venue'] == 'Proceedings of the 30th Example Conference on Shunts' and ref['year'] == 2021
+
+
+@pytest.mark.parametrize('text,authors,title,venue', [
+    ('Roe, A.B., Doe, C.: Imaginary short-term shunts. Example Comput. 9(8), 17–35 (1997)',
+     ['A.B. Roe', 'C. Doe'], 'Imaginary short-term shunts', 'Example Comput'),
+    ('Roe, A., et al.: SHUNT: a multi-objective fiction. In: EXCL (2014)', ['A. Roe', 'et al'], 'SHUNT: a multi-objective fiction', 'EXCL'),
+    ('Roe AB, Doe C: Imaginary shunts: a cohort study. J Example Stud 2022, 13:909.', ['Roe AB', 'Doe C'], 'Imaginary shunts: a cohort study', 'J Example Stud'),
+    ('Roe, A., Doe, B. (eds.): Imaginary shunts in fictional cohorts. Example Press (2014)', ['A. Roe', 'B. Doe'], 'Imaginary shunts in fictional cohorts', 'Example Press'),
+    ('Roe, A., Doe, B., et al.: Astron. Exampl. Suppl. Ser. 188(2), 405 (2010)', ['A. Roe', 'B. Doe', 'et al'], '', 'Astron. Exampl. Suppl. Ser'),
+    ('Roe, A.: Example Letters 188, 405 (2010)', ['A Roe'], '', 'Example Letters'),
+    ('Imaginary Shunts: a review of fictional cohorts. J Example Stud, 3(2):1-9, 2019.', [], 'Imaginary Shunts: a review of fictional cohorts', 'J Example Stud'),
+    ('Shunts, Cohorts and Vitamin D: a review of fiction. J Example Stud, 3(2):1-9, 2019.', None, None, None),
+])
+def test_a_colon_after_the_authors(text, authors, title, venue):
+    ref = parse_citation_string(text)
+    if title is None:       # a title that ends in one capital letter before its colon
+        assert 'a review of fiction' in ref['title'] and 'Vitamin D' in ref['title']
+        return
+    assert (ref['authors'], ref['title'], ref['venue']) == (authors, title, venue)
+
+
+@pytest.mark.parametrize('text,authors,title', [
+    ('Roe, A., and Doe, B. (2024, January 15–17). Imaginary shunts at work. Proceedings of the Example Conference.', ['A. Roe', 'B. Doe'], 'Imaginary shunts at work'),
+    ('A. Roe; B. C. Doe, Mechanism of imaginary evaporation, J. Exampl. Chem. C, 2011, 115, 211-219.', ['A. Roe', 'B. C. Doe'], 'Mechanism of imaginary evaporation'),
+    ('A. Roe, <i>Imaginary flow trees in fictional spaces</i>, Exampl. Topol. <b>11</b> (2007), 1083–1224.', ['A. Roe'], 'Imaginary flow trees in fictional spaces'),
+    ('Roe, A. C. N., et al., Imaginary shunts in a fictional region. Example Lancet, 2010. 375(97): p. 254-266.', ['A. C. N. Roe', 'et al'], 'Imaginary shunts in a fictional region'),
+    ('Example Health Organization (EHO) (2021). Decade of imaginary ageing: baseline report. EHO.', ['Example Health Organization (EHO)'], 'Decade of imaginary ageing: baseline report'),
+    ('A. L. Roe, J. Biomol. Exampl. Dyn., 39, 3194 (2021).', ['A. L. Roe'], ''),
+])
+def test_more_reference_styles(text, authors, title):
+    ref = parse_citation_string(text)
+    assert (ref['authors'], ref['title']) == (authors, title)
+
+
+@pytest.mark.parametrize('venue', ['Applied Example Energy', 'Exampl Suppl Ser', 'Support Care Exampl', 'Example Applications of Piano', 'Computer Applications in Examples'])
+def test_pages_are_not_looked_for_inside_words(venue):
+    ref = parse_citation_string(f'Roe, A., & Doe, B. (2020). Imaginary shunts in fictional cohorts. {venue}, 28(1), 80–89.')
+    assert ref['venue'] == venue
+
+
+def test_an_issn_is_not_part_of_the_venue():
+    ref = parse_citation_string('Anna Roe and Ben Doe. Imaginary shunts in fictional cohorts. Example Speech & Language, 64:101, 2020. ISSN 0000-0000.')
+    assert ref['venue'] == 'Example Speech & Language' and ref['year'] == 2020
+
+
+def test_a_workshop_and_its_index_code_are_not_different_venues():
+    from refchecker.utils.text_utils import are_venues_substantially_different as differ
+    assert not differ('Fourth Workshop on Imaginary Shunts', 'WIS@EXCL')
+    assert differ('Journal of Imaginary Shunts', 'WIS@EXCL')
+
+
+def test_an_html_entity_is_not_a_venue_difference():
+    from refchecker.utils.text_utils import are_venues_substantially_different as differ
+    assert not differ('Proceedings of the 30th ACM International Conference on Information & Knowledge Management',
+                      'Proceedings of the 30th ACM International Conference on Information &amp; Knowledge Management')

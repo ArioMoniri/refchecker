@@ -192,3 +192,31 @@ describe('correction exports', () => {
     expect([reference, clean, unresolved].filter(hasReferenceCorrection)).toEqual([reference])
   })
 })
+
+describe('the exported files say what the page shows', () => {
+  const base = { authors: ['Jane Roe'], year: 2001, venue: 'J Example Stud' }
+
+  it('gives every BibTeX entry its own key, so none is lost on import', () => {
+    const keys = [...exportResultsAsBibtex({ references: ['Example one', 'Example two', 'Example three'].map(title => ({ ...base, title })) })
+      .matchAll(/^@\w+\{([^,]+),/gm)].map(m => m[1])
+    expect(keys).toEqual(['roe2001example', 'roe2001examplea', 'roe2001exampleb'])
+  })
+
+  it('counts references, puts a finding on one line and keeps suggestions', () => {
+    const text = exportResultsAsPlainText({
+      stats: { total_refs: 2, refs_with_warnings_only: 1, warnings_count: 3 },
+      references: [
+        { ...base, title: 'A', status: 'warning', warnings: [{ error_type: 'venue', error_details: 'Venue mismatch', cited_value: 'J Example Stud', actual_value: 'Annals of Sample Research' }] },
+        { ...base, title: 'B', status: 'suggestion', suggestions: [{ suggestion_details: 'Reference could include the DOI' }] },
+      ],
+    })
+    expect(text).toContain('With warnings: 1')
+    expect(text).toContain('WARNING: Venue mismatch: cited: J Example Stud actual: Annals of Sample Research')
+    expect(text).toContain('SUGGESTION: Reference could include the DOI')
+  })
+
+  it('says in the comparison why a reference is likely hallucinated', () => {
+    const csv = exportDiffAsCsv({ references: [{ ...base, title: 'C', status: 'hallucination', errors: [{ error_type: 'unverified', error_details: 'Not found' }], hallucination_assessment: { verdict: 'LIKELY', explanation: 'No such author.' } }] })
+    expect(csv).toContain('Likely hallucinated: No such author. | Not found')
+  })
+})

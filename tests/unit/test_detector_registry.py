@@ -334,7 +334,7 @@ def test_run_detectors_short_body_abstains_all(monkeypatch):
     for d in out["detectors"]:
         assert d["band"] in ("inconclusive", "unavailable")
         assert d["overall_score"] is None
-    assert out["comparison"]["band_agreement"] is False
+    assert out["comparison"]["band_agreement"] is None      # nothing to compare
 
 
 def test_run_detectors_accepts_pages_list(monkeypatch):

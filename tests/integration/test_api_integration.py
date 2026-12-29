@@ -299,6 +299,7 @@ class TestWebPageIntegration:
         mock_response.status_code = 200
         mock_response.text = sample_web_page_html
         mock_response.content = sample_web_page_html.encode('utf-8')
+        mock_response.iter_content.return_value = [mock_response.content]
         mock_response.headers = {'content-type': 'text/html'}
         mock_response.url = 'https://example.com/docs'
         mock_get.return_value = mock_response

@@ -203,7 +203,7 @@ def test_a_broken_citation_check_does_not_discard_the_reference_results(capsys, 
 def test_unusable_options_are_refused(stubbed, monkeypatch, capsys, tmp_path, argv, message):
     (tmp_path / 'one.pdf').write_bytes(manuscript_pdf())
     assert run_cli(monkeypatch, '--paper', str(tmp_path / 'one.pdf'), *argv) == 1
-    assert message in capsys.readouterr().out
+    assert message in capsys.readouterr().err
 
 
 def test_rows_from_the_verifier_keep_status_and_severity():
@@ -361,7 +361,7 @@ def test_the_command_line_names_the_missing_pdf_reader(stubbed, monkeypatch, cap
     (tmp_path / 'one.pdf').write_bytes(manuscript_pdf())
     monkeypatch.setattr(runner, 'pdf_reader_available', lambda: False)
     assert run_cli(monkeypatch, '--paper', str(tmp_path / 'one.pdf'), '--check-claims', '--llm-provider', 'openai') == 1
-    assert 'academic-refchecker[claims]' in capsys.readouterr().out
+    assert 'academic-refchecker[claims]' in capsys.readouterr().err
 
 
 def test_a_run_cut_off_by_a_restart_is_marked_and_can_continue(stubbed, web, tmp_path):
@@ -509,4 +509,52 @@ def test_labelled_claims_can_be_judged_first(tmp_path, monkeypatch, capsys, stub
     assert result['classes']['supported']['tp'] == 1 and result['classes']['contradicted']['tp'] == 1
     assert result['model'] == 'gpt-4o' and result['label_file_sha256'] and result['repeat_agreement']['same_verdict_in_all_runs']['value'] == 1.0
     assert run_cli(monkeypatch, '--evaluate-claims', labels) == 1
-    assert 'predictions file' in capsys.readouterr().out
+    assert 'predictions file' in capsys.readouterr().err
+
+
+def test_a_notice_reaches_the_reference_list_of_the_citation_check(stubbed, web, tmp_path, monkeypatch):
+    """Web: the notice check stores its outcome. Command lines: --check-retractions runs before --check-claims."""
+    from refchecker.claims.pipeline import reference_rows
+    from refchecker.claims.runner import rows_from_results
+    from refchecker.notices import sources
+    from refchecker.notices.check import Lookups
+    from refchecker.notices.job import NoticeJob
+    from refchecker.utils.doi_batch import BatchResult
+
+    results = rows_like_the_cli()
+    first, second = results[0]['doi'], results[1]['doi']
+    records = {doi: {'DOI': doi, 'title': [title], 'type': 'journal-article', 'updated-by': [
+        {'type': kind, 'DOI': '10.5555/notice', 'source': 'publisher', 'updated': {'date-parts': [[2021]]}}]}
+        for doi, title, kind in ((first, results[0]['title'], 'retraction'), (second, results[1]['title'], 'expression_of_concern'))}
+
+    def crossref(dois):
+        return BatchResult({doi: records[doi] for doi in dois if doi in records}, [doi for doi in dois if doi not in records], {})
+
+    def nothing(ids):
+        return BatchResult({}, list(ids), {})
+
+    monkeypatch.setattr(sources, 'crossref_records', crossref)
+    monkeypatch.setattr(sources, 'openalex_retractions', nothing)
+    monkeypatch.setattr(sources, 'arxiv_records', nothing)
+    pdf = tmp_path / 'paper.pdf'
+    pdf.write_bytes(manuscript_pdf())
+    check_id = web['add'](str(pdf), results)
+    before, checked, after = web['call'](
+        ('GET', f'/api/check/{check_id}/citation-check', {}), ('GET', f'/api/check/{check_id}/retractions', {}),
+        ('GET', f'/api/check/{check_id}/citation-check', {}))
+    assert [row['notice'] for row in before.json()['references']][:2] == [None, None]
+    assert checked.json()['retracted'] == 1
+    shown = [(row['notice'], row['retracted']) for row in after.json()['references']]
+    assert shown[:3] == [('Retracted', True), ('Expression of concern', False), (None, None)]
+
+    pairs = [({'title': row['title'], 'doi': row['doi'], 'authors': row['authors'], 'year': row['year']}, ([], None, None)) for row in results]
+    NoticeJob(None, lambda _line: None, Lookups(crossref, nothing, nothing)).stage(0, None, None, pairs, {'id': 'p'})
+    job = NoticeJob(None, lambda _line: None, Lookups(crossref, nothing, nothing))
+    job.stage(0, None, None, pairs, {'id': 'p'})
+    job.complete(0, [])
+    assert [(row['notice'], row['retracted']) for row in reference_rows(rows_from_results(pairs, [], backfill=False))] == shown
+
+
+def test_the_notice_check_runs_before_the_citation_check():
+    import inspect
+    assert 'group(notice_job_from_args(args), claim_check)' in inspect.getsource(refchecker_module)

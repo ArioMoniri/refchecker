@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { redactText } from '../utils/redact'
 
 const MAX_LOGS = 500
 
@@ -21,8 +22,8 @@ export const useDebugStore = create((set, get) => ({
       timestamp: new Date().toISOString(),
       level,
       component,
-      message,
-      data: data ? JSON.stringify(data, null, 2) : null,
+      message: redactText(message),
+      data: data ? redactText(JSON.stringify(data, null, 2)) : null,
     }
     
     set(state => ({

@@ -107,3 +107,21 @@ it('removes the reference in the row, keeps the list on screen while it reloads,
     expect(stored.map((r) => r.title.slice(-1)).join('')).toBe(left)
   }
 })
+
+it('a running check stays on screen when its stored copy cannot be read', () => {
+  useCheckStore.setState({ currentCheckId: 7, status: 'checking', references: [] })
+  useHistoryStore.setState({ selectedCheckId: 7, isLoadingDetail: false, history: [], detailCache: {}, selectedBatchId: null, selectedCheck: null, detailError: { id: 7, message: 'The server answered with an error (502).' } })
+  render(<MainPanel />)
+  expect(screen.queryByText('This check could not be opened')).toBeNull()
+  expect(screen.getByRole('region', { name: 'Summary' })).toBeInTheDocument()
+  act(() => { useCheckStore.setState({ status: 'idle', currentCheckId: null }) })
+  expect(screen.getByText('This check could not be opened')).toBeInTheDocument()
+  useHistoryStore.setState({ detailError: null })
+})
+
+it('an AI-only run shows no reference counts or citation check, and says what ran on both tabs', () => {
+  show({ status: 'completed', total_refs: 0, processed_refs: 0, results: [], extraction_method: 'ai_only' })
+  expect(screen.queryByRole('region', { name: 'Summary' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Open citation check' })).toBeNull()
+  expect(screen.getAllByText('References were not checked')).toHaveLength(2)
+})

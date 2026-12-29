@@ -10,8 +10,12 @@ The Web UI provides a real-time interface for checking references in single pape
 
 - If an extraction LLM provider is configured, RefChecker uses it for higher-quality extraction from PDFs and unusual bibliography formats.
 - If no extraction LLM is configured, PDF extraction can fall back to GROBID.
-- Hallucination checks use a separate hallucination LLM selection when one is configured. The hallucination provider must be web-search capable: OpenAI, ChatGPT, Anthropic, Google, or Azure.
+- Hallucination checks use a separate hallucination LLM selection when one is configured. The hallucination provider must be web-search capable: OpenAI, ChatGPT, Anthropic, Google, Azure, or LiteLLM.
 - Local vLLM can be selected for extraction, but it is not offered for hallucination checks because local models cannot perform live web search.
+
+- **Reference Extraction** in Settings decides who reads BibTeX files and LaTeX reference lists: *Cascade* uses the parser first, *LLM only* asks the extraction model. The command line and bulk runs take the same choice from `REFCHECKER_EXTRACTION_MODE` (`cascade` or `llm-only`).
+- A setting that an environment variable fixes (`REFCHECKER_CACHE_DIR`, `REFCHECKER_DB_PATH`, `SEMANTIC_SCHOLAR_API_KEY`, `PAPERCLIP_API_KEY`) cannot be changed in Settings; the page names the variable.
+- An `OPENAI_CHAT_ENDPOINT` in the environment is used with the key in the environment only. A key entered in Settings goes to the endpoint of its own configuration, or to OpenAI.
 
 GROBID details:
 
@@ -76,7 +80,7 @@ npm run dev
 
 - Real-time progress updates over WebSockets
 - ArXiv IDs/URLs, file uploads, and bulk ZIP or multi-file workflows
-- History sidebar with re-run and deletion controls
+- History sidebar with rename and deletion controls; “Check again” on a check started from a URL or ArXiv ID
 - Export as Markdown, plain text, or BibTeX
 - Per-reference links to Semantic Scholar, DOI, and ArXiv
 - API-backed verification via Semantic Scholar, OpenAlex, CrossRef, DBLP, and ACL Anthology
@@ -296,15 +300,28 @@ refchecker-webui check --paper ./paper.pdf --ai-detection api \
 
 - `--check-hallucinations` — LLM deep hallucination check (needs a hallucination-capable provider/model/key).
 - `--check-citation-order` — audit inline-citation numbering/ordering (abstains when unclear).
-- `--check-retractions` — flag references OpenAlex reports as retracted (real signal only).
+- `--check-retractions` — look up retractions, withdrawals, expressions of concern, corrections and journal versions of cited preprints ([statuses](FEATURES.md#notices-about-cited-works)).
 - `--suggest-missing` — gap-finder co-citation suggestions (OpenAlex-resolved real works only).
 - Cross-source enrichment backfill is **on by default**; pass `--no-enrich` to opt out.
-- `--ai-detection {local,api}` — opt-in, advisory-only AI-text detection; **requires** `--ai-detection-consent`.
+- `--ai-detection {local,llm-judge,api}` — opt-in, advisory-only AI-text detection; **requires** `--ai-detection-consent`.
 - `--detectors key1,key2` — local detectors to run; accepts registry keys and `hf:<repo_id>[@revision]`. Manage them with `--list-detectors`, `--search-detectors QUERY`, `--add-detector hf:<repo_id> [--ai-index N]`, `--remove-detector KEY`.
 - `--calibrate-detector KEY --human-text PATH` — measure a detector's 1% / 0.1% false-positive thresholds on known-human text. Uncalibrated detectors report at most "medium".
 - `--ai-detection-service` — `pangram`, `gptzero`, `sapling` or `assetfeed`; append `:<model>` to choose a service model.
-- `--watermark-profile NAME_OR_PATH` — test the text for a SynthID-Text watermark made with **your own keys** (cannot check Gemini / Claude / ChatGPT text; "not detected" is not evidence of human authorship). `--provenance-metadata` reports the PDF's producer / XMP / C2PA metadata (easily removed or forged). `--list-watermark-providers`, `--save-watermark-profile PATH` and `--remove-watermark-profile NAME` need no `--paper`.
-- `--json` — print one JSON document to **stdout** (progress goes to **stderr**) with `paper_title`, `paper_source`, `source_type`, `summary`, `references`, plus `citation_order` / `retractions` / `suggestions` / `ai_detection` / `watermark` when their flags are set.
+- `--chatbot-traces` — quote leftover chatbot text (citation codes, `utm_source=chatgpt.com` links, "As an AI language model, I …") with its page. Also runs with `--ai-detection`.
+- `--provenance-metadata` — validate Content Credentials (C2PA) in the PDF and its JPEG pictures, and show the PDF's own metadata.
+- `--openai-provenance` [`--openai-provenance-key KEY`] — **send the PDF's pictures, never its text,** to OpenAI and report its marks. The key defaults to `OPENAI_API_KEY`.
+- `--watermark-profile NAME_OR_PATH` — test the text for a SynthID-Text watermark made with **your own keys**. None of these checks can read the text watermarks of Claude, ChatGPT or Gemini, and "none found" is not evidence of human authorship. `--list-watermark-providers` / `--save-watermark-profile FILE.json` / `--remove-watermark-profile NAME` need no paper.
+- `--llm-provider` / `--llm-model` / `--llm-endpoint` / `--llm-api-key`, and the same four for `--hallucination-...`, choose the models. Keys are better given in the environment: other users of the computer can see command lines.
+- The options for AI text and AI marks are the same in `academic-refchecker`, also for lists.
+- `--check-claims` — compare the sentences that cite a reference with the cited work; see [CITATION_CHECK.md](CITATION_CHECK.md).
+- `--export FILE` — write the report of the app's Export menu (`.html`, `.md`, `.pdf`, `.docx`, `.json` or `.bib`; repeatable). `--corrections` adds each corrected reference.
+- `--cache DIR`, `--contact-email`, `--ncbi-api-key`, `--s2-rps`, `--s2-max-attempts`, `--extra-sources` — as in `academic-refchecker`.
+- With `--add-detector`: `--ai-index N` or `--human-index N` names the output class, and `--no-download` only registers the model.
+- `--paper` takes one arXiv id or URL, DOI, PMID, PMCID, PDF URL or local `.pdf`, `.tex`, `.bbl`, `.bib` or `.txt` file, or `-` for standard input. For a list use `academic-refchecker --paper-list`.
+- `--json` — print one JSON document to **stdout** (progress goes to **stderr**) with `paper_title`, `paper_source`, `source_type`, `summary`, `references`, plus `citation_order` / `retractions` / `suggestions` / `ai_detection` / `watermark` when their flags are set. A failed run prints `{"error": ..., "exit_code": ...}`.
+- Exit codes are those of `academic-refchecker`: 0 finished, 1 wrong options or a missing file, key or package, 3 no references could be read, 130 stopped with Ctrl-C (what was checked is printed).
+
+The server itself (`refchecker-webui` or `refchecker-webui serve`) takes `--host`, `--port`, `--reload`, `--limit-max-requests N` (restart the worker after N requests) and the database options.
 
 Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-papers graphs, the shareable per-check video, author hover cards) are **web/desktop-only** and are not exposed on the command line. Run `refchecker-webui check --help` for the authoritative flag list. The top-level [README.md](../README.md#feature-matrix-web--desktop--cli--api) carries the full Web / Desktop / CLI / API feature matrix.
 
@@ -327,7 +344,7 @@ Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-pa
 | POST | `/api/llm-configs/{config_id}/set-default` | Set the default extraction LLM configuration |
 | POST | `/api/llm-configs/validate` | Validate an LLM provider/model/key combination |
 | POST | `/api/llm-configs/models` | List the models a provider currently serves (`source` is `live` or `fallback`; keys are never returned) |
-| GET | `/api/watermark/providers` | Watermark providers (vendor detectors listed as disabled) and stored key-profile summaries (never the keys) |
+| GET | `/api/watermark/providers` | The available checks for AI marks, what cannot be checked and why, and stored key-profile summaries (never the keys) |
 | POST | `/api/watermark/profiles` | Store a SynthID-Text key profile (admin-only in multi-user mode) |
 | DELETE | `/api/watermark/profiles/{name}` | Delete a stored key profile (admin-only in multi-user mode) |
 | POST | `/api/research/runs` | Start a research export (multipart: `paper_list` file or `identifiers`, CLI options such as `not_found_min_sources`, `not_found_sources`, `retry_indeterminate`, `s2_rps` and `s2_max_attempts`, LLM fields) |

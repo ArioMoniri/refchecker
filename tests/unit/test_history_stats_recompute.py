@@ -210,3 +210,19 @@ def test_in_progress_history_does_not_count_transient_unverified_refs(tmp_path):
     assert detail_item["processed_refs"] == 2
     assert history_item["unverified_count"] == 0
     assert detail_item["unverified_count"] == 0
+
+
+def test_history_says_how_large_a_batch_is_beyond_the_listed_checks(tmp_path):
+    db = Database(str(tmp_path / "history.db"))
+    _run(db.init_db())
+    for number in range(3):
+        _run(db.create_pending_check(
+            paper_title=f"Paper {number}", paper_source="refs.bib", source_type="text",
+            batch_id="b1", batch_label="Batch",
+        ))
+    _run(db.create_pending_check(paper_title="Alone", paper_source="refs.bib", source_type="text"))
+
+    totals = {item["paper_title"]: item["batch_total"] for item in _run(db.get_history(limit=4))}
+    assert totals["Alone"] == 0
+    assert totals["Paper 0"] == 3
+    assert all(item["batch_total"] in (0, 3) for item in _run(db.get_history(limit=2)))

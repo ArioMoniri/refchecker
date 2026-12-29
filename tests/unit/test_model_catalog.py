@@ -14,7 +14,6 @@ from refchecker.config.settings import (
     CURATED_FALLBACK_MODELS,
     DEFAULT_EXTRACTION_MODELS,
     DEFAULT_HALLUCINATION_MODELS,
-    DEFAULT_WEB_SEARCH_MODELS,
 )
 from refchecker.llm import model_catalog
 from refchecker.llm.model_catalog import list_available_models
@@ -365,7 +364,7 @@ def test_defaults_are_in_the_curated_list_and_not_retired_ids(provider):
     }
     curated = CURATED_FALLBACK_MODELS[provider]
     assert not retired & set(curated)
-    for table in (DEFAULT_EXTRACTION_MODELS, DEFAULT_HALLUCINATION_MODELS, DEFAULT_WEB_SEARCH_MODELS):
+    for table in (DEFAULT_EXTRACTION_MODELS, DEFAULT_HALLUCINATION_MODELS):
         assert table[provider] in curated
 
 

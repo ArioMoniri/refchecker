@@ -17,7 +17,6 @@ from refchecker.core.corpus import (
     load_corpus_entries,
     parse_jats_article,
     parse_structured_sources,
-    prepare_local_spec,
     sample_entries,
 )
 
@@ -136,12 +135,15 @@ def test_expand_input_specs_directories_globs_and_identifiers(tmp_path):
     assert specs[4:] == ['doi:10.1000/xyz', 'pmcid:PMC1', '2301.00001', 'garbage id']
 
 
-def test_prepare_local_spec_exposes_bbl_as_tex(tmp_path):
-    bbl = tmp_path / 'paper.bbl'
-    bbl.write_text('\\begin{thebibliography}{1}\\end{thebibliography}')
-    prepared = prepare_local_spec(str(bbl))
-    assert prepared.endswith('.tex') and open(prepared).read() == bbl.read_text()
-    assert prepare_local_spec('x.pdf') == 'x.pdf'
+@pytest.mark.parametrize('url,expected', [
+    ('https://onlinelibrary.example/doi/full/10.5555/abc.123', ('doi', '10.5555/abc.123')),
+    ('https://journal.example/articles/10.5555/abc.2020.7/full?x=1', ('doi', '10.5555/abc.2020.7')),
+    ('https://journal.example/doi/10.5555/abc;jsessionid=1', ('doi', '10.5555/abc')),
+    ('https://journal.example/doi/pdf/10.5555/abc', ('url', 'https://journal.example/doi/pdf/10.5555/abc')),
+    ('https://journal.example/article/7', ('url', 'https://journal.example/article/7')),
+])
+def test_publisher_page_addresses_give_their_doi(url, expected):
+    assert detect_spec_type(url) == expected
 
 
 # ---------------------------------------------------------------------------

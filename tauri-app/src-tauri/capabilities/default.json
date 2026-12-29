@@ -27,8 +27,7 @@
       "allow": [
         { "url": "^https?://.+" },
         { "url": "^mailto:.+" },
-        { "url": "^tel:.+" },
-        { "url": "^file://.+" }
+        { "url": "^tel:.+" }
       ]
     },
     "dialog:default",

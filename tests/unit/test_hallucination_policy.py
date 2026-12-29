@@ -5,10 +5,13 @@ import logging
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from refchecker.core.hallucination_policy import (
     build_hallucination_error_entry,
     check_author_hallucination,
     detect_name_order_warning,
+    pre_screen_hallucination,
     assess_hallucination,
     apply_hallucination_verdict,
     run_hallucination_check,
@@ -46,7 +49,7 @@ def test_shared_likely_deferral_policy_for_verified_or_zero_overlap():
 
 def test_cache_only_llm_unavailable_is_not_an_assessment():
     class CacheOnlyVerifier:
-        def assess(self, _error_entry, web_searcher=None):
+        def assess(self, _error_entry):
             return {
                 'verdict': 'UNCERTAIN',
                 'explanation': 'LLM not available.',
@@ -934,8 +937,40 @@ def test_citation_evidence_does_not_verify_unverified_academic_paper():
         entry,
     )
 
-    assert verdict == 'LIKELY'
+    assert verdict == 'UNCERTAIN'      # no proof that it exists is no proof that it was made up
     assert 'citation or reference in another paper is not proof' in explanation
+
+
+@pytest.mark.parametrize('explanation, verdict', [
+    ('The exact thesis was found in the university bibliography.', 'UNLIKELY'),
+    ('The book was found in the publisher catalogue and in a national bibliography.', 'UNLIKELY'),
+    ('The exact paper was found on the journal page; it is also cited in another paper.', 'UNLIKELY'),
+    ('The title appears only in the reference list of a review.', 'UNCERTAIN'),
+    ('This 1921 work is only cited in other papers.', 'UNCERTAIN'), ('It is mentioned in another publication.', 'UNCERTAIN'),
+])
+def test_words_in_an_explanation_never_make_a_reference_fabricated(explanation, verdict):
+    entry = {'error_type': 'unverified', 'ref_title': 'Invented rivers of the north'}
+    assert LLMHallucinationVerifier._apply_citation_evidence_guard('UNLIKELY', explanation, entry)[0] == verdict
+
+
+@pytest.mark.parametrize('cited, correct', [
+    (['ARDSNet'], 'Ann Roe, Ben Doe, Cy Alder'), (['Example Collaboration', 'Roe A'], 'Ben Doe, Cy Alder, Di Birch'),
+    (['Ann Roe', 'Ben Doe', 'Cy Alder'], 'EXAMPLE Investigators, Di Birch, Ed Cedar'),
+])
+@pytest.mark.parametrize('verified_url', ['', 'https://doi.org/10.5555/a'])
+def test_a_group_against_persons_is_not_screened_as_fabricated(cited, correct, verified_url):
+    entry = build_hallucination_error_entry(
+        [{'error_type': 'author', 'error_details': 'no matching authors', 'ref_authors_correct': correct}],
+        {'title': 'Invented ventilation of fictional lungs', 'authors': cited, 'year': 2000}, verified_url)
+    outcome, assessment = pre_screen_hallucination(entry)
+    assert outcome != 'resolved' or assessment['verdict'] != 'LIKELY'
+
+
+def test_other_persons_are_still_screened_as_fabricated():
+    entry = build_hallucination_error_entry(
+        [{'error_type': 'author', 'error_details': 'no matching authors', 'ref_authors_correct': 'Ann Roe, Ben Doe, Cy Alder'}],
+        {'title': 'Invented ventilation of fictional lungs', 'authors': ['Di Birch', 'Ed Cedar', 'Flo Elm'], 'year': 2000})
+    assert pre_screen_hallucination(entry)[1]['verdict'] == 'LIKELY'
 
 
 def test_citation_evidence_guard_does_not_override_verified_paper():

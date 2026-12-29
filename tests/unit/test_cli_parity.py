@@ -23,6 +23,7 @@ from contextlib import redirect_stdout
 import pytest
 
 from backend import cli
+from refchecker.ai_detection import cli as ai_cli
 
 
 # ---------------------------------------------------------------------------
@@ -161,11 +162,15 @@ def _patch_checker_and_analyses(monkeypatch):
     monkeypatch.setattr(wrapper, "ProgressRefChecker", _FakeChecker, raising=False)
 
     captured = {}
+    from refchecker import notices as notices_mod
+    from refchecker.utils.doi_batch import BatchResult
+    real_check = notices_mod.check_notices
 
     def fake_retractions(refs):
         captured["retraction_refs"] = refs
-        return {"checked": len(refs), "with_doi": 2, "retracted": 0,
-                "results": [], "source": "openalex"}
+        from refchecker.notices.check import Lookups
+        nothing = lambda ids: BatchResult({}, list(ids), {})  # noqa: E731
+        return real_check(refs, Lookups(nothing, nothing, nothing))
 
     def fake_inline(text, refs):
         captured["inline_refs"] = refs
@@ -177,10 +182,9 @@ def _patch_checker_and_analyses(monkeypatch):
         captured["gap_refs"] = refs
         return {"checked": 2, "analyzed": 2, "suggestions": [], "source": "openalex"}
 
-    import backend.retraction as retraction_mod
     import backend.inline_citation_checker as inline_mod
     import backend.gap_finder as gap_mod
-    monkeypatch.setattr(retraction_mod, "check_retractions", fake_retractions)
+    monkeypatch.setattr(notices_mod, "check_notices", fake_retractions)
     monkeypatch.setattr(inline_mod, "inline_citation_report", fake_inline)
     monkeypatch.setattr(gap_mod, "find_gaps", fake_gaps)
     return captured
@@ -319,7 +323,7 @@ def test_human_report_renders(monkeypatch, tmp_path):
     out = buf.getvalue()
     assert "A Test Paper" in out
     assert "Summary" in out
-    assert "Retractions:" in out
+    assert "Notices: 0 retracted" in out
 
 
 # ---------------------------------------------------------------------------
@@ -349,11 +353,11 @@ def test_list_detectors_needs_no_paper_and_does_not_require_it():
 
 
 def test_split_detector_keys_dedups_and_lowercases():
-    assert cli._split_detector_keys("Desklib, e5-small-lora ,desklib,") == [
+    assert ai_cli.split_detector_keys("Desklib, e5-small-lora ,desklib,") == [
         "desklib", "e5-small-lora",
     ]
-    assert cli._split_detector_keys("") == []
-    assert cli._split_detector_keys(None) == []
+    assert ai_cli.split_detector_keys("") == []
+    assert ai_cli.split_detector_keys(None) == []
 
 
 def _patch_registry(monkeypatch, installed):
@@ -396,14 +400,14 @@ def _patch_registry(monkeypatch, installed):
 
 def test_resolve_selected_detectors_ok_when_installed(monkeypatch):
     _patch_registry(monkeypatch, installed={"desklib", "e5-small-lora"})
-    sel = cli._resolve_selected_detectors("desklib,e5-small-lora")
+    sel = ai_cli.resolve_selected_detectors("desklib,e5-small-lora")
     assert sel == ["desklib", "e5-small-lora"]
 
 
 def test_resolve_selected_detectors_rejects_not_installed(monkeypatch):
     _patch_registry(monkeypatch, installed={"desklib"})
     with pytest.raises(cli.DetectorSelectionError) as ei:
-        cli._resolve_selected_detectors("desklib,e5-small-lora")
+        ai_cli.resolve_selected_detectors("desklib,e5-small-lora")
     err = ei.value
     assert "not installed" in str(err)
     # the message lists installed vs available honestly
@@ -415,7 +419,7 @@ def test_resolve_selected_detectors_rejects_not_installed(monkeypatch):
 def test_resolve_selected_detectors_rejects_unknown(monkeypatch):
     _patch_registry(monkeypatch, installed={"desklib"})
     with pytest.raises(cli.DetectorSelectionError) as ei:
-        cli._resolve_selected_detectors("desklib,bogus")
+        ai_cli.resolve_selected_detectors("desklib,bogus")
     assert "unknown detector" in str(ei.value)
 
 
@@ -424,7 +428,7 @@ def test_resolve_selected_detectors_rejects_heavy_tier2(monkeypatch):
     # selecting it must be rejected, never silently run with a fabricated number.
     _patch_registry(monkeypatch, installed={"desklib"})
     with pytest.raises(cli.DetectorSelectionError):
-        cli._resolve_selected_detectors("binoculars")
+        ai_cli.resolve_selected_detectors("binoculars")
 
 
 def test_selected_detectors_wired_into_checker(monkeypatch, tmp_path):
@@ -526,3 +530,9 @@ def test_list_detectors_json(monkeypatch):
     assert by_key["binoculars"]["tier"] == 2
     # default sorts first
     assert doc["detectors"][0]["key"] == "desklib"
+
+
+def test_cli_offers_every_detection_engine_the_web_app_has():
+    from refchecker.ai_detection import VALID_BACKENDS
+    for engine in VALID_BACKENDS:
+        assert cli.parse_args(["check", "--paper", "x", "--ai-detection", engine]).ai_detection == engine

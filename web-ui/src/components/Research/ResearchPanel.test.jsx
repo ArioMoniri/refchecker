@@ -60,4 +60,14 @@ describe('ResearchPanel', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(useResearchStore.getState().isOpen).toBe(false)
   })
+
+  it('gives a run the same status in the list as on its page', async () => {
+    mocks.getResearchRun.mockResolvedValue({ data: { ...run('d', { status: 'cancelled' }), files: [], options: {} } })
+    render(<ResearchPanel />)
+    act(() => useResearchStore.getState().open('research'))
+    fireEvent.click(await screen.findByText('Run d'))
+    await screen.findByTestId('research-run-view')
+    expect(screen.queryByText('Running')).toBeNull()
+    expect(screen.getAllByText('Stopped')).toHaveLength(2)
+  })
 })

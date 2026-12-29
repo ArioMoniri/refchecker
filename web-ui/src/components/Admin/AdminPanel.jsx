@@ -9,6 +9,7 @@ import {
 import { getEffectiveReferenceStatus } from '../../utils/referenceStatus'
 import { plural } from '../../utils/formatters'
 import GlassDialog from '../common/GlassDialog'
+import { errorText } from '../../utils/errorText'
 import Icon from '../common/Icon'
 import SegmentedControl from '../common/SegmentedControl'
 import StatusMark from '../common/StatusMark'
@@ -715,7 +716,7 @@ export default function AdminPanel({ open, onClose }) {
         setPapers(pp.data)
         setUpdatedAt(Date.now())
       } catch (e) {
-        setError(e?.response?.data?.detail || e.message || 'Failed to load admin data')
+        setError(errorText(e))
       } finally {
         setLoading(false)
         setRefreshing(false)
@@ -747,33 +748,45 @@ export default function AdminPanel({ open, onClose }) {
     return () => clearInterval(id)
   }, [open])
 
-  const selectUser = async (user) => {
+  // Only the answer to the last thing opened is shown.
+  const asked = useRef(0)
+
+  const selectUser = useCallback(async (user) => {
+    const ticket = ++asked.current
     setSelectedUser(user)
+    setSessions(null)
     setTab('sessions')
     setLoading(true)
     setError(null)
     try {
       const res = await getAdminUserSessions(user.id, days)
-      setSessions(res.data.sessions || [])
+      if (ticket === asked.current) setSessions(res.data.sessions || [])
     } catch (e) {
-      setError(e?.response?.data?.detail || e.message || 'Failed to load sessions')
+      if (ticket === asked.current) setError(errorText(e))
     } finally {
-      setLoading(false)
+      if (ticket === asked.current) setLoading(false)
     }
-  }
+  }, [days])
+
+  // The list of one user follows the time window too.
+  const reopen = useRef(null)
+  useEffect(() => { reopen.current = () => { if (tab === 'sessions' && selectedUser) selectUser(selectedUser) } })
+  useEffect(() => { reopen.current?.() }, [days])
 
   const selectCheck = async (checkId, origin = 'sessions') => {
+    const ticket = ++asked.current
     setCheckOrigin(origin)
+    setCheck(null)
     setTab('check')
     setLoading(true)
     setError(null)
     try {
       const res = await getAdminCheckDetail(checkId)
-      setCheck(res.data)
+      if (ticket === asked.current) setCheck(res.data)
     } catch (e) {
-      setError(e?.response?.data?.detail || e.message || 'Failed to load check')
+      if (ticket === asked.current) setError(errorText(e))
     } finally {
-      setLoading(false)
+      if (ticket === asked.current) setLoading(false)
     }
   }
 
@@ -836,11 +849,11 @@ export default function AdminPanel({ open, onClose }) {
         items={TABS.map((t) => ({ value: t.id, label: t.label }))}
       />
           {error && (
-            <p className="text-sm mb-3" style={{ color: 'var(--color-error)' }}>
+            <p role="alert" className="text-sm mb-3" style={{ color: 'var(--color-error)' }}>
               {error}
             </p>
           )}
-          {loading && (tab === 'overview' || tab === 'papers') && (
+          {loading && (tab === 'overview' || tab === 'papers' || (tab === 'users' && !users)) && (
             <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
               Loading…
             </p>

@@ -103,7 +103,7 @@ def extract_pdf_paper_authors(pdf_path: str, title: str = "") -> list[dict]:
     if not normalized_title:
         return []
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         logger.info("PyMuPDF unavailable; extracting PDF byline with pypdf text layout")
         return _extract_pdf_authors_with_pypdf(pdf_path, title)

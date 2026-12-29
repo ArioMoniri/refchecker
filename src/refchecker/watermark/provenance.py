@@ -3,12 +3,11 @@
 Reports what the file says about the software that produced it: the document
 information dictionary (Producer / Creator / dates), the XMP packet
 (creator tool, IPTC digital-source type) and whether a C2PA manifest appears
-to be embedded.
+to be embedded (``content_credentials`` validates it).
 
 Everything here is strippable and forgeable. Re-saving, printing to PDF or a
-metadata editor removes or replaces it, and a C2PA manifest's signature is
-NOT validated here — its presence is reported, nothing more. Treat the output
-as context for a human reader, never as evidence of how a text was written.
+metadata editor removes or replaces it. Treat the output as context for a human
+reader, never as evidence of how a text was written.
 Author names and other personal fields are deliberately not read.
 """
 
@@ -118,7 +117,8 @@ def read_pdf_provenance(pdf_path: Optional[str]) -> Dict[str, object]:
     for field, value in tool_fields.items():
         low = (value or "").lower()
         for marker in _AI_TOOL_MARKERS:
-            if marker in low:
+            # A name of its own: "Lombard Press" does not name Bard.
+            if re.search(rf"(?<![a-z]){re.escape(marker)}" + ("" if marker.startswith("gpt") else "(?![a-z])"), low):
                 mentions.append({"field": field, "value": value or "", "matched": marker})
                 break
     source_type = xmp.get("digital_source_type")

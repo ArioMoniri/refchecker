@@ -6,11 +6,12 @@ import os
 import re
 import io
 import asyncio
+import hashlib
 import logging
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Dict, Any, Optional, Callable
+from typing import List, Dict, Any, Optional, Callable, Tuple
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,17 +33,27 @@ from backend.auth import is_multiuser_mode
 from backend.database import get_data_dir
 from backend.reference_status import classify_verification_result, split_errors_and_warnings
 
+from refchecker.config.settings import resolve_endpoint
+from refchecker.core.bulk_pipeline import fetch_structured_references
+from refchecker.core.corpus import (
+    STRUCTURED_SPEC_TYPES,
+    SourceUnavailable,
+    detect_spec_type,
+)
+from refchecker.utils.text_files import read_text_file
 from refchecker.core.not_found_kind import NOTHING_SEARCHED_KINDS
 from refchecker.utils.text_utils import extract_latex_references
 from refchecker.utils.bbl_parser import is_compiled_latex_bibliography
 from refchecker.utils.error_utils import MERGE_FIELDS, apply_reference_updates, result_remarks
 from refchecker.utils.extraction_status import build_extraction_status
-from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
+from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url, get_public
 from refchecker.utils.reference_fixups import fixup_reference_fields
+from refchecker.utils.repeated_references import mark_repeated_references, mark_result
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
+from refchecker.llm.errors import classify, log_text
 from refchecker.checkers.enhanced_hybrid_checker import EnhancedHybridReferenceChecker
-from refchecker.core.refchecker import ArxivReferenceChecker
+from refchecker.core.refchecker import ArxivReferenceChecker, is_pdf_file
 from refchecker.core.hallucination_policy import (
     apply_hallucination_verdict,
     build_hallucination_error_entry,
@@ -111,17 +122,6 @@ def download_pdf(url: str, dest_path: str) -> None:
         raise
 
 
-def _process_llm_references_cli_style(references: List[Any]) -> List[Dict[str, Any]]:
-    """Use the CLI's post-processing logic to structure LLM references.
-
-    We intentionally reuse the exact methods from the CLI's ArxivReferenceChecker
-    (without running its heavy __init__) to avoid diverging behavior between
-    CLI and Web extraction.
-    """
-    cli_checker = _make_cli_checker(None)
-    return cli_checker._process_llm_extracted_references(references)
-
-
 def _make_cli_checker(llm_provider):
     """Create a lightweight ArxivReferenceChecker instance for parsing only.
 
@@ -136,6 +136,7 @@ def _make_cli_checker(llm_provider):
     cli_checker.used_unreliable_extraction = False
     cli_checker.fatal_error = False
     cli_checker.fatal_error_message = None
+    cli_checker.last_bibliography_extraction_method = None
     return cli_checker
 
 
@@ -1186,6 +1187,9 @@ class ProgressRefChecker:
                  ai_detection_detectors: Optional[List[str]] = None,
                  watermark_profile: Optional[str] = None,
                  provenance_metadata: bool = False,
+                 chatbot_traces: bool = False,
+                 openai_provenance: bool = False,
+                 openai_provenance_api_key: Optional[str] = None,
                  paperclip_api_key: Optional[str] = None,
                  detection_mode: str = "both",
                  enrich_enabled: bool = True,
@@ -1233,11 +1237,17 @@ class ProgressRefChecker:
             str(k).strip().lower() for k in (ai_detection_detectors or []) if str(k).strip()
         ]
         self.paperclip_api_key = paperclip_api_key
-        # Watermark / provenance checks (opt-in, local, advisory). A profile
-        # name or path enables the keyed SynthID-Text test on the body text;
-        # provenance_metadata reads the PDF's producer/XMP/C2PA metadata.
+        # Watermark / provenance checks (opt-in, advisory). A profile name or
+        # path enables the keyed SynthID-Text test on the body text;
+        # provenance_metadata reads the PDF's metadata and Content Credentials;
+        # chatbot_traces searches for leftover chatbot text. All are local
+        # except openai_provenance, the user's agreement to send the PDF's
+        # pictures (never its text) to OpenAI with their own key.
         self.watermark_profile = (watermark_profile or "").strip() or None
         self.provenance_metadata = bool(provenance_metadata)
+        self.chatbot_traces = bool(chatbot_traces)
+        self.openai_provenance = bool(openai_provenance)
+        self.openai_provenance_api_key = (openai_provenance_api_key or "").strip() or None
         # Cross-source enrichment backfill is ON by default (mirrors the web/API
         # default). The CLI exposes a `--no-enrich` opt-out which sets this to
         # False so verification results carry no backfilled counts/abstract/tldr.
@@ -1255,6 +1265,9 @@ class ProgressRefChecker:
         self.hallucination_model = None
         self.hallucination_api_key = None
         self.hallucination_endpoint = None
+
+        #: What went wrong while a model read the reference list (shown with the result).
+        self.extraction_problems: List[str] = []
 
         # Initialize LLM if requested
         self.llm = None
@@ -1282,12 +1295,16 @@ class ProgressRefChecker:
                     self.llm = provider
                     logger.info(f"LLM provider '{llm_provider}' initialized and available")
                 else:
-                    logger.warning(f"LLM provider '{llm_provider}' created but NOT available (no valid API key). "
-                                   f"Checked: config api_key={'present' if api_key else 'MISSING'}, "
-                                   f"env REFCHECKER_ANTHROPIC_API_KEY={'set' if os.getenv('REFCHECKER_ANTHROPIC_API_KEY') else 'unset'}, "
-                                   f"env ANTHROPIC_API_KEY={'set' if os.getenv('ANTHROPIC_API_KEY') else 'unset'}")
+                    logger.warning("LLM provider '%s' is not available (api_key=%s, endpoint=%s)", llm_provider,
+                                   'present' if api_key else 'missing', 'set' if endpoint else 'default')
             except Exception as e:
-                logger.error(f"Failed to initialize LLM: {e}")
+                logger.error("Failed to initialize LLM: %s", log_text(e, api_key or ""))
+            if self.llm is None:
+                reason = ("the vLLM server does not answer or does not serve this model"
+                          if llm_provider.strip().lower() == "vllm" else "missing key, endpoint or package")
+                self.extraction_problems.append(
+                    f"The selected model ({llm_model or llm_provider}) could not be used ({reason}), so the references "
+                    "were read without a model.")
 
         # Initialize reference checker
         self.hallucination_verifier = None
@@ -1303,7 +1320,7 @@ class ProgressRefChecker:
                 h_endpoint = hallucination_endpoint
             elif llm_provider and llm_provider in HALLUCINATION_CAPABLE_PROVIDERS:
                 h_provider = llm_provider
-                h_model = llm_model
+                h_model = hallucination_model or llm_model
                 h_api_key = api_key
                 h_endpoint = endpoint
             else:
@@ -1686,6 +1703,40 @@ class ProgressRefChecker:
         if self.progress_callback:
             await self.progress_callback(event_type, data)
 
+    def _hallucination_checker_id(self) -> Optional[str]:
+        """The model that checks for made-up references in this run, or None."""
+        verifier = self.hallucination_verifier
+        if not verifier or not getattr(verifier, 'available', False):
+            return None
+        name = f"{verifier.provider}/{verifier.model}"
+        endpoint = getattr(verifier, 'endpoint', None)
+        if endpoint and endpoint != resolve_endpoint(verifier.provider):
+            # Another server can answer differently under the same model name.
+            name += '@' + hashlib.sha256(endpoint.encode('utf-8')).hexdigest()[:12]
+        return name
+
+    def _mark_hallucination_checked(self, result: Dict[str, Any]) -> None:
+        """Note which model the finished result comes from (None: no model).
+
+        A result without the note is not finished: the model still has to
+        answer, or it failed. It is then checked again next time.
+        """
+        assessment = result.get('hallucination_assessment')
+        if not (isinstance(assessment, dict) and assessment.get('failed')):
+            result['hallucination_checked_by'] = self._hallucination_checker_id()
+
+    def _seen_result_applies(self, result: Dict[str, Any]) -> bool:
+        """Whether a stored result is what this run would find.
+
+        A problem or a model's verdict stored by a run with another model (or
+        without one) is not: the model chosen now has to look at it.
+        """
+        if not (result.get('hallucination_assessment') or result.get('errors') or result.get('warnings')
+                or result.get('status') in ('unverified', 'hallucination')):
+            return True
+        return 'hallucination_checked_by' in result and (
+            result['hallucination_checked_by'] == self._hallucination_checker_id())
+
     async def _check_cancelled(self):
         if self.cancel_event and self.cancel_event.is_set():
             raise asyncio.CancelledError()
@@ -1746,74 +1797,19 @@ class ProgressRefChecker:
         if not missed:
             return 0
 
-        # Cap the LLM payload — full paper text would blow the context.
-        # Take the body up to a generous limit; the prompt only needs
-        # the prose around citation markers, not appendix detail.
-        max_chars = 60_000
-        paper_excerpt = paper_text[:max_chars]
-        # Cap refs too — beyond 60 refs the response shape gets
-        # impractical and the cost stops being worth it.
-        missed = missed[:60]
+        from refchecker.llm import usage_tracker as _ut
+        from refchecker.llm.side_tasks import find_citing_sentences
 
-        prompt = (
-            "You are extracting inline citation contexts from an "
-            "academic paper. Given the paper body and a list of cited "
-            "references (by ref_id, title, first author, year), find "
-            "up to 3 sentences in the paper where each reference is "
-            "cited. Return STRICT JSON: an array of objects with "
-            "{ref_id: string, sentences: [string]}. Skip refs you "
-            "can't find. Do not include refs with no matches.\n\n"
-            "PAPER BODY:\n"
-            f"{paper_excerpt}\n\n"
-            "REFERENCES TO LOCATE:\n"
-            + "\n".join(
-                f"- ref_id={m['ref_id']} | {m['first_author']} ({m['year']}) | {m['title']}"
-                for m in missed
-            )
-            + "\n\nRespond with ONLY the JSON array, no prose."
-        )
+        def _find_on_worker_thread():
+            # The usage meter keeps the check id per thread.
+            if self.check_id is not None:
+                _ut.set_current_check(str(self.check_id))
+            return find_citing_sentences(self.llm, paper_text, missed)
 
         try:
-            # FlowScope uses threading.local. asyncio.to_thread runs
-            # the callable on a different thread, so a `with` on the
-            # event-loop thread is INVISIBLE inside the worker — every
-            # context-extraction token used to land under "other".
-            # Set the scope INSIDE the worker function instead.
-            # (v0.7.54 fix per ML review.)
-            from refchecker.llm import usage_tracker as _ut
-            _cid = self.check_id
-            def _call_with_scope():
-                # Re-bind check_id INSIDE the worker thread — threading.local
-                # doesn't cross asyncio.to_thread boundaries, so without this
-                # the LLM cost lands in the "default" bucket and the $ badge
-                # silently under-counts (root cause of "API account shows $2
-                # but app shows $0.01" reports).
-                if _cid is not None:
-                    _ut.set_current_check(str(_cid))
-                with _ut.FlowScope("context"):
-                    return self.llm._call_llm(prompt)
-            raw = await asyncio.to_thread(_call_with_scope)
+            located = await asyncio.to_thread(_find_on_worker_thread)
         except Exception as e:
-            logger.debug("LLM context call failed: %s", e)
-            return 0
-
-        if not raw:
-            return 0
-
-        import json as _json
-        import re as _re
-
-        # Strip code fences / prose around the JSON.
-        text = raw.strip()
-        m = _re.search(r"\[.*\]", text, _re.DOTALL)
-        if m:
-            text = m.group(0)
-        try:
-            parsed = _json.loads(text)
-        except Exception as e:
-            logger.debug("LLM context JSON parse failed: %s", e)
-            return 0
-        if not isinstance(parsed, list):
+            logger.warning("Citing sentences could not be located: %s", log_text(e))
             return 0
 
         # Build a refs-by-index map for fast assignment.
@@ -1827,18 +1823,9 @@ class ProgressRefChecker:
                 refs_by_index[idx] = ref
 
         added_refs = 0
-        for item in parsed:
-            if not isinstance(item, dict):
-                continue
-            try:
-                ref_idx = int(item.get("ref_id"))
-            except (TypeError, ValueError):
-                continue
-            ref = refs_by_index.get(ref_idx)
+        for ref_id, sentences in located.items():
+            ref = refs_by_index.get(int(ref_id))
             if not ref:
-                continue
-            sentences = item.get("sentences") or []
-            if not isinstance(sentences, list):
                 continue
             contexts = []
             # v0.7.67 (Issue 5): same page-header noise pattern used by
@@ -1853,11 +1840,8 @@ class ProgressRefChecker:
                 r"|\b(?:bmc|plos|nature|frontiers|jama|lancet|cell|science|"
                 r"european|american|british|international|annals)\b[^.]{0,80}\(\d{4}\)\s*\d+[:;\(]"
             )
-            for s in sentences[:3]:
-                if not isinstance(s, str) or not s.strip():
-                    continue
-                clean = s.strip()
-                if len(clean) >= 12 and _hdr_re.search(clean):
+            for clean in sentences:
+                if _hdr_re.search(clean):
                     continue
                 contexts.append({
                     "sentence": clean[:420],
@@ -1938,6 +1922,7 @@ class ProgressRefChecker:
             arxiv_source_references = None
             extraction_method = None  # 'bbl', 'bib', 'pdf', 'llm', 'cache', or None
             bibliography_source_kind = None
+            extraction_failure = None  # why there are no references, when the source said so
 
             def set_extraction_method(method: Optional[str]) -> None:
                 nonlocal extraction_method, bibliography_source_kind
@@ -2013,11 +1998,42 @@ class ProgressRefChecker:
                     'arxiv.org' not in paper_source.lower()
                 )
                 
-                if is_direct_pdf_url:
+                # A DOI, PMID, PMCID or OpenAlex id (also inside a publisher
+                # address) names a deposited reference list: the same lookup as
+                # the CLI and bulk runs, and no language model is needed.
+                spec_type, identifier = detect_spec_type(paper_source, allow_local=False)
+                is_page_url = paper_source.lower().startswith(('http://', 'https://'))
+                # An AI-text-only check needs the text of the paper, not the list.
+                if spec_type in STRUCTURED_SPEC_TYPES and self.detection_mode != "ai_only":
+                    await self.emit_progress("extracting", {
+                        "message": f"Looking up the reference list of {identifier}…"
+                    })
+                    try:
+                        structured = await asyncio.to_thread(
+                            fetch_structured_references, _make_cli_checker(self.llm), spec_type, identifier)
+                        arxiv_source_references = [_normalize_reference_fields(r) for r in structured.references]
+                        set_extraction_method(
+                            'crossref' if structured.extraction_method.startswith('crossref')
+                            else structured.extraction_method)
+                        if structured.paper.title:
+                            paper_title = structured.paper.title
+                            await update_title_if_needed(paper_title)
+                    except SourceUnavailable as exc:
+                        if not is_page_url:
+                            raise ValueError(f"The reference list could not be looked up now: {exc}") from exc
+                        logger.info("Structured lookup of %s failed: %s", identifier, exc)
+                    except LookupError as exc:
+                        logger.info("No structured references for %s: %s", identifier, exc)
+                        extraction_failure = str(exc)
+                        set_extraction_method('structured source')
+
+                if arxiv_source_references or (spec_type in STRUCTURED_SPEC_TYPES and not is_page_url):
+                    pass
+                elif is_direct_pdf_url:
                     # Check bibliography cache first — avoids PDF download
                     # entirely when references are already cached.
                     cached_bib = cached_bibliography(self.cache_dir, paper_source, bibliography_cache_identity)
-                    if cached_bib is not None:
+                    if cached_bib is not None and self.detection_mode != "ai_only":
                         logger.info(f"Cache hit: loaded {len(cached_bib)} references for {paper_source}")
                         bibliography_source_kind = 'pdf'
                         set_extraction_method('cache')
@@ -2091,126 +2107,15 @@ class ProgressRefChecker:
                     # into the arXiv branch below, the lookup 404'd, and
                     # the check completed silently with 0 refs.
                     #
-                    # v0.7.54 (per ML review): try Crossref by DOI FIRST.
-                    # Most journal URLs either ARE a doi.org link or
-                    # contain a `10.xxxx/` pattern. Crossref's
-                    # /works/{doi} returns the structured `reference`
-                    # array — zero LLM tokens, deterministic, accurate.
-                    # Fall through to HTML+LLM only when Crossref has no
-                    # data. Single biggest cost-saver on bulk batches.
-                    # v0.7.55 (per ML review): tightened regex. The old
-                    # pattern `10\.\d{4,9}/[\w.\-;()/:%]+` greedily ate
-                    # `;jsessionid=...`, query strings, fragment anchors,
-                    # and trailing punctuation. New version stops at
-                    # whitespace/?/#/&/ then trims trailing punct.
-                    import re as _re_doi
-                    doi_match = _re_doi.search(
-                        r"10\.\d{4,9}/[^\s?#&]+",
-                        paper_source,
-                    )
-                    extracted_doi = doi_match.group(0).rstrip(".,;)]}'\"") if doi_match else None
-                    # Additional defence: split off semicolon-prefixed
-                    # session tags (jsessionid, sessionId, sid) inside
-                    # the path portion before the genuine DOI slash.
-                    if extracted_doi and ";" in extracted_doi:
-                        # Find the first ';' AFTER the required `/`; cut.
-                        slash_idx = extracted_doi.find("/")
-                        if slash_idx > 0:
-                            semi_idx = extracted_doi.find(";", slash_idx)
-                            if semi_idx > 0:
-                                extracted_doi = extracted_doi[:semi_idx]
-                    crossref_refs = None
-                    if extracted_doi:
-                        try:
-                            await self.emit_progress("extracting", {
-                                "message": f"Fetching references from Crossref for DOI {extracted_doi}…"
-                            })
-                            import requests as _req_cr
-                            cr_resp = await asyncio.to_thread(
-                                _req_cr.get,
-                                f"https://api.crossref.org/works/{extracted_doi}",
-                                **{
-                                    "headers": {"User-Agent": "RefChecker/0.7.54 (mailto:moniriario@gmail.com)"},
-                                    "timeout": 15,
-                                },
-                            )
-                            if cr_resp.status_code == 200:
-                                cr_json = cr_resp.json() or {}
-                                msg = cr_json.get("message", {}) or {}
-                                cr_refs = msg.get("reference") or []
-                                if cr_refs:
-                                    # Re-shape Crossref refs into the
-                                    # checker's standard dict format.
-                                    crossref_refs = []
-                                    for entry in cr_refs:
-                                        if not isinstance(entry, dict):
-                                            continue
-                                        # Crossref returns either:
-                                        # - structured fields (DOI, year,
-                                        #   author, article-title, journal-title)
-                                        # - OR unstructured text only
-                                        title = (
-                                            entry.get("article-title")
-                                            or entry.get("series-title")
-                                            or entry.get("volume-title")
-                                            or entry.get("unstructured")
-                                            or ""
-                                        )
-                                        year = entry.get("year")
-                                        try:
-                                            year_int = int(year) if year else None
-                                        except Exception:
-                                            year_int = None
-                                        # v0.7.55 (per ML review): Crossref's
-                                        # `author` in a reference entry is a
-                                        # single string like "Smith, J." for
-                                        # the FIRST author only. Splitting
-                                        # on comma fragmented the surname
-                                        # from the initial and produced two
-                                        # fake authors. Keep the whole
-                                        # string as one entry.
-                                        authors_str = entry.get("author") or ""
-                                        if isinstance(authors_str, str) and authors_str.strip():
-                                            authors_list = [authors_str.strip()]
-                                        else:
-                                            authors_list = []
-                                        venue = (
-                                            entry.get("journal-title")
-                                            or entry.get("series-title")
-                                            or ""
-                                        )
-                                        crossref_refs.append(_normalize_reference_fields({
-                                            "title": title,
-                                            "authors": authors_list,
-                                            "year": year_int,
-                                            "venue": venue,
-                                            "doi": entry.get("DOI"),
-                                            "raw_text": entry.get("unstructured") or "",
-                                        }))
-                                    # Also pull the paper title from
-                                    # Crossref while we're here.
-                                    cr_title_arr = msg.get("title") or []
-                                    if cr_title_arr and cr_title_arr[0]:
-                                        paper_title = cr_title_arr[0]
-                                        await update_title_if_needed(paper_title)
-                                    arxiv_source_references = crossref_refs
-                                    set_extraction_method('crossref')
-                                    paper_text = ""  # bypass LLM
-                                    logger.info(
-                                        "Crossref returned %d references for %s — skipping LLM extraction",
-                                        len(crossref_refs), extracted_doi,
-                                    )
-                        except Exception as _cr_err:
-                            logger.debug("Crossref lookup failed for %s: %s", extracted_doi, _cr_err)
-                    # Only fetch HTML if Crossref didn't give us refs.
-                    if not crossref_refs:
+                    # The page is only read when the structured lookup above
+                    # gave no reference list.
+                    if not arxiv_source_references:
                         await self.emit_progress("extracting", {
                             "message": f"Fetching {paper_source[:80]}…"
                         })
-                        import requests as _requests
                         try:
                             resp = await asyncio.to_thread(
-                                _requests.get,
+                                get_public,
                                 paper_source,
                                 **{
                                     "headers": {
@@ -2225,7 +2130,6 @@ class ProgressRefChecker:
                                         "Accept": "text/html,application/xhtml+xml",
                                     },
                                     "timeout": 30,
-                                    "allow_redirects": True,
                                 },
                             )
                             resp.raise_for_status()
@@ -2303,7 +2207,7 @@ class ProgressRefChecker:
                     
                     paper = await asyncio.to_thread(fetch_arxiv)
                     if not paper:
-                        raise ValueError(f"ArXiv paper not found: {arxiv_id}")
+                        raise ValueError(f"Could not find a paper with the arXiv ID {arxiv_id}")
                     paper_title = paper.title
                     await update_title_if_needed(paper_title)
 
@@ -2377,6 +2281,8 @@ class ProgressRefChecker:
 
                 # Handle uploaded file - run PDF processing in thread
                 if paper_source.lower().endswith('.pdf'):
+                    if not is_pdf_file(paper_source):
+                        raise ValueError("The file is not a PDF, whatever its name says.")
                     pdf_processor = PDFProcessor()
                     pdf_path_for_fallback = paper_source
                     paper_text = await asyncio.to_thread(self._extract_pdf_text_scoped, paper_source)
@@ -2390,12 +2296,16 @@ class ProgressRefChecker:
                             logger.info(f"Extracted title from PDF: {paper_title}")
                     except Exception as e:
                         logger.warning(f"Could not extract title from PDF: {e}")
-                elif paper_source.lower().endswith(('.tex', '.txt', '.bib')):
-                    def read_file():
-                        with open(paper_source, 'r', encoding='utf-8') as f:
-                            return f.read()
-                    paper_text = await asyncio.to_thread(read_file)
-                    
+                elif paper_source.lower().endswith(('.tex', '.bbl', '.txt', '.bib')):
+                    paper_text = await asyncio.to_thread(read_text_file, paper_source)
+
+                    if paper_source.lower().endswith(('.tex', '.bbl')):
+                        refs = await asyncio.to_thread(
+                            ArxivReferenceChecker.references_from_latex, paper_text, paper_source)
+                        if refs:
+                            arxiv_source_references = [_normalize_reference_fields(r) for r in refs]
+                            set_extraction_method('bbl' if paper_source.lower().endswith('.bbl') else 'latex')
+
                     # For .bib files, extract references directly using BibTeX parser
                     if paper_source.lower().endswith('.bib'):
                         logger.info("Processing uploaded .bib file as BibTeX")
@@ -2406,10 +2316,11 @@ class ProgressRefChecker:
                             logger.info(f"Extracted {len(arxiv_source_references)} references from .bib file")
                     # For .txt files, treat entire content as bibliography
                     # (matching CLI behavior for text files with no section header)
-                    elif paper_source.lower().endswith('.txt'):
+                    elif paper_source.lower().endswith('.txt') and self.detection_mode != "ai_only":
                         logger.info("Processing uploaded .txt file as plain text references")
                         cli_checker = _make_cli_checker(self.llm)
                         refs = await asyncio.to_thread(cli_checker.parse_references, paper_text)
+                        self._note_extraction_problems(cli_checker)
                         if refs:
                             arxiv_source_references = [_normalize_reference_fields(r) for r in refs]
                             set_extraction_method('text')
@@ -2422,10 +2333,7 @@ class ProgressRefChecker:
                 })
                 # paper_source is now a file path - read the actual text content
                 if os.path.exists(paper_source):
-                    def read_text_file():
-                        with open(paper_source, 'r', encoding='utf-8') as f:
-                            return f.read()
-                    paper_text = await asyncio.to_thread(read_text_file)
+                    paper_text = await asyncio.to_thread(read_text_file, paper_source)
                 else:
                     # Fallback: paper_source is the actual text (legacy behavior)
                     paper_text = paper_source
@@ -2464,10 +2372,11 @@ class ProgressRefChecker:
                 # the entire text as bibliography content (matching CLI behavior
                 # for .txt files).  This avoids find_bibliography_section failing
                 # on text that has no "References" section header.
-                if not arxiv_source_references:
+                if not arxiv_source_references and self.detection_mode != "ai_only":
                     logger.info("Plain text input — treating entire text as bibliography")
                     cli_checker = _make_cli_checker(self.llm)
                     refs = await asyncio.to_thread(cli_checker.parse_references, paper_text)
+                    self._note_extraction_problems(cli_checker)
                     if refs:
                         arxiv_source_references = [_normalize_reference_fields(r) for r in refs]
                         set_extraction_method('text')
@@ -2477,9 +2386,15 @@ class ProgressRefChecker:
                 raise ValueError(f"Unsupported source type: {source_type}")
 
             # Step 2: Extract references (check disk cache first)
-            references = cached_bibliography(self.cache_dir, paper_source, bibliography_cache_identity)
-            _from_cache = references is not None
-            if _from_cache:
+            ai_only = self.detection_mode == "ai_only"
+            references = [] if ai_only else cached_bibliography(self.cache_dir, paper_source, bibliography_cache_identity)
+            _from_cache = references is not None and not ai_only
+            if ai_only:
+                # The reader asked for the text analysis alone: no reference is
+                # read, so no model is needed or paid for. The method is stored
+                # with the check, and tells "not asked" from "none found".
+                extraction_method = "ai_only"
+            elif _from_cache:
                 set_extraction_method('cache')
                 logger.info(f"Cache hit: loaded {len(references)} references for {paper_source}")
             else:
@@ -2494,7 +2409,7 @@ class ProgressRefChecker:
                     references = arxiv_source_references
                     logger.info(f"Using {len(references)} references from ArXiv source files (method: {extraction_method})")
                 else:
-                    references = await self._extract_references(paper_text)
+                    references = [] if extraction_failure and not paper_text else await self._extract_references(paper_text)
                     if not references and pdf_path_for_fallback:
                         fallback_refs, fallback_method = await maybe_extract_grobid_references(
                             pdf_path_for_fallback,
@@ -2513,7 +2428,8 @@ class ProgressRefChecker:
                 # the cache to the specific paper body, defeating its
                 # cross-rerun share).
                 if references:
-                    cache_bibliography(self.cache_dir, paper_source, references, bibliography_cache_identity)
+                    cache_bibliography(self.cache_dir, paper_source, references, bibliography_cache_identity,
+                                       problems=self.extraction_problems)
 
             # Citation context attachment runs on BOTH cache-hit and
             # cache-miss paths so the UI always shows the inline "cited
@@ -2532,8 +2448,15 @@ class ProgressRefChecker:
             # URL/DOI check (references via Crossref) otherwise has no body, so
             # the "▶ Context" expandable silently disappeared when AI detection
             # was off. The fetch is cached, so the cost is paid once.
-            if not (paper_text or "").strip():
-                fetched_body = await self._fetch_body_text_for_ai_detection(paper_source)
+            manuscript_pdf = pdf_path_for_fallback
+            if source_type in ("file", "text") and bibliography_source_kind in ("bib", "bbl"):
+                # A bibliography file is no manuscript: its entries would come
+                # back as the sentences that cite them.
+                paper_text = ""
+            elif not (paper_text or "").strip():
+                fetched_body, fetched_pdf = await self._fetch_body_text_for_ai_detection(paper_source)
+                # Also for the Content Credentials and the pictures in the PDF.
+                manuscript_pdf = manuscript_pdf or fetched_pdf
                 if fetched_body:
                     paper_text = fetched_body
                     logger.info("Recovered %d chars of body text for citation contexts (source=%s)", len(fetched_body), extraction_method)
@@ -2577,13 +2500,6 @@ class ProgressRefChecker:
             except Exception as e:
                 logger.debug("LLM citation-context fallback skipped: %s", e)
 
-            # AI-only detection mode: the user asked to skip reference checking
-            # entirely. Drop any extracted references and route through the
-            # body-text-only path below — it already runs AI detection on
-            # paper_text and emits a completion with an empty reference list.
-            if self.detection_mode == "ai_only":
-                references = []
-
             if not references:
                 # Diagnostic: log every signal that helps explain why
                 # extraction returned empty. v0.7.51 added this after
@@ -2604,7 +2520,9 @@ class ProgressRefChecker:
                     detail_msg = "AI-text detection only — reference checking was skipped for this run."
                 else:
                     detail_msg = "No references could be extracted from this paper."
-                    if not self.llm and extraction_method in ('pdf', 'file', 'text'):
+                    if extraction_failure:
+                        detail_msg = extraction_failure
+                    elif not self.llm and extraction_method in ('pdf', 'file', 'text'):
                         detail_msg += " No LLM is configured — set one up in Settings → LLM provider to enable LLM-assisted extraction."
                     elif not paper_text or len(paper_text or "") < 200:
                         detail_msg += " The file's text content looks empty or too short."
@@ -2621,6 +2539,7 @@ class ProgressRefChecker:
                 else:
                     extraction_status = build_extraction_status(
                         0,
+                        reason=extraction_failure,
                         extraction_method=extraction_method,
                         llm_available=bool(self.llm),
                     )
@@ -2631,7 +2550,7 @@ class ProgressRefChecker:
                     except Exception as e:  # noqa: BLE001
                         logger.warning("AI detection (no-refs path) failed (non-fatal): %s", e)
                         no_ref_detection = None
-                no_ref_watermark = await self._run_watermark_checks(paper_text, pdf_path_for_fallback)
+                no_ref_watermark = await self._run_watermark_checks(paper_text, manuscript_pdf)
                 await self.emit_progress("completed", {
                     "total_refs": 0,
                     "errors_count": 0,
@@ -2643,6 +2562,7 @@ class ProgressRefChecker:
                     "extraction_method": extraction_method,
                     "message": detail_msg,
                     "check_id": self.check_id,
+                    "extraction_problems": self.extraction_problems,
                     **extraction_status,
                 })
                 no_ref_result = {
@@ -2650,6 +2570,7 @@ class ProgressRefChecker:
                     "paper_source": paper_source,
                     "extraction_method": extraction_method,
                     "bibliography_source_kind": bibliography_source_kind,
+                    "extraction_problems": self.extraction_problems,
                     **extraction_status,
                     "references": [],
                     "summary": {
@@ -2693,7 +2614,7 @@ class ProgressRefChecker:
             await self.emit_progress("progress", {
                 "current": 0,
                 "total": total_refs,
-                "message": f"Checking {total_refs} references..."
+                "message": f"Checking {total_refs} {'reference' if total_refs == 1 else 'references'}..."
             })
 
             # AI-generated-text detection runs CONCURRENTLY with reference
@@ -2733,7 +2654,7 @@ class ProgressRefChecker:
             # Deterministic / structural extraction stages all bucket as
             # "regex" for the Summary chip. The LLM bucket is reserved for
             # paths that actually invoke the LLM extractor.
-            _regex_methods = {"bbl", "bib", "regex", "grobid", "text", "pdf", "file"}
+            _regex_methods = {"bbl", "bib", "latex", "regex", "grobid", "text", "pdf", "file"}
             if extraction_method == "llm":
                 regex_count = 0
                 llm_count = total_refs
@@ -2765,6 +2686,7 @@ class ProgressRefChecker:
                 "paper_source": paper_source,
                 "extraction_method": extraction_method,
                 "bibliography_source_kind": bibliography_source_kind,
+                "extraction_problems": self.extraction_problems,
                 "references": results,
                 "summary": {
                     "total_refs": final_total_refs,
@@ -2800,11 +2722,12 @@ class ProgressRefChecker:
                 if ai_detection is not None:
                     final_result["ai_detection"] = ai_detection
 
-            watermark = await self._run_watermark_checks(paper_text, pdf_path_for_fallback)
+            watermark = await self._run_watermark_checks(paper_text, manuscript_pdf)
             if watermark is not None:
                 final_result["watermark"] = watermark
 
-            await self.emit_progress("completed", {**final_result["summary"], "check_id": self.check_id, "paper_title": paper_title})
+            await self.emit_progress("completed", {**final_result["summary"], "check_id": self.check_id, "paper_title": paper_title,
+                                                    "extraction_problems": self.extraction_problems})
 
             return final_result
 
@@ -2837,152 +2760,67 @@ class ProgressRefChecker:
         Never raises.
         """
         try:
-            src = str(url or "").strip()
-            if not src.lower().startswith(("http://", "https://")):
-                return ""
-            pdf_path = get_cached_artifact_path(self.cache_dir, src, "ai_body.pdf", create_dir=True)
-            if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) == 0:
-                import requests as _req
-                resp = await asyncio.to_thread(
-                    _req.get, src,
-                    headers={
-                        # Some publishers (Springer/BMC) 403 a bare UA; send a
-                        # realistic browser UA while still identifying ourselves.
-                        "User-Agent": (
-                            "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
-                            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
-                            "Safari/605.1.15 RefChecker/0.7 (mailto:moniriario@gmail.com)"
-                        ),
-                        "Accept": "application/pdf,*/*",
-                    },
-                    timeout=60,
-                    allow_redirects=True,
-                )
-                if resp.status_code != 200:
-                    return ""
-                content = resp.content or b""
-                ctype = (resp.headers.get("Content-Type") or "").lower()
-                is_pdf = content[:5] == b"%PDF-" or "pdf" in ctype or src.lower().endswith(".pdf")
-                if not is_pdf:
-                    return ""  # HTML / paywalled — let the honest "no body" message stand
-                with open(pdf_path, "wb") as fh:
-                    fh.write(content)
-            text = await asyncio.to_thread(self._extract_pdf_text_scoped, pdf_path)
-            logger.info("AI-detection body fetch: extracted %d chars from %s", len(text or ""), src)
-            return text or ""
+            from refchecker.core.ai_checks import download_pdf_file
+            pdf_path = await asyncio.to_thread(download_pdf_file, url, self.cache_dir)
+            return (await asyncio.to_thread(self._extract_pdf_text_scoped, pdf_path) or "") if pdf_path else ""
         except Exception as exc:  # noqa: BLE001
             logger.warning("AI-detection body fetch failed for %s: %s", url, exc)
             return ""
 
-    async def _resolve_doi_to_pdf_urls(self, doi: str) -> List[str]:
-        """Resolve a DOI to candidate open-access PDF URLs (best-effort).
+    async def _fetch_body_text_for_ai_detection(self, paper_source: Optional[str]) -> Tuple[str, Optional[str]]:
+        """``(text, path of the PDF)`` of the manuscript when references came
+        from a structured source (Crossref DOI) so paper_text is empty.
 
-        Tries Crossref `message.link[content-type=application/pdf]` first
-        (deterministic, no key), then Unpaywall `best_oa_location.url_for_pdf`.
-        Returns an ordered, de-duplicated list of URLs to try. Never raises.
-        """
-        urls: List[str] = []
-        try:
-            import requests as _req
-            try:
-                cr = await asyncio.to_thread(
-                    _req.get,
-                    f"https://api.crossref.org/works/{doi}",
-                    headers={"User-Agent": "RefChecker/0.7 (mailto:moniriario@gmail.com)"},
-                    timeout=15,
-                )
-                if cr.status_code == 200:
-                    msg = (cr.json() or {}).get("message", {}) or {}
-                    for link in (msg.get("link") or []):
-                        if not isinstance(link, dict):
-                            continue
-                        if "pdf" in str(link.get("content-type", "")).lower():
-                            u = link.get("URL")
-                            if u:
-                                urls.append(u)
-            except Exception as _cr_err:  # noqa: BLE001
-                logger.debug("Crossref PDF-link lookup failed for %s: %s", doi, _cr_err)
-            try:
-                uw = await asyncio.to_thread(
-                    _req.get,
-                    f"https://api.unpaywall.org/v2/{doi}?email=moniriario@gmail.com",
-                    timeout=20,
-                )
-                if uw.status_code == 200:
-                    loc = (uw.json() or {}).get("best_oa_location") or {}
-                    pdf = loc.get("url_for_pdf")
-                    if pdf:
-                        urls.append(pdf)
-            except Exception as _uw_err:  # noqa: BLE001
-                logger.debug("Unpaywall lookup failed for %s: %s", doi, _uw_err)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("DOI->PDF resolution failed for %s: %s", doi, exc)
-        # De-dup, preserve order.
-        seen = set()
-        ordered: List[str] = []
-        for u in urls:
-            if u and u not in seen:
-                seen.add(u)
-                ordered.append(u)
-        return ordered
-
-    async def _fetch_body_text_for_ai_detection(self, paper_source: Optional[str]) -> str:
-        """Best-effort fetch of the manuscript body when references came from a
-        structured source (Crossref DOI / .bbl) so paper_text is empty.
-
-        Covers every input "page type" that otherwise yields no body text:
-          • a direct PDF link (open-access publisher PDF URL) — download it;
-          • a DOI link or a bare DOI (`10.xxxx/…`, `doi.org/…`) — resolve the
-            DOI to an open-access PDF via Crossref/Unpaywall, then download it;
-          • a publisher landing-page URL that embeds a DOI — same DOI path.
-        HTML/paywalled bodies are intentionally NOT scraped here (unreliable),
-        so closed-access inputs correctly fall back to the honest "no body
-        text available" message. Never raises.
+        The shared lookup covers a direct PDF link, a DOI and a publisher
+        address that holds a DOI. HTML and paywalled bodies are intentionally
+        NOT scraped (unreliable), so closed-access inputs fall back to the
+        honest "no body text available" message. Never raises.
         """
         try:
-            src = str(paper_source or "").strip()
-            if not src:
-                return ""
-
-            # 1) Direct PDF URL (the common "paste a PDF link" case).
-            if src.lower().startswith(("http://", "https://")):
-                text = await self._download_and_extract_pdf_body(src)
-                if text.strip():
-                    return text
-
-            # 2) DOI input (bare `10.xxxx/…`, a doi.org link, or a publisher
-            #    URL that embeds a DOI) — resolve to an OA PDF and download it.
-            import re as _re_doi
-            doi_match = _re_doi.search(r"10\.\d{4,9}/[^\s?#&]+", src)
-            doi = doi_match.group(0).rstrip(".,;)]}'\"") if doi_match else None
-            if doi:
-                for pdf_url in await self._resolve_doi_to_pdf_urls(doi):
-                    text = await self._download_and_extract_pdf_body(pdf_url)
-                    if text.strip():
-                        logger.info("AI-detection body: resolved DOI %s -> %s", doi, pdf_url)
-                        return text
-            return ""
+            from refchecker.core.ai_checks import fetch_manuscript
+            pdf_path = await asyncio.to_thread(fetch_manuscript, paper_source, self.cache_dir)
+            if not pdf_path:
+                return "", None
+            return await asyncio.to_thread(self._extract_pdf_text_scoped, pdf_path) or "", pdf_path
         except Exception as exc:  # noqa: BLE001
             logger.warning("AI-detection body fallback failed: %s", exc)
-            return ""
+            return "", None
+
+    def _ai_checks(self):
+        """The shared AI-text and AI-mark checks with this check's settings."""
+        from refchecker.core.ai_checks import AIChecks
+        provider = getattr(self, "hallucination_provider", None)
+        judge = {
+            "provider": self.hallucination_provider, "api_key": self.hallucination_api_key,
+            "model": self.hallucination_model, "endpoint": self.hallucination_endpoint,
+        } if provider else {
+            "provider": getattr(self, "llm_provider", None), "api_key": getattr(self, "api_key", None),
+            "model": getattr(self, "llm_model", None), "endpoint": getattr(self, "endpoint", None),
+        }
+        return AIChecks(
+            backend=(getattr(self, "ai_detection_backend", None) or "local") if getattr(self, "ai_detection_enabled", False) else None,
+            judge=judge,
+            service=getattr(self, "ai_detection_service", "pangram"), service_key=getattr(self, "ai_detection_api_key", None),
+            consent=bool(getattr(self, "ai_detection_consent", False)),
+            detectors=list(getattr(self, "ai_detection_detectors", None) or []),
+            watermark_profile=getattr(self, "watermark_profile", None),
+            provenance_metadata=bool(getattr(self, "provenance_metadata", False)),
+            chatbot_traces=bool(getattr(self, "chatbot_traces", False)),
+            openai_provenance=bool(getattr(self, "openai_provenance", False)),
+            openai_key=getattr(self, "openai_provenance_api_key", None))
 
     async def _run_watermark_checks(self, paper_text: Optional[str],
                                     pdf_path: Optional[str]) -> Optional[Dict[str, Any]]:
         """Run the opt-in watermark / provenance checks; None when not requested.
 
-        Local only (no text leaves the machine) and advisory. Never fails the
-        check: a check that cannot run reports ``not_checkable`` itself, and any
-        unexpected error is logged and dropped.
+        The text never leaves the machine; the pictures do only with
+        ``openai_provenance``. The search for leftover chatbot text also runs
+        whenever AI-text detection is on. Never fails the check: a check that
+        cannot run reports ``not_checkable`` itself, and any unexpected error
+        is logged and dropped.
         """
-        profile = getattr(self, "watermark_profile", None)
-        want_metadata = bool(getattr(self, "provenance_metadata", False))
-        if not profile and not want_metadata:
-            return None
         try:
-            from refchecker.watermark import run_watermark_checks
-            result = await asyncio.to_thread(
-                run_watermark_checks, paper_text, profile=profile,
-                pdf_path=pdf_path, provenance_metadata=want_metadata)
+            result = await asyncio.to_thread(self._ai_checks().marks, paper_text, pdf_path)
         except Exception as e:  # noqa: BLE001
             logger.warning("Watermark/provenance check failed (non-fatal): %s", type(e).__name__)
             return None
@@ -3005,36 +2843,8 @@ class ProgressRefChecker:
         if not self.ai_detection_enabled:
             return None
 
-        from refchecker.ai_detection import run_detection, DEFAULT_BACKEND
-
-        backend = self.ai_detection_backend or DEFAULT_BACKEND
-        opts: Dict[str, Any] = {}
-        if backend in ("llm-judge", "llm"):
-            if self.hallucination_provider:
-                opts = {
-                    "provider": self.hallucination_provider,
-                    "api_key": self.hallucination_api_key,
-                    "model": self.hallucination_model,
-                    "endpoint": self.hallucination_endpoint,
-                }
-            else:
-                opts = {
-                    "provider": self.llm_provider,
-                    "api_key": self.api_key,
-                    "model": self.llm_model,
-                    "endpoint": self.endpoint,
-                }
-        elif backend == "api":
-            opts = {
-                "service": self.ai_detection_service,
-                "api_key": self.ai_detection_api_key,
-                "consent": self.ai_detection_consent,
-            }
-        elif backend == "local" and self.ai_detection_detectors:
-            # The first selected detector is the primary result. Without this a
-            # single non-default selection was ignored and the default detector
-            # ran instead (the multi path below only handles >1 selections).
-            opts = {"detector": self.ai_detection_detectors[0]}
+        checks = self._ai_checks()
+        backend = checks.backend
 
         # Use a 'phase' event (message-only) rather than 'progress' so it never
         # touches the numeric progress bar — a bare 'progress' with no
@@ -3048,15 +2858,6 @@ class ProgressRefChecker:
         except Exception as e:  # noqa: BLE001
             logger.debug("ai_detection phase emit skipped: %s", e)
 
-        # Multi-detector compare path (R61): only for the local backend and only
-        # when >1 detector was explicitly selected. A single selected detector
-        # (or none) falls through to the existing single-detector path so the
-        # default behaviour is byte-for-byte unchanged.
-        run_multi = (
-            backend == "local"
-            and len(self.ai_detection_detectors) > 1
-        )
-
         try:
             # The local engine serializes inference behind a process-wide lock,
             # so in a BULK run every child's detection queues on the same lock.
@@ -3065,34 +2866,18 @@ class ProgressRefChecker:
             # load for some articles". Give serialized batch inference real
             # headroom (it's best-effort and runs concurrently with reference
             # checking, so it never blocks the reference results from streaming).
-            result = await asyncio.wait_for(
-                asyncio.to_thread(
-                    run_detection,
-                    paper_text or "",
-                    title=paper_title,
-                    backend=backend,
-                    check_id=self.check_id,
-                    **opts,
-                ),
+            payload = await asyncio.wait_for(
+                asyncio.to_thread(checks.detect, paper_text, paper_title, self.check_id),
                 timeout=480,
             )
-            payload = result.to_dict()
-            if run_multi:
+            if checks.several_detectors:
                 # Attach the side-by-side comparison under ``multi`` — the
                 # top-level result stays the single configured detector for
                 # full backward compatibility. Best-effort: a failure here
                 # never affects the primary result.
                 try:
-                    from refchecker.ai_detection import run_detectors
-                    multi = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            run_detectors,
-                            paper_text or "",
-                            self.ai_detection_detectors,
-                        ),
-                        timeout=480,
-                    )
-                    payload["multi"] = multi
+                    payload["multi"] = await asyncio.wait_for(
+                        asyncio.to_thread(checks.compare, paper_text), timeout=480)
                 except Exception as me:  # noqa: BLE001
                     logger.warning("multi-detector compare failed for check %s: %s",
                                    self.check_id, me)
@@ -3274,6 +3059,11 @@ class ProgressRefChecker:
                 'raw_text': ref_string
             }
 
+    def _note_extraction_problems(self, cli_checker) -> None:
+        for problem in cli_checker.extraction_problems:
+            if problem not in self.extraction_problems:
+                self.extraction_problems.append(problem)
+
     async def _extract_references(self, paper_text: str) -> List[Dict[str, Any]]:
         """Extract references using the same pipeline/order as the CLI."""
         try:
@@ -3346,6 +3136,7 @@ class ProgressRefChecker:
                     return cli_checker.parse_references(bib_section, progress_callback=_chunk_progress)
 
             refs = await asyncio.to_thread(_parse_with_scope)
+            self._note_extraction_problems(cli_checker)
             if cli_checker.fatal_error:
                 logger.error("Reference parsing failed (CLI fatal_error)")
                 return []
@@ -3363,19 +3154,10 @@ class ProgressRefChecker:
             logger.warning("No references could be extracted")
             return []
         except Exception as e:
-            error_msg = str(e)
-            logger.error(f"Error extracting references: {error_msg}")
-            # Surface quota/rate-limit errors clearly so the user knows why extraction failed
-            error_lower = error_msg.lower()
-            if "429" in error_msg or "quota" in error_lower or "rate" in error_lower or "exceeded" in error_lower:
-                user_msg = "LLM API quota exceeded — your API key is valid but the account has insufficient quota. Check your billing details."
-            elif "401" in error_msg or "unauthorized" in error_lower:
-                user_msg = "LLM API key is invalid or expired. Please update your API key in Settings."
-            else:
-                user_msg = f"Failed to extract references: {error_msg}"
+            logger.error("Error extracting references: %s", log_text(e))
             # Emit error to frontend
             await self.emit_progress("error", {
-                "message": user_msg,
+                "message": f"The references could not be read. {classify(e).message}",
                 "details": type(e).__name__
             })
             raise
@@ -3412,9 +3194,10 @@ class ProgressRefChecker:
         Returns (references list, extraction_method) where extraction_method
         is one of 'bbl', 'bib', 'llm', or None.
         """
+        if self.detection_mode == "ai_only":
+            return ([], None)
         try:
             cli_checker = _make_cli_checker(self.llm)
-            extraction_mode = (os.environ.get('REFCHECKER_EXTRACTION_MODE') or 'cascade').lower()
             # Capture check_id + bind FlowScope("extract") inside each
             # to_thread worker so per-check $ badge attribution doesn't
             # drop on bibtex/bbl extraction paths. The threading.local
@@ -3426,20 +3209,26 @@ class ProgressRefChecker:
                 if _check_id_for_bib is not None:
                     _usage_tracker_bib.set_current_check(str(_check_id_for_bib))
                 with _usage_tracker_bib.FlowScope("extract"):
-                    return cli_checker.llm_extractor.extract_references(content)
+                    refs = cli_checker.llm_extractor.extract_references(content)
+                    # Kept per thread, so read here.
+                    self.extraction_problems.extend(cli_checker.llm_extractor.problems)
+                    return refs
 
-            if extraction_mode == 'llm-only' and self.llm:
-                logger.info("extraction_mode=llm-only: bypassing deterministic bibtex/bbl parser")
-                try:
-                    llm_refs = await asyncio.to_thread(_bib_llm_extract, bibtex_content)
-                    if llm_refs:
-                        processed = await asyncio.to_thread(cli_checker._process_llm_extracted_references, llm_refs)
-                        return processed, 'llm'
-                except Exception as e:
-                    logger.warning(f"llm-only extraction failed, falling back to cascade: {e}")
-            
+            def _with_usage(parse):
+                if _check_id_for_bib is not None:
+                    _usage_tracker_bib.set_current_check(str(_check_id_for_bib))
+                with _usage_tracker_bib.FlowScope("extract"):
+                    return parse(bibtex_content)
+
+            compiled_latex = is_compiled_latex_bibliography(bibtex_content)
+            if compiled_latex:
+                refs = await asyncio.to_thread(_with_usage, cli_checker.extract_references_llm_only)
+                if refs:
+                    self.extraction_problems.extend(cli_checker.extraction_problems)
+                    return [_normalize_reference_fields(ref) for ref in refs], 'llm'
+
             # Check if this is LaTeX thebibliography format (e.g., from .bbl files)
-            if is_compiled_latex_bibliography(bibtex_content):
+            if compiled_latex:
                 logger.info("Detected LaTeX thebibliography format from .bbl file")
                 # Use extract_latex_references for .bbl format
                 refs = await asyncio.to_thread(extract_latex_references, bibtex_content, None)
@@ -3459,7 +3248,7 @@ class ProgressRefChecker:
                                 debug_log(f"LLM raw output ({len(llm_refs)} refs):")
                                 for i, r in enumerate(llm_refs[:5]):
                                     debug_log(f"  [{i+1}] {str(r)[:150]}")
-                                processed_refs = await asyncio.to_thread(cli_checker._process_llm_extracted_references, llm_refs)
+                                processed_refs = await asyncio.to_thread(cli_checker._process_llm_extracted_references, llm_refs, bibtex_content)
                                 # DEBUG: Log processed refs with potential issues
                                 for idx, ref in enumerate(processed_refs):
                                     title = ref.get('title', '')
@@ -3472,18 +3261,8 @@ class ProgressRefChecker:
                                     processed_refs = [_normalize_reference_fields(ref) for ref in processed_refs]
                                     return (processed_refs, 'llm')
                         except Exception as e:
-                            error_msg = str(e)
-                            error_lower = error_msg.lower()
-                            logger.warning(f"LLM fallback failed: {e}")
-                            # Surface quota/auth errors so the user knows
-                            if "429" in error_msg or "quota" in error_lower or "rate" in error_lower or "exceeded" in error_lower:
-                                await self.emit_progress("extracting", {
-                                    "message": "LLM extraction skipped — API quota exceeded. Using standard parser instead."
-                                })
-                            elif "401" in error_msg or "unauthorized" in error_lower:
-                                await self.emit_progress("extracting", {
-                                    "message": "LLM extraction skipped — invalid API key. Using standard parser instead."
-                                })
+                            logger.warning("LLM fallback failed: %s", log_text(e))
+                            self.extraction_problems.append(classify(e).message)
                     
                     logger.info(f"Extracted {len(refs)} references from .bbl content")
                     # Normalize field names (journal -> venue)
@@ -3492,15 +3271,16 @@ class ProgressRefChecker:
             else:
                 # Parse as BibTeX format
                 logger.info("Detected BibTeX format from .bib file")
-                refs = await asyncio.to_thread(cli_checker.parse_references, bibtex_content)
+                refs = await asyncio.to_thread(_with_usage, cli_checker.parse_references)
                 if cli_checker.fatal_error:
                     logger.error("BibTeX parsing failed")
                     return ([], None)
                 if refs:
                     logger.info(f"Extracted {len(refs)} references from .bib content")
+                    self.extraction_problems.extend(cli_checker.extraction_problems)
                     # Normalize field names (journal -> venue)
                     refs = [_normalize_reference_fields(ref) for ref in refs]
-                    return (refs, 'bib')
+                    return (refs, cli_checker.last_bibliography_extraction_method or 'bib')
             
             return ([], None)
         except Exception as e:
@@ -3673,7 +3453,6 @@ class ProgressRefChecker:
                 reference=reference,
                 standard_refchecker=self._standard_refcheck_for_hallucination,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
             return ('resolved', updated)
         elif outcome == 'skip':
@@ -3804,7 +3583,6 @@ class ProgressRefChecker:
             assessment = run_hallucination_check(
                 error_entry,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
         if not assessment:
             return result
@@ -3829,7 +3607,6 @@ class ProgressRefChecker:
                 reference=reference,
                 standard_refchecker=self._standard_refcheck_for_hallucination,
                 llm_client=self.hallucination_verifier,
-                web_searcher=getattr(self, 'web_searcher', None),
             )
         return result
 
@@ -3873,9 +3650,12 @@ class ProgressRefChecker:
             try:
                 from .database import db as _db
                 cached = await _db.lookup_verified_reference(reference)
+                if cached and isinstance(cached.get("result"), dict) and not self._seen_result_applies(cached["result"]):
+                    cached = None
                 if not (cached and isinstance(cached.get("result"), dict) and cached["result"]):
                     fuzzy = await _db.find_verified_by_fuzzy(reference)
-                    if fuzzy and isinstance(fuzzy.get("result"), dict) and fuzzy["result"]:
+                    if (fuzzy and isinstance(fuzzy.get("result"), dict) and fuzzy["result"]
+                            and self._seen_result_applies(fuzzy["result"])):
                         cached = fuzzy
                         logger.debug(
                             "Fuzzy cache hit (score=%s) for ref '%s' — short-circuited LLM/network",
@@ -4015,16 +3795,16 @@ class ProgressRefChecker:
         # author surname, venue). Catches inconsistencies across
         # uploads — the same paper cited with wrong author/year in a
         # newer document — which is a strong tell for typos, swapped
-        # citations, or LLM hallucinations. Soft-fails: errors here
-        # never block the verification result.
+        # citations, or LLM hallucinations. It is a note: the earlier
+        # citation may be the wrong one, and the CLI and bulk paths have no
+        # earlier checks, so it must not change a count. Soft-fails: errors
+        # here never block the verification result.
         try:
-            from .database import db as _db
             # A citation of no public work, or without a title, names nothing
             # that an earlier citation could disagree with.
             xcheck = ([] if result.get("unverified_kind") in NOTHING_SEARCHED_KINDS
-                      else await _db.cross_check_seen_refs(reference))
+                      else (getattr(self, "_seen_differently", None) or {}).get(idx))
             if xcheck:
-                warnings_list = result.setdefault("warnings", [])
                 _FIELD_LABELS = {
                     "doi": "DOI",
                     "arxiv_id": "arXiv ID",
@@ -4042,18 +3822,13 @@ class ProgressRefChecker:
                         field = d.get("field")
                         label = _FIELD_LABELS.get(field, field)
                         field_summaries.append(
-                            f"{label} — here: {d.get('cited')} / previously: {d.get('cached')}"
+                            f"{label} here {d.get('cited')}, earlier {d.get('cached')}"
                         )
-                warnings_list.append({
-                    "warning_type": "cache_inconsistency",
-                    "warning_details": (
-                        "You cited this same title differently in an earlier "
-                        "check. Confirm which version is correct. "
-                        + "; ".join(field_summaries)
-                    ),
-                    "cached_matches": xcheck,
-                    "diffs": diffs,
-                })
+                result["reference_notes"] = [*(result.get("reference_notes") or []), {
+                    "code": "cited_differently",
+                    "text": ("An earlier check has this title with other details: " + "; ".join(field_summaries)
+                             + ". Confirm which version is correct."),
+                }]
         except Exception as _xc_err:
             logger.debug("cross_check_seen_refs skipped: %s", _xc_err)
 
@@ -4113,6 +3888,19 @@ class ProgressRefChecker:
         start_time = time.time()
         debug_log(f"[TIMING] Starting parallel check of {total_refs} references")
         
+        # Every listed entry is checked; a repeat names the entry it repeats.
+        mark_repeated_references(references)
+
+        # Read before this check stores anything, so that two entries of one
+        # list are never "an earlier check" to each other.
+        self._seen_differently = {}
+        try:
+            from .database import db as _db
+            for idx, ref in enumerate(references):
+                self._seen_differently[idx] = await _db.cross_check_seen_refs(ref)
+        except Exception as _xc_err:  # noqa: BLE001
+            logger.debug("cross_check_seen_refs skipped: %s", _xc_err)
+
         # Create tasks for all references - they will be rate-limited by the per-session semaphore
         session_limiter = create_limiter()
         if total_refs > 1:
@@ -4196,6 +3984,8 @@ class ProgressRefChecker:
                         "corrected_reference": None
                     }
                 
+                mark_result(result, references[idx])
+
                 # Store result
                 results[idx] = result
 
@@ -4235,6 +4025,8 @@ class ProgressRefChecker:
                 # Emit result immediately. emit_progress() now upserts
                 # the verified ref into the global identity cache as a
                 # side effect, so we no longer need to do it here.
+                if not is_pending_hallucination_check:
+                    self._mark_hallucination_checked(result)
                 emit_start = time.time()
                 await self.emit_progress("reference_result", result)
                 await self.emit_progress("progress", {
@@ -4308,10 +4100,12 @@ class ProgressRefChecker:
                         refs_with_warnings_only += d['refs_with_warnings_only']
                         refs_with_suggestions_only += d['refs_with_suggestions_only']
                         results[c_idx] = resolved
+                        self._mark_hallucination_checked(resolved)
                         await self.emit_progress("reference_result", resolved)
                     elif outcome == 'skip':
                         # No hallucination check needed — no stat change
                         c_result['hallucination_check_pending'] = False
+                        self._mark_hallucination_checked(c_result)
                         await self.emit_progress("reference_result", c_result)
                     else:
                         # needs_async — will go to LLM/ArXiv pool
@@ -4423,6 +4217,7 @@ class ProgressRefChecker:
                                 continue
 
                             updated['hallucination_check_pending'] = False
+                            self._mark_hallucination_checked(updated)
 
                             # Adjust stats: subtract old contribution, add new
                             d = self._compute_deferred_ref_deltas(updated, old_result, is_complete=False)

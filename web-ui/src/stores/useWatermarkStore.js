@@ -1,18 +1,26 @@
 import { create } from 'zustand'
 import * as api from '../utils/api'
 import { logger } from '../utils/logger'
+import { useKeyStore } from './useKeyStore'
 
 /**
- * Opt-in watermark / provenance checks.
+ * Opt-in checks for AI marks and leftover chatbot text. All are off by default.
  *
- * Two independent switches, both off by default and both local to the server:
+ *  - `chatbotTraces`: search the text for leftover chatbot wording. The server
+ *    also does this whenever AI-text detection is on.
+ *  - `provenanceMetadata`: read the PDF's metadata and validate its Content
+ *    Credentials, on the server.
+ *  - `openaiProvenance`: the user's agreement to send the PDF's pictures (never
+ *    its text) to OpenAI, with their own key.
  *  - `profile`: the name of a stored key profile for the keyed SynthID-Text
  *    test ('' = don't run it). Only the name is kept in the browser; the keys
  *    live on the server and are never sent back.
- *  - `provenanceMetadata`: read the PDF's producer / XMP / C2PA metadata.
  */
 const STORAGE_KEY = 'refchecker-watermark'
-const DEFAULTS = { profile: '', provenanceMetadata: false }
+const DEFAULTS = { profile: '', provenanceMetadata: false, chatbotTraces: false, openaiProvenance: false }
+
+/** Name of the OpenAI key in the browser's key store, kept apart from the LLM one. */
+export const OPENAI_PROVENANCE_KEY = 'openai_provenance'
 
 function load() {
   try {
@@ -29,6 +37,8 @@ function persist(state) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       profile: state.profile || '',
       provenanceMetadata: !!state.provenanceMetadata,
+      chatbotTraces: !!state.chatbotTraces,
+      openaiProvenance: !!state.openaiProvenance,
     }))
   } catch (e) {
     logger.warn('WatermarkStore', 'Failed to persist preferences', e)
@@ -44,6 +54,8 @@ export const useWatermarkStore = create((set, get) => ({
   ...load(),
   providers: [],
   profiles: [],
+  cannotCheck: [],
+  c2paLibrary: null,
   disclaimer: '',
   loaded: false,
   busy: false,
@@ -51,6 +63,8 @@ export const useWatermarkStore = create((set, get) => ({
 
   setProfile: (profile) => { set({ profile: profile || '' }); persist(get()) },
   setProvenanceMetadata: (on) => { set({ provenanceMetadata: !!on }); persist(get()) },
+  setChatbotTraces: (on) => { set({ chatbotTraces: !!on }); persist(get()) },
+  setOpenaiProvenance: (on) => { set({ openaiProvenance: !!on }); persist(get()) },
 
   fetchProviders: async () => {
     try {
@@ -59,6 +73,8 @@ export const useWatermarkStore = create((set, get) => ({
       set({
         providers: Array.isArray(data?.providers) ? data.providers : [],
         profiles,
+        cannotCheck: Array.isArray(data?.cannot_check) ? data.cannot_check : [],
+        c2paLibrary: typeof data?.c2pa_library === 'boolean' ? data.c2pa_library : null,
         disclaimer: data?.disclaimer || '',
         loaded: true,
         error: null,
@@ -115,5 +131,11 @@ export function watermarkRequestValues() {
   const out = {}
   if (s.profile) out.watermark_profile = s.profile
   if (s.provenanceMetadata) out.provenance_metadata = true
+  if (s.chatbotTraces) out.chatbot_traces = true
+  if (s.openaiProvenance) {
+    out.openai_provenance = true
+    const key = useKeyStore.getState().getKey(OPENAI_PROVENANCE_KEY)
+    if (key) out.openai_provenance_api_key = key
+  }
   return out
 }

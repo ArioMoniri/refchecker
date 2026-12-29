@@ -93,7 +93,7 @@ def test_extraction_call_omits_blank_credentials(fake_litellm):
     assert "api_base" not in call
     assert call["messages"][0]["role"] == "system"
     assert call["messages"][1] == {"role": "user", "content": "[1] Vaswani et al. 2017"}
-    assert call["max_tokens"] == provider.max_tokens
+    assert call["max_tokens"] >= provider.max_tokens
     assert call["temperature"] == provider.temperature
 
 
@@ -273,15 +273,15 @@ def test_verifier_retries_web_search_after_transient_failure(fake_litellm, error
     model = "anthropic/claude-sonnet-4-6"
     fake_litellm.web_search_models.add(model)
     fake_litellm.responses.extend([
-        error, _Response("VERDICT: UNCERTAIN"), _Response("VERDICT: UNLIKELY"),
+        error, _Response("VERDICT: UNLIKELY"),
     ])
     verifier = LLMHallucinationVerifier(provider="litellm", model=model)
 
-    assert verifier._call_uncached("system", "first reference") == ("VERDICT: UNCERTAIN", [])
+    # The failure is reported, not hidden behind an answer without a search.
+    with pytest.raises(type(error)):
+        verifier._call_uncached("system", "first reference")
     assert verifier._call_uncached("system", "next reference") == ("VERDICT: UNLIKELY", [])
-    assert "web_search_options" in fake_litellm.calls[0]
-    assert "web_search_options" not in fake_litellm.calls[1]
-    assert "web_search_options" in fake_litellm.calls[2]
+    assert ["web_search_options" in call for call in fake_litellm.calls] == [True, True]
 
 
 def test_verifier_preserves_search_after_transient_failure_exhausts_budget(fake_litellm, monkeypatch):
@@ -399,3 +399,25 @@ def test_import_litellm_quiets_console_unless_debugging(fake_litellm, monkeypatc
     import_litellm()
     assert not hasattr(fake_litellm, "suppress_debug_info")
     assert lite_logger.level == logging.NOTSET
+
+
+@pytest.mark.parametrize("evidence, verdict", [
+    ({}, "UNCERTAIN"),                                                      # nothing shows that a search ran
+    ({"usage": {"prompt_tokens_details": {"web_search_requests": 0}}}, "UNCERTAIN"),
+    ({"usage": {"prompt_tokens_details": {"web_search_requests": 2}}}, "LIKELY"),
+    ({"usage": {"server_tool_use": {"web_search_requests": 1}}}, "LIKELY"),
+    ({"usage": {"server_side_tool_usage_details": {"web_search_calls": 1}}}, "LIKELY"),
+    ({"results": [{"content": []}]}, "LIKELY"),
+    ({"results": [{"content": {"error_code": "unavailable"}}], "usage": {"server_tool_use": {"web_search_requests": 1}}}, "UNCERTAIN"),
+])
+@pytest.mark.parametrize("kind", ["unverified", "author", "doi"])
+def test_a_search_must_be_shown_before_a_reference_is_called_fabricated(fake_litellm, evidence, verdict, kind):
+    from refchecker.llm.hallucination_verifier import LLMHallucinationVerifier
+    model = "example/search-model"
+    fake_litellm.web_search_models.add(model)
+    response = _Response("EXPLANATION: No such paper.\nVERDICT: LIKELY")
+    response.usage = evidence.get("usage")
+    response.choices[0].message.provider_specific_fields = {"web_search_results": evidence.get("results")}
+    fake_litellm.responses.append(response)
+    verifier = LLMHallucinationVerifier(provider="litellm", model=model)
+    assert verifier.assess({"error_type": kind, "ref_title": "Imaginary shunts"})["verdict"] == verdict

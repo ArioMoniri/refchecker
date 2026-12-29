@@ -44,6 +44,7 @@ from refchecker.utils.error_utils import (
     create_venue_warning,
 )
 from refchecker.config.settings import get_config
+from refchecker.utils.url_utils import get_public
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -600,7 +601,7 @@ class CrossRefReferenceChecker:
             return False
 
         try:
-            response = requests.get(cited_url, headers=self.headers, timeout=10)
+            response = get_public(cited_url, headers=self.headers, timeout=10)
         except requests.RequestException:
             return False
         if response.status_code != 200:

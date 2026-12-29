@@ -41,10 +41,22 @@ describe('useWatermarkStore', () => {
     expect(watermarkRequestValues()).toEqual({ watermark_profile: 'lab', provenance_metadata: true })
   })
 
+  it('sends the picture agreement and its own key only when switched on', async () => {
+    const { useKeyStore } = await import('./useKeyStore')
+    const store = useWatermarkStore.getState()
+    useKeyStore.getState().setKey('openai_provenance', 'sk-pictures')
+    store.setChatbotTraces(true)
+    expect(watermarkRequestValues()).toEqual({ chatbot_traces: true })
+    store.setOpenaiProvenance(true)
+    expect(watermarkRequestValues()).toEqual({
+      chatbot_traces: true, openai_provenance: true, openai_provenance_api_key: 'sk-pictures' })
+  })
+
   it('remembers the choice across reloads but never stores keys', () => {
     useWatermarkStore.getState().setProfile('lab')
     expect(localStorage.setItem).toHaveBeenLastCalledWith(
-      'refchecker-watermark', JSON.stringify({ profile: 'lab', provenanceMetadata: false }))
+      'refchecker-watermark', JSON.stringify({
+        profile: 'lab', provenanceMetadata: false, chatbotTraces: false, openaiProvenance: false }))
   })
 
   it('loads the roster and clears a selected profile that no longer exists', async () => {

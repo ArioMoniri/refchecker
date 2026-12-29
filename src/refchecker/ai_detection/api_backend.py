@@ -17,7 +17,7 @@ from .base import (
     SuspectSpan,
     BAND_MEDIUM,
     HIGH_THRESHOLD,
-    OPERATING_POINT,
+    MEDIUM_THRESHOLD,
     DISCLAIMER,
     band_from_probability,
     band_rank,
@@ -61,6 +61,12 @@ def split_service(service: Optional[str]):
 # stance is "never per-sentence" (single sentences fall below the reliability
 # floor); this filters out one-liner highlights from sentence-level APIs.
 _MIN_SPAN_WORDS = 25
+
+
+_OPERATING_POINT = (
+    f"The service's own score, with RefChecker's general cut points (medium≥{MEDIUM_THRESHOLD:.2f}, "
+    f"high≥{HIGH_THRESHOLD:.2f}). RefChecker has not measured how often this service is wrong."
+)
 
 
 class ApiBackend(DetectionBackend):
@@ -153,7 +159,7 @@ class ApiBackend(DetectionBackend):
             spans=spans[:8],
             backend_used=self.name,
             model_version=self.model_version,
-            operating_point=OPERATING_POINT,
+            operating_point=_OPERATING_POINT,
             word_count=wc,
             disclaimer=DISCLAIMER,
         )

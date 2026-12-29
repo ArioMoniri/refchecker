@@ -105,7 +105,7 @@ def reference_row(reference: Dict[str, Any], position: int, errors: Optional[Lis
     data = verified_data if isinstance(verified_data, dict) else {}
     external = data.get('externalIds') or {}
     return {
-        'index': reference.get('_list_position') or position + 1, 'original_reference': reference,
+        'index': position + 1, 'original_reference': reference,
         'title': reference.get('title') or reference.get('cited_url') or reference.get('url') or '',
         'authors': reference.get('authors') or [], 'year': reference.get('year') or None,
         'venue': reference.get('venue') or reference.get('journal'), 'cited_url': reference.get('cited_url') or reference.get('url'),
@@ -113,7 +113,7 @@ def reference_row(reference: Dict[str, Any], position: int, errors: Optional[Lis
         'arxiv_id': str(reference.get('arxiv_id') or external.get('ArXiv') or data.get('arxiv_id') or '').strip().lower() or None,
         'status': status, 'errors': problems, 'warnings': warnings, 'suggestions': suggestions,
         'matched_database': data.get('_matched_database'), 'hallucination_assessment': assessment,
-        'enrichment': build_enrichment(data) if data else {},
+        'enrichment': build_enrichment(data) if data else {}, 'retraction': reference.get('retraction'),
     }
 
 
@@ -384,9 +384,12 @@ def job_from_args(args: Any, *, provider: Optional[str], model: Optional[str], a
                   ) -> Optional[ClaimCheckJob]:
     """The job for parsed arguments, or None without ``--check-claims``. Raises ``ValueError``."""
     if not getattr(args, 'check_claims', False):
-        for name in ('claims_output', 'claims_fulltext'):
-            if getattr(args, name, None):
-                raise ClaimCheckError(f"--{name.replace('_', '-')} needs --check-claims.")
+        given = [name for name in ('claims_output', 'claims_fulltext', 'claims_fulltext_confirmed', 'claims_no_cache',
+                                   'claims_max_calls', 'claims_max_tokens', 'claims_max_usd') if getattr(args, name, None)]
+        if getattr(args, 'claims_max', DEFAULT_MAX_CLAIMS) != DEFAULT_MAX_CLAIMS:
+            given.append('claims_max')
+        if given:
+            raise ClaimCheckError(f"--{given[0].replace('_', '-')} needs --check-claims.")
         return None
     if getattr(args, 'no_llm', False) or not provider:
         raise ClaimCheckError('--check-claims needs a language model. Add --llm-provider.')
@@ -409,7 +412,13 @@ def job_from_args(args: Any, *, provider: Optional[str], model: Optional[str], a
 def run_evaluation(args: Any, *, provider: Optional[str], model: Optional[str], api_key: Optional[str], endpoint: Optional[str],
                    cache_dir: Optional[str] = None, printer: Callable[[str], None] = print) -> int:
     """``--evaluate-claims``: print the scores and return an exit code."""
+    from refchecker.utils.cli_support import output_path_error, print_error
     from .evaluate import EvaluationError, evaluate, format_result
+
+    problem = output_path_error(getattr(args, 'claims_eval_output', None))
+    if problem:
+        print_error(problem)
+        return 1
 
     claim_model = None
     try:
@@ -420,7 +429,7 @@ def run_evaluation(args: Any, *, provider: Optional[str], model: Optional[str], 
         result = evaluate(args.evaluate_claims, getattr(args, 'claims_predictions', None), model=claim_model, options=options,
                           repeat=max(1, getattr(args, 'claims_eval_repeat', 1) or 1), seed=getattr(args, 'seed', 0) or 0)
     except (EvaluationError, OSError, ValueError) as exc:
-        printer(f'Error: {exc}')
+        print_error(exc)
         return 1
     finally:
         if claim_model is not None:

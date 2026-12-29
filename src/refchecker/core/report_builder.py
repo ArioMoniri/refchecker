@@ -11,11 +11,13 @@ import datetime
 import json
 import logging
 import re
+import sys
 from typing import Any, Dict, IO, List, Optional
 
 from refchecker.core.hallucination_policy import (
     _detect_garbled_metadata, check_author_hallucination, nothing_to_assess,
 )
+from refchecker.utils.cli_support import write_file_atomically
 from refchecker.utils.extraction_status import (
     EXTRACTION_FAILED_STATUS,
     EXTRACTION_OK_STATUS,
@@ -34,7 +36,6 @@ class ReportBuilder:
         report_file: Optional[str] = None,
         report_format: str = 'json',
         llm_verifier: Optional[Any] = None,
-        web_searcher: Optional[Any] = None,
         # Deprecated parameters kept for backward compatibility
         scan_mode: str = 'standard',
         only_flagged: bool = False,
@@ -42,7 +43,8 @@ class ReportBuilder:
         self.report_file = report_file
         self.report_format = report_format
         self.llm_verifier = llm_verifier
-        self.web_searcher = web_searcher
+        #: Where ``report_file='-'`` goes; the CLI sets it because its messages move to stderr then.
+        self.stdout: Optional[IO] = None
 
     def _derive_flag_level(self, assessment: Dict[str, Any]) -> str:
         """Map an assessment to a rollup severity level."""
@@ -167,7 +169,10 @@ class ReportBuilder:
         level_rank = {'none': 0, 'low': 1, 'medium': 2, 'high': 3}
 
         for record in records:
-            key = record.get('source_paper_id') or record.get('source_url') or record.get('source_title')
+            # The id of a local file is its name without folder and extension,
+            # so 'a/paper.pdf' and 'b/paper.pdf' are told apart by the address.
+            key = (record.get('source_paper_id'), record.get('source_url')) if record.get('source_paper_id') \
+                else record.get('source_url') or record.get('source_title')
             if not key:
                 continue
 
@@ -223,6 +228,22 @@ class ReportBuilder:
         )
         return result
 
+    @staticmethod
+    def _add_ai_checks(paper_rollups: List[Dict[str, Any]], ai_checks: List[Dict[str, Any]]) -> None:
+        """Put ``ai_detection`` and ``watermark`` in the entry of their paper; one without findings gets an entry."""
+        by_id = {(paper['source_paper_id'], paper['source_url']): paper for paper in paper_rollups}
+        for item in ai_checks:
+            key = (item['source_paper_id'], item['source_url'])
+            paper = by_id.get(key)
+            if paper is None:
+                paper = {'total_records': 0, 'flagged_records': 0, 'has_flagged_records': False,
+                         'extraction_status': EXTRACTION_OK_STATUS, 'max_flag_level': 'none',
+                         'error_type_counts': {}, 'reason_counts': {}}
+                paper_rollups.append(paper)
+                by_id[key] = paper
+            for name, value in item.items():
+                paper[name] = value if name in ('ai_detection', 'watermark') else paper.get(name) or value
+
     def build_structured_report_payload(
         self,
         errors: List[Dict[str, Any]],
@@ -236,6 +257,8 @@ class ReportBuilder:
         """
         records = self.build_structured_report_records(errors)
         paper_rollups = self.build_paper_rollups(records)
+        papers_with_records = len(paper_rollups)
+        self._add_ai_checks(paper_rollups, stats.get('ai_checks') or [])
         summary = {
             'total_papers_processed': stats.get('total_papers_processed', 0),
             'total_references_processed': stats.get('total_references_processed', 0),
@@ -244,10 +267,11 @@ class ReportBuilder:
             'total_info_found': stats.get('total_info_found', 0),
             'total_unverified_refs': stats.get('total_unverified_refs', 0),
             'records_written': len(records),
-            'papers_with_records': len(paper_rollups),
+            'papers_with_records': papers_with_records,
             'papers_extraction_failed': sum(
                 1 for record in records if is_extraction_failure_record(record)
             ),
+            'incomplete_extractions': list(stats.get('incomplete_extractions') or []),
         }
 
         flagged_records = [
@@ -314,7 +338,8 @@ class ReportBuilder:
     def write_structured_report(self, payload: Dict[str, Any]) -> None:
         """Write structured output to report_file.
 
-        When *report_file* is set the report goes to that path.
+        When *report_file* is set the report goes to that path, or to standard
+        output for ``-``. Raises ``OSError`` when it cannot be written.
         """
         if not self.report_file:
             return
@@ -323,11 +348,14 @@ class ReportBuilder:
         paper_rollups = payload['papers']
         summary = payload['summary']
 
-        try:
-            with open(self.report_file, 'w', encoding='utf-8', errors='replace') as f:
-                self._write_to_handle(f, records, paper_rollups, summary)
-        except Exception as e:
-            logger.error(f"Failed to write structured report: {e}")
+        if self.report_file == '-':
+            self._write_to_handle(self.stdout or sys.stdout, records, paper_rollups, summary)
+            return
+        # newline='': the csv module writes its own line ends.
+        write_file_atomically(
+            self.report_file, lambda f: self._write_to_handle(f, records, paper_rollups, summary),
+            errors='replace', newline='' if self.report_format == 'csv' else None,
+        )
 
     def _write_to_handle(
         self, f: IO, records: List[Dict[str, Any]],
@@ -339,6 +367,12 @@ class ReportBuilder:
         elif self.report_format == 'jsonl':
             for record in records:
                 f.write(json.dumps(record, ensure_ascii=False) + '\n')
+            for paper in paper_rollups:
+                if 'ai_detection' in paper or 'watermark' in paper:
+                    # A line about the paper, after the lines about its references.
+                    f.write(json.dumps({'record_type': 'ai_checks', **{
+                        key: paper[key] for key in ('source_paper_id', 'source_title', 'source_url', 'ai_detection', 'watermark')
+                        if key in paper}}, ensure_ascii=False) + '\n')
         elif self.report_format == 'json':
             json_payload = {
                 'generated_at': datetime.datetime.utcnow().isoformat() + 'Z',
@@ -357,6 +391,12 @@ class ReportBuilder:
         else:
             # text format (default for hallucination mode)
             self._write_text(f, records, summary)
+            from refchecker.core.ai_checks import report_lines
+            for paper in paper_rollups:
+                lines = report_lines(paper)
+                if lines:
+                    f.write('\n' + (paper.get('source_title') or paper.get('source_paper_id') or '') + '\n')
+                    f.write('\n'.join(lines) + '\n')
 
     def _write_csv(self, f, records: List[Dict[str, Any]]) -> None:
         """Write records as CSV, including hallucination columns only when relevant."""
@@ -423,6 +463,8 @@ class ReportBuilder:
         extraction_failed = summary.get('papers_extraction_failed', 0)
         if extraction_failed:
             f.write(f'Extraction failed:    {extraction_failed} paper(s)\n')
+        for entry in summary.get('incomplete_extractions') or []:
+            f.write(f"Incomplete list:      {entry['source']}: {' '.join(entry['problems'])}\n")
         f.write('=' * 70 + '\n\n')
 
         if not records:

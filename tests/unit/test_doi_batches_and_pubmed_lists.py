@@ -8,12 +8,14 @@ from unittest.mock import patch
 import pytest
 import requests
 
-from backend import retraction
 from refchecker.checkers.crossref import CrossRefReferenceChecker
 from refchecker.checkers.pubmed import PubMedReferenceChecker
 from refchecker.core import corpus
 from refchecker.core import research_export as rx
 from refchecker.core.bulk_pipeline import _parse_citation_string
+from refchecker.notices import check_notices, sources as notice_sources
+from refchecker.notices.check import Lookups
+from refchecker.notices.sources import openalex_retractions
 from refchecker.utils import doi_batch
 from refchecker.utils.doi_batch import BadRequest, BatchFailed, lookup_dois
 from refchecker.utils.doi_utils import normalize_doi, trim_doi
@@ -87,8 +89,8 @@ def test_openalex_single_lookup(monkeypatch):
         asked.append(url)
         return _response(404) if 'none' in url else _response(200, {'doi': 'https://doi.org/10.5555/a,b', 'is_retracted': True})
     monkeypatch.setattr(corpus, '_http_get', get)
-    result = retraction.check_retractions([{'doi': '10.5555/a,b'}, {'doi': '10.5555/none,x'}])
-    assert [item['status'] for item in result['results']] == ['retracted', 'unknown'] and result['lookup_failed'] == 0
+    result = openalex_retractions(['10.5555/a,b', '10.5555/none,x'])
+    assert result.found['10.5555/a,b']['is_retracted'] and result.missing == ['10.5555/none,x'] and not result.failed
     assert asked == ['https://api.openalex.org/works/doi:10.5555/a%2Cb', 'https://api.openalex.org/works/doi:10.5555/none%2Cx']
 
 
@@ -161,10 +163,11 @@ def test_retraction_reports_a_failed_lookup(monkeypatch):
     def records(chunk, _select):
         _bad(chunk)
         return [{'doi': f'https://doi.org/{doi}', 'is_retracted': doi.endswith('r'), 'display_name': 'x'} for doi in chunk]
-    monkeypatch.setattr(retraction, 'openalex_records', records)
-    result = retraction.check_retractions([{'doi': '10.5555/r'}, {'doi': '10.5555/ok[published'}, {'doi': '10.5555/bad'}])
+    monkeypatch.setattr(notice_sources, 'openalex_records', records)
+    lookups = Lookups(crossref=lambda dois: lookup_dois(dois, lambda chunk: _bad(chunk) or [{'DOI': doi, 'title': ['x']} for doi in chunk]))
+    result = check_notices([{'doi': '10.5555/r'}, {'doi': '10.5555/ok[published'}, {'doi': '10.5555/bad'}], lookups)
     assert [item['status'] for item in result['results']] == ['retracted', 'clean', 'unknown']
-    assert result['results'][2]['lookup_failed'] == 'bad_request' and result['lookup_failed'] == 1
+    assert result['results'][2]['lookup_failed'] == 'Crossref: bad_request, OpenAlex: bad_request' and result['lookup_failed'] == 1
 
 
 # ---------------------------------------------------------------------------

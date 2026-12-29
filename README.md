@@ -87,7 +87,7 @@ For every build, see the
 - [CLI](#cli)
 - [Hallucination Detection](#hallucination-detection)
 - [AI-Generated Text Detection](#ai-generated-text-detection)
-- [Watermark & Provenance Checks](#watermark--provenance-checks)
+- [AI Marks & Chatbot Traces](#ai-marks--chatbot-traces)
 - [Bulk Checking](#bulk-checking)
 - [OpenReview Integration](#openreview-integration)
 - [Output & Reports](#output--reports)
@@ -151,6 +151,7 @@ LLM extraction is generally more accurate, but PDFs can fall back to GROBID when
 | **Full-text finder** | Finds a legal open-access copy and its supplementary files by DOI, PMID, PMCID, arXiv ID or title, and records what each source answered. Paywalls are not bypassed. See [docs/FULLTEXT_FINDER.md](docs/FULLTEXT_FINDER.md) |
 | **Dataset curator** | Extracts the fields you define from papers into a table. Each value keeps the quoted text, page or cell it came from. Needs a language model, and values need human review. See [docs/DATASET_CURATOR.md](docs/DATASET_CURATOR.md) |
 | **Kinds of "not found"** | Separates works that are not public (personal communications, data on file) and works the databases rarely hold (reports, some non-English articles) from references that no source has. See [docs/REFERENCE-KINDS.md](docs/REFERENCE-KINDS.md) |
+| **Cited page and DOI** | For a reference no source has, says which article stands at the cited page or DOI, and names another article by the same first author in that volume. A hint, never a verdict. See [docs/FEATURES.md](docs/FEATURES.md#cited-page-and-doi) |
 | **Corrections** | Auto-generates corrected BibTeX, plain-text, and bibitem entries for each error |
 | **Visual analysis** | **3D reference-library graph** (Obsidian-style), real per-paper **citation graph**, and a **native-feeling document viewer** with zoom + in-document find |
 | **Share & export** | **Self-contained HTML report**, **publish-to-web link** (GitHub Gist), an **animated video** walkthrough, and **RIS** export for Zotero / EndNote / Mendeley |
@@ -184,12 +185,12 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Live model list (query the provider for its current models) | ✅ | ✅ | ✅ `--list-models [PROVIDER]` | ✅ `POST /api/llm-configs/models` | Any model id can still be typed; a built-in list is shown, and labelled, only when the provider cannot be queried |
 | Hallucination detection (deep web search) | ✅ | ✅ | ✅ `--check-hallucinations` | ✅ | Needs a web-search-capable provider; see [Hallucination Detection](#hallucination-detection) |
 | Inline-citation numbering/ordering check | ✅ | ✅ | ✅ `--check-citation-order` | ✅ | Scheme-aware; **abstains** when unclear |
-| Retraction screening (OpenAlex) | ✅ | ✅ | ✅ `--check-retractions` | ✅ | Flags only references OpenAlex reports retracted |
+| Notices: retractions, concerns, corrections, journal version of preprints | ✅ | ✅ | ✅ `--check-retractions` (single and bulk) | ✅ | Crossref with Retraction Watch, OpenAlex, arXiv |
 | Gap-finder / co-citation suggestions | ✅ | ✅ | ✅ `--suggest-missing` | ✅ | OpenAlex-resolved real works only |
 | Enrichment (counts · abstract · claim/TL;DR · funding · author metrics incl. ORCID · h-index) | ✅ | ✅ | ✅ on by default (`--no-enrich`) | ✅ | Mirrors the web/API default |
 | Add-to-reference-list (dedup + renumbered list + tracked PDF diff) | ✅ | ✅ | — | — | Interactive editing surface |
-| AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,api}` + `--ai-detection-consent` | ✅ | Opt-in + consent required; never proof of misconduct |
-| Watermark & provenance checks (opt-in, advisory) | ✅ | ✅ | ✅ `--watermark-profile` · `--provenance-metadata` · `--list-watermark-providers` | ✅ | Only a SynthID-Text watermark made with keys you supply; cannot check Gemini / Claude / ChatGPT text; "not detected" ≠ human |
+| AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,llm-judge,api}` + `--ai-detection-consent` | ✅ | Opt-in + consent required; never proof of misconduct |
+| AI marks & chatbot traces (opt-in, advisory) | ✅ | ✅ | ✅ `--chatbot-traces` · `--provenance-metadata` · `--openai-provenance` · `--watermark-profile` · `--list-watermark-providers` | ✅ | Leftover chatbot text, Content Credentials, OpenAI picture marks, own-key SynthID-Text; cannot read the text watermarks of Claude, ChatGPT or Gemini; "none found" ≠ human |
 | Multi-detector compare + checkbox export (RAID-informed roster) | ✅ | ✅ | ✅ `--detectors key1,key2` · `--list-detectors` | ✅ | Per-detector scores shown honestly; no synthetic ensemble; uninstalled ⇒ abstains |
 | Add a Hugging Face detector by id · search the Hub | ✅ | ✅ | ✅ `--add-detector hf:<repo>` · `--search-detectors` | ✅ | Never runs repo code; uncalibrated until calibrated |
 | Detector calibration on known-human text | shows status | shows status | ✅ `--calibrate-detector KEY --human-text PATH` | ✅ | The corpus is a local folder, so calibration runs from the CLI |
@@ -208,7 +209,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Seen-library graphs (radial + Obsidian-style 3D) + per-paper citation graph | ✅ | ✅ | — | — | Interactive UI surface |
 | Similar papers + "Cites & Refs" + common-works view | ✅ | ✅ | — | — | Interactive UI surface |
 | Per-reference chat (full-text grounded, TL;DR fallback) + Summarize | ✅ | ✅ | — | — | Separate model selection per feature |
-| Share / export (HTML · Markdown · PDF · DOCX · RIS · video) | ✅ | ✅ | — | — | Interactive share surface; CLI uses `--report-file`/`--report-format` |
+| Share / export (HTML · Markdown · PDF · DOCX · RIS · video) | ✅ | ✅ | ✅ `refchecker-webui check --export FILE` · `--report-format ris` | — | The video is web and desktop only |
 | Author / journal hover cards (h-index · ORCID · guidelines) | ✅ | ✅ | — | — | Interactive UI surface |
 | Live token / $ telemetry per LLM flow (R47) | ✅ | ✅ | — | ✅ (per-request usage) | UI meter is web/desktop; usage is returned by the API |
 | Accounts · Teams · realtime shared-batch presence (R26/R27) | 🌐 | 🌐 | — | 🌐 | Opt-in multi-user mode; see [Multi-User Server](#multi-user-server-oauth) |
@@ -366,8 +367,8 @@ refchecker-webui --port 9000        # custom port
 **Key features:**
 
 - **Single check** — paste an ArXiv URL/ID or upload a PDF/BibTeX/LaTeX file
-- **Bulk check** — upload multiple files (up to 50) or a single ZIP archive; papers are grouped into a batch with a progress bar
-- **Bulk URL list** — paste up to 50 URLs or ArXiv IDs (one per line) to check in a single batch
+- **Bulk check** — upload multiple files (up to 1000) or a single ZIP archive; papers are grouped into a batch with a progress bar
+- **Bulk URL list** — paste up to 1000 URLs or ArXiv IDs (one per line) to check in a single batch
 - **Status dashboard** — filterable badge counts for errors, warnings, unverified, and hallucinated references
 - **Reference cards** — per-reference details with corrections, source links (Semantic Scholar, ArXiv, DOI), and hallucination assessment
 - **Export** — download corrections as Markdown, plain text, or BibTeX
@@ -410,10 +411,14 @@ See [web-ui/README.md](web-ui/README.md) for more.
 academic-refchecker --paper 1706.03762
 academic-refchecker --paper https://arxiv.org/abs/1706.03762
 
-# Local files (PDF, LaTeX, text, BibTeX)
+# DOI, PMID or PMCID (reads the deposited reference list)
+academic-refchecker --paper 10.1038/nature14539
+
+# Local files (PDF, LaTeX, text, BibTeX), or a document on standard input
 academic-refchecker --paper paper.pdf
 academic-refchecker --paper paper.tex
 academic-refchecker --paper refs.bib
+cat refs.bib | academic-refchecker --paper -
 
 # With LLM extraction (recommended for complex bibliographies)
 academic-refchecker --paper paper.pdf --llm-provider anthropic
@@ -423,6 +428,9 @@ academic-refchecker --paper 1706.03762 --output-file errors.txt
 
 # Save structured report (JSON, JSONL, CSV, or text)
 academic-refchecker --paper 1706.03762 --report-file report.json --report-format json
+
+# One JSON document on stdout, for scripts
+academic-refchecker --paper refs.bib --no-llm --json | jq .summary
 
 # Bulk: check a list of papers
 academic-refchecker --paper-list papers.txt --report-file report.json
@@ -434,16 +442,39 @@ academic-refchecker --openreview iclr2024 --report-file report.json
 academic-refchecker --openreview aistats2025 --openreview-list-only --openreview-output-file paper_lists/aistats2025.txt
 ```
 
+### In scripts and CI
+
+Results go to stdout; progress, warnings and errors go to stderr. With `--json` (or `--report-file -`) stdout holds only the
+report, and `--json` prints one valid document even when the run fails: `{"error": "...", "exit_code": 1}`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Finished. Findings do not change the exit code; read the report for them |
+| 1 | Wrong options, a missing file, key or package, or an output file that could not be written |
+| 2 | `--research-export` only: some papers failed |
+| 3 | No references could be read from the paper, or from any paper of a list |
+| 130 | Stopped with Ctrl-C. The report covers what was checked; run a list or research export again to continue it |
+
+To fail a build on errors:
+
+```bash
+academic-refchecker --paper refs.bib --no-llm --json > report.json &&
+  jq -e '.summary.total_errors_found == 0' report.json
+```
+
+`refchecker-webui check` uses the same exit codes.
+
 ### All CLI Options
 
 <details>
-<summary><strong>Show every flag</strong> (input, LLM, hallucination, AI detection, output, OpenReview)</summary>
+<summary><strong>Show the flags</strong> (input, LLM, hallucination, sources, output, benchmark)</summary>
 
 ```
 Input (choose one):
-  --paper PAPER              ArXiv ID, URL, PDF, LaTeX, text, or BibTeX file
+  --paper PAPER              arXiv ID or URL, DOI, PMID, PMCID, PDF or OpenReview URL, or a local .pdf, .tex, .bbl,
+                             .bib or .txt file, a folder or a glob; '-' reads the document from standard input
   --paper-list PATH          List of papers: arXiv ids, DOIs, PMIDs, PMCIDs, OpenAlex ids, URLs, files,
-                             directories or globs, one per line, or a CSV with an id column
+                             directories or globs, one per line, or a CSV with an id column ('-' for standard input)
   --openreview VENUE         Fetch papers from a supported OpenReview venue (iclr, icml, aistats, uai, corl)
   --openreview-status MODE   accepted (default) or submitted
   --openreview-list-only     Fetch the OpenReview paper list and exit without scanning
@@ -451,20 +482,27 @@ Input (choose one):
                             Custom path for the generated OpenReview paper list
 
 LLM:
-  --llm-provider PROVIDER    openai, chatgpt, anthropic, google, azure, or vllm
+  --no-llm                   Never call a model
+  --llm-provider PROVIDER    openai, chatgpt, anthropic, google, azure, vllm, or litellm
   --llm-model MODEL          Override the default model for the provider (any model id)
   --list-models [PROVIDER]   List the models the provider currently serves and exit
                             (default: --llm-provider, else every provider with a key; "all" for every provider)
   --llm-endpoint URL         Custom endpoint (e.g. local vLLM server)
+  --llm-api-key KEY          Key for --llm-provider (an environment variable is safer: other users of the computer
+                             can see command lines)
   --llm-parallel-chunks      Enable parallel LLM chunk processing (default)
   --llm-no-parallel-chunks   Disable parallel LLM chunk processing
   --llm-max-chunk-workers N  Max workers for parallel LLM chunks (default: 4)
   --hallucination-provider PROVIDER
-                            Separate provider for deep hallucination checks: openai, anthropic, google, or azure
+                            Separate provider for deep hallucination checks: openai, chatgpt, anthropic, google,
+                            azure, or litellm
   --hallucination-model MODEL
                             Override the hallucination-check model (any model id)
   --hallucination-endpoint URL
                             Custom endpoint for the hallucination-check provider
+  --hallucination-api-key KEY
+                            Key for the hallucination-check provider
+  --check-hallucinations     Stop with an error when the hallucination check cannot run (it runs anyway when it can)
 
 Verification:
   --database-dir PATH        Directory containing local DBs: semantic_scholar.db, openalex.db, crossref.db, dblp.db, acl_anthology.db
@@ -480,25 +518,39 @@ Verification:
   --semantic-scholar-api-key KEY   Override SEMANTIC_SCHOLAR_API_KEY env var
   --s2-rps N                 Semantic Scholar requests per second, shared by all threads (default 1.0 with a key, 0.5 without)
   --s2-max-attempts N        Attempts per Semantic Scholar request on 429/5xx/timeout (default 6)
+  --extra-sources LIST       Also ask europe_pmc and/or open_library when the standard sources have no match
+  --structured-sources LIST  Where the reference list of a DOI, PMID or PMCID comes from (default: jats,crossref)
+  --contact-email EMAIL      Contact address sent to services that ask for one (or REFCHECKER_CONTACT_EMAIL)
+  --ncbi-api-key KEY         NCBI key for higher PubMed limits (or NCBI_API_KEY)
   --disable-parallel         Run verification sequentially
   --max-workers N            Max parallel verification threads (default: 6)
 
 Output:
   --output-file [PATH]       Human-readable output (default: reference_errors.txt)
-  --report-file PATH         Structured report (includes hallucination assessments)
+  --report-file PATH         Structured report (includes hallucination assessments); '-' for stdout
   --report-format FORMAT     json (default), jsonl, csv, text, or ris (Zotero/EndNote import)
-  --debug                    Verbose logging
+  --json                     One JSON document on stdout (same as --report-file - --report-format json)
+  --cache DIR                Keep PDFs and extracted bibliographies in DIR for repeated runs
+  --debug                    Verbose logging on stderr
 
 Benchmark:
   --benchmark FILE           Score RefChecker against a labelled CSV/JSONL/JSON file of references
   --benchmark-output PREFIX  Write PREFIX.results.jsonl (resumable) and PREFIX.summary.json
   --benchmark-sample N       Deterministic sample stratified by label/group (--benchmark-seed)
+  --benchmark-label-column   Column with the true label (default: found automatically)
   --benchmark-group-column   Break results down by a column (e.g. hallucination_type)
 
 Other:
+  --version                  Print the version and exit
   --check-update             Print the newest release's notes and exit
   --crash-reports            List the locally saved crash reports and exit
 ```
+
+Longer jobs have their own options, each described in its guide: research exports, sampling and validation
+([RESEARCH.md](docs/RESEARCH.md)), `--find-full-text` ([FULLTEXT_FINDER.md](docs/FULLTEXT_FINDER.md)), `--curate` and
+`--propose-schema` ([DATASET_CURATOR.md](docs/DATASET_CURATOR.md)), `--check-claims` and `--evaluate-claims`
+([CITATION_CHECK.md](docs/CITATION_CHECK.md)). The options for AI text and AI marks are under
+[AI-Generated Text Detection](#ai-generated-text-detection) and [AI Marks & Chatbot Traces](#ai-marks--chatbot-traces). `academic-refchecker --help` lists everything.
 
 </details>
 
@@ -571,6 +623,7 @@ refchecker-webui serve --port 9000   # explicit subcommand form
 refchecker-webui check --paper 2406.01234
 refchecker-webui check --paper ./paper.pdf --json
 refchecker-webui check --paper ./refs.bib --check-retractions --suggest-missing
+refchecker-webui check --paper ./refs.bib --export report.html --export report.docx --corrections
 refchecker-webui check --paper 2406.01234 --check-hallucinations \
     --llm-provider anthropic --llm-model claude-sonnet-4-6
 refchecker-webui check --paper ./paper.pdf --ai-detection api \
@@ -588,7 +641,11 @@ all progress logging goes to **stderr**, so stdout stays machine-readable. The
 document always carries `paper_title`, `paper_source`, `source_type`, `summary`,
 and `references`, plus — only when you set the corresponding flag — `citation_order`
 (`--check-citation-order`), `retractions` (`--check-retractions`), `suggestions`
-(`--suggest-missing`), and `ai_detection` (`--ai-detection`).
+(`--suggest-missing`), `ai_detection` (`--ai-detection`) and `watermark`
+(the checks under [AI marks & chatbot traces](#ai-marks--chatbot-traces)).
+
+**Reports (`--export FILE`).** Writes the report of the web app's **Export** menu. The ending chooses the format: `.html`,
+`.md`, `.pdf`, `.docx`, `.json` or `.bib`. Repeat it for several files; `--corrections` adds each corrected reference.
 
 **Web/desktop-only — not on the CLI.** The native in-app PDF viewers and in-PDF
 citation hyperlinks, the seen-library / similar-papers 3D graphs, the shareable
@@ -616,7 +673,7 @@ RefChecker automatically evaluates suspicious references for potential fabricati
 References are flagged for deeper inspection when they exhibit:
 
 - **Unverified status** — not found in Semantic Scholar, OpenAlex, CrossRef, DBLP, ACL Anthology or PubMed
-- **Author overlap below 60%** — fewer than 60% of cited authors match any known paper (applies to references with 3+ authors)
+- **Author overlap below 60%** — fewer than 60% of cited authors match any known paper (applies to references with 3+ authors, and not when a group name stands on either side)
 - **Identifier conflicts** — DOI or ArXiv ID resolves to a different paper
 - **URL verification failure** — cited URL is broken or points to a different paper
 
@@ -638,8 +695,8 @@ Each reference receives a verdict:
 
 | Verdict | Meaning |
 |---------|---------|
-| 🚩 **LIKELY** | Probably fabricated — no exact source was found, or the found source conflicts substantially with the citation |
-| ❓ **UNCERTAIN** | Inconclusive — may exist but could not be confirmed |
+| 🚩 **LIKELY** | Probably fabricated — a web search found no such source although one would be expected, or the found source conflicts substantially with the citation. A model that did not search cannot give this verdict only because a reference was not found |
+| ❓ **UNCERTAIN** | Inconclusive — may exist but could not be confirmed (for example an old, local or non-English work, or no search was made) |
 | ✅ **UNLIKELY** | Probably real — found on a dedicated page with matching title/authors, then rechecked against the cited metadata |
 
 Hallucination assessments appear inline in CLI output, in Web UI reference cards, and in structured reports (JSON/JSONL/CSV) via the `hallucination_assessment` field.
@@ -650,9 +707,9 @@ F. Badalova and P. Mayr's independent evaluation using their [manually annotated
 
 ## AI-Generated Text Detection
 
-> **Opt-in and advisory only.** AI-text detection is unreliable on academic, technical, and non-native-English writing, and on human text polished with AI. RefChecker frames every result as a low/medium/high *likelihood band* with a permanent disclaimer — **never** a binary verdict or proof of misconduct, and never a basis for an accusation, grade, or decision. Below ~300 words, or on equation/code/citation-heavy passages, it abstains (`inconclusive`).
+> **Opt-in and advisory only.** AI-text detection is unreliable on academic, technical, and non-native-English writing, and on human text polished with AI. RefChecker frames every result as a low/medium/high *likelihood band* with a permanent disclaimer — **never** a binary verdict or proof of misconduct, and never a basis for an accusation, grade, or decision. Expect false alarms on text that people wrote. Below ~300 words, on equation/code/citation-heavy passages, and on text that is not English, it abstains (`inconclusive`): the detectors were trained on English.
 
-When enabled (Settings → AI Detection), each checked article's **body text** is analyzed for AI-generated likelihood, in **single and batch** modes. Results include a **confidence donut**, **AI / Mixed / Human** probability pills, a **page-by-page** breakdown, **Top AI / Top Human** sentence lists, and advisory **flagged passages** you can open highlighted in the document — alongside the engine/model used and a permanent disclaimer.
+When enabled (Settings → AI Detection), each checked article's **body text** is analyzed for AI-generated likelihood, in **single and batch** modes. Results show how many passages scored **high, in between or low**, a **part-by-part** breakdown (about 500 words each), the **highest and lowest scoring sentences** (places to read, not verdicts), and advisory **flagged passages** you can open highlighted in the document — alongside the engine/model used and a permanent disclaimer.
 
 **Run mode.** Settings → *Run mode* controls what a check actually runs:
 
@@ -676,7 +733,7 @@ AssetFeed supports English text only. Its overall score covers at most approxima
 the first 3,000 words, not necessarily the full manuscript. It bills in credits;
 the usage meter reports its USD cost as unknown rather than free.
 
-The local model needs an inference runtime (`torch` + `transformers`) that is **not** bundled, to keep the desktop app small. Click **Install runtime** under Settings → AI Detection to fetch it on demand (installed into the app's data folder and used without a restart), or install it yourself with `pip install torch transformers`. The LLM-judge and External-API engines need no runtime.
+The local model needs an inference runtime (`torch` + `transformers`) that is **not** bundled, to keep the desktop app small. Click **Install runtime** under Settings → AI Detection to fetch it on demand (installed into the app's data folder and used without a restart), or install it yourself with `pip install torch transformers`. The LLM-judge and External-API engines need no runtime. A detector needs roughly twice its download size plus 400 MB of free memory; if that is not free, it says so and does not run.
 
 ### Multi-detector compare (RAID-leaderboard-informed roster)
 
@@ -700,11 +757,13 @@ Beyond the default `desklib` model you can install **one or more** open-source d
 Roster informed by the **[RAID benchmark (ACL 2024)](https://github.com/liamdugan/raid)** ([leaderboard](https://raid-bench.xyz/) · [paper](https://arxiv.org/abs/2405.07940)). In **Settings → AI Detection** you install/remove each detector (real size + license shown), run any subset, compare per-detector scores + per-sentence agreement, and **checkbox-export** only the detectors you select (MD / CSV / JSON). From the CLI:
 
 ```bash
-refchecker-webui check --list-detectors            # roster: installed vs. available
-refchecker-webui check --paper ./paper.pdf \
+academic-refchecker --list-detectors            # roster: installed vs. available
+academic-refchecker --paper ./paper.pdf \
     --ai-detection local --ai-detection-consent \
-    --detectors desklib,e5-small-lora              # only INSTALLED run; rest abstain
+    --detectors desklib,e5-small-lora           # only installed ones run
 ```
+
+`refchecker-webui check` takes the same options. With `--paper-list` every paper of the list is scored.
 
 **Thresholds are honest.** A detector reports the **high** band only when it has a low-false-positive operating point: one stated on its model card, or one you measured yourself. Every other detector is **uncalibrated** — its band is capped at **medium** and it is labelled as such in the CLI, the reports and the UI. *Legacy* detectors were trained on older generators and are kept for comparison only.
 
@@ -749,22 +808,33 @@ On the reliability of detectors for academic/non-native-English text, see Liang 
 
 ---
 
-## Watermark & Provenance Checks
+## AI Marks & Chatbot Traces
 
-> **Opt-in, local and advisory.** These checks say something narrow. Read the limits before relying on them.
+> **Opt-in and advisory.** These checks look for things AI tools leave behind. They do not guess from writing style. A finding means a tool was probably used at that spot, which can be allowed (proofreading, translation). Finding nothing never means a person wrote the text.
 
 **What can be checked**
 
-| Check | What it does | What it does *not* do |
-|-------|--------------|------------------------|
-| **SynthID-Text, your own keys** (`synthid-keyed`) | Tests the manuscript text for a [SynthID-Text](https://www.nature.com/articles/s41586-024-08025-4) watermark using a key profile **you supply**, and reports a p-value. Applies to open models that you (or a collaborator who shares the keys) run with the open-source SynthID-Text sampler. | It cannot detect a watermark in text from Gemini, Claude, ChatGPT or any other hosted product: those keys are private, and a watermark can only be tested with the keys it was made with. |
-| **PDF provenance metadata** | Reports the PDF's producer / creator tool, any declared IPTC digital-source type, and whether a C2PA manifest marker is embedded. | It does not validate a C2PA signature, and the metadata is trivially removed or forged (re-saving or printing to PDF replaces it). Missing metadata means nothing. |
+| Check | What it finds | Limits |
+|-------|---------------|--------|
+| **Leftover chatbot text** (`--chatbot-traces`; always on together with AI-text detection) | Citation codes (`oaicite`, `contentReference`, `turn0search1`, `[cite_start]`), links with a chatbot's label (`utm_source=chatgpt.com`, also when the address is not printed), sentences such as "As an AI language model, I …", and unfilled blanks such as "[Insert your name]". Each is quoted exactly with its page. | Plain text search on your own computer, no model. Wording in quotation marks is counted but not reported. Blanks, and example sentences in papers about chatbots, are marked "can have another cause". Easily removed by the author. |
+| **Content Credentials** ([C2PA](https://c2pa.org)) (`--provenance-metadata`) | Validates the signature on credentials in the PDF and in its JPEG pictures, names the signer (for example OpenAI, Adobe, Google or Claude) and says whether the file declares AI use. | "Signer confirmed" only if the certificate is on the C2PA trust list; otherwise the name is unconfirmed. Making a PDF removes credentials from PNG and other pictures. A credential describes a file or picture, not the text. Needs `c2pa-python` (below). |
+| **OpenAI marks in pictures** (`--openai-provenance`) | Asks OpenAI's [Content Provenance API](https://developers.openai.com/api/docs/guides/content-provenance) whether the pictures in the PDF carry OpenAI's credential or its SynthID picture watermark. | **Sends the pictures to OpenAI, never the text.** Needs your own OpenAI key. At most 20 pictures of 128 pixels or more. Recognises OpenAI's marks only. |
+| **SynthID-Text, your own keys** (`--watermark-profile`) | Tests the text for a [SynthID-Text](https://www.nature.com/articles/s41586-024-08025-4) watermark with a key profile **you supply**, and reports a p-value. For open models that you, or a collaborator who shares the keys, run with that watermark. | Says nothing about any hosted product. |
+| **PDF metadata** (`--provenance-metadata`) | Which program made the PDF, and whether it names an AI tool. | Trivially removed or forged. |
 
-**What is not offered**
+**What cannot be checked, and why**
 
-Google's SynthID Detector (Gemini text), Anthropic (Claude text) and OpenAI (ChatGPT text) are not offered: their detection access is granted by each vendor and is not public. RefChecker lists only the check it can run, ships no endpoint for these and never contacts them.
+| Mark | Why not | Where to ask |
+|------|---------|--------------|
+| **Claude's text watermark** | Text from current Claude models carries an invisible watermark. Only Anthropic can read it. Its detector is in private preview for approved organisations, and how to call it is not published. | [How Claude marks content, with the access request](https://support.claude.com/en/articles/16266773-how-claude-marks-ai-generated-content) |
+| **ChatGPT's text watermark** | OpenAI gives its text detector to approved research and academic organisations only. | [Provenance signals in OpenAI content](https://help.openai.com/en/articles/8912793-provenance-signals-in-content-processed-by-openai-tools) |
+| **Gemini's text watermark (SynthID)** | Google's public SynthID Detector accepts pictures, video and audio, not text. | [SynthID Detector](https://synthid.com) |
 
-**Reading a result**
+RefChecker does not guess these services' addresses and does not offer a field to type in a result from them, because it could not verify such a result. It never adds, copies or removes a mark.
+
+**Install the credential check.** Docker and the desktop app include it. For a pip install: `pip install 'academic-refchecker[webui,provenance]'`. Without it the check says that it could not run. The two C2PA trust lists that RefChecker ships come from the [C2PA conformance programme](https://github.com/c2pa-org/conformance-public) (CC BY 4.0).
+
+**Reading a SynthID-Text result**
 
 - `detected` — the text carries the watermark of *this key profile* (p below the profile's threshold, default 0.001, after correcting for the passages searched). This is statistical evidence about the text, not about who wrote it.
 - `not_detected` — no watermark *for this key profile*. **This is not evidence the text was written by a person.** Most AI text carries no watermark RefChecker can test, and watermarks do not survive heavy editing, paraphrasing or translation.
@@ -792,15 +862,29 @@ Long documents are also scanned in 400-token windows, so a watermarked passage i
 **Using it**
 
 ```bash
-# What can and cannot be checked, and which profiles are stored
-refchecker-webui check --list-watermark-providers
+# What can and cannot be checked, and which key profiles are stored
+academic-refchecker --list-watermark-providers
 
-# Store a profile, then use it by name (or pass the file path directly)
-refchecker-webui check --save-watermark-profile ./my-lab-model.json
-refchecker-webui check --paper ./paper.pdf --watermark-profile my-lab-model --provenance-metadata --json
+# Chatbot traces, Content Credentials and PDF metadata, all on this computer
+academic-refchecker --paper ./paper.pdf --chatbot-traces --provenance-metadata
+
+# The same for every paper of a list, stored in the report
+academic-refchecker --paper-list papers.txt --chatbot-traces --report-file report.json
+
+# Also ask OpenAI about the pictures (uses OPENAI_API_KEY unless a key is given)
+academic-refchecker --paper ./paper.pdf --openai-provenance
+
+# Store a key profile, then use it by name (or pass the file path directly)
+academic-refchecker --save-watermark-profile ./my-lab-model.json
+academic-refchecker --paper ./paper.pdf --watermark-profile my-lab-model --json
 ```
 
-In the web UI: **Settings → AI Detection → Watermark & provenance**. The result appears under the summary of each check, is stored with the check, and is included in the Markdown / HTML / PDF / DOCX exports (single and batch) and in the CLI `--json` output as `watermark`. Over the API a check can only name a profile stored on the server (`watermark_profile`, `provenance_metadata` on `/api/check` and the batch endpoints); in multi-user mode only admins can add or remove profiles.
+`refchecker-webui check` takes the same options. In the JSON report of `academic-refchecker` the results are in the entry of the
+paper under `papers`, as `watermark` and `ai_detection`; `refchecker-webui check --json` has them at the top level. A JSONL
+report ends with one line per paper (`"record_type": "ai_checks"`), a text report has a section, and a research export keeps
+them in `PREFIX.papers.jsonl`. CSV and RIS reports hold references only.
+
+In the web UI: **Settings → AI Detection → AI marks & chatbot traces**. The result has its own panel in each check, is stored with the check, and is in the Markdown / HTML / PDF / DOCX exports (single and batch) and in the CLI `--json` output as `watermark`. Over the API, `/api/check` and the batch endpoints take `chatbot_traces`, `provenance_metadata`, `openai_provenance` with `openai_provenance_api_key`, and `watermark_profile` (the name of a profile stored on the server; in multi-user mode only admins can add or remove profiles).
 
 ---
 
@@ -808,7 +892,7 @@ In the web UI: **Settings → AI Detection → Watermark & provenance**. The res
 
 ### Web UI
 
-Upload multiple files or a ZIP archive to check up to 50 papers in a single batch. Alternatively, paste a list of URLs or ArXiv IDs (one per line). Batches track progress per paper and appear as a group in the history sidebar.
+Upload multiple files or a ZIP archive to check up to 1000 papers in a single batch. Alternatively, paste a list of URLs or ArXiv IDs (one per line). Batches track progress per paper and appear as a group in the history sidebar.
 
 Supported file types: **PDF, TXT, TEX, BIB, BBL, ZIP**.
 
@@ -829,7 +913,8 @@ Then run:
 academic-refchecker --paper-list papers.txt --report-file bulk_report.json
 ```
 
-The report includes per-paper rollups and a cross-paper summary with flagged reference counts.
+The report includes per-paper rollups and a cross-paper summary with flagged reference counts. If a run is stopped, run the
+same command again: papers that were finished are not checked twice.
 
 ### Research-scale audits
 
@@ -1186,7 +1271,7 @@ background so a slow disk can't delay the health check.
 
 ### LLM Providers
 
-LLM-powered extraction improves accuracy with complex bibliographies. Hallucination detection is configured separately so you can use one model for extraction and another, web-search-capable model for deep hallucination checks. Claude Sonnet 4 performs best for extraction; GPT-4o may hallucinate DOIs.
+LLM-powered extraction improves accuracy with complex bibliographies. Hallucination detection is configured separately so you can use one model for extraction and another, web-search-capable model for deep hallucination checks.
 
 | Provider | Env Variable | Example Model |
 |----------|--------------|---------------|
@@ -1222,7 +1307,7 @@ refchecker-webui check --list-models openai --json
 
 The Web UI model field shows the same list (newest first, searchable, with a **Refresh** button) and labels it **Live list** or **Fallback list**; the fallback is a short built-in list used only when the provider cannot be queried. If a model rejects an optional request parameter such as `temperature` or `max_tokens`, RefChecker retries once without it and remembers that for the rest of the session. Azure uses API version `2024-10-21` unless `AZURE_OPENAI_API_VERSION` is set.
 
-Hallucination-capable providers are OpenAI, ChatGPT, Anthropic, Google, and Azure. ChatGPT login is available for local, single-user installations and uses the signed-in user's eligible ChatGPT plan through OpenAI's Responses API. vLLM can extract references but cannot perform live web search, so pair it with `--hallucination-provider` when you want hallucination checks.
+Hallucination-capable providers are OpenAI, ChatGPT, Anthropic, Google, Azure, and LiteLLM. ChatGPT login is available for local, single-user installations and uses the signed-in user's eligible ChatGPT plan through OpenAI's Responses API. vLLM can extract references but cannot perform live web search, so pair it with `--hallucination-provider` when you want hallucination checks.
 
 #### Local Models (vLLM)
 
@@ -1240,6 +1325,8 @@ academic-refchecker --paper paper.pdf --llm-provider vllm --llm-endpoint http://
 # LLM
 export REFCHECKER_LLM_PROVIDER=anthropic
 export ANTHROPIC_API_KEY=your_key           # Also: OPENAI_API_KEY, GOOGLE_API_KEY
+export OPENAI_CHAT_ENDPOINT=https://host/v1 # OpenAI-compatible server for the key in OPENAI_API_KEY
+export REFCHECKER_EXTRACTION_MODE=llm-only  # Read BibTeX and LaTeX lists with the LLM (default: cascade, parser first)
 
 # Performance
 export SEMANTIC_SCHOLAR_API_KEY=your_key    # Higher rate limits / faster verification

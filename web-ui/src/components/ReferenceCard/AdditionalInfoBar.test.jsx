@@ -5,8 +5,9 @@ import { describe, expect, it, vi } from 'vitest'
 // addSeenReference (confirm) and removeSeenReference (remove-from-library) on
 // click; mounting must never hit the network.
 const addSeenReference = vi.hoisted(() => vi.fn())
+const lookupSeenReference = vi.hoisted(() => vi.fn())
 const removeSeenReference = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
-vi.mock('../../utils/api', () => ({ addSeenReference, removeSeenReference }))
+vi.mock('../../utils/api', () => ({ addSeenReference, lookupSeenReference, removeSeenReference }))
 vi.mock('../../utils/tauriBridge', () => ({ openExternal: vi.fn(), isTauri: () => false }))
 
 import AdditionalInfoBar from './AdditionalInfoBar'
@@ -43,11 +44,10 @@ describe('AdditionalInfoBar real-data gating', () => {
     expect(link).toHaveAttribute('href', 'https://ex.com/p.pdf')
   })
 
-  it('renders the In-Library pill when the reference is cacheable (has a title)', () => {
+  it('claims nothing about the library until asked', () => {
     render(<AdditionalInfoBar reference={{ title: 'A real paper' }} />)
-    // Checked refs are auto-saved, so the resting label is the honest "✓ In Library"
-    // (the old misleading "+ Add to Library" was removed).
-    expect(screen.getByRole('button', { name: 'In Library' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Library' })).toBeInTheDocument()
+    expect(screen.queryByText(/in library/i)).toBeNull()
     // No enrichment -> none of the info pills appear.
     expect(screen.queryByRole('button', { name: 'Abstract' })).toBeNull()
     expect(screen.queryByText(/^Published /)).toBeNull()
@@ -122,17 +122,26 @@ describe('AdditionalInfoBar real-data gating', () => {
     }
   })
 
-  it('R44: the in-library remove is clearly "Remove from library" and calls the library handler (not the list/check remove)', async () => {
+  it('says what the server holds, and removes or adds the reference', async () => {
+    lookupSeenReference.mockResolvedValue({ data: { in_library: true, times_seen: 3 } })
+    addSeenReference.mockResolvedValue({ data: { added: true, times_seen: 1 } })
+    render(<AdditionalInfoBar reference={{ title: 'A real paper' }} checkId={4} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Library' }))
+    expect(await screen.findByText('In library, seen 3 times')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from library' }))
+    expect(await screen.findByText('Not in library')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add to library' }))
+    expect(await screen.findByText('In library')).toBeInTheDocument()
+    expect(addSeenReference).toHaveBeenCalledWith({ title: 'A real paper' }, 4, null)
+  })
+
+  it('gives the reason when the library did not answer, and does not guess', async () => {
+    lookupSeenReference.mockRejectedValue({ isAxiosError: true })
     render(<AdditionalInfoBar reference={{ title: 'A real paper' }} />)
-    // Clear, distinct label so it is never confused with the reference-list
-    // "Remove" (which removes the ref from the check, a different handler).
-    const removeBtn = screen.getByRole('button', { name: 'Remove from library' })
-    expect(removeBtn).toBeInTheDocument()
-    fireEvent.click(removeBtn)
-    expect(removeSeenReference).toHaveBeenCalledTimes(1)
-    expect(addSeenReference).not.toHaveBeenCalled()
-    // State settles to the honest "Removed" pill (no stale "✓ In Library").
-    await screen.findByText('Removed')
+    fireEvent.click(screen.getByRole('button', { name: 'Library' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The server did not answer')
+    expect(screen.queryByText(/in library/i)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Library' })).toBeInTheDocument()
   })
 
   it('Funding: shows a clickable Funding button only when funders exist, and toggles a panel listing them', () => {

@@ -14,6 +14,8 @@ const ROSTER = {
   providers: [
     { key: 'synthid-keyed', label: 'SynthID-Text (your own keys)', available: true },
   ],
+  cannot_check: [{ key: 'claude-text', label: 'Claude’s text watermark', reason: 'Only Anthropic can read it.', link: 'https://example.org/ask', link_label: 'Request access' }],
+  c2pa_library: true,
   profiles: [{ name: 'lab', tokenizer: 'org/model', depth: 30, ngram_len: 5 }],
 }
 
@@ -30,11 +32,35 @@ beforeEach(async () => {
 })
 
 describe('WatermarkSettings', () => {
-  it('states plainly what cannot be checked', async () => {
+  it('states plainly what cannot be checked, why, and where to ask', async () => {
     render(<WatermarkSettings />)
-    expect(screen.getByText(/text from Gemini, Claude, ChatGPT or other hosted models/)).toBeInTheDocument()
     expect(screen.getByText(/never means a text was written by a person/)).toBeInTheDocument()
-    await waitFor(() => expect(mockGet).toHaveBeenCalled())
+    expect(await screen.findByText(/Only Anthropic can read it/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Request access' })).toHaveAttribute('href', 'https://example.org/ask')
+  })
+
+  it('switches the search for leftover chatbot text', () => {
+    render(<WatermarkSettings />)
+    fireEvent.click(screen.getByLabelText('Find leftover chatbot text'))
+    expect(useWatermarkStore.getState().chatbotTraces).toBe(true)
+  })
+
+  it('says what is sent to OpenAI, and that the check waits for a key', () => {
+    render(<WatermarkSettings />)
+    expect(screen.getByText(/are sent to OpenAI/)).toBeInTheDocument()
+    expect(screen.getByText(/The text is never sent/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('OpenAI API key for the picture check')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Ask OpenAI about the pictures'))
+    expect(screen.getByText(/does not run until a key is saved/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('OpenAI API key for the picture check'), { target: { value: 'sk-test' } })
+    fireEvent.click(screen.getByText('Save key'))
+    expect(screen.queryByText(/does not run until a key is saved/)).toBeNull()
+  })
+
+  it('says when signatures cannot be validated on this server', async () => {
+    mockGet.mockResolvedValue({ data: { ...ROSTER, c2pa_library: false } })
+    render(<WatermarkSettings />)
+    expect(await screen.findByText(/pip install c2pa-python/)).toBeInTheDocument()
   })
 
   it('offers no disabled placeholder controls', async () => {
@@ -56,8 +82,8 @@ describe('WatermarkSettings', () => {
 
   it('toggles the PDF metadata read and says it is removable', () => {
     render(<WatermarkSettings />)
-    expect(screen.getByText(/easily removed or forged/)).toBeInTheDocument()
-    fireEvent.click(screen.getByLabelText('Read PDF provenance metadata'))
+    expect(screen.getByText(/easily removed, so this is context/)).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('Check the PDF’s origin notes'))
     expect(useWatermarkStore.getState().provenanceMetadata).toBe(true)
   })
 

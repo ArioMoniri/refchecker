@@ -95,8 +95,17 @@ History:
         DOI and a title that belong to two works by different authors give the
         warning possible_deposit_merge instead of a title error. A DOI is cut
         at an unbalanced bracket or a space before it is looked up.
+   16 - Hallucination check: a model without web search no longer calls a
+        reference LIKELY fabricated only because no database holds it, the
+        last VERDICT line counts, a sentence that merely contains "likely" is
+        not a verdict, and Azure OpenAI searches the web. The same holds for a
+        model that has a search but did not use it.
+   17 - A group author ("ARDSNet") against a list of persons gives a note, no
+        author error. A non-Latin citation left in one piece is unverified
+        with that reason. An unanswered page or DOI lookup is named. Words in
+        a model's explanation never raise its verdict to LIKELY.
 """
 
-VERIFICATION_LOGIC_VERSION = 15
+VERIFICATION_LOGIC_VERSION = 17
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getResearchRun } from '../../utils/api'
 import { useWebSocket } from '../../hooks/useWebSocket'
+import { useResearchStore } from '../../stores/useResearchStore'
 import { apiError, isActive } from './format'
 
 // Polling is only a fallback for a dropped socket; progress normally arrives
@@ -72,6 +73,9 @@ export function useRun(runId) {
       disconnect()
     }
   }, [active, connect, disconnect, reload])
+
+  const setShownRun = useResearchStore((s) => s.setShownRun)
+  useEffect(() => { setShownRun(run) }, [run, setShownRun])
 
   return { run, setRun, error, loading, reload }
 }

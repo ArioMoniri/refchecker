@@ -605,8 +605,8 @@ def test_a_cost_limit_needs_a_known_price():
 
 
 @pytest.mark.parametrize('provider, model, basis', [
-    ('openai', 'gpt-4o', 'table'), ('openai', 'gpt-5.2', 'unknown'), ('openai', 'gpt-6-luna', 'unknown'), ('anthropic', 'claude-opus-4-6', 'unknown'),
-    ('anthropic', 'claude-sonnet-4-5-20250929', 'table'), ('google', 'gemini-4-carbon', 'unknown'), ('vllm', 'gpt-4o', 'unknown')])
+    ('openai', 'gpt-4o', 'table'), ('openai', 'gpt-5.2', 'table'), ('openai', 'gpt-5.2-example', 'unknown'), ('azure', 'gpt-4o', 'unknown'), ('anthropic', 'claude-opus-4-6', 'table'),
+    ('anthropic', 'claude-sonnet-4-5-20250929', 'table'), ('google', 'gemini-9-example', 'unknown'), ('vllm', 'gpt-4o', 'unknown')])
 def test_prices_count_only_for_the_named_model(provider, model, basis):
     assert price_basis(provider, model) == basis
 
@@ -825,3 +825,13 @@ def test_a_real_provider_client_sends_the_prompts(monkeypatch):
         server.shutdown()
     assert run['counts']['supported'] == 1 and run['usage']['input_tokens'] == 50
     assert received[0]['messages'][0]['content'] == prompts.JUDGE_SYSTEM and received[0]['temperature'] == 0
+
+
+@pytest.mark.parametrize('lines, said', [(20, 'too little for a full text'), (0, 'may be a scan')])
+def test_an_upload_with_little_text_is_not_called_a_scan(lines, said):
+    from refchecker.claims.sources import UploadError, source_from_upload
+    from tests.fixtures.claims_support import make_pdf
+
+    data = make_pdf([['Example sentence of a synthetic source.'] * lines])
+    with pytest.raises(UploadError, match=said):
+        source_from_upload({'title': 'Example study'}, data)

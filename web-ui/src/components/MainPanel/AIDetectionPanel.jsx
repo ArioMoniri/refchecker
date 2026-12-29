@@ -154,8 +154,9 @@ const EXPORT_MIME = { md: 'text/markdown', csv: 'text/csv', json: 'application/j
 const AI_ISH_BANDS = new Set(['high', 'medium'])
 // eslint-disable-next-line react-refresh/only-export-components
 export function buildAgreementRows(detection) {
-  const rows = detection?.comparison?.per_sentence
-    || detection?.comparison?.sentences
+  const summary = detection?.multi?.comparison || detection?.comparison
+  const rows = summary?.per_sentence
+    || summary?.sentences
     || detection?.agreement
   if (!Array.isArray(rows) || rows.length === 0) return null
   return rows.map((r) => {
@@ -198,6 +199,9 @@ const BAND_STYLES = {
   unavailable:  { label: 'Not analyzed',  bg: 'var(--color-bg-tertiary)', fg: 'var(--color-text-muted)', dot: 'var(--color-text-muted)' },
 }
 
+// For these the detail is an explanation for the reader, not a raw error.
+const PLAIN_DETAIL = new Set(['not_enough_memory', 'unknown_detector', 'unknown_service'])
+
 const ABSTAIN_REASONS = {
   no_body_text: 'No manuscript body text was available to analyze — the references were read from a structured source (a .bbl/.bib file or a DOI lookup), so the full text was not extracted. AI detection needs the article body.',
   too_short: 'The manuscript body is too short to assess reliably (under ~300 words).',
@@ -215,7 +219,19 @@ const ABSTAIN_REASONS = {
   api_call_failed: 'The external detection service did not respond successfully.',
   timeout: 'Detection timed out and was skipped — the reference check still completed.',
   detection_error: 'Detection could not complete.',
+  unsupported_language: 'The text does not look like English. This detector was trained on English only, so on other languages its score means nothing and none is given.',
+  not_enough_memory: 'There was not enough free memory to run this detector.',
+  unknown_detector: 'The selected detector is not in the list any more. Choose another one in Settings, AI Detection.',
+  detector_not_runnable: 'This detector cannot run in this version.',
+  unknown_service: 'The selected detection service is not supported.',
   unknown_backend: 'The selected detection backend is unknown.',
+}
+
+/** "Checked by ..." in words, from ids such as "local:owner/model". */
+function checkedBy({ backend_used: engine, model_version: version }) {
+  const name = (version || '').replace(/^(local|api|llm-judge|llm):/, '')
+  if (engine === 'llm-judge') return `AI-text score by a language model${name ? ` (${name})` : ''}`
+  return name ? `AI-text score by ${name}` : 'AI-text score'
 }
 
 export default function AIDetectionPanel({ detection, checkId }) {
@@ -297,6 +313,10 @@ export default function AIDetectionPanel({ detection, checkId }) {
     exportFmt,
     onExportFmtChange: setExportFmt,
     agreement,
+    // Why a detector in the list has no score.
+    reasons: Object.fromEntries(Object.entries(resultsByDetector).map(([k, r]) => [
+      k, ABSTAIN_REASONS[r?.abstain_reason]
+        && [ABSTAIN_REASONS[r.abstain_reason], PLAIN_DETAIL.has(r.abstain_reason) && r.abstain_detail].filter(Boolean).join(' ')])),
   } : null
 
   return (
@@ -340,14 +360,12 @@ export default function AIDetectionPanel({ detection, checkId }) {
           </span>
           {!isAbstain && scorePct != null && (
             <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}
-              title="Model score, not a probability that a human wrote this">
+              title="The detector's own score from 0 to 100. It is not the chance that AI wrote this.">
               score {scorePct}
             </span>
           )}
           <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-            AI text check
-            {detection.backend_used ? ` · ${detection.backend_used}` : ''}
-            {detection.model_version ? ` · ${detection.model_version}` : ''}
+            {checkedBy(detection)}
           </span>
         </div>
         {spans.length > 0 && !isAbstain && !collapsed && (
@@ -397,7 +415,11 @@ export default function AIDetectionPanel({ detection, checkId }) {
       <>
       <div className="px-3 pb-2 text-sm" style={{ color: 'var(--color-text-secondary)' }}>
         {isAbstain ? (reason || detection.summary) : detection.summary}
-        {detection.abstain_detail && (
+        {detection.abstain_detail && PLAIN_DETAIL.has(detection.abstain_reason) && (
+          <div className="mt-1">{detection.abstain_detail}</div>
+        )}
+        {detection.abstain_detail && !PLAIN_DETAIL.has(detection.abstain_reason)
+          && detection.abstain_reason !== 'unsupported_language' && (
           <div
             className="mt-1.5 text-xs font-mono rounded px-2 py-1.5 overflow-x-auto"
             style={{ color: 'var(--color-text-muted)', backgroundColor: 'var(--color-bg-tertiary)' }}
@@ -447,7 +469,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
                     <span
                       className="text-xs font-medium flex-shrink-0 px-1.5 rounded-[8px]"
                       style={{ color: style.fg, backgroundColor: style.bg }}
-                      title="This passage's own model score — not a probability that a human wrote it"
+                      title="The detector's own score for this passage. It is not the chance that AI wrote it."
                     >
                       {pct}
                     </span>
@@ -503,7 +525,7 @@ export default function AIDetectionPanel({ detection, checkId }) {
             >
               {modelCitation.repo}
             </a>
-            {' '}(DeBERTa-v3, MIT) — by Desklib, via Hugging Face.
+            , from Hugging Face.
           </div>
         )}
       </div>

@@ -39,7 +39,7 @@ _PDF_BODY = (
 
 
 def _make_pdf(path):
-    import fitz
+    import pymupdf as fitz
     doc = fitz.open()
     page = doc.new_page()
     page.insert_textbox(fitz.Rect(40, 40, 540, 760), _PDF_BODY, fontsize=11)
@@ -84,7 +84,7 @@ def _check_with_correction():
 def test_annotate_pdf_corrections_round_trip(tmp_path):
     """The worker produces a real %PDF carrying strikeout + text-note annotations
     on the located cited text (round-tripped by reopening with PyMuPDF)."""
-    import fitz
+    import pymupdf as fitz
     from backend import main as backend_main
 
     pdf = tmp_path / "paper.pdf"
@@ -123,7 +123,7 @@ def test_annotate_pdf_corrections_round_trip(tmp_path):
 def test_annotate_renumber_markers(tmp_path):
     """An inline-renumber shift (e.g. ``[9]`` -> ``[10]``) is located on the page
     and annotated with its new form."""
-    import fitz
+    import pymupdf as fitz
     from backend import main as backend_main
 
     pdf = tmp_path / "paper.pdf"

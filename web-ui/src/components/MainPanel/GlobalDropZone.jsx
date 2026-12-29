@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { openFiles } from '../../stores/useInputRequestStore'
 import { isTauri } from '../../utils/tauriBridge'
 import { useCuratorStore } from '../../stores/useCuratorStore'
 import Icon from '../common/Icon'
@@ -15,32 +16,13 @@ import Icon from '../common/Icon'
  *     of absolute paths; we read each one through the fs plugin and
  *     turn it into a real File so the rest of the pipeline doesn't
  *     care which path it came in on.
- *   - Once a File is in hand, dispatches `refchecker:open-file` as a
- *     custom DOM event. InputSection listens for that and pushes it
- *     into the existing check-submit flow.
+ *   - Hands the files to the check form (useInputRequestStore), whatever is
+ *     on screen: one file starts a check, several fill the Bulk list.
  *
  * Designed so the web-ui still works outside Tauri (Docker / pip):
  * the HTML5 drop handlers run unconditionally; the Tauri event listener
  * only fires when invoke is available.
  */
-
-const SUPPORTED_EXTS = [
-  '.pdf', '.bib', '.bbl', '.tex', '.latex', '.txt',
-  '.docx', '.odt', '.rtf', '.md', '.markdown', '.html', '.htm',
-]
-
-function looksLikeAcceptedFile(name) {
-  if (!name) return false
-  const lower = name.toLowerCase()
-  return SUPPORTED_EXTS.some((ext) => lower.endsWith(ext))
-}
-
-function broadcastFile(file, sourceLabel) {
-  if (!file) return
-  window.dispatchEvent(new CustomEvent('refchecker:open-file', {
-    detail: { file, sourceLabel: sourceLabel || file.name },
-  }))
-}
 
 async function tauriPathToFile(path) {
   // Read raw bytes through our custom Rust command FIRST — it bypasses
@@ -105,6 +87,9 @@ export default function GlobalDropZone() {
     const inTauri = isTauri()
 
     const handleDragEnter = (e) => {
+      // Dragging text or a link inside the page is not a file on its way in.
+      const types = Array.from(e.dataTransfer?.types || [])
+      if (types.length > 0 && !types.some((t) => /^files$|file-url|filenames/i.test(t))) return
       if (!inTauri) e.preventDefault()
       setCounter((c) => c + 1)
       setActive(true)
@@ -132,8 +117,7 @@ export default function GlobalDropZone() {
         setActive(false)
         const files = Array.from(e.dataTransfer?.files || [])
         if (files.length === 0) return
-        const usable = files.find((f) => looksLikeAcceptedFile(f.name)) || files[0]
-        broadcastFile(usable)
+        openFiles(files)
       }
       document.addEventListener('dragover', handleDragOver)
       document.addEventListener('drop', handleDrop)
@@ -174,14 +158,11 @@ export default function GlobalDropZone() {
         window.dispatchEvent(new CustomEvent('refchecker:curator-files', { detail: { files: files.filter(Boolean) } }))
         return
       }
-      const usable = paths.find((p) => looksLikeAcceptedFile(p)) || paths[0]
-      try {
-        const file = await tauriPathToFile(usable)
-        console.info(`[GlobalDropZone] tauriPathToFile OK — broadcasting`, usable, file.size, 'bytes')
-        broadcastFile(file, usable)
-      } catch (e) {
-        console.warn(`[GlobalDropZone] failed to read ${source} path`, usable, e)
-      }
+      const files = await Promise.all(paths.map((path) => tauriPathToFile(path).catch((e) => {
+        console.warn(`[GlobalDropZone] failed to read ${source} path`, path, e)
+        return null
+      })))
+      openFiles(files)
     }
 
     // Subscribe via the dynamic import of @tauri-apps/api so we get
@@ -319,8 +300,7 @@ export default function GlobalDropZone() {
     setActive(false)
     const files = Array.from(e.dataTransfer?.files || [])
     if (files.length === 0) return
-    const usable = files.find((f) => looksLikeAcceptedFile(f.name)) || files[0]
-    broadcastFile(usable)
+    openFiles(files)
   }
 
   return (
@@ -357,7 +337,7 @@ export default function GlobalDropZone() {
         }}
       >
         <Icon name="upload" size={24} className="mx-auto mb-2" />
-        <div style={{ fontSize: 18, fontWeight: 500 }}>Drop a paper to verify</div>
+        <div style={{ fontSize: 18, fontWeight: 500 }}>Drop papers to check</div>
         <div style={{ fontSize: 12, marginTop: 4, color: 'var(--color-text-secondary)' }}>
           PDF · DOCX · ODT · RTF · BibTeX (.bib / .bbl) · LaTeX (.tex) · Markdown · HTML · plain text
         </div>

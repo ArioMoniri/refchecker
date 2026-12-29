@@ -28,6 +28,7 @@ Usage:
 import logging
 import os
 import random
+import re
 import requests
 import threading
 import time
@@ -35,6 +36,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from importlib import import_module
 from typing import Dict, List, Tuple, Optional, Any
 
+from refchecker.core.place_check import LATEST_START
 from refchecker.utils.database_config import DATABASE_LABELS, DATABASE_LOOKUP_ORDER
 from refchecker.utils.reference_fixups import fixup_reference_fields
 from refchecker.utils.doi_utils import construct_doi_url, is_valid_doi_format, normalize_doi
@@ -110,6 +112,9 @@ class EnhancedHybridReferenceChecker:
                 logger.warning(log_message)
             return None
     
+    #: No place lookup starts later than this many seconds after the search for a reference began (None: no limit).
+    place_latest_start: Optional[float] = LATEST_START
+
     def __init__(self, semantic_scholar_api_key: Optional[str] = None,
                  db_path: Optional[str] = None,
                  db_paths: Optional[Dict[str, str]] = None,
@@ -646,7 +651,8 @@ class EnhancedHybridReferenceChecker:
         if 'non-existent' in subreason:
             return f'Non-existent web page: {web_url}'
         if 'could not be accessed' in subreason:
-            return f'Cited URL could not be accessed to confirm the reference: {web_url}'
+            why = re.search(r'\(.+\)$', subreason)
+            return f"Cited URL could not be accessed to confirm the reference{f' {why[0]}' if why else ''}: {web_url}"
         if 'URL references paper' in subreason:
             return f'Paper not verified but URL references paper: {web_url}'
         return f'Cited URL does not reference this paper: {web_url}'
@@ -1330,6 +1336,19 @@ class EnhancedHybridReferenceChecker:
             for error in errors or []
         )
 
+    @staticmethod
+    def _disputes_the_publication(reference, errors) -> bool:
+        """True when the record names another venue, or a year more than one off."""
+        for error in errors or []:
+            kind = error.get('error_type') or error.get('warning_type')
+            if kind == 'venue' and 'mismatch' in str(error.get('error_details') or error.get('warning_details') or '').lower():
+                return True
+            if kind == 'year':
+                years = [re.match(r'\s*(\d{4})', str(value or '')) for value in (reference.get('year'), error.get('ref_year_correct'))]
+                if all(years) and abs(int(years[0].group(1)) - int(years[1].group(1))) > 1:
+                    return True
+        return False
+
     def _is_identifier_anchored_match(self, reference, verified_data) -> bool:
         """True when the match was selected by an identifier the citation carries."""
         if not isinstance(verified_data, dict):
@@ -1360,8 +1379,11 @@ class EnhancedHybridReferenceChecker:
         contradiction, the other sources are asked; a source that holds a
         record agreeing with the citation settles it.  Identifier-anchored
         matches are exempt: the citation itself selected that record.
+
+        The same holds for a record of the right work with another venue or
+        year: often a reprint, or a journal name misspelled in one index.
         """
-        if not self._has_identity_errors(errors):
+        if not self._has_identity_errors(errors) and not self._disputes_the_publication(reference, errors):
             return False
         return not self._is_identifier_anchored_match(reference, verified_data)
 
@@ -2339,7 +2361,23 @@ class EnhancedHybridReferenceChecker:
         if not getattr(self, 'pubmed', None):
             return None
         from refchecker.core.locator_check import LocatorChecker
-        return LocatorChecker(pubmed=self.pubmed, email=self.contact_email, use_crossref=bool(self.crossref))
+        return LocatorChecker(pubmed=self._place_checker().remembering(self.pubmed), email=self.contact_email,
+                              use_crossref=bool(self.crossref))
+
+    def _place_checker(self):
+        """The one place checker of this instance: it keeps answers and pauses failing sources."""
+        from refchecker.core.place_check import PlaceChecker
+        return self.__dict__.setdefault('_place_checker_instance', PlaceChecker(
+            crossref=getattr(self, 'crossref', None), datacite=getattr(self, 'datacite', None)))
+
+    def find_cited_place(self, reference: Dict[str, Any], started: Optional[float] = None) -> Dict[str, Any]:
+        """What stands at the cited page and DOI of an unmatched reference (see core.place_check). Never raises."""
+        failed = [entry.get('name') for entry in (reference.get('_source_trace') or {}).get('failed') or []]
+        limit = self.place_latest_start
+        return self._place_checker().check(
+            reference, pubmed=getattr(self, 'pubmed', None), use_crossref=bool(getattr(self, 'crossref', None)),
+            email=getattr(self, 'contact_email', None), unavailable=failed,
+            deadline=None if started is None or limit is None else started + limit)
 
     def _try_locator_match(self, reference, attempted_apis, failed_apis):
         """Find a citation with a translated title by its place in the journal."""
@@ -2391,6 +2429,7 @@ class EnhancedHybridReferenceChecker:
         This is the single entry point used by CLI, WebUI, and bulk paths.
         All verification logic lives here so every mode gets identical results.
         """
+        started = time.monotonic()
         # Repair field swaps (venue-as-title, author-list-as-title, citation
         # tail stored as the venue) before anything compares these fields.
         # Applied here rather than in a caller because this is the one point
@@ -2443,7 +2482,16 @@ class EnhancedHybridReferenceChecker:
             except Exception as e:
                 logger.debug("Cross-attribution skipped: %s", e)
 
-        return verified_data, errors, url
+            # Say so when a group name kept the authors from being compared.
+            from refchecker.utils.text_utils import group_comparison_note
+            unread = group_comparison_note([name for name in reference.get('authors') or [] if name], verified_data.get('authors'))
+            if unread and not any('author' in (error.get('error_type'), error.get('warning_type')) for error in errors or []):
+                errors = list(errors or []) + [{'info_type': 'authors_not_compared', 'info_details': unread, 'note': True}]
+
+        # Still unmatched: say what stands at the cited page and DOI.
+        from refchecker.core.place_check import remark_on_unmatched
+        return verified_data, remark_on_unmatched(
+            reference, verified_data, errors, lambda: self.find_cited_place(reference, started)), url
 
     def _open_source_trace(self, attempted_apis, failed_apis) -> None:
         """Remember the live attempt/failure lists of the verification running on this thread."""
@@ -2953,7 +3001,9 @@ class EnhancedHybridReferenceChecker:
                         })
                         url_msg = self._url_failure_message(subreason, web_url)
                         errors_out.append({
-                            'error_type': 'url' if 'URL references paper' not in subreason else 'unverified',
+                            # An unread page is no evidence against the reference.
+                            'error_type': 'unverified' if 'URL references paper' in subreason
+                            or 'could not be accessed' in subreason else 'url',
                             'error_details': url_msg,
                         })
                     else:

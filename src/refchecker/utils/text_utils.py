@@ -3750,6 +3750,99 @@ def _is_group_author(name: str) -> bool:
     return bool(_GROUP_AUTHOR_RE.search(str(name)))
 
 
+_ORGANISATION_RE = re.compile(
+    r"\b(?:organi[sz]ation|society|association|agency|institutes?|ministry|department|council|commission|foundation|"
+    r"university|federation|academy|alliance|task\s+force|college|world\s+bank|union|cent(?:er|re)s?|trialists|"
+    r"study\s+groups?|groups?)\b", re.IGNORECASE)
+#: Short surnames that a list in capitals prints like an acronym.
+_SHORT_SURNAMES = frozenset(
+    "bell brown chan chang chen cheng cho choi chu cook cox cruz das diaz doe dong fan fang feng fox gao garg gray green gu guo "
+    "gupta hall han he hill ho hong hu huang hunt jain jiang jin jones jung kang khan kim king kumar lam lang lau lee lewis li "
+    "liang lim lin ling liu long lopez lu luo ma mao may meng meyer moon moore nash ng ngo ong pan park patel peng perez price qian "
+    "qin rao ray reed ren reyes roe rose ross roy ruiz ryan scott sen shah shao shen shi silva singh smith song stone su sun tan "
+    "tang tao tian tran vu walsh wang ward wei wen west white wolf wong wood woods wright wu xia xiao xie xu yan yang yao ye yin "
+    "yoon young yu yuan zeng zhang zhao zheng zhou zhu zou".split())
+
+
+def group_names(names) -> list:
+    """The names in an author list that stand for a group, not for a person.
+
+    Consortia, study groups, organisations and acronyms ('ARDSNet', 'WHO').
+    A group entry that lists its members in parentheses can be compared and
+    is left out. A word in capitals counts only when it is no usual surname
+    and the other names are not in capitals as well.
+    """
+    names = [str(name or '').strip() for name in names or []]
+    capitals = sum(1 for name in names if re.search(r'[A-Z]{3}', name) and name == name.upper())
+
+    def is_group(name: str) -> bool:
+        if not name or _parenthetical_group_members(name):
+            return False
+        # 'Jane Network' may be a person; 'EXAMPLE Network' is none.
+        if re.fullmatch(r"[A-Z][a-z'\u2019.-]*\s+(?:network|panel|initiative|college|union|academy|alliance)", name, re.I) \
+                and not re.match(r'[A-Z]{2}', name):
+            return False
+        if _is_group_author(name) or _is_collective_author_shorthand(name):
+            return True
+        if re.search(r'\s', name):
+            return bool(_ORGANISATION_RE.search(name)) and not re.search(r',\s*(?:[A-Z]\.?[\s-]*){1,3}$', name)
+        if re.fullmatch(r'[A-Z]{2,}[A-Z0-9-]*[a-z][\w-]*', name):          # ARDSNet
+            return True
+        parts = name.split('-')
+        return capitals == 1 and all(re.fullmatch(r'[A-Z]{3,6}', part) and part.lower() not in _SHORT_SURNAMES for part in parts)
+
+    return [name for name in names if is_group(name)]
+
+
+def _acronym_of(acronym: str, name: str) -> bool:
+    """'ARDSNet' for 'Acute Respiratory Distress Syndrome Network'."""
+    words = re.findall(r'[^\W\d_]+', re.sub(r'^the\s+', '', name.casefold()))
+    letters = iter(''.join(words))
+    short = re.sub(r'[\W\d_]+', '', acronym.casefold())
+    return (len(words) >= 3 and ' ' not in acronym.strip() and len(short) >= 3 and short[0] == words[0][0]
+            and all(letter in letters for letter in short))
+
+
+NOT_COMPARED = 'Authors not compared'
+
+
+def _compare_with_group(cited: list, correct: list):
+    """The result of a comparison in which a group name stands for persons, or None.
+
+    That is no evidence of wrong authors. Persons named on both sides, or two
+    groups, are compared as usual.
+    """
+    cited_groups, record_groups = group_names(cited), group_names(correct)
+    if not cited_groups and not record_groups:
+        return None
+    cited_persons = [name for name in cited if name not in cited_groups]
+    record_persons = [name for name in correct if name not in record_groups]
+    if any(enhanced_name_match(a, b) for a in cited_groups for b in correct):
+        return None      # the group is on both sides: compared as usual
+    if any(_acronym_of(a, b) or _acronym_of(b, a) for a in cited_groups for b in record_groups):
+        same_people = all(any(enhanced_name_match(a, b) for b in record_persons) for a in cited_persons)
+        return (True, 'Authors match (group author)') if same_people else None
+    if not cited_persons and not record_groups and record_persons:
+        return True, f'{NOT_COMPARED} (citation names only the group; the record lists its individual members)'
+    if not record_persons and not cited_groups:
+        return True, f'{NOT_COMPARED} (the record names only the group; the citation lists persons)'
+    others = [a for a in cited_persons if not any(enhanced_name_match(a, b) for b in correct)]
+    if record_groups and not cited_groups and 0 < len(others) < len(cited_persons) and all(' ' in name for name in others):
+        return True, 'Authors match (others may belong to the group author of the record)'
+    return None
+
+
+def group_comparison_note(cited, correct) -> str:
+    """The sentence for the reader when the authors could not be compared, else ''."""
+    names = [name.get('name') if isinstance(name, dict) else name for name in correct or []]
+    if not cited or not names or not compare_authors(list(cited), [str(name) for name in names if name])[1].startswith(NOT_COMPARED):
+        return ''
+    if group_names(cited):
+        return ('The authors could not be compared: the citation names a group and the matched record lists persons '
+                f"({', '.join(map(str, names[:3]))}{', ...' if len(names) > 3 else ''}).")
+    return f'The authors could not be compared: the citation names persons and the matched record a group ({names[0]}).'
+
+
 def _parenthetical_group_members(name: str):
     """If ``name`` is a group author that inlines its members in parentheses —
     'GBD 2021 Diabetes Collaborators (Ong KL, Stafford LK, McLaughlin SA, …)' —
@@ -3967,6 +4060,9 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
     # Some publishers deposit names in capitals ('LOUIS K. C. CHAN'); the
     # name matcher reads all-capital tokens as runs of initials.
     correct_names = [_decapitalise_author_name(name) for name in correct_names]
+    # A style may drop "Team" from a group author ("Gemma, Roe, A." for "Gemma Team").
+    _teams = {name.casefold(): name for name in correct_names if re.search(r'\steam$', name, re.I)}
+    cited_authors = [_teams.get(f'{str(name).strip()} team'.casefold(), name) for name in cited_authors]
 
     # Helper function to detect "et al" variations
     def is_et_al_variant(text):
@@ -4073,6 +4169,10 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
 
     correct_names = _split_concatenated_team_first_author(cleaned_cited, correct_names)
 
+    with_group = _compare_with_group(cleaned_cited, correct_names)
+    if with_group:
+        return with_group
+
     # When the correct (authoritative) list used "et al", verify that every
     # named correct author appears in the cited list.  The cited list is
     # allowed to have more authors (it may be the complete list).
@@ -4125,28 +4225,6 @@ def compare_authors(cited_authors: list, correct_authors: list, normalize_func=N
                 "Authors match (consortium/group author stands in for the "
                 "remaining members)"
             )
-
-    # Group-only authorship: the citation names just the collective ('ATLAS
-    # Collaboration', 'GBD 2016 Disease and Injury Incidence and Prevalence
-    # Collaborators' -- PubMed's own form) while the index lists the individual
-    # members.  There is no personal name to compare, so this is neither a
-    # match failure nor evidence of a different paper.  A record that itself
-    # carries a (different) group name is still compared below.
-    if (
-        len(cleaned_cited) == 1
-        and correct_names
-        and _is_group_author(cleaned_cited[0])
-        and (
-            re.search(r'collaborat|consortium|investigators|committee|task\s+force',
-                      cleaned_cited[0], re.IGNORECASE)
-            or len(cleaned_cited[0].split()) >= 3
-        )
-        and not any(_is_group_author(name) for name in correct_names)
-    ):
-        return True, (
-            "Authors not compared (citation names only the group; the "
-            "record lists its individual members)"
-        )
 
     def any_cited_author_matches():
         return any(
@@ -6611,6 +6689,30 @@ def _extract_key_phrases(title: str) -> List[str]:
     return phrases
 
 
+# Conference acronyms that are not the initials of the full name.
+_VENUE_ACRONYM_NAMES = {
+    'KDD': r'knowledge discovery (?:and|&) data mining', 'AISTATS': r'artificial intelligence and statistics',
+    'EACL': r'european chapter of the (?:association for computational linguistics|acl)',
+    'WWW': r'(?:world wide web|the web) conference|conference on world wide web', 'COLT': r'conference (?:on )?(?:computational )?learning theory',
+}
+
+
+def _acronym_names_venue(acronym: str, name: str) -> bool:
+    """``AAAI`` for ``Proceedings of the AAAI Conference on Artificial Intelligence``.
+
+    The acronym must stand directly before "Conference" (or in parentheses), so
+    ``AAAI/ACM Conference on AI, Ethics, and Society`` is another venue.
+    """
+    match = re.fullmatch(r"([A-Z][A-Za-z]{2,9})(?:\s*[’']?\s?(?:\d{2}|\d{4}))?", acronym.strip())
+    if not match or match.group(1).upper() in ('ACM', 'IEEE', 'SIAM', 'USENIX') or not re.search(r'[A-Z]{3}', match.group(1)):
+        return False
+    known = _VENUE_ACRONYM_NAMES.get(match.group(1).upper())
+    if known and re.search(known, name, re.I) and not re.search(r'workshop|pacific-asia|european conference', name, re.I):
+        return True
+    short = re.escape(match.group(1))
+    return bool(re.search(rf"(?<![\w/&-]){short}\s+(?:\d{{4}}\s+)?(?:annual\s+|international\s+)?conference\b|\({short}(?:\s*[’'-]?\s?\d{{2,4}})?\)", name, re.I))
+
+
 def are_venues_substantially_different(venue1: str, venue2: str, citation_style: Optional[str] = None,
                                        paper_title: Optional[str] = None) -> bool:
     """
@@ -6655,6 +6757,13 @@ def are_venues_substantially_different(venue1: str, venue2: str, citation_style:
         allowed = r'[^a-z0-9\ufffd]' if keep_unknown else r'[^a-z0-9]'
         return re.sub(allowed, '', folded.lower())
 
+    venue1, venue2 = _html.unescape(str(venue1)), _html.unescape(str(venue2))
+    if _acronym_names_venue(venue1, venue2) or _acronym_names_venue(venue2, venue1):
+        return False
+    # Indexes name a workshop by a code ('WMT@EACL'), which cannot be compared with its name.
+    for _code, _name in ((venue1, venue2), (venue2, venue1)):
+        if re.fullmatch(r'[A-Z][\w\-/]*@[A-Z][\w\-/]*(?:\s+\d{4})?', _code.strip()) and re.search(r'\bworkshop\b', _name, re.I):
+            return False
     _letters1, _letters2 = _venue_letters(venue1), _venue_letters(venue2)
     if _letters1 and _letters1 == _letters2:
         return False

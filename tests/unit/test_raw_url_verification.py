@@ -26,8 +26,7 @@ class TestRawUrlVerification(unittest.TestCase):
     @patch('refchecker.checkers.webpage_checker.WebPageChecker._respectful_request')
     def test_nonexistent_page_returns_correct_error(self, mock_request):
         """Test that non-existent pages return the correct error message."""
-        # Mock a 404 response
-        mock_request.return_value = None
+        mock_request.return_value = Mock(status_code=404)
         
         reference = {
             'title': 'Test Paper',
@@ -258,6 +257,15 @@ class TestRawUrlVerification(unittest.TestCase):
         }])
         self.assertEqual(url, reference['url'])
     
+    @patch('refchecker.checkers.webpage_checker.WebPageChecker._respectful_request')
+    def test_a_page_that_does_not_answer_is_not_called_non_existent(self, mock_request):
+        reference = {'title': 'Test Paper', 'authors': ['John Doe'], 'year': 2023, 'url': 'https://example.com/slow'}
+        for answer in (None, Mock(status_code=503), Mock(status_code=429)):
+            mock_request.return_value = answer
+            verified_data, errors, _url = self.webpage_checker.verify_raw_url_for_unverified_reference(reference)
+            self.assertIsNone(verified_data)
+            self.assertEqual(errors[0]['error_details'], 'paper not verified; cited URL could not be accessed')
+
     def test_categorization_of_new_error_messages(self):
         """Test that the new error messages are properly categorized."""
         test_cases = [

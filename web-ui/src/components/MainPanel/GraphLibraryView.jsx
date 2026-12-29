@@ -1,3 +1,5 @@
+import { textLabel } from '../../utils/formatters'
+import { errorText } from '../../utils/errorText'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchReferenceLibraryGraph } from '../../utils/api'
 import { logger } from '../../utils/logger'
@@ -203,7 +205,7 @@ export default function GraphLibraryView({ onClose }) {
       .catch((e) => {
         if (cancelled) return
         logger.error?.('GraphLibrary', 'fetch failed', e)
-        setError(e?.response?.data?.detail || e?.message || 'Could not load the library graph.')
+        setError(errorText(e))
       })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
@@ -386,7 +388,7 @@ export default function GraphLibraryView({ onClose }) {
               nodeId="id"
               nodeVal={nodeVal}
               nodeColor={(n) => (!hl.id || hl.nodes.has(n.id)) ? paint[verdictKey(n.status)] : 'rgba(120,124,150,0.16)'}
-              nodeLabel={(n) => `${n.label}${n.year ? ` (${n.year})` : ''} — seen ${n.times_seen}×, ${getVerdict(n.status).label}`}
+              nodeLabel={(n) => textLabel(`${n.label}${n.year ? ` (${n.year})` : ''} — seen ${n.times_seen}×, ${getVerdict(n.status).label}`)}
               nodeOpacity={0.95}
               nodeResolution={16}
               linkColor={(l) => hl.links.has(l) ? 'rgba(16,163,127,0.95)' : (hl.id ? 'rgba(140,144,170,0.05)' : 'rgba(140,144,170,0.22)')}

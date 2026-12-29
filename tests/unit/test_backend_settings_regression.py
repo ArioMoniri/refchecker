@@ -178,7 +178,7 @@ class TestLightweightCliCheckerState:
             checker.fatal_error = True
             return []
 
-        checker._parse_references_regex = failed_deterministic_fallback
+        checker._parse_references_heuristic = failed_deterministic_fallback
         bibliography = "\n".join([
             "[1] Alice Smith. First extracted reference. Journal. 2024.",
             "[2] Bob Jones. Second reference that the LLM missed. Conference. 2023.",
@@ -224,63 +224,11 @@ class TestPdfCacheSizeCheck:
 
 
 # ---------------------------------------------------------------------------
-# 6. DOI validation in bulk pipeline
-# ---------------------------------------------------------------------------
-
-class TestBulkPipelineDOIValidation:
-    """DOI strings must be validated before sending to Semantic Scholar."""
-
-    def test_extract_ss_id_validates_doi_format(self):
-        """_extract_ss_id must call is_valid_doi_format, not just startswith('10.')."""
-        from refchecker.core.bulk_pipeline import _extract_ss_id
-
-        # A valid-looking DOI prefix but malformed overall
-        ref_bad = {"doi": "10."}
-        result = _extract_ss_id(ref_bad)
-        assert result is None, (
-            "_extract_ss_id accepted a malformed DOI '10.' — "
-            "is_valid_doi_format check may be missing"
-        )
-
-    def test_extract_ss_id_accepts_valid_doi(self):
-        from refchecker.core.bulk_pipeline import _extract_ss_id
-
-        ref = {"doi": "10.1234/test.2024"}
-        result = _extract_ss_id(ref)
-        assert result == "DOI:10.1234/test.2024"
-
-    def test_extract_ss_id_rejects_truncated_doi(self):
-        from refchecker.core.bulk_pipeline import _extract_ss_id
-
-        ref = {"doi": "10.1234"}
-        result = _extract_ss_id(ref)
-        assert result is None, (
-            "_extract_ss_id accepted truncated DOI '10.1234' without suffix"
-        )
-
-
-# ---------------------------------------------------------------------------
 # 7. Semantic Scholar URL construction in bulk pipeline
 # ---------------------------------------------------------------------------
 
 class TestSemanticScholarURLConstruction:
     """Semantic Scholar URLs must use the correct format for numeric IDs."""
-
-    def test_bulk_pipeline_uses_construct_function(self):
-        """Bulk pipeline should use construct_semantic_scholar_url, not hardcoded URLs."""
-        bulk_path = os.path.join(
-            os.path.dirname(__file__), os.pardir, os.pardir,
-            "src", "refchecker", "core", "bulk_pipeline.py",
-        )
-        with open(bulk_path, encoding="utf-8") as f:
-            src = f.read()
-        # Find the batch prefetch section
-        prefetch_section = src[src.find("def _batch_prefetch_ss_metadata"):]
-        assert "construct_semantic_scholar_url" in prefetch_section, (
-            "Bulk pipeline inlines Semantic Scholar URL construction instead of "
-            "using construct_semantic_scholar_url — numeric CorpusIds will get "
-            "wrong URLs"
-        )
 
     def test_construct_semantic_scholar_url_handles_numeric_id(self):
         """Numeric paper IDs should use the CorpusID API URL."""

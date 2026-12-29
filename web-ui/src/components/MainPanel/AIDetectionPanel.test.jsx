@@ -138,6 +138,44 @@ describe('AIDetectionPanel — multi-detector comparison + checkbox export (R61)
     expect(parsed.detectors.map((d) => d.key)).toEqual(['desklib'])
   })
 
+  it('shows the comparison for the payload the server really sends (results under "multi")', () => {
+    const server = {
+      band: 'medium', overall_score: 0.5, summary: 's', disclaimer: 'd',
+      detector_key: 'desklib', model_version: 'local:desklib/x',
+      multi: {
+        detectors: multiDetection.detectors,
+        comparison: { band_agreement: false, per_sentence: [
+          { text: 'A sentence both detectors read.', bands: { desklib: 'high', superannotate: 'low' }, detector_count: 2 }] },
+      },
+    }
+    render(<AIDetectionPanel detection={server} checkId={5} />)
+    expect(screen.getByTestId('detector-comparison')).toBeInTheDocument()
+    expect(screen.getByText('SuperAnnotate')).toBeInTheDocument()
+    expect(screen.getByTestId('agreement-row')).toHaveTextContent('1/2')
+  })
+
+  it('says why one of several detectors has no score', () => {
+    render(<AIDetectionPanel detection={{ band: 'low', summary: 's', disclaimer: 'd', multi: { detectors: [
+      { key: 'tmr', label: 'TMR', band: 'low', overall_score: 0.1 },
+      { key: 'desklib', label: 'Desklib', band: 'unavailable', abstain_reason: 'not_enough_memory', abstain_detail: 'Needs about 3.6 GB.' }] } }} />)
+    expect(screen.getByText(/not enough free memory to run this detector\. Needs about 3\.6 GB\./)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['local:Oxidane/tmr-ai-text-detector', 'Oxidane/tmr-ai-text-detector'],
+    ['local:desklib/ai-text-detector-v1.01', 'desklib/ai-text-detector-v1.01'],
+  ])('names the model that ran (%s) and credits nobody else', (model_version, repo) => {
+    render(<AIDetectionPanel detection={{ band: 'low', summary: 's', disclaimer: 'd', model_version }} />)
+    expect(screen.getByRole('link', { name: repo })).toBeInTheDocument()
+    expect(screen.queryByText(/DeBERTa|by Desklib/)).toBeNull()
+  })
+
+  it.each(['unsupported_language', 'not_enough_memory', 'unknown_detector', 'detector_not_runnable', 'unknown_service'])(
+    'explains "%s" in words', (abstain_reason) => {
+      render(<AIDetectionPanel detection={{ band: 'unavailable', summary: 'GENERIC', disclaimer: 'd', abstain_reason }} />)
+      expect(screen.queryByText('GENERIC')).toBeNull()
+    })
+
   it('a single-detector payload renders no comparison table (backward compat)', () => {
     const single = { band: 'medium', overall_score: 0.5, summary: 's', disclaimer: 'd', model_version: 'local:desklib/x' }
     render(<AIDetectionPanel detection={single} checkId={5} />)

@@ -8,11 +8,11 @@ dramatically improving performance for large bibliographies.
 
 import time
 import logging
-from queue import Queue
+from queue import Empty, Queue
 from threading import Thread, Lock
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional, Tuple, Callable
+from refchecker.utils.repeated_references import with_repeat_note
 from refchecker.utils.text_utils import deduplicate_urls
 
 logger = logging.getLogger(__name__)
@@ -72,6 +72,7 @@ class ParallelReferenceProcessor:
         self.total_references = 0
         self.completed_count = 0
         self.start_time = 0
+        self.cancelled = False
         
         # Statistics
         self.processing_stats = {
@@ -126,23 +127,21 @@ class ParallelReferenceProcessor:
         printer_thread.daemon = True
         printer_thread.start()
         
-        # Start worker threads
-        with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="RefWorker") as executor:
-            # Submit worker tasks
-            futures = []
-            for worker_id in range(self.max_workers):
-                future = executor.submit(self._worker_loop, worker_id)
-                futures.append(future)
-            
-            # Wait for all workers to complete
-            for future in as_completed(futures):
-                try:
-                    future.result()
-                except Exception as e:
-                    logger.error(f"Worker thread failed: {e}")
-        
-        # Wait for printer to finish
-        printer_thread.join()
+        # Daemon threads: after Ctrl-C the program can end without waiting for
+        # requests that are still open.
+        workers = [Thread(target=self._worker_loop, args=(worker_id,), name=f'RefWorker_{worker_id}', daemon=True)
+                   for worker_id in range(self.max_workers)]
+        for worker in workers:
+            worker.start()
+        try:
+            # In short steps: Ctrl-C cannot interrupt an untimed join on Windows.
+            for thread in (*workers, printer_thread):
+                while thread.is_alive():
+                    thread.join(timeout=0.5)
+        except KeyboardInterrupt:
+            self._stop_workers()
+            printer_thread.join(timeout=10)
+            raise
         
         # Final stats printing disabled
         # if self.enable_progress:
@@ -150,6 +149,18 @@ class ParallelReferenceProcessor:
         
         return self._get_stats()
     
+    def _stop_workers(self) -> None:
+        """After an interrupt: start no new reference and hand on the results that are in."""
+        self.cancelled = True
+        try:
+            while True:
+                self.work_queue.get_nowait()
+        except Empty:
+            pass
+        for _ in range(self.max_workers):
+            self.work_queue.put(None)
+        self.result_queue.put(None)
+
     def _worker_loop(self, worker_id: int) -> None:
         """
         Main loop for worker threads - no timeouts, only exit when queue is empty.
@@ -182,7 +193,7 @@ class ParallelReferenceProcessor:
                     # Create result
                     result = ReferenceResult(
                         index=work_item.index,
-                        errors=errors,
+                        errors=with_repeat_note(errors, work_item.reference),
                         url=url,
                         processing_time=processing_time,
                         reference=work_item.reference,
@@ -230,6 +241,11 @@ class ParallelReferenceProcessor:
             try:
                 # Get result - blocks until available
                 result = self.result_queue.get(block=True)
+                if result is None:  # interrupted: also report what finished out of order
+                    with self.buffer_lock:
+                        for index in sorted(self.result_buffer):
+                            self._finish_result(self.result_buffer.pop(index), result_callback)
+                    return
                 
                 # Store result in buffer
                 with self.buffer_lock:
@@ -241,70 +257,8 @@ class ParallelReferenceProcessor:
                     while self.next_print_index in self.result_buffer:
                         current_result = self.result_buffer[self.next_print_index]
                         
-                        # Run hallucination assessment BEFORE printing so we can
-                        # show clean 'Verified URL' instead of 'Could not verify'
-                        # Only for refs with real errors (not info/suggestion-only)
-                        if current_result.errors:
-                            from refchecker.core.hallucination_policy import has_real_raw_errors
-                            if has_real_raw_errors(current_result.errors):
-                                assessment = self.base_checker._run_and_return_hallucination_assessment(
-                                    current_result.reference,
-                                    current_result.errors,
-                                    verified_data=current_result.verified_data,
-                                    reference_url=current_result.url,
-                                )
-                                if assessment:
-                                    current_result.hallucination_assessment = assessment
-                                    # Apply verdict — re-verifies against LLM-found
-                                    # metadata when available, resolving false-positive
-                                    # errors from wrong-edition DB matches.
-                                    from refchecker.core.hallucination_policy import apply_hallucination_verdict
-                                    _has_unverified = any(
-                                        e.get('error_type') == 'unverified'
-                                        for e in current_result.errors
-                                    )
-                                    _status = 'unverified' if _has_unverified else 'error'
-                                    tmp = apply_hallucination_verdict(
-                                        {'status': _status, 'errors': current_result.errors},
-                                        assessment,
-                                        reference=current_result.reference,
-                                        standard_refchecker=lambda found_ref: self.base_checker.verify_reference_standard(None, found_ref),
-                                        llm_client=getattr(self.base_checker.report_builder, 'llm_verifier', None),
-                                        web_searcher=getattr(self.base_checker.report_builder, 'web_searcher', None),
-                                    )
-                                    current_result.hallucination_assessment = tmp.get('hallucination_assessment', assessment)
-                                    current_result.errors = tmp['errors']
-                                    current_result.hallucination_verdict_applied = True
-                        
-                        # Print the result using base checker's output methods
-                        # (hallucination_assessment is now available for display decisions)
-                        self._print_reference_result(current_result)
-                        
-                        # Print hallucination flags (LLM-verified handled in _print_reference_result)
-                        if current_result.hallucination_assessment:
-                            verdict = current_result.hallucination_assessment.get('verdict', 'UNCERTAIN')
-                            explanation = current_result.hallucination_assessment.get('explanation', '')
-                            ha_link = current_result.hallucination_assessment.get('link')
-                            if verdict == 'LIKELY':
-                                print(f"      🚩 Likely hallucinated: {explanation}")
-                            elif verdict == 'UNLIKELY' and ha_link and ha_link.startswith('http'):
-                                # LLM-verified — already handled in _print_reference_result
-                                pass
-                            elif verdict in ('UNLIKELY', 'UNCERTAIN') and explanation:
-                                has_unverified = any(
-                                    e.get('error_type') == 'unverified'
-                                    for e in current_result.errors
-                                )
-                                if has_unverified:
-                                    print(f"         Not flagged: {explanation}")
-                        
-                        # Call callback if provided
-                        if result_callback:
-                            try:
-                                result_callback(current_result)
-                            except Exception as e:
-                                logger.error(f"Result callback failed for reference {current_result.index}: {e}")
-                        
+                        self._finish_result(current_result, result_callback)
+
                         # Clean up and advance
                         del self.result_buffer[self.next_print_index]
                         self.next_print_index += 1
@@ -321,6 +275,71 @@ class ParallelReferenceProcessor:
         logger.debug("Result printer finished")
     
     
+    def _finish_result(self, current_result: ReferenceResult, result_callback: Optional[Callable]) -> None:
+        """Assess, print and hand on one result."""
+        # Run hallucination assessment BEFORE printing so we can
+        # show clean 'Verified URL' instead of 'Could not verify'
+        # Only for refs with real errors (not info/suggestion-only)
+        if current_result.errors:
+            from refchecker.core.hallucination_policy import has_real_raw_errors
+            if has_real_raw_errors(current_result.errors):
+                assessment = self.base_checker._run_and_return_hallucination_assessment(
+                    current_result.reference,
+                    current_result.errors,
+                    verified_data=current_result.verified_data,
+                    reference_url=current_result.url,
+                )
+                if assessment:
+                    current_result.hallucination_assessment = assessment
+                    # Apply verdict — re-verifies against LLM-found
+                    # metadata when available, resolving false-positive
+                    # errors from wrong-edition DB matches.
+                    from refchecker.core.hallucination_policy import apply_hallucination_verdict
+                    _has_unverified = any(
+                        e.get('error_type') == 'unverified'
+                        for e in current_result.errors
+                    )
+                    _status = 'unverified' if _has_unverified else 'error'
+                    tmp = apply_hallucination_verdict(
+                        {'status': _status, 'errors': current_result.errors},
+                        assessment,
+                        reference=current_result.reference,
+                        standard_refchecker=lambda found_ref: self.base_checker.verify_reference_standard(None, found_ref),
+                        llm_client=getattr(self.base_checker.report_builder, 'llm_verifier', None),
+                    )
+                    current_result.hallucination_assessment = tmp.get('hallucination_assessment', assessment)
+                    current_result.errors = tmp['errors']
+                    current_result.hallucination_verdict_applied = True
+
+        # Print the result using base checker's output methods
+        # (hallucination_assessment is now available for display decisions)
+        self._print_reference_result(current_result)
+
+        # Print hallucination flags (LLM-verified handled in _print_reference_result)
+        if current_result.hallucination_assessment:
+            verdict = current_result.hallucination_assessment.get('verdict', 'UNCERTAIN')
+            explanation = current_result.hallucination_assessment.get('explanation', '')
+            ha_link = current_result.hallucination_assessment.get('link')
+            if verdict == 'LIKELY':
+                print(f"      🚩 Likely hallucinated: {explanation}")
+            elif verdict == 'UNLIKELY' and ha_link and ha_link.startswith('http'):
+                # LLM-verified — already handled in _print_reference_result
+                pass
+            elif verdict in ('UNLIKELY', 'UNCERTAIN') and explanation:
+                has_unverified = any(
+                    e.get('error_type') == 'unverified'
+                    for e in current_result.errors
+                )
+                if has_unverified:
+                    print(f"         Not flagged: {explanation}")
+
+        # Call callback if provided
+        if result_callback:
+            try:
+                result_callback(current_result)
+            except Exception as e:
+                logger.error(f"Result callback failed for reference {current_result.index}: {e}")
+
     def _print_reference_result(self, result: ReferenceResult) -> None:
         """
         Print a single reference result using the base checker's format.

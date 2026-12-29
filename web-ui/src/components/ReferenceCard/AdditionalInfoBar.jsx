@@ -1,19 +1,18 @@
 import { useState } from 'react'
 import { openExternal, isTauri } from '../../utils/tauriBridge'
 import Icon from '../common/Icon'
-import { addSeenReference, removeSeenReference } from '../../utils/api'
+import LibraryControl from './LibraryControl'
 
 /**
  * "Additional Info" row under a reference: surfaces the NEW article-intelligence
- * signals (abstract, claim/TL;DR, preprint flag, open-access full text) and an
- * honest "In Library" state (checked refs are auto-saved to the
- * Seen-References library — no redundant "Add" button). Every pill is
+ * signals (abstract, claim/TL;DR, preprint flag, open-access full text) and
+ * whether it is in the library (Seen references). Every pill is
  * real-data-gated — it renders only when
  * its backing enrichment field is actually present, and the component renders
  * nothing when there's no real signal. Citation/reference counts are shown by
  * ReferenceEnrichmentStrip, so they are intentionally NOT duplicated here.
  */
-function Pill({ onClick, href, title, color, children }) {
+export function Pill({ onClick, href, title, color, children }) {
   // 8px radius (BUTTON_DESIGN §1.0 / §4.7) — the ONE radius decision; the
   // most-seen pill in the app must read as part of the same family as the
   // re-check/action pills. Info-only ones have no border, so they do not look
@@ -43,9 +42,6 @@ function Pill({ onClick, href, title, color, children }) {
 export default function AdditionalInfoBar({ reference, status, checkId }) {
   const e = (reference && reference.enrichment) || {}
   const [panel, setPanel] = useState(null)  // 'abstract' | 'tldr' | null
-  const [lib, setLib] = useState(null)      // null | 'adding' | 'done' | 'error'
-  const [libN, setLibN] = useState(0)
-  const [rem, setRem] = useState(null)      // null | 'removing' | 'removed' | 'error'
 
   const oaUrl = e.oa_pdf_url || (e.links && e.links.oa_pdf) || null
   const toggle = (p) => setPanel((cur) => (cur === p ? null : p))
@@ -77,45 +73,6 @@ export default function AdditionalInfoBar({ reference, status, checkId }) {
       ? { label: 'Pending', title: 'Waiting in the verification queue', color: 'var(--color-text-muted)' }
       : null
 
-  // Checked references are ALREADY auto-added to the Seen-References library:
-  // when a check completes the backend upserts every reference into the global
-  // identity index (the "Seen-Refs backstop" — see upsert_verified_reference).
-  // So a "+ Add to Library" action is redundant + misleading. Instead we surface
-  // the HONEST saved state and let the user CONFIRM it on demand. The only
-  // read-the-real-state path the FE has is the idempotent POST itself (it
-  // returns {added, times_seen} for the existing row without creating a
-  // duplicate), so "confirm" re-reads the live count rather than fabricating it.
-  // A per-reference remove endpoint now exists (removeSeenReference → backend
-  // delete-by-identity), so we surface a small "Remove" control next to the
-  // honest "In Library" state. It removes THIS reference's row from the
-  // global Seen-References cache by its identity key (DOI / arXiv / title) — it
-  // does NOT wipe the whole library. Real-data only: on success we show
-  // "Removed"; on failure we say so plainly rather than pretending it worked.
-  const canCache = !!(reference?.doi || reference?.verified_doi || reference?.arxiv_id || reference?.title)
-  const confirmInLibrary = async () => {
-    if (lib === 'adding') return
-    setLib('adding')
-    try {
-      const res = await addSeenReference(reference, checkId || null, null)
-      setLibN(res?.data?.times_seen || 1)
-      // Idempotent upsert: if it returns a row (added OR already present), it's
-      // confirmed in the library. added=false with no row => no identity key.
-      setLib(res?.data ? 'done' : 'error')
-    } catch {
-      setLib('error')
-    }
-  }
-  const removeFromLibrary = async () => {
-    if (rem === 'removing') return
-    setRem('removing')
-    try {
-      await removeSeenReference(reference)
-      setRem('removed')
-    } catch {
-      setRem('error')
-    }
-  }
-
   const badges = []
   if (statusPill) badges.push(<Pill key="st" title={statusPill.title} color={statusPill.color}>{statusPill.label}</Pill>)
   if (e.abstract) badges.push(<Pill key="ab" onClick={() => toggle('abstract')} title="Show the abstract">Abstract</Pill>)
@@ -133,64 +90,8 @@ export default function AdditionalInfoBar({ reference, status, checkId }) {
   // resolves to something other than the open-access PDF already linked above, so
   // we never render two pills pointing at the same destination.
   if (fullLink && fullLink !== oaUrl) actions.push(<Pill key="fl" href={fullLink} title={`Open the reference link: ${fullLink}`}>Full link <Icon name="external" size={12} /></Pill>)
-  if (canCache) {
-    // Once the user has removed THIS reference from the library, collapse the
-    // in-library state to a single honest "Removed" pill (no stale "✓ In
-    // Library" alongside it, no fabricated count).
-    if (rem === 'removed') {
-      actions.push(
-        <Pill key="lib" title="Removed from your Seen-References library." color="var(--color-text-muted)">
-          Removed
-        </Pill>
-      )
-    } else {
-      // Honest in-library state. Checked refs are auto-saved on check, so the
-      // resting label is "In Library" (not a misleading "+ Add"). Clicking
-      // re-confirms the live times_seen count via the idempotent upsert (no
-      // duplicate row, no fabricated number). A small "Remove" action sits
-      // next to it (removeFromLibrary → per-reference delete-by-identity).
-      const libLabel = lib === 'adding'
-        ? 'Confirming…'
-        : lib === 'error'
-          ? 'Not in library'
-          : lib === 'done'
-            ? `In Library${libN > 1 ? ` · ${libN}×` : ''}`
-            : 'In Library'
-      const libTitle = lib === 'error'
-        ? 'This reference has no stable identity key (DOI / arXiv / title), so it could not be saved to the library.'
-        : lib === 'done'
-          ? `Saved in your Seen-References library${libN > 1 ? ` · seen ${libN}×` : ''}. Click to re-confirm the live count.`
-          : 'Auto-saved to your Seen-References library when this reference was checked. Click to confirm the live count.'
-      actions.push(
-        <Pill key="lib" onClick={confirmInLibrary}
-          title={libTitle}
-          color={lib === 'error' ? 'var(--color-error)' : undefined}>
-          {lib !== 'adding' && lib !== 'error' && <Icon name="check" size={12} />}
-          {libLabel}
-        </Pill>
-      )
-      // Per-reference "Remove" — deletes only THIS reference from the
-      // Seen-References cache by its identity key. Not offered while the
-      // library is mid-confirm or known to have no identity key.
-      if (lib !== 'error') {
-        const remLabel = rem === 'removing'
-          ? 'Removing…'
-          : rem === 'error'
-            ? 'Remove failed'
-            : 'Remove from library'
-        const remTitle = rem === 'error'
-          ? 'Could not remove this reference from the library — it may already be gone, or the request failed. Try again.'
-          : 'Remove this reference from your Seen-References library.'
-        actions.push(
-          <Pill key="rem"
-            onClick={rem === 'removing' ? undefined : removeFromLibrary}
-            title={remTitle}
-            color={rem === 'error' ? 'var(--color-error)' : 'var(--color-text-muted)'}>
-            {remLabel}
-          </Pill>
-        )
-      }
-    }
+  if (reference?.doi || reference?.verified_doi || reference?.arxiv_id || reference?.title) {
+    actions.push(<LibraryControl key="lib" reference={reference} checkId={checkId} />)
   }
 
   if (badges.length === 0 && actions.length === 0) return null

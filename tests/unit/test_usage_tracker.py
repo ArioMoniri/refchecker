@@ -189,7 +189,7 @@ def _chat_assistant(response, check_id):
     from backend.article_chat import ArticleAssistant
     a = ArticleAssistant(provider="openai", api_key="test-key",
                          model="gpt-4o-mini", check_id=check_id)
-    a.client = _FakeOpenAIClient(response)
+    a.llm.client = _FakeOpenAIClient(response)
     return a
 
 

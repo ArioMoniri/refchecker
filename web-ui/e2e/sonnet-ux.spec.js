@@ -5,7 +5,7 @@ test('sonnet 4.5 arxiv check - setup and run @backend', async ({ page }) => {
   test.skip(!apiKey, 'Skip Sonnet UX test when ANTHROPIC_API_KEY is not set');
 
   // Navigate to the app
-  await page.goto('http://localhost:5173', { waitUntil: 'networkidle' });
+  await page.goto('/', { waitUntil: 'networkidle' });
   
   // Wait for the page to be fully loaded
   await page.waitForTimeout(1000);

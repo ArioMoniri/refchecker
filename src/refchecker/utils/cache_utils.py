@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlparse
 
 logger = logging.getLogger(__name__)
 
-BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v5'
+BIBLIOGRAPHY_EXTRACTION_CACHE_VERSION = 'refparse-v6'
 
 
 def cache_key_for_spec(input_spec: str) -> str:
@@ -80,10 +80,14 @@ def cache_key_for_spec(input_spec: str) -> str:
     if re.match(r'^\d{4}\.\d{4,5}(v\d+)?$', spec):
         return f"arxiv_{spec}"
 
-    # Local file — use basename + content hash if file exists
+    # Local file: basename + hash of its content, so an edited file is read again
     expanded = os.path.expanduser(spec)
     if os.path.isfile(expanded):
-        file_hash = hashlib.sha256(expanded.encode()).hexdigest()[:16]
+        try:
+            with open(expanded, 'rb') as handle:
+                file_hash = hashlib.sha256(handle.read()).hexdigest()[:16]
+        except OSError:
+            file_hash = hashlib.sha256(expanded.encode()).hexdigest()[:16]
         base = os.path.splitext(os.path.basename(expanded))[0]
         # Sanitise the basename for filesystem safety
         safe = re.sub(r'[^\w\-.]', '_', base)[:60]
@@ -219,9 +223,13 @@ def cached_bibliography(cache_dir: Optional[str], input_spec: Optional[str], llm
     return load_cached_bibliography(cache_dir, cache_key_for_spec(input_spec), llm_identity)
 
 
-def cache_bibliography(cache_dir: Optional[str], input_spec: Optional[str], bibliography: List[Dict[str, Any]], llm_identity: Optional[str] = None) -> None:
-    """Save *bibliography* to the cache (no-op when caching is disabled)."""
-    if not cache_dir or not input_spec or not bibliography:
+def cache_bibliography(cache_dir: Optional[str], input_spec: Optional[str], bibliography: List[Dict[str, Any]], llm_identity: Optional[str] = None,
+                       problems: Optional[List[str]] = None) -> None:
+    """Save *bibliography* to the cache (no-op when caching is disabled).
+
+    A list with extraction *problems* may be incomplete, so the next run reads it again.
+    """
+    if not cache_dir or not input_spec or not bibliography or problems:
         return
     save_cached_bibliography(cache_dir, cache_key_for_spec(input_spec), bibliography, llm_identity)
 

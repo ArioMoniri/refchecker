@@ -8,8 +8,8 @@ import Notice from '../common/Notice'
 /**
  * Scrollable list of historical checks, with batch grouping
  */
-export default function HistoryList() {
-  const { history, selectedCheckId, isLoading, error, scrollTrigger } = useHistoryStore()
+export default function HistoryList({ onOpen }) {
+  const { history, selectedCheckId, isLoading, error, scrollTrigger, hasOlder, isLoadingOlder, showOlder } = useHistoryStore()
   const [showTimeoutMessage, setShowTimeoutMessage] = useState(false)
   const [collapsedBatches, setCollapsedBatches] = useState({})
   const scrollContainerRef = useRef(null)
@@ -126,6 +126,7 @@ export default function HistoryList() {
               isCollapsed={collapsedBatches[group.batch_id] ?? false}
               onToggle={() => toggleBatchCollapse(group.batch_id)}
               selectedCheckId={selectedCheckId}
+              onOpen={onOpen}
             />
           )
         }
@@ -134,9 +135,15 @@ export default function HistoryList() {
             key={group.item.id}
             item={group.item}
             isSelected={group.item.id === selectedCheckId}
+            onOpen={onOpen}
           />
         )
       })}
+      {hasOlder && (
+        <button type="button" onClick={showOlder} disabled={isLoadingOlder} className="rc-btn rc-btn-ghost rc-control w-full">
+          {isLoadingOlder ? 'Loading' : 'Show older checks'}
+        </button>
+      )}
     </div>
   )
 }

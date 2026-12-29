@@ -33,7 +33,7 @@ describe('SimilarPapersPanel mode toggle', () => {
     render(<SimilarPapersPanel references={REFS} paperTitle="Both Paper" paperSource="" />)
 
     // "Both" is the default selected tab; its search affordance is shown.
-    fireEvent.click(screen.getByRole('button', { name: 'Find shared references + citations' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Find both' }))
 
     await waitFor(() => expect(findSimilarPapers).toHaveBeenCalled())
     expect(findSimilarPapers).toHaveBeenCalledWith(
@@ -76,7 +76,7 @@ describe('SimilarPapersPanel mode-aware cache key', () => {
     render(<SimilarPapersPanel references={REFS} paperTitle="Cache Key Paper" paperSource="" />)
 
     // Search in the default "Both" mode -> caches under "both::…".
-    fireEvent.click(screen.getByRole('button', { name: 'Find shared references + citations' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Find both' }))
     await waitFor(() => expect(findSimilarPapers).toHaveBeenCalledTimes(1))
     expect(findSimilarPapers).toHaveBeenLastCalledWith(
       expect.objectContaining({ mode: 'both' }),
@@ -112,7 +112,7 @@ describe('SimilarPapersPanel per-article isolation (R25)', () => {
     const { unmount: unmountA } = render(
       <SimilarPapersPanel references={REFS} paperTitle="" paperSource="" checkId={101} />,
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Find shared references + citations' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Find both' }))
     await screen.findByText('Isolated result')
     expect(findSimilarPapers).toHaveBeenCalledTimes(1)
     unmountA()
@@ -123,7 +123,7 @@ describe('SimilarPapersPanel per-article isolation (R25)', () => {
     render(
       <SimilarPapersPanel references={REFS} paperTitle="" paperSource="" checkId={202} />,
     )
-    expect(screen.getByRole('button', { name: 'Find shared references + citations' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Find both' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
     expect(screen.queryByText('Isolated result')).toBeNull()
   })
@@ -155,7 +155,7 @@ describe('SimilarPapersPanel relation chips', () => {
     // trigger: a role scan clones every button and jsdom mishandles the
     // shared-refs button's `background` shorthand during accessible-name
     // computation.
-    fireEvent.click(screen.getByText('Find shared references + citations'))
+    fireEvent.click(screen.getByText('Find both'))
 
     await screen.findByText('Similar work')
     // Relation chips render for the OpenAlex overlap rows.
@@ -188,7 +188,7 @@ describe('SimilarPapersPanel R20 verification + provenance', () => {
       },
     })
     render(<SimilarPapersPanel references={REFS} paperTitle="Verify Paper" paperSource="10.9/verify-src" />)
-    fireEvent.click(screen.getByText('Find shared references + citations'))
+    fireEvent.click(screen.getByText('Find both'))
 
     await screen.findByText('Verified overlap')
     // Real verification chips (R20) — not always-null. The cache chip also
@@ -226,7 +226,7 @@ describe('SimilarPapersPanel R08 shared-works visualization', () => {
       },
     })
     render(<SimilarPapersPanel references={REFS} paperTitle="Shared Works Paper" paperSource="10.9/shared-works-src" />)
-    fireEvent.click(screen.getByText('Find shared references + citations'))
+    fireEvent.click(screen.getByText('Find both'))
 
     await screen.findByText('Reference overlap row')
     // The "Shared refs" relation chip is clickable; expand it.
@@ -241,5 +241,27 @@ describe('SimilarPapersPanel R08 shared-works visualization', () => {
     const links = Array.from(document.querySelectorAll('a')).map((a) => a.getAttribute('href'))
     expect(links).toContain('https://openalex.org/W_S1')
     expect(links).toContain('https://openalex.org/W_S2')
+  })
+})
+
+describe('SimilarPapersPanel says why a list is empty', () => {
+  const open = () => { render(<SimilarPapersPanel references={[{ title: 'A' }]} paperTitle="P" checkId={`why-${Math.random()}`} />); fireEvent.click(screen.getByRole('button', { name: 'Find both' })) }
+
+  it('tells an unknown paper from a paper without overlaps', async () => {
+    findSimilarPapers.mockResolvedValue({ data: { candidates: [], source_work: null } })
+    open()
+    expect(await screen.findByText(/OpenAlex has no record of this paper/)).toBeInTheDocument()
+  })
+
+  it('shows a late answer under the mode it was asked for', async () => {
+    let answer
+    findSimilarPapers.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    open()
+    fireEvent.click(screen.getByRole('tab', { name: 'References' }))
+    answer({ data: { candidates: [{ title: 'Late paper', openalex_id: 'W1' }], source_work: {} } })
+    await Promise.resolve()
+    expect(screen.queryByText('Late paper')).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Both' }))
+    expect(await screen.findByText('Late paper')).toBeInTheDocument()
   })
 })

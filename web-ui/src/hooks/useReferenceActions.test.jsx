@@ -96,3 +96,12 @@ it('sends one re-check of a reference at a time', async () => {
   await act(async () => { reject(new Error('no network')) })
   expect(result.current.isReverifying('2')).toBe(false)
 })
+
+it('Undo brings back what the paper says about the reference', async () => {
+  const { result } = renderHook(() => useReferenceActions())
+  const citation_contexts = [{ sentence: 'As shown [2].' }]
+  act(() => { result.current.handleRemoveRef({ ...row, uid: 'r2', cited_url: 'https://example.org/a', citation_contexts }, 1) })
+  await act(async () => { resolve({ data: {} }) })
+  act(() => { result.current.handleRestoreRef(result.current.removedRefs[0]) })
+  expect(api.addReferenceToCheck).toHaveBeenCalledWith(1, expect.objectContaining({ cited_url: 'https://example.org/a', from_paper: { citation_contexts } }))
+})

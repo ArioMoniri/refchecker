@@ -19,6 +19,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 # and a temporary REFCHECKER_CRASH_DIR.
 os.environ.setdefault("REFCHECKER_NO_CRASH_REPORTS", "1")
 
+# The backend opens its database when it is imported. Without this the suite
+# would read and write the history and cache of whoever runs it.
+if "REFCHECKER_DATA_DIR" not in os.environ:
+    _data_dir = tempfile.TemporaryDirectory(prefix="refchecker-tests-")
+    os.environ["REFCHECKER_DATA_DIR"] = _data_dir.name
+
 
 def pytest_addoption(parser):
     """Register opt-in flags for live network and LLM test paths."""
@@ -327,3 +333,25 @@ def _no_live_locator_lookups(request, monkeypatch):
 
     monkeypatch.setattr(locator_check.LocatorChecker, "_pubmed_records", _offline)
     monkeypatch.setattr(locator_check.LocatorChecker, "_crossref_records", _offline)
+
+
+from refchecker.core.place_check import PlaceChecker  # noqa: E402
+
+#: The real lookup, for the tests of the check itself (test_place_check.py).
+PLACE_CHECK = PlaceChecker.check
+
+
+@pytest.fixture(autouse=True)
+def _no_live_place_lookups(request, monkeypatch):
+    """Keep the check of the cited page and DOI off the network in unit tests.
+
+    It reports every lookup as failed, which adds no note to a result.
+    """
+    if "network" in request.keywords:
+        return
+    from refchecker.core import place_check
+
+    def _offline(self, reference, **_options):
+        return dict(place_check.empty_columns(reference), place_result=place_check.LOOKUP_FAILED)
+
+    monkeypatch.setattr(place_check.PlaceChecker, "check", _offline)
