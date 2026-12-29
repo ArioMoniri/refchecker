@@ -61,6 +61,7 @@ RESEARCH_FILES: Dict[str, tuple] = {
     'papers.csv': ('.papers.csv', 'text/csv'),
     'summary.json': ('.summary.json', 'application/json'),
     'summary.csv': ('.summary.csv', 'text/csv'),
+    'journals.csv': ('.journals.csv', 'text/csv'),
     'manifest.json': ('.manifest.json', 'application/json'),
     'validation_sheet.csv': ('.validation_sheet.csv', 'text/csv'),
     'validation_key.json': ('.validation_key.json', 'application/json'),

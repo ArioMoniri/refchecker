@@ -134,6 +134,7 @@ def fixup_reference_fields(reference):
 
 #: What a stored result keeps only in its ``original_reference``.
 _CITATION_KEYS = ('raw_text', 'raw_text_synthesized', 'deposit_source', 'doi_source', 'cited_volume', 'cited_first_page',
+                  'cited_last_page', 'cited_issue',
                   'type')
 
 
