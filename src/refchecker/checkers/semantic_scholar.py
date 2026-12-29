@@ -1233,7 +1233,10 @@ class NonArxivReferenceChecker:
                 # Paper genuinely not found in database
                 return None, [], None
         
-        # Check title using similarity function to handle formatting differences
+        # Check title using similarity function to handle formatting differences.
+        # A record found by DOI is compared too: the DOI may be another work's.
+        if title and not found_title:
+            found_title = paper_data.get('title') or ''
         title_similarity = compare_titles_with_latex_cleaning(title, found_title) if found_title else 0.0
         if found_title and title_similarity < SIMILARITY_THRESHOLD:
             # Clean the title for display (remove LaTeX commands like {LLM}s -> LLMs)

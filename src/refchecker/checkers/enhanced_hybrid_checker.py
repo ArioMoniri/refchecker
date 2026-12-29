@@ -439,17 +439,19 @@ class EnhancedHybridReferenceChecker:
     def _bind_trace(self, fn):
         """Wrap *fn* so that, on a pool thread, it records into this thread's answers."""
         answers = getattr(self._trace_local(), 'answers', None)
+        other_works = getattr(self._trace_local(), 'other_works', None)
         queries = _query_log.current_query_log()
 
         def run(*args, **kwargs):
             local = self._trace_local()
             previous = getattr(local, 'answers', None)
-            local.answers = answers
+            previous_works = getattr(local, 'other_works', None)
+            local.answers, local.other_works = answers, other_works
             previous_queries = _query_log.bind_query_log(queries)
             try:
                 return fn(*args, **kwargs)
             finally:
-                local.answers = previous
+                local.answers, local.other_works = previous, previous_works
                 _query_log.bind_query_log(previous_queries)
         return run
 
@@ -792,6 +794,10 @@ class EnhancedHybridReferenceChecker:
                         f"Enhanced Hybrid: {api_name} returned wrong-paper match "
                         f"(year+author both off) — rejecting and falling through to next API"
                     )
+                    self._bump_stat(api_name, 'no_match')
+                    self._note_source_answer(api_name, STATE_NEGATIVE)
+                    return None, [], None, False, 'not_found', ''
+                if self._is_another_work(reference, verified_data, api_name):
                     self._bump_stat(api_name, 'no_match')
                     self._note_source_answer(api_name, STATE_NEGATIVE)
                     return None, [], None, False, 'not_found', ''
@@ -1188,6 +1194,23 @@ class EnhancedHybridReferenceChecker:
             return True
 
         return False
+
+    def _is_another_work(self, reference, verified_data, api_name) -> bool:
+        """True for a record whose title is not the cited one and that nothing else ties to the citation.
+
+        Sources that do not hold the cited work return another one by the same
+        authors. It is kept for the near-miss note, not as the match.
+        """
+        from refchecker.utils.same_work import is_another_work, shares_an_author
+        if api_name in ('arxiv_citation', 'openreview'):
+            return False  # looked up by the cited id or link; a title search there needs 0.8 or more
+        if not isinstance(verified_data, dict) or not is_another_work(reference, verified_data):
+            return False
+        logger.debug("Enhanced Hybrid: %s returned another work: %r", api_name, verified_data.get('title'))
+        found = getattr(self._trace_local(), 'other_works', None)
+        if found is not None and shares_an_author(reference, verified_data):
+            found.append((self._format_api_name(api_name), verified_data))
+        return True
 
     def _title_author_and_venue_disagree(self, reference, verified_data) -> bool:
         """True when a candidate record matches the cited work on none of
@@ -2444,10 +2467,12 @@ class EnhancedHybridReferenceChecker:
 
         self._open_source_trace(None, None)
         verified_data = None
+        other_works: List[Tuple[str, Dict[str, Any]]] = []
         try:
             verified_data, errors, url = self._verify_reference_core(reference)
             errors = self._repair_title_from_doi(reference, verified_data, errors)
             errors = self._check_deposit_merge(reference, verified_data, errors)
+            other_works = list(getattr(self._trace_local(), 'other_works', None) or [])
         finally:
             # Record which sources were asked and which could not answer, so
             # reports can tell "not found" from "could not check".
@@ -2488,10 +2513,12 @@ class EnhancedHybridReferenceChecker:
             if unread and not any('author' in (error.get('error_type'), error.get('warning_type')) for error in errors or []):
                 errors = list(errors or []) + [{'info_type': 'authors_not_compared', 'info_details': unread, 'note': True}]
 
-        # Still unmatched: say what stands at the cited page and DOI.
-        from refchecker.core.place_check import remark_on_unmatched
-        return verified_data, remark_on_unmatched(
-            reference, verified_data, errors, lambda: self.find_cited_place(reference, started)), url
+        # Still unmatched: say what stands at the cited page and DOI, and which
+        # work by the same authors a source returned instead.
+        from refchecker.core.place_check import remark_on_other_work, remark_on_unmatched
+        errors = remark_on_unmatched(
+            reference, verified_data, errors, lambda: self.find_cited_place(reference, started))
+        return verified_data, remark_on_other_work(reference, verified_data, errors, other_works), url
 
     def _open_source_trace(self, attempted_apis, failed_apis) -> None:
         """Remember the live attempt/failure lists of the verification running on this thread."""
@@ -2499,6 +2526,7 @@ class EnhancedHybridReferenceChecker:
         local.attempted = attempted_apis
         local.failed = failed_apis
         local.answers = None if attempted_apis is None and failed_apis is None else {}
+        local.other_works = []
         # The queries each source is sent for this reference (source_queries).
         if local.answers is None:
             _query_log.bind_query_log(None)

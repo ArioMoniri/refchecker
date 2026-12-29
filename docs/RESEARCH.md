@@ -670,6 +670,38 @@ uses the same contact details and per-host spacing as the verification
 sources, and runs again on rows that the `--retry-indeterminate` pass leaves
 `not_found`.
 
+### Another work by the same authors
+
+When a source does not hold the cited work, its search often returns another
+paper by the same authors. Such a record is not taken as the cited work unless
+an identifier in the citation (DOI, PMID, PMCID, arXiv id) or the volume and
+first page are the record's own:
+
+| Title of the record | Volume and first page | Result |
+|---|---|---|
+| Similarity below 0.5 | not both the same | another work |
+| Similarity from 0.5 to 0.8 | both different | another work |
+| Similarity from 0.5 to 0.8 | not given, or only one differs | the cited work, with a title error |
+| Any | both the same, or an identifier agrees | the cited work, with a title error where the titles differ |
+
+The reference then goes on to the other sources and is `not_found` when none has
+it. The source's answer counts as `negative`. The record is shown as a hint
+("Semantic Scholar has another work by the cited authors ...") and in the
+`near_miss_*` columns when it is the closest one. Nothing calls the reference
+fabricated for this reason: an author may have given a real work a wrong title.
+
+The similarity is computed after typing errors and shortened words are set
+right. A title cut at the colon, a subtitle alone, and a record title that
+stands word for word in the citation text count as the same title.
+
+The limit of 0.5 comes from public metadata (Crossref and OpenAlex, December
+2026). Of 172 works, 96% of the most similar titles by the same first author
+within one year were below it. Of 686 correct titles with one word replaced by
+a random one, 2% were below it, and 5% of those with three random typing
+errors; at 0.6 these would be 19% and 14%. Of 499 preprints, 8% were published
+under a title that falls below it: cite such a preprint with its DOI or arXiv
+id. A translated title is matched by its place in the journal, not by title.
+
 ### Cited page and DOI
 
 For every reference that was searched for and has no match (`not_found`,
