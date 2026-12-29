@@ -321,12 +321,17 @@ def load_corpus_entries(list_path: str) -> List[CorpusEntry]:
     named one of ``id, paper, paper_id, spec, identifier, doi, pmcid, pmid,
     arxiv_id, arxiv, openalex_id, url, path, file``; all other columns (e.g.
     ``venue``, ``year``) are kept as per-paper metadata for stratified
-    sampling and per-stratum summaries.
+    sampling and per-stratum summaries. With a ``citation`` column the file
+    also holds the reference lists (see ``refchecker.core.reference_lists``).
     """
     lower = list_path.lower()
     entries: List[CorpusEntry] = []
     if lower.endswith('.csv') or lower.endswith('.tsv'):
         delimiter = '\t' if lower.endswith('.tsv') else ','
+        from refchecker.core.reference_lists import read_reference_lists
+        lists = read_reference_lists(list_path)
+        if lists:  # one row per citation: each citing article is one entry
+            return [CorpusEntry(spec=supplied.spec, metadata=dict(supplied.metadata)) for supplied in lists]
         with io.StringIO(read_text_file(list_path)) as handle:
             reader = csv.DictReader(handle, delimiter=delimiter)
             fieldnames = [name for name in (reader.fieldnames or []) if name]

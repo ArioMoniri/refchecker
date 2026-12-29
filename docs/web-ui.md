@@ -179,7 +179,7 @@ through the same shared core (`refchecker.core.research_cli` and
 [RESEARCH.md](RESEARCH.md#in-the-web-ui-and-desktop-app) for the workflow.
 
 - **Bulk → Research export**: paste identifiers/URLs or upload a CSV/TXT/TSV
-  paper list; options match the CLI (no-LLM, structured sources, not-found
+  paper list, or a CSV with [your own reference lists](RESEARCH.md#your-own-reference-lists); options match the CLI (no-LLM, structured sources, not-found
   minimum sources, **Sources that count toward K** (`--not-found-sources`, a
   comma-separated list such as `crossref,openalex,pubmed`; it needs a minimum
   above 0), sample N + stratify column + seed, retry failed, **Retry

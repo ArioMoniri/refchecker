@@ -77,6 +77,49 @@ doi,venue,year
 10.1145/3292500.3330701,KDD,2019
 ```
 
+### Your own reference lists
+
+When you have the reference lists already (from a publisher's page, a citation
+index or your own transcription), put them in the paper list: a `.csv` or
+`.tsv` with one row per **citation** and a `citation` column. Nothing is then
+fetched for the citing article, and every citation is checked like any other.
+
+```csv
+doi,position,citation,citation_doi,citation_pmid,source,retrieved,venue,year
+10.5555/example.1,1,"Roe J, Doe A. An invented example. J Example Stud. 2019;4(2):11-19.",,,Publisher page,2026-01-31,J Example Med,2024
+10.5555/example.1,2,"Doe A. A second invented example. J Example Stud. 2020;5(1):3-9.",10.5555/jes.2020.3,,Publisher page,2026-01-31,J Example Med,2024
+10.5555/example.2,1,"Stud E. A third invented example. Example Lett. 2018;2:41-44.",,,Citation index export,2026-02-02,Example Lett,2023
+```
+
+| Column | | Content |
+|---|---|---|
+| `doi` (or `pmid`, `pmcid`, `openalex_id`, `arxiv_id`, `id`) | required | The **citing** article, on every row. |
+| `citation` | required column | The citation as printed, in double quotes when it contains a comma. A cell may be empty when the row has a `citation_doi` or `citation_pmid`. |
+| `source` | required | Where the list comes from, in your words. The same on all rows of an article. |
+| `retrieved` | required | The day you took it from there, as `2026-01-31`. The same on all rows of an article. |
+| `position` | optional | The number of the citation in the list, from 1 without gaps. Without the column the order of the rows counts. |
+| `citation_doi`, `citation_pmid` | optional | Identifiers of the **cited** work. A PMID is used only when its record agrees with the citation text. |
+| any other | optional | Describes the citing article (`venue`, `year`, `title`, your own strata), as in any paper list. The same on all rows of an article. |
+
+```bash
+academic-refchecker --paper-list lists.csv --no-llm --research-export out/audit
+academic-refchecker --paper one_article.csv --no-llm
+```
+
+`--paper` takes a file with the list of one article. In the web UI, upload the
+file under **Bulk → Research export**. A file with mistakes is not started; the
+message names each line and column, for example
+`line 7, retrieved: "31.1.2026" is not a date like 2026-01-31`.
+
+The export gives `extraction_method` `supplied_list`, and `list_source` and
+`list_retrieved` on every reference and paper. A DOI from `citation_doi` that
+the citation text does not contain has `ref_doi_source` `supplied`. The
+manifest lists the origins with their dates and counts and a hash of all lists
+(`supplied_reference_lists`). The citation text is parsed as described under
+[Deterministic mode](#deterministic-mode), or by the language model when one is
+set. When you edit a list and resume the run, the articles that changed are
+checked again in full.
+
 ### Sampling
 
 ```bash
@@ -103,6 +146,7 @@ list instead of parsing a PDF. Each paper records which one it used in
 | `pmc_jats` | PubMed Central full-text XML | Tagged fields per reference. References the publisher supplied as untagged text are parsed from the citation string (`extraction_confidence` `low` without an LLM). |
 | `crossref_deposited` | References the publisher deposited with Crossref | Often only the first author, so author errors from this source concern the first author only. Some publishers (Elsevier among them) often deposit no article title: such a reference is verified by its DOI alone, with no title check, and is never searched by author and journal. Some publishers deposit one unparsed string per reference (parsed the same way), or nothing. |
 | `pubmed_reference_list` | The reference list of the article's PubMed record (`ReferenceList`) | **Opt-in** (`pubmed`). Citation strings with the DOI, PMID and PMCID NLM matched to them, also for articles whose XML PMC withholds. Entries without ids are kept. Many articles have no list, and a list can be partial. `ref_doi_source` is `pubmed`: the authors did not write these ids. |
+| `supplied_list` | Your own list in the paper list | See [Your own reference lists](#your-own-reference-lists). |
 | `openalex_referenced_works` | OpenAlex outgoing citations | **Opt-in.** Lists only references OpenAlex resolved to a real work, so a fabricated reference cannot appear. Not usable for fabrication rates. |
 | `latex_source_bbl`, `latex_source_bib`, `latex_file`, `bibtex_file`, `text_file` | arXiv source (compiled `.bbl` or `.bib`) or local files | Author-supplied fields. |
 | `pdf_llm`, `pdf_grobid`, `pdf_text_regex`, `pdf_text_heuristic` | PDF text | Subject to extraction errors; see [Caveats](#caveats). `pdf_text_heuristic` is the deterministic parser used when neither an LLM nor GROBID is available, and is the least reliable. |
@@ -596,7 +640,8 @@ A reproducible report states:
 ### `PREFIX.references.*`
 
 In CSV, list fields are joined with `; ` and `sources_failed` is written as
-`name:reason` pairs. `schema_version` is 7. Version 7 added the `place_*` and
+`name:reason` pairs. `schema_version` is 8. Version 8 added `list_source` and
+`list_retrieved`. Version 7 added the `place_*` and
 `author_near_miss*` columns at the end of the row, `ref_issue`, `repeats_ref_index` and
 `PREFIX.journals.csv`; no older column was renamed. Entries that repeat an earlier one are
 now kept and counted in `n_repeated_references`; before, they were dropped and counted in
@@ -623,6 +668,7 @@ and `n_low_confidence`, and renamed the paper status
 | `paper_id`, `input_spec` | Identifier of the citing paper, and the list line it came from. |
 | `paper_title`, `paper_year`, `paper_venue`, `paper_url` | Citing paper. Venue and year come from the list when it has those columns. |
 | `extraction_method` | How the reference list was obtained (see above). |
+| `list_source`, `list_retrieved` | For a list you supplied: where it comes from and the day it was retrieved. |
 | `extraction_confidence` | `normal`, or `low` when the fields of this reference were split out of a free-text citation string by deterministic heuristics. |
 | `ref_index` | Position in the reference list, from 1. |
 | `raw_text` | Citation string as given by the source. When a source deposited separate fields and no string, it is assembled from them: `Doe (2020) Widget repair outcomes. J Example Med 12(3):300`. |
@@ -641,7 +687,7 @@ and `n_low_confidence`, and renamed the paper status
 | `matched_title`, `matched_authors`, `matched_year`, `matched_venue` | Metadata of the matched record. |
 | `matched_by` | `locator` when the record was matched by first author, journal, year, volume and first page because the cited title is a translation; `title_similarity` is the real one. Otherwise empty. |
 | `verified_by` | All sources that confirmed the match, when more than one did. |
-| `ref_doi_source` | Where the reference's DOI came from: `cited` (written in the citation), `publisher` (a Crossref deposit whose DOI the citing publisher asserted), `crossref` (a Crossref deposit whose DOI Crossref's own matching asserted), `matched` (no DOI was cited; the matched record has one), or empty. A `crossref` DOI implies the work was already found, so audits limited to references with identifiers should not treat it as independent. |
+| `ref_doi_source` | Where the reference's DOI came from: `cited` (written in the citation), `publisher` (a Crossref deposit whose DOI the citing publisher asserted), `crossref` (a Crossref deposit whose DOI Crossref's own matching asserted), `supplied` (given in `citation_doi` of a list you supplied, and not in the citation text), `matched` (no DOI was cited; the matched record has one), or empty. A `crossref` DOI implies the work was already found, so audits limited to references with identifiers should not treat it as independent. |
 | `title_repaired_from_doi`, `title_as_parsed` | True when the title was read from the record of the cited DOI, and the title as first parsed. `ref_title` is then the record's title and `title_similarity` is 1.0 by construction: it is not independent evidence. |
 | `title_repair_doi`, `title_repair_match`, `title_repair_similarity` | The DOI used, `exact` or `fuzzy`, and how similar the citation text is to the title. |
 | `merge_title`, `merge_doi`, `merge_source` | With the warning `possible_deposit_merge`: the work the cited title belongs to. The `matched_*` columns hold the work of the DOI. |
@@ -688,6 +734,7 @@ and `n_low_confidence`, and renamed the paper status
 | `failure_reason` | Why a paper is not `ok`. |
 | `paper_title`, `paper_year`, `paper_venue`, `paper_url` | Paper metadata. |
 | `extraction_method`, `extraction_notes` | Reference source and anything notable about it. |
+| `list_source`, `list_retrieved` | As on the reference rows. |
 | `n_references`, `n_academic_like` | Denominators. |
 | `n_verified`, `n_not_found`, `n_indeterminate`, `n_not_checked`, `n_not_a_public_work`, `n_not_indexed_expected` | Outcome counts; they add up to `n_references`. |
 | `n_low_confidence` | References with `extraction_confidence` `low`. |
@@ -702,7 +749,8 @@ and `n_low_confidence`, and renamed the paper status
 git in a source checkout), `status`, `deterministic_no_llm`, `model_ids`,
 `seed`, `input_list_sha256`, `input_count`, `structured_sources`, `extra_sources`,
 `thresholds`, `config` (credentials replaced by `<set>`), `counts`,
-`excluded_or_qualified_references`, and `sessions`. Each session has start and
+`excluded_or_qualified_references`, `supplied_reference_lists` (for lists you
+supplied: origins, dates, counts and a hash), and `sessions`. Each session has start and
 end time, status (`stopped` and a `stop_reason` after SIGTERM or `--max-runtime`), exit code, papers resumed and
 processed, `references_reused` (saved references of unfinished papers), API call counts per
 source (including `pubmed`) and LLM usage, and the `tool_version` and

@@ -473,9 +473,11 @@ academic-refchecker --paper refs.bib --no-llm --json > report.json &&
 ```
 Input (choose one):
   --paper PAPER              arXiv ID or URL, DOI, PMID, PMCID, PDF or OpenReview URL, or a local .pdf, .tex, .bbl,
-                             .bib or .txt file, a folder or a glob; '-' reads the document from standard input
+                             .bib or .txt file, a .csv/.tsv reference list, a folder or a glob; '-' reads the document
+                             from standard input
   --paper-list PATH          List of papers: arXiv ids, DOIs, PMIDs, PMCIDs, OpenAlex ids, URLs, files,
-                             directories or globs, one per line, or a CSV with an id column ('-' for standard input)
+                             directories or globs, one per line, or a CSV with an id column ('-' for standard input).
+                             A CSV with a citation column holds your own reference lists
   --openreview VENUE         Fetch papers from a supported OpenReview venue (iclr, icml, aistats, uai, corl)
   --openreview-status MODE   accepted (default) or submitted
   --openreview-list-only     Fetch the OpenReview paper list and exit without scanning
@@ -931,6 +933,9 @@ read from structured reference lists (PubMed Central XML, Crossref deposits) ins
 ```bash
 academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit --validation-sample 200 --seed 1
 ```
+
+If you already have the reference lists, put them in the CSV, one citation per row with its source and
+retrieval date: see [Your own reference lists](docs/RESEARCH.md#your-own-reference-lists).
 
 This writes one row per reference (JSONL and CSV) with a `verified` / `not_found` / `indeterminate`
 outcome and the sources queried, per-paper and per-venue/year summaries, a run manifest, and a

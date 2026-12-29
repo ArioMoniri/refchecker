@@ -83,7 +83,7 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
       <Field
         label="Paper list"
         htmlFor="research-identifiers"
-        hint="One identifier or URL per line: arXiv IDs, DOIs, PMIDs, PMCIDs, OpenAlex IDs or PDF links. Or upload a CSV/TXT list (a CSV needs an identifier column such as id, doi, pmid or url; other columns can be used to stratify)."
+        hint="One identifier or URL per line: arXiv IDs, DOIs, PMIDs, PMCIDs, OpenAlex IDs or PDF links. Or upload a CSV/TXT list (a CSV needs an identifier column such as id, doi, pmid or url; other columns can be used to stratify). A CSV with the columns citation, source and retrieved holds your own reference lists, one citation per row."
       >
         {file ? (
           <div

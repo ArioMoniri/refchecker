@@ -414,12 +414,14 @@ class PubMedReferenceChecker:
         """Whether a record found by PMID is the work the citation names.
 
         A PMID in PubMed's own reference lists was assigned by NLM's matching,
-        not by the authors, so the citation text must agree with the record:
+        and one in a supplied list by whoever made it, not by the authors, so the citation text must agree with the record:
         its title, or for an untitled citation the first author and year, or
         the journal, year, volume and first page.
         """
-        if reference.get('deposit_source') != 'pubmed_reference_list':
+        if reference.get('deposit_source') not in ('pubmed_reference_list', 'supplied_list'):
             return True
+        if not (reference.get('title') or reference.get('raw_text')):
+            return True  # a PMID alone: there is no text to compare
         from refchecker.utils.doi_title_repair import _find, _locate, _words
         title, raw = str(reference.get('title') or ''), str(reference.get('raw_text') or '')
         if title and calculate_title_similarity(title, record.get('title') or '') >= SIMILARITY_THRESHOLD:

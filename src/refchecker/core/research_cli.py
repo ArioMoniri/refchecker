@@ -396,6 +396,11 @@ def build_research_run(
     contact_email = getattr(args, 'contact_email', None) or os.getenv('REFCHECKER_CONTACT_EMAIL') or None
     ncbi_api_key = getattr(args, 'ncbi_api_key', None) or os.getenv('NCBI_API_KEY') or None
     export_prefix = getattr(args, 'research_export', None)
+    # Reference lists in the paper list itself. They are read here, on every
+    # start, so that a resumed run sees an edited file.
+    from refchecker.core.reference_lists import read_reference_lists
+    list_path = getattr(args, 'paper_list', None) or getattr(args, 'paper', None)
+    supplied = read_reference_lists(list_path) if list_path and os.path.isfile(list_path) else []
     config = {
         'paper_list': getattr(args, 'paper_list', None),
         'paper': getattr(args, 'paper', None),
@@ -443,6 +448,7 @@ def build_research_run(
         contact_email=contact_email,
         ncbi_api_key=ncbi_api_key,
         embedded=embedded,
+        supplied_lists={reference_list.spec: reference_list for reference_list in supplied},
     )
 
 
