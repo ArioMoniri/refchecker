@@ -142,6 +142,7 @@ def test_bulk_progress_reporter_prints_timestamped_completion(capsys):
             total_unverified_refs=3,
             errors=[],
             extraction_problems=['1 of 4 parts of the reference list could not be read.'],
+            repeated_references=[{'number': 9, 'repeats': 2, 'title': 'Imaginary shunts'}],
         )
     )
 
@@ -152,6 +153,7 @@ def test_bulk_progress_reporter_prints_timestamped_completion(capsys):
     assert 'refs=10' in output
     assert 'errors=2' in output
     assert 'Totals: refs=10' in output
+    assert 'Reference 9 lists the same work as reference 2: Imaginary shunts' in output
 
 
 def test_verification_cache_hit_and_miss():
@@ -199,6 +201,10 @@ def test_verification_cache_variant_lookups():
     # But exact same normalized key hits
     ref_a_exact = {'title': '  attention is all you need  ', 'authors': ['Ashish Vaswani'], 'year': '2017'}
     assert cache.get(ref_a_exact) is result_a
+
+    # A citation with another venue, DOI or author list gets its own comparison
+    for field, value in (('venue', 'Imaginary Letters'), ('doi', '10.5555/other'), ('authors', ['Ashish Vaswani', 'Ann Roe'])):
+        assert cache.get({**ref_a, field: value}) is None and not cache.holds({**ref_a, field: value})
 
 
 def test_verification_cache_skips_short_titles():

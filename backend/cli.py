@@ -979,6 +979,7 @@ async def _analyze_paper(args):
     if args.check_retractions:
         from refchecker import notices
         output["retractions"] = notices.check_notices(refs)
+        notices.attach_notices(refs, output["retractions"])
 
     # --- gap-finder / co-citation suggestions ------------------------------
     if args.suggest_missing:
@@ -1036,6 +1037,9 @@ def _print_human_report(output):
     print(f"  Unverified:   {s.get('unverified_count', 0)}")
     if s.get("hallucination_count") is not None:
         print(f"  Hallucinations: {s.get('hallucination_count', 0)}")
+    for number, ref in enumerate(output.get("references") or [], 1):
+        if ref.get("repeats_reference"):
+            print(f"  Reference {number} lists the same work as reference {ref['repeats_reference']}: {ref.get('title') or ''}")
 
     co = output.get("citation_order")
     if co is not None:

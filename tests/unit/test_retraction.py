@@ -272,9 +272,9 @@ def test_options():
 
 def test_single_bulk_and_web_give_the_same_result(tmp_path):
     held = _lookups(crossref=[_record('10.5555/a', updates=[_update('retraction', [2020, 1, 1])])])
-    ref = {'title': TITLE, 'authors': ['A Roe'], 'venue': 'J Example Stud', '_list_position': 3}
+    ref = {'title': TITLE, 'authors': ['A Roe'], 'venue': 'J Example Stud'}
     outcome = ([], 'https://doi.org/10.5555/a', {'title': TITLE, 'externalIds': {'DOI': '10.5555/a'}})
-    web = check_notices([{'index': 3, 'title': TITLE, 'venue': 'J Example Stud', 'doi': '10.5555/a',
+    web = check_notices([{'index': 1, 'title': TITLE, 'venue': 'J Example Stud', 'doi': '10.5555/a',
                           'authoritative_urls': [{'type': 'doi', 'url': 'https://doi.org/10.5555/a'}]}], held)
 
     class Paper:
@@ -294,7 +294,7 @@ def test_single_bulk_and_web_give_the_same_result(tmp_path):
         record = json.loads((tmp_path / f'{name}.notices.jsonl').read_text())
         assert record['results'] == web['results'] and record['counts'] == web['counts']
         rows = list(csv.DictReader((tmp_path / f'{name}.notices.csv').open(encoding='utf-8-sig')))
-        assert rows[0]['status'] == 'retracted' and rows[0]['ref_index'] == '3' and rows[0]['paper_title'] == "'=Synthetic paper"
+        assert rows[0]['status'] == 'retracted' and rows[0]['ref_index'] == '1' and rows[0]['paper_title'] == "'=Synthetic paper"
         assert rows[0]['lookup_failed'] == ''
     assert any('1 retracted' in line for line in lines)
 

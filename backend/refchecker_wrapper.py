@@ -39,6 +39,7 @@ from refchecker.utils.error_utils import MERGE_FIELDS, apply_reference_updates, 
 from refchecker.utils.extraction_status import build_extraction_status
 from refchecker.utils.url_utils import extract_arxiv_id_from_url, construct_semantic_scholar_url
 from refchecker.utils.reference_fixups import fixup_reference_fields
+from refchecker.utils.repeated_references import mark_repeated_references, mark_result
 from refchecker.services.pdf_processor import PDFProcessor
 from refchecker.llm.base import create_llm_provider, ReferenceExtractor
 from refchecker.llm.errors import classify, log_text
@@ -93,6 +94,10 @@ def _llm_found_metadata_matches_citation(result: Dict[str, Any]) -> bool:
     return not cited_year or str(cited_year) in found_year
 
 
+#: Names the program to the services it asks. Never a person's address.
+PROJECT_USER_AGENT = "RefChecker (https://github.com/markrussinovich/refchecker)"
+
+
 def download_pdf(url: str, dest_path: str) -> None:
     """Download a PDF with browser-like headers (avoids 403 from OpenReview etc.)."""
     import tempfile, os
@@ -110,17 +115,6 @@ def download_pdf(url: str, dest_path: str) -> None:
         os.close(fd)
         os.unlink(tmp_path)
         raise
-
-
-def _process_llm_references_cli_style(references: List[Any]) -> List[Dict[str, Any]]:
-    """Use the CLI's post-processing logic to structure LLM references.
-
-    We intentionally reuse the exact methods from the CLI's ArxivReferenceChecker
-    (without running its heavy __init__) to avoid diverging behavior between
-    CLI and Web extraction.
-    """
-    cli_checker = _make_cli_checker(None)
-    return cli_checker._process_llm_extracted_references(references)
 
 
 def _make_cli_checker(llm_provider):
@@ -2110,7 +2104,7 @@ class ProgressRefChecker:
                                 _req_cr.get,
                                 f"https://api.crossref.org/works/{extracted_doi}",
                                 **{
-                                    "headers": {"User-Agent": "RefChecker/0.7.54 (mailto:moniriario@gmail.com)"},
+                                    "headers": {"User-Agent": PROJECT_USER_AGENT},
                                     "timeout": 15,
                                 },
                             )
@@ -2838,7 +2832,7 @@ class ProgressRefChecker:
                         "User-Agent": (
                             "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) "
                             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
-                            "Safari/605.1.15 RefChecker/0.7 (mailto:moniriario@gmail.com)"
+                            f"Safari/605.1.15 {PROJECT_USER_AGENT}"
                         ),
                         "Accept": "application/pdf,*/*",
                     },
@@ -2865,7 +2859,8 @@ class ProgressRefChecker:
         """Resolve a DOI to candidate open-access PDF URLs (best-effort).
 
         Tries Crossref `message.link[content-type=application/pdf]` first
-        (deterministic, no key), then Unpaywall `best_oa_location.url_for_pdf`.
+        (deterministic, no key), then the best open-access copy from Unpaywall
+        (when a contact e-mail is set) or OpenAlex.
         Returns an ordered, de-duplicated list of URLs to try. Never raises.
         """
         urls: List[str] = []
@@ -2875,7 +2870,7 @@ class ProgressRefChecker:
                 cr = await asyncio.to_thread(
                     _req.get,
                     f"https://api.crossref.org/works/{doi}",
-                    headers={"User-Agent": "RefChecker/0.7 (mailto:moniriario@gmail.com)"},
+                    headers={"User-Agent": PROJECT_USER_AGENT},
                     timeout=15,
                 )
                 if cr.status_code == 200:
@@ -2890,18 +2885,20 @@ class ProgressRefChecker:
             except Exception as _cr_err:  # noqa: BLE001
                 logger.debug("Crossref PDF-link lookup failed for %s: %s", doi, _cr_err)
             try:
-                uw = await asyncio.to_thread(
-                    _req.get,
-                    f"https://api.unpaywall.org/v2/{doi}?email=moniriario@gmail.com",
-                    timeout=20,
-                )
-                if uw.status_code == 200:
-                    loc = (uw.json() or {}).get("best_oa_location") or {}
-                    pdf = loc.get("url_for_pdf")
+                # Unpaywall wants the e-mail of whoever runs the lookup. Without
+                # one, OpenAlex answers the same question.
+                email = os.getenv("REFCHECKER_CONTACT_EMAIL")
+                lookup, params, field = (
+                    (f"https://api.unpaywall.org/v2/{doi}", {"email": email}, "url_for_pdf") if email
+                    else (f"https://api.openalex.org/works/doi:{doi}", {"select": "best_oa_location"}, "pdf_url"))
+                oa = await asyncio.to_thread(
+                    _req.get, lookup, params=params, headers={"User-Agent": PROJECT_USER_AGENT}, timeout=20)
+                if oa.status_code == 200:
+                    pdf = ((oa.json() or {}).get("best_oa_location") or {}).get(field)
                     if pdf:
                         urls.append(pdf)
-            except Exception as _uw_err:  # noqa: BLE001
-                logger.debug("Unpaywall lookup failed for %s: %s", doi, _uw_err)
+            except Exception as _oa_err:  # noqa: BLE001
+                logger.debug("Open-access lookup failed for %s: %s", doi, _oa_err)
         except Exception as exc:  # noqa: BLE001
             logger.warning("DOI->PDF resolution failed for %s: %s", doi, exc)
         # De-dup, preserve order.
@@ -3451,7 +3448,7 @@ class ProgressRefChecker:
                                 debug_log(f"LLM raw output ({len(llm_refs)} refs):")
                                 for i, r in enumerate(llm_refs[:5]):
                                     debug_log(f"  [{i+1}] {str(r)[:150]}")
-                                processed_refs = await asyncio.to_thread(cli_checker._process_llm_extracted_references, llm_refs)
+                                processed_refs = await asyncio.to_thread(cli_checker._process_llm_extracted_references, llm_refs, bibtex_content)
                                 # DEBUG: Log processed refs with potential issues
                                 for idx, ref in enumerate(processed_refs):
                                     title = ref.get('title', '')
@@ -4099,6 +4096,9 @@ class ProgressRefChecker:
         start_time = time.time()
         debug_log(f"[TIMING] Starting parallel check of {total_refs} references")
         
+        # Every listed entry is checked; a repeat names the entry it repeats.
+        mark_repeated_references(references)
+
         # Create tasks for all references - they will be rate-limited by the per-session semaphore
         session_limiter = create_limiter()
         if total_refs > 1:
@@ -4182,6 +4182,8 @@ class ProgressRefChecker:
                         "corrected_reference": None
                     }
                 
+                mark_result(result, references[idx])
+
                 # Store result
                 results[idx] = result
 

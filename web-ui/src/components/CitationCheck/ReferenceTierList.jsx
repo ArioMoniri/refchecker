@@ -35,7 +35,7 @@ function Reference({ row, open, onToggle, claimCount, onShowClaims, onOpenCorrec
         <span style={{ minWidth: 0 }}>
           <strong style={{ fontWeight: 600, fontSize: 13 }}>{suspected ? 'Likely hallucinated' : row.tier_label}</strong>
           {row.status === 'suggestion' && <span className="cc-small cc-secondary"> Suggestion available</span>}
-          {row.retracted && <span className="cc-chip" style={{ marginLeft: 6 }}>Retracted</span>}
+          {row.notice && <span className="cc-chip" style={{ marginLeft: 6 }}>{row.notice}</span>}
           <span className="cc-clamp">{`${row.number}. ${row.title || row.cited_text}`}</span>
           <span className="cc-small cc-secondary cc-clamp">{row.reason_text || first?.detail || (row.database ? `Matched in ${row.database}` : '')}</span>
         </span>

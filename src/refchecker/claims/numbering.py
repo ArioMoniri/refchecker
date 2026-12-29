@@ -33,6 +33,8 @@ isolation and pushed to a thread without blocking the event loop.
 
 from __future__ import annotations
 
+from refchecker.utils.repeated_references import KEY as REPEATS_KEY, mark_repeated_references
+
 import re
 
 __all__ = ["inline_citation_report", "renumber_preview", "apply_renumber"]
@@ -1209,6 +1211,18 @@ def inline_citation_report(paper_text, references):
             "Reference index %d is used by two entries (%r and %r)." % (idx, ta, tb),
             ref_index=idx,
         ))
+
+    # The same work under two numbers: citations of it are split between them.
+    marks = [dict(ref) if isinstance(ref, dict) else {} for ref in references]
+    if mark_repeated_references(marks):
+        for pos, mark in enumerate(marks):
+            if mark.get(REPEATS_KEY):
+                issues.append(_issue(
+                    "duplicate", "low",
+                    "Reference %d lists the same work as reference %d (%r)." % (
+                        index_by_pos[pos], index_by_pos[mark[REPEATS_KEY] - 1], _short_title(_ref_title(references[pos]))),
+                    ref_index=index_by_pos[pos],
+                ))
 
     # --- STEP 5d/5f: references that are never cited inline -------------------
     # A listed reference that no marker points at is ONE fact. It used to be

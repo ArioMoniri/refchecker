@@ -98,6 +98,8 @@ logger = logging.getLogger(__name__)
 #    of a possible deposit merge (merge_*), locator_same_first_author.
 # 7: place_* (what stands at the cited page and DOI, and whether that could
 #    be tested), author_near_miss*, ref_issue, and PREFIX.journals.csv.
+#    Repeated entries are kept (repeats_ref_index, n_repeated_references);
+#    n_duplicates_removed is always 0.
 SCHEMA_VERSION = 7
 #: Cited years before routine MEDLINE indexing (1966): a database negative is
 #: weak evidence for them (``pre_indexing_era``).
@@ -165,7 +167,7 @@ def is_transient_failure(reason: Optional[str]) -> bool:
 
 REFERENCE_COLUMNS = [
     'schema_version', 'paper_id', 'input_spec', 'paper_title', 'paper_year', 'paper_venue', 'paper_url',
-    'extraction_method', 'extraction_confidence', 'ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
+    'extraction_method', 'extraction_confidence', 'ref_index', 'repeats_ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
     'ref_doi', 'ref_arxiv_id', 'ref_url', 'ref_volume', 'ref_issue', 'ref_first_page', 'reference_type', 'academic_like',
     'pre_indexing_era',
     'outcome', 'outcome_reason', 'outcome_reason_text', 'verdict', 'error_codes', 'minor_error_codes', 'warning_codes', 'info_codes', 'error_details',
@@ -189,7 +191,7 @@ PAPER_COLUMNS = [
     'paper_venue', 'paper_url', 'extraction_method', 'extraction_notes',
     'n_references', 'n_academic_like', 'n_low_confidence', 'n_verified', 'n_not_found', 'n_indeterminate', 'n_not_checked',
     'n_not_a_public_work', 'n_not_indexed_expected',
-    'n_with_errors', 'n_flagged', 'n_flagged_academic_like', 'n_duplicates_removed', 'elapsed_seconds',
+    'n_with_errors', 'n_flagged', 'n_flagged_academic_like', 'n_repeated_references', 'elapsed_seconds',
     'completed_at',
 ]
 
@@ -966,6 +968,7 @@ def build_reference_row(
         # 'low' = fields came from the deterministic plain-text heuristics.
         'extraction_confidence': str(reference.get('extraction_confidence') or 'normal'),
         'ref_index': ref_index,
+        'repeats_ref_index': reference.get('repeats_reference') or '',
         'raw_text': reference.get('raw_text') or '',
         'ref_title': reference.get('title') or '',
         'ref_authors': [name for name in _author_names(reference.get('authors'))],
@@ -1297,7 +1300,7 @@ def _aggregate(papers: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         'papers_with_ge1_flag': sum(1 for paper in ok if int(paper.get('n_flagged') or 0) >= 1),
         'papers_with_ge2_flags': sum(1 for paper in ok if int(paper.get('n_flagged') or 0) >= 2),
         'papers_with_ge4_flags': sum(1 for paper in ok if int(paper.get('n_flagged') or 0) >= 4),
-        'duplicates_removed': sum(int(paper.get('n_duplicates_removed') or 0) for paper in ok),
+        'repeated_references': sum(int(paper.get('n_repeated_references') or 0) for paper in ok),
     }
 
 

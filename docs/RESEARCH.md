@@ -521,9 +521,11 @@ A reproducible report states:
 
 In CSV, list fields are joined with `; ` and `sources_failed` is written as
 `name:reason` pairs. `schema_version` is 7. Version 7 added the `place_*` and
-`author_near_miss*` columns at the end of the row and `PREFIX.journals.csv`; no older
-column was renamed. It also reads "Doe J" as the surname Doe in
-`near_miss_agree`, `near_miss_conflict` and `first_author_match`, where it used to
+`author_near_miss*` columns at the end of the row, `ref_issue`, `repeats_ref_index` and
+`PREFIX.journals.csv`; no older column was renamed. Entries that repeat an earlier one are
+now kept and counted in `n_repeated_references`; before, they were dropped and counted in
+`n_duplicates_removed`, which is now always 0. Version 7 also reads "Doe J" as the surname
+Doe in `near_miss_agree`, `near_miss_conflict` and `first_author_match`, where it used to
 read J. Version 6 added the
 outcomes `not_a_public_work` and `not_indexed_expected` with `outcome_reason`,
 the `title_*` repair columns, `matched_by` and the `merge_*` columns. `n_not_found`
@@ -615,7 +617,7 @@ and `n_low_confidence`, and renamed the paper status
 | `n_low_confidence` | References with `extraction_confidence` `low`. |
 | `n_with_errors` | Verified references with a metadata error. |
 | `n_flagged`, `n_flagged_academic_like` | Flag counts. |
-| `n_duplicates_removed` | Duplicate reference entries dropped before checking. |
+| `n_repeated_references` | Entries that repeat a work listed earlier. They are checked and counted; `repeats_ref_index` on the reference row names the first entry, so they can be left out of a count of works. |
 | `elapsed_seconds`, `completed_at` | Timing. |
 
 ### `PREFIX.manifest.json`
