@@ -15,7 +15,7 @@ import sys
 import tempfile
 from typing import Any, Callable, IO, List, NoReturn, Optional
 
-from refchecker.utils.extraction_status import EXIT_CODE_ERROR, EXIT_CODE_INTERRUPTED
+from refchecker.utils.extraction_status import EXIT_CODE_ERROR, EXIT_CODE_INTERRUPTED, EXIT_CODE_STOPPED
 
 
 class CliParser(argparse.ArgumentParser):
@@ -46,6 +46,15 @@ def positive_int(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError(f'{value!r} is not a whole number of 1 or more')
     return number
+
+
+def duration(value: str) -> float:
+    """Seconds in a time such as 2h, 90m or 1h30m, for an option."""
+    from refchecker.core.run_control import parse_duration
+    try:
+        return parse_duration(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def positive_float(value: str) -> float:
@@ -152,11 +161,11 @@ def _remove_temporary_folders() -> None:
 def leave(exit_code: Optional[int]) -> NoReturn:
     """End the program with *exit_code*.
 
-    After Ctrl-C the interpreter would first wait for every open request and go
+    After Ctrl-C or a stop the interpreter would first wait for every open request and go
     on checking queued references for up to minutes. The results are written
     by then, so the program ends at once.
     """
-    if exit_code == EXIT_CODE_INTERRUPTED:
+    if exit_code in (EXIT_CODE_INTERRUPTED, EXIT_CODE_STOPPED):
         _remove_temporary_folders()
         for stream in (sys.stdout, sys.stderr):
             with contextlib.suppress(OSError, ValueError):

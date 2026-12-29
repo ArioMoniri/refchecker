@@ -22,11 +22,14 @@ EXTRACTION_OK_STATUS = 'ok'
 #        bulk runs record partial failures per paper in the report and exit 0.
 #   3    the run finished, but no paper yielded references (a single paper whose
 #        references could not be extracted, or every paper of a bulk run failed)
-#   130  interrupted; outputs written so far are valid
+#   4    stopped before the end by SIGTERM or --max-runtime; what was checked is
+#        saved, and the same command continues a run over a list of papers
+#   130  interrupted at once (Ctrl-C, or a second signal); outputs written so far are valid
 EXIT_CODE_OK = 0
 EXIT_CODE_ERROR = 1
 EXIT_CODE_PARTIAL_FAILURE = 2
 EXIT_CODE_EXTRACTION_FAILED = 3
+EXIT_CODE_STOPPED = 4
 EXIT_CODE_INTERRUPTED = 130
 
 PAPER_STATUS_RECORD_TYPE = 'paper_status'

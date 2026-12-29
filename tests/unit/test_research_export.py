@@ -332,12 +332,9 @@ def test_run_completes_papers_and_sets_exit_code(tmp_path):
     assert (run.papers_done, run.papers_failed, run.papers_no_references, run.references_done) == (3, 1, 1, 1)
     assert run.exit_code() == 2
 
-    run.report_progress(1, 4, 1)
-    first = stream.getvalue()
-    assert first.startswith('[refchecker] 1/4 papers  failed=1 no_refs=1 refs=1') and ' eta ' not in first
-    run.report_progress(2, 4, 2)
-    line = stream.getvalue().splitlines()[-1]
-    assert line.startswith('[refchecker] 2/4 papers  failed=1 no_refs=1 refs=1') and ' eta ' in line
+    run.report_progress(3, 4)
+    line = stream.getvalue()
+    assert line.startswith('[refchecker] 3/4 papers  failed=1 no_refs=1 refs=1/1 ') and ' eta ' not in line
 
 
 def test_resume_restores_each_counter_into_its_own_bucket(tmp_path):
@@ -358,8 +355,8 @@ def test_resume_restores_each_counter_into_its_own_bucket(tmp_path):
     resumed.restore_counters(checkpoint)
     assert (resumed.resumed_papers, resumed.resumed_failed, resumed.resumed_no_references,
             resumed.resumed_references) == (3, 1, 1, 1)
-    resumed.report_progress(3, 5, 0)
-    assert stream.getvalue().startswith('[refchecker] 3/5 papers  failed=1 no_refs=1 refs=1')
+    resumed.report_progress(3, 5)
+    assert stream.getvalue().startswith('[refchecker] 3/5 papers  failed=1 no_refs=1 refs=1/1')
     assert seen[-1]['failed'] == 1 and seen[-1]['no_references'] == 1 and seen[-1]['references'] == 1
 
     # Without an export, the checkpoint is all there is.
@@ -368,13 +365,39 @@ def test_resume_restores_each_counter_into_its_own_bucket(tmp_path):
     assert (bare.resumed_failed, bare.resumed_no_references, bare.resumed_references) == (2, 0, 1)
 
 
-def test_eta_ignores_session_start_up():
-    """The rate is measured from the first finished paper, not from launch."""
-    run = ResearchRun(export_prefix=None)
-    # The first paper took 600 s to finish (start-up); later ones 10 s each.
-    assert run.eta_seconds(100, 1, now=600.0) is None
-    assert run.eta_seconds(99, 2, now=610.0) == 990.0
-    assert run.eta_seconds(0, 3, now=620.0) is None
+def test_time_left_follows_the_references_of_the_last_minutes():
+    from refchecker.core.run_progress import RunProgress
+    now = [0.0]
+    progress = RunProgress(clock=lambda: now[0])
+    # Earlier sessions: one paper of 100 references, and 40 of the 100 of another.
+    progress.restore({'a': 100}, {'b': (40, 100)})
+    assert (progress.done, progress.known, progress.eta_seconds(4)) == (140, 200, None)
+    progress.open_paper('b', 100, reused=40)
+    for _ in range(19):
+        now[0] += 3
+        progress.add('b')
+    assert progress.eta_seconds(4) is None      # too few to go by
+    now[0] += 3
+    progress.add('b')
+    # 40 left in b and two unread papers of 100 on average, at 3 s each.
+    assert progress.eta_seconds(4) == 240 * 3
+    # Results at hand are progress too, but a session that only had those gives no time.
+    fresh = RunProgress(clock=lambda: now[0])
+    fresh.open_paper('a', 50)
+    fresh.add('a', 30, looked_up=False)
+    now[0] += 1
+    assert fresh.done == 30 and fresh.eta_seconds(1) is None
+    # Ten times slower for longer than the window: the old speed no longer counts.
+    for _ in range(25):
+        now[0] += 30
+        progress.add('b')
+    assert progress.eta_seconds(4) == pytest.approx(215 * 30, rel=0.06)
+    # Nothing at all for that long: no time is made up.
+    now[0] += 700
+    assert progress.eta_seconds(4) is None
+    # The list turned out different on resume: nothing is reused, nothing counted twice.
+    progress.open_paper('b', 90)
+    assert (progress.done, progress.known) == (100, 190)
 
 
 def test_manifest_records_config_without_secrets_and_keeps_sessions(tmp_path):

@@ -495,3 +495,66 @@ def test_validation_strata_split_and_masking_match_the_cli(stubbed, webui, tmp_p
     bad = asyncio.run(_request(backend_main.app, 'POST', f'/api/research/runs/{run_id}/validation-sample',
                                json={'n': 4, 'strata': 'flagged,bogus'}))
     assert bad.status_code == 400 and "unknown stratum 'bogus'" in bad.json()['detail']
+
+
+def test_a_web_run_stopped_within_a_paper_resumes_there_and_matches_the_cli(stubbed, webui, tmp_path, monkeypatch):
+    backend_main, _messages, _user = webui
+    monkeypatch.setattr(bulk_pipeline, 'PAPER_WORKERS', 1)
+    listing = tmp_path / 'corpus.csv'
+    listing.write_text(PAPER_LIST)
+    cli_prefix = tmp_path / 'cli' / 'audit'
+    options = ('--no-llm', '--structured-sources', 'crossref')
+    assert stubbed['run_cli']('--paper-list', str(listing), '--research-export', str(cli_prefix), *options) == 2
+
+    verify, looked_up, stop_at = ArxivReferenceChecker.verify_reference, [], [6]
+    current = {}
+
+    def counting(self, source_paper, reference):
+        looked_up.append((source_paper._input_spec, reference['title']))
+        if len(looked_up) == stop_at[0]:
+            current['stop'].set()
+        return verify(self, source_paper, reference)
+
+    monkeypatch.setattr(ArxivReferenceChecker, 'verify_reference', counting)
+    launch = backend_main._launch_run
+
+    async def launch_and_keep_the_stop_button(**arguments):
+        await launch(**arguments)
+        current['stop'] = backend_main.active_checks[arguments['run_id']]['cancel_event']
+
+    monkeypatch.setattr(backend_main, '_launch_run', launch_and_keep_the_stop_button)
+    # One lookup at a time, so the stop falls inside the second paper.
+    factory = backend_main._research_checker_factory
+
+    async def one_at_a_time(key):
+        make = await factory(key)
+
+        def checker(config):
+            made = make(config)
+            made.enable_parallel = False
+            return made
+        return checker
+
+    monkeypatch.setattr(backend_main, '_research_checker_factory', one_at_a_time)
+    started, stopped = _run_endpoint_and_wait(
+        backend_main, 'POST', '/api/research/runs', files={'paper_list': ('corpus.csv', PAPER_LIST.encode(), 'text/csv')},
+        data={'no_llm': 'true', 'structured_sources': 'crossref', 'progress_only': 'true'})
+    run_id = started['run_id']
+    assert (stopped['status'], stopped['exit_code'], len(looked_up)) == ('cancelled', 130, 6)
+    assert stopped['findings_hidden'] is True and stopped['summary'] is None
+
+    stop_at[0] = 0
+    _started, final = _run_endpoint_and_wait(backend_main, 'POST', f'/api/research/runs/{run_id}/resume', data={})
+    assert final['status'] == 'completed' and final['exit_code'] == 2
+    assert len(looked_up) == len(set(looked_up)) == 12      # nothing twice
+    assert final['progress']['references'] == final['progress']['references_known'] == 12
+    assert _rows(_download(backend_main, run_id, 'references.jsonl').decode()) == _rows(
+        (cli_prefix.parent / 'audit.references.jsonl').read_text())
+
+    # The counts of findings are given only when asked for; the files always hold them.
+    assert final['findings_hidden'] is True and final['summary'] is None and '--progress-only' in final['command_line']
+    sheet = asyncio.run(_request(backend_main.app, 'POST', f'/api/research/runs/{run_id}/validation-sample', json={'n': 2})).json()
+    assert sheet['validation']['frame'].keys() == {'sampled'}
+    shown = asyncio.run(_request(backend_main.app, 'GET', f'/api/research/runs/{run_id}?show_findings=true')).json()
+    assert shown['findings_hidden'] is False and shown['summary']['overall']['flagged_all'] == 3
+    assert json.loads(_download(backend_main, run_id, 'summary.json')) == shown['summary']
