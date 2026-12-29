@@ -146,6 +146,10 @@ def test_server_env_key_is_not_sent_to_a_user_supplied_endpoint_in_multiuser_mod
     client, calls, monkeypatch = api
     monkeypatch.setenv("OPENAI_API_KEY", "sk-server-secret")
     monkeypatch.setattr(backend_main, "is_multiuser_mode", lambda: True)
+
+    async def not_an_administrator(_user_id):
+        return None
+    monkeypatch.setattr(backend_main.db, "get_user_by_id", not_an_administrator)
     monkeypatch.setattr("socket.getaddrinfo", lambda *_a, **_k: [(2, 1, 6, "", ("93.184.216.34", 443))])
 
     resp = client.post("/api/llm-configs/models",

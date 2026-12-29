@@ -4718,7 +4718,7 @@ async def get_annotated_pdf(
 def _annotate_pdf_highlights(pdf_path, targets, cache_dir, check_id):
     """Add real PyMuPDF highlight annotations on the located target rects."""
     try:
-        import fitz
+        import pymupdf as fitz
         from backend.thumbnail import locate_text_spans_in_pdf
         located = locate_text_spans_in_pdf(pdf_path, targets)
         doc = fitz.open(pdf_path)
@@ -4802,7 +4802,7 @@ def _annotate_pdf_corrections(pdf_path, targets, marker_shifts, cache_dir, check
     Never fabricates a position: a target/marker that can't be located is simply
     skipped. Returns the annotated PDF path, or None when nothing was annotated."""
     try:
-        import fitz
+        import pymupdf as fitz
         from backend.thumbnail import locate_text_spans_in_pdf
         added = 0
         doc = fitz.open(pdf_path)

@@ -1567,7 +1567,7 @@ def _render_pdf_from_html(html_str: str) -> bytes:
     # Surface that as a typed PdfEngineUnavailableError so the HTTP layer can
     # return a clean 422/501 ("choose HTML/MD") rather than leaking a raw 500.
     try:
-        import fitz  # PyMuPDF, already a backend dependency
+        import pymupdf as fitz  # PyMuPDF, already a backend dependency
     except Exception as e:  # ImportError or a broken/partial install
         raise PdfEngineUnavailableError(
             "PDF engine (PyMuPDF) is unavailable — choose HTML or Markdown."

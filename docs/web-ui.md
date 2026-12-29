@@ -311,7 +311,17 @@ refchecker-webui check --paper ./paper.pdf --ai-detection api \
 - `--provenance-metadata` — validate Content Credentials (C2PA) in the PDF and its JPEG pictures, and show the PDF's own metadata.
 - `--openai-provenance` [`--openai-provenance-key KEY`] — **send the PDF's pictures, never its text,** to OpenAI and report its marks. The key defaults to `OPENAI_API_KEY`.
 - `--watermark-profile NAME_OR_PATH` — test the text for a SynthID-Text watermark made with **your own keys**. None of these checks can read the text watermarks of Claude, ChatGPT or Gemini, and "none found" is not evidence of human authorship. `--list-watermark-providers` / `--save-watermark-profile FILE.json` / `--remove-watermark-profile NAME` need no paper.
-- `--json` — print one JSON document to **stdout** (progress goes to **stderr**) with `paper_title`, `paper_source`, `source_type`, `summary`, `references`, plus `citation_order` / `retractions` / `suggestions` / `ai_detection` / `watermark` when their flags are set.
+- `--llm-provider` / `--llm-model` / `--llm-endpoint` / `--llm-api-key`, and the same four for `--hallucination-...`, choose the models. Keys are better given in the environment: other users of the computer can see command lines.
+- The options for AI text and AI marks are the same in `academic-refchecker`, also for lists.
+- `--check-claims` — compare the sentences that cite a reference with the cited work; see [CITATION_CHECK.md](CITATION_CHECK.md).
+- `--export FILE` — write the report of the app's Export menu (`.html`, `.md`, `.pdf`, `.docx`, `.json` or `.bib`; repeatable). `--corrections` adds each corrected reference.
+- `--cache DIR`, `--contact-email`, `--ncbi-api-key`, `--s2-rps`, `--s2-max-attempts`, `--extra-sources` — as in `academic-refchecker`.
+- With `--add-detector`: `--ai-index N` or `--human-index N` names the output class, and `--no-download` only registers the model.
+- `--paper` takes one arXiv id or URL, DOI, PMID, PMCID, PDF URL or local `.pdf`, `.tex`, `.bbl`, `.bib` or `.txt` file, or `-` for standard input. For a list use `academic-refchecker --paper-list`.
+- `--json` — print one JSON document to **stdout** (progress goes to **stderr**) with `paper_title`, `paper_source`, `source_type`, `summary`, `references`, plus `citation_order` / `retractions` / `suggestions` / `ai_detection` / `watermark` when their flags are set. A failed run prints `{"error": ..., "exit_code": ...}`.
+- Exit codes are those of `academic-refchecker`: 0 finished, 1 wrong options or a missing file, key or package, 3 no references could be read, 130 stopped with Ctrl-C (what was checked is printed).
+
+The server itself (`refchecker-webui` or `refchecker-webui serve`) takes `--host`, `--port`, `--reload`, `--limit-max-requests N` (restart the worker after N requests) and the database options.
 
 Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-papers graphs, the shareable per-check video, author hover cards) are **web/desktop-only** and are not exposed on the command line. Run `refchecker-webui check --help` for the authoritative flag list. The top-level [README.md](../README.md#feature-matrix-web--desktop--cli--api) carries the full Web / Desktop / CLI / API feature matrix.
 

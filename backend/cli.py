@@ -29,7 +29,23 @@ import os
 import json
 import asyncio
 import argparse
+import contextlib
+import errno
+import logging
+import socket
 from pathlib import Path
+
+from refchecker.utils.extraction_status import (
+    EXIT_CODE_ERROR, EXIT_CODE_EXTRACTION_FAILED, EXIT_CODE_INTERRUPTED, EXIT_CODE_OK, EXTRACTION_FAILED_STATUS,
+)
+from refchecker.ai_detection.cli import (
+    ConsentRequiredError, DetectorSelectionError, openai_key, prepare as prepare_ai_checks,
+    run_command as run_ai_command,
+)
+from refchecker.utils.cli_support import (
+    CliParser, database_path_error, leave, output_path_error, positive_float, positive_int,
+    print_error, provider_package_error, save_stdin_document, write_file_atomically,
+)
 
 
 # ----------------------------------------------------------------------------
@@ -53,13 +69,31 @@ def _print_update_notice():
 # Web UI server (historical behaviour)
 # ----------------------------------------------------------------------------
 
+def _add_version(parser):
+    from refchecker.__version__ import __version__
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+
+
+def _env_number(name, default):
+    """An integer from the environment; a value that is not a number is reported and ignored."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        print(f"Note: ignoring {name}={value!r}, which is not a number.", file=sys.stderr)
+        return default
+
+
 def build_serve_parser(subparsers=None):
     """Build the ``serve`` argument parser (standalone or as a subparser)."""
     kwargs = dict(
         description="Start the RefChecker Web UI / API server",
     )
     if subparsers is None:
-        parser = argparse.ArgumentParser(**kwargs)
+        parser = CliParser(prog="refchecker-webui", **kwargs)
+        _add_version(parser)
     else:
         parser = subparsers.add_parser("serve", help="Start the Web UI / API server", **kwargs)
     parser.add_argument(
@@ -70,7 +104,7 @@ def build_serve_parser(subparsers=None):
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.environ.get("PORT", "8000")),
+        default=_env_number("PORT", 8000),
         help="Port to listen on (default: PORT env var or 8000)",
     )
     parser.add_argument(
@@ -81,7 +115,7 @@ def build_serve_parser(subparsers=None):
     parser.add_argument(
         "--limit-max-requests",
         type=int,
-        default=int(os.environ.get("UVICORN_LIMIT_MAX_REQUESTS", "0")),
+        default=_env_number("UVICORN_LIMIT_MAX_REQUESTS", 0),
         help="Recycle worker after this many requests (0 = no limit, default: UVICORN_LIMIT_MAX_REQUESTS env var or 0)",
     )
     parser.add_argument(
@@ -114,15 +148,41 @@ def _apply_db_env(args):
         os.environ["REFCHECKER_ACL_DB_PATH"] = args.acl_db
 
 
+def _listen_error(host, port):
+    """Why the server cannot listen on *host*:*port*, else None."""
+    try:
+        info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)[0]
+        with socket.socket(info[0], info[1]) as probe:
+            if os.name != "nt":  # there the option would allow a port in use
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(info[4])
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            return f"port {port} is already in use. Is RefChecker already running? Otherwise choose another one with --port"
+        return f"cannot listen on {host}, port {port}: {exc.strerror or exc}"
+    return None
+
+
 def run_serve(args):
     """Start the uvicorn server (the historical ``refchecker-webui`` behaviour)."""
+    problem = database_path_error(args)
+    if problem:
+        print_error(problem)
+        return 1
     _apply_db_env(args)
+    if not 0 < args.port < 65536:
+        print_error(f"--port {args.port} is not a port number (1 to 65535)")
+        return 1
 
     try:
         import uvicorn
     except ImportError:
-        print("Error: uvicorn is not installed.")
-        print("Install it with: pip install 'academic-refchecker[webui]'")
+        print_error("uvicorn is not installed. Install it with: pip install 'academic-refchecker[webui]'")
+        return 1
+
+    problem = _listen_error(args.host, args.port)
+    if problem:
+        print_error(problem)
         return 1
 
     # Check if static frontend is bundled
@@ -153,22 +213,8 @@ def run_serve(args):
 # Single-paper check (feature parity with the web/API)
 # ----------------------------------------------------------------------------
 
-class ConsentRequiredError(Exception):
-    """Raised when an opt-in feature is requested without its explicit consent."""
-
-
-class DetectorSelectionError(Exception):
-    """Raised when ``--detectors`` names an unknown or not-installed detector.
-
-    Carries the resolved ``installed`` / ``available`` rosters so the handler
-    can print a clear, honest message (what is installed vs. what exists) and
-    never silently drop or fabricate a detector.
-    """
-
-    def __init__(self, message, installed=None, available=None):
-        super().__init__(message)
-        self.installed = list(installed or [])
-        self.available = list(available or [])
+class CheckOptionError(Exception):
+    """The options cannot be used together or lack something; nothing was checked."""
 
 
 CHECK_EPILOG = """\
@@ -193,8 +239,14 @@ structured output:
   --json prints a single JSON document to stdout with keys:
     paper_title, paper_source, source_type, summary, references,
     and (when the corresponding flag is set) citation_order, retractions,
-    suggestions, ai_detection, citation_check. Progress logging goes to stderr so stdout
-    stays machine-readable.
+    suggestions, ai_detection, citation_check. When the check could not run it
+    holds error and exit_code. Everything else goes to stderr.
+
+exit codes:
+  0    finished (findings do not change the exit code)
+  1    wrong options, missing file or key, or an output file that could not be written
+  3    the paper could not be read, or no references were found in it
+  130  stopped with Ctrl-C; the references checked so far are reported
 
 web/desktop-only features (NOT available from the CLI):
   Native in-app PDF viewers + in-PDF citation hyperlinks, the seen-library /
@@ -246,7 +298,7 @@ def build_check_parser(subparsers=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     if subparsers is None:
-        parser = argparse.ArgumentParser(prog="refchecker-webui check", **kwargs)
+        parser = CliParser(prog="refchecker-webui check", **kwargs)
     else:
         parser = subparsers.add_parser(
             "check",
@@ -264,9 +316,10 @@ def build_check_parser(subparsers=None):
         required=False,
         default=None,
         help=(
-            "Paper to check: an arXiv id / URL, or a local file path "
-            "(PDF, LaTeX .tex, BibTeX .bib, or a text file of references). "
-            "Required unless --list-detectors is given."
+            "Paper to check: an arXiv id or URL, a DOI, PMID or PMCID, the address of an "
+            "article page or PDF, or a local file (.pdf, .tex, .bbl, .bib, or .txt with "
+            "references). '-' reads the document from standard input. For several papers "
+            "use academic-refchecker --paper-list."
         ),
     )
 
@@ -294,6 +347,15 @@ def build_check_parser(subparsers=None):
     parser.add_argument("--semantic-scholar-api-key", default=None,
                         help="Semantic Scholar API key (optional; raises rate limits). "
                              "Also read from SEMANTIC_SCHOLAR_API_KEY.")
+    parser.add_argument("--s2-rps", type=positive_float, default=None,
+                        help="Semantic Scholar requests per second (default: 1 with a key)")
+    parser.add_argument("--s2-max-attempts", type=positive_int, default=None,
+                        help="Attempts per Semantic Scholar request before it is given up")
+    parser.add_argument("--contact-email", type=str, default=None,
+                        help="Contact address sent to OpenAlex, Crossref, NCBI and Unpaywall "
+                             "(or set REFCHECKER_CONTACT_EMAIL). Nothing is sent without it")
+    parser.add_argument("--ncbi-api-key", type=str, default=None,
+                        help="NCBI key for PubMed and PubMed Central (or set NCBI_API_KEY)")
 
     # --- local databases ---------------------------------------------------
     parser.add_argument("--database-dir", type=str,
@@ -343,96 +405,9 @@ def build_check_parser(subparsers=None):
                         help="Opt out of cross-source enrichment backfill "
                              "(counts/abstract/tldr/funding). Enrichment is ON by default.")
 
-    # --- watermark / provenance checks (opt-in, advisory) -------------------
-    parser.add_argument("--chatbot-traces", action="store_true",
-                        help="Search for leftover chatbot text (citation codes such as oaicite, "
-                             "links with utm_source=chatgpt.com, 'As an AI language model, I ...') "
-                             "and quote it with its page. Also runs with --ai-detection and with "
-                             "any other watermark or provenance check.")
-    parser.add_argument("--watermark-profile", default=None, metavar="NAME_OR_PATH",
-                        help="Test the manuscript text for a SynthID-Text watermark made with "
-                             "YOUR OWN keys: a stored profile name or a path to a profile JSON "
-                             "(tokenizer, keys, ngram_len). Cannot check text from Gemini, "
-                             "Claude, ChatGPT or other hosted models; 'not detected' is not "
-                             "evidence of human authorship.")
-    parser.add_argument("--provenance-metadata", action="store_true",
-                        help="Report the PDF's producer/creator tool and XMP source type, and "
-                             "validate the C2PA Content Credentials in the PDF and its JPEG "
-                             "pictures, naming the signer. Context only: metadata is easily "
-                             "removed.")
-    parser.add_argument("--openai-provenance", action="store_true",
-                        help="Send the PDF's PICTURES (never its text) to OpenAI, to look for "
-                             "OpenAI's own marks. This flag is your agreement to send them. "
-                             "Needs your OpenAI API key.")
-    parser.add_argument("--openai-provenance-key", default=None, metavar="KEY",
-                        help="OpenAI API key for --openai-provenance "
-                             "(default: the OPENAI_API_KEY environment variable).")
-    parser.add_argument("--list-watermark-providers", action="store_true",
-                        help="List the watermark checks that can run, those that cannot and why, "
-                             "and the stored key profiles, then exit. "
-                             "Honors --json. Needs no --paper.")
-    parser.add_argument("--save-watermark-profile", default=None, metavar="PATH",
-                        help="Validate a profile JSON and store it under its name, then exit.")
-    parser.add_argument("--remove-watermark-profile", default=None, metavar="NAME",
-                        help="Delete a stored watermark profile, then exit.")
-
-    # --- AI-generated-text detection (opt-in; R56) -------------------------
-    parser.add_argument("--ai-detection", choices=["local", "llm-judge", "api"], default=None,
-                        help="Opt in to a score for AI-looking text in the manuscript body: "
-                             "local (an installed detector), llm-judge (the hallucination-check "
-                             "model, uncalibrated) or api (an outside service). ADVISORY ONLY: "
-                             "English text, and human writing can be flagged.")
-    parser.add_argument("--ai-detection-consent", action="store_true",
-                        help="Explicit consent to run AI-text detection (REQUIRED with --ai-detection)")
-    parser.add_argument("--ai-detection-service", default="pangram",
-                        help="External AI-detection service for --ai-detection api: "
-                             "pangram, gptzero, sapling or assetfeed (default: pangram). "
-                             "Append ':<model>' to pick a service model version, "
-                             "e.g. pangram:<model-name>.")
-    parser.add_argument("--ai-detection-key", default=None,
-                        help="API key for the external AI-detection service")
-    parser.add_argument("--detectors", default=None, metavar="key1,key2",
-                        help="Comma-separated local AI-text detector keys to run + compare "
-                             "side-by-side (e.g. desklib,e5-small-lora). Only INSTALLED "
-                             "detectors run; an uninstalled detector abstains (never a "
-                             "fabricated number). Use with --ai-detection local. See "
-                             "--list-detectors for the roster.")
-    parser.add_argument("--search-detectors", default=None, metavar="QUERY",
-                        help="Search Hugging Face for text-classification models "
-                             "matching QUERY and exit (candidates only — not an "
-                             "endorsement). Honors --json. Needs no --paper.")
-    parser.add_argument("--add-detector", default=None, metavar="hf:REPO[@REV]",
-                        help="Validate a Hugging Face sequence-classification model, "
-                             "add it to your detector registry and download it, then "
-                             "exit. Also installs a built-in detector by key. Set "
-                             "HF_TOKEN for gated models. Needs no --paper.")
-    parser.add_argument("--ai-index", type=int, default=None, metavar="N",
-                        help="With --add-detector: index of the output class that "
-                             "means AI-generated (required when the model's labels "
-                             "do not say).")
-    parser.add_argument("--human-index", type=int, default=None, metavar="N",
-                        help="With --add-detector: index of the 'human' class for a "
-                             "multi-class model (score = 1 - P(human)).")
-    parser.add_argument("--no-download", action="store_true",
-                        help="With --add-detector: register only, do not download.")
-    parser.add_argument("--remove-detector", default=None, metavar="KEY",
-                        help="Delete a detector's downloaded weights (and, for an "
-                             "hf: detector, its registry entry and calibration) and exit.")
-    parser.add_argument("--calibrate-detector", default=None, metavar="KEY",
-                        help="Score known-human text (--human-text) with an installed "
-                             "detector and store its thresholds at 1%% and 0.1%% false-"
-                             "positive rate, then exit. Needs no --paper.")
-    parser.add_argument("--human-text", action="append", default=None, metavar="PATH",
-                        help="With --calibrate-detector: a file or directory of text "
-                             "you know to be human-written (.txt/.md, or .jsonl with a "
-                             "'text' field). Repeatable. Use text from the same field "
-                             "and era as the papers you will check.")
-    parser.add_argument("--clear-calibration", default=None, metavar="KEY",
-                        help="Discard a detector's stored calibration and exit.")
-    parser.add_argument("--list-detectors", action="store_true",
-                        help="List the AI-text detector registry (installed / size / tier / "
-                             "license, honest about un-runnable heavy Tier-2 detectors) and "
-                             "exit. Honors --json. Needs no --paper.")
+    # --- AI text and AI marks (shared options) -----------------------------
+    from refchecker.ai_detection.cli import add_arguments as add_ai_arguments
+    add_ai_arguments(parser)
 
     # --- citation check (shared options) -----------------------------------
     from refchecker.claims.runner import add_arguments as add_claim_arguments
@@ -441,6 +416,12 @@ def build_check_parser(subparsers=None):
     # --- output ------------------------------------------------------------
     parser.add_argument("--json", action="store_true",
                         help="Emit the full result as a single JSON document on stdout")
+    parser.add_argument("--export", action="append", default=None, metavar="FILE",
+                        help="Also write the report the web app exports. The extension selects the format: "
+                             ".html, .md, .pdf, .docx or .json; .bib writes the reference list "
+                             "with the corrections applied. Repeatable")
+    parser.add_argument("--corrections", action="store_true",
+                        help="With --export: show each corrected reference next to the cited one")
     parser.add_argument("--debug", action="store_true",
                         help="Verbose progress logging on stderr")
     parser.add_argument("--check-update", action="store_true",
@@ -453,6 +434,21 @@ def build_check_parser(subparsers=None):
     return parser
 
 
+def _input_error(paper):
+    """Why ``--paper`` cannot be checked, or None. Local files and identifiers are told apart by the shared core."""
+    from refchecker.core import corpus
+    from refchecker.core.refchecker import resolve_input_spec
+    kind, value = corpus.detect_spec_type(paper)
+    if kind in (corpus.SPEC_DIRECTORY, corpus.SPEC_GLOB):
+        return f"{paper} is more than one paper; use academic-refchecker --paper {paper}"
+    if kind in (corpus.SPEC_FILE, corpus.SPEC_UNKNOWN):
+        try:
+            resolve_input_spec(paper)
+        except ValueError as exc:
+            return str(exc)
+    return None
+
+
 def _infer_source_type(paper: str):
     """Map a CLI ``--paper`` value to the (source_type, paper_source) pair used
     by ``ProgressRefChecker.check_paper`` — exactly the contract the web/API
@@ -461,336 +457,6 @@ def _infer_source_type(paper: str):
     if candidate.exists() and candidate.is_file():
         return "file", str(candidate)
     return "url", paper
-
-
-def _split_detector_keys(raw):
-    """Parse a ``--detectors key1,key2`` value into an ordered, de-duped list of
-    lowercased keys (drops empties; preserves first-seen order)."""
-    out = []
-    seen = set()
-    for tok in (raw or "").split(","):
-        k = tok.strip().lower()
-        if k.startswith("hf:"):
-            try:
-                from refchecker.ai_detection import hf_registry
-                k = hf_registry.normalize_key(k)
-            except Exception:  # noqa: BLE001 — reported as unknown below
-                pass
-        if k and k not in seen:
-            seen.add(k)
-            out.append(k)
-    return out
-
-
-def _resolve_selected_detectors(raw):
-    """Validate the ``--detectors`` selection against the live registry.
-
-    Returns the ordered list of selected keys to run. RAISES
-    :class:`DetectorSelectionError` (with the installed-vs-available rosters)
-    when a key is unknown or not currently installed — so the CLI never runs a
-    detector that would have to fabricate a number, and the user gets a clear
-    "installed vs available" message.
-
-    Honesty contract: only INSTALLED, runnable (Tier-1) detectors are accepted;
-    heavy Tier-2 detectors are not runnable in this build and are rejected with
-    the same clear roster.
-    """
-    keys = _split_detector_keys(raw)
-    if not keys:
-        return []
-
-    from refchecker.ai_detection import model_manager as mm
-
-    available = list(mm.all_detectors().keys())
-    installed = [k for k in available if mm.is_detector_installed(k)]
-
-    unknown = [k for k in keys if mm.get_detector(k) is None]
-    not_installed = [
-        k for k in keys
-        if k not in unknown and not mm.is_detector_installed(k)
-    ]
-    if unknown or not_installed:
-        parts = []
-        if unknown:
-            parts.append("unknown detector(s): " + ", ".join(unknown))
-        if not_installed:
-            parts.append("not installed: " + ", ".join(not_installed))
-        msg = (
-            "Cannot run --detectors — " + "; ".join(parts) + ". "
-            "Installed: " + (", ".join(installed) or "(none)") + ". "
-            "Available: " + ", ".join(available) + ". "
-            "Install one with --add-detector KEY (a registry key or "
-            "hf:<repo_id>) or from Settings → AI Detection (heavy Tier-2 "
-            "detectors are not runnable in this build)."
-        )
-        raise DetectorSelectionError(msg, installed=installed, available=available)
-    return keys
-
-
-def _detector_registry_listing():
-    """Build the registry roster (sorted: default first, then by tier) as a list
-    of JSON-able dicts with REAL size / tier / license / installed status and the
-    honest 'installable' flag for heavy Tier-2 detectors."""
-    from refchecker.ai_detection import model_manager as mm
-
-    rows = []
-    for key, entry in mm.all_detectors().items():
-        installable = bool(entry.get("installable"))
-        eff = mm.effective_threshold(key)
-        rows.append({
-            "legacy": bool(entry.get("legacy")),
-            "custom": bool(entry.get("custom")),
-            "revision": entry.get("revision"),
-            "calibrated": bool(eff["calibrated"]),
-            "threshold": eff["high"],
-            "threshold_source": eff["source"],
-            "threshold_fpr": eff["fpr"],
-            "key": key,
-            "label": entry.get("label", key),
-            "repo": entry.get("repo"),
-            "arch": entry.get("arch"),
-            "tier": entry.get("tier"),
-            "size_mb": entry.get("size_mb"),
-            "license": entry.get("license"),
-            "heavy": bool(entry.get("heavy")),
-            "installable": installable,
-            "installed": bool(mm.is_detector_installed(key)) if installable else False,
-            "default": key == mm.DEFAULT_DETECTOR,
-            "raid_note": entry.get("raid_note"),
-        })
-    rows.sort(key=lambda r: (not r["default"], r["tier"], r["key"]))
-    return rows
-
-
-def run_list_detectors(args):
-    """Handler for ``check --list-detectors``: print the detector registry and
-    exit. Honors ``--json``; needs no ``--paper``."""
-    try:
-        rows = _detector_registry_listing()
-    except Exception as e:  # noqa: BLE001
-        print(f"Error listing detectors: {e}", file=sys.stderr)
-        return 1
-
-    if getattr(args, "json", False):
-        json.dump({"detectors": rows}, sys.stdout, indent=2, ensure_ascii=False)
-        sys.stdout.write("\n")
-        return 0
-
-    print("AI-text detectors (install on demand — never bundled):")
-    print()
-    for r in rows:
-        if not r["installable"]:
-            state = "heavy / not runnable in this build (opt-in only)"
-        elif r["installed"]:
-            state = "INSTALLED"
-        else:
-            state = "available (not installed)"
-        flags = []
-        if r["default"]:
-            flags.append("default")
-        if r["heavy"]:
-            flags.append("heavy")
-        if r.get("legacy"):
-            flags.append("legacy")
-        if r.get("custom"):
-            flags.append("user-added")
-        suffix = f"  [{', '.join(flags)}]" if flags else ""
-        size = r.get("size_mb")
-        size_str = f"~{size} MB" if size else "size unknown"
-        print(f"  {r['key']}{suffix}")
-        print(f"      {r['label']} · tier {r['tier']} · {size_str} · {r['license']}")
-        print(f"      {state}")
-        if r["installable"]:
-            if r.get("calibrated"):
-                print(f"      high band at score >= {r['threshold']:.3f} "
-                      f"({r.get('threshold_source')})")
-            else:
-                print("      UNCALIBRATED — no low-false-positive operating point; "
-                      "band capped at medium")
-        if r.get("raid_note"):
-            print(f"      {r['raid_note']}")
-        print()
-    print("An uninstalled detector ABSTAINS — it never reports a fabricated number.")
-    print("'legacy' detectors were trained on older generators and are kept for "
-          "comparison only.")
-    print("Calibrate one on known-human text:  --calibrate-detector KEY --human-text PATH")
-    print("Run a subset with:  --ai-detection local --ai-detection-consent "
-          "--detectors key1,key2")
-    return 0
-
-
-def run_search_detectors(args):
-    """Handler for ``check --search-detectors QUERY``."""
-    from refchecker.ai_detection import hf_registry
-    try:
-        rows = hf_registry.search(args.search_detectors, limit=20)
-    except hf_registry.HFDetectorError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    if getattr(args, "json", False):
-        json.dump({"query": args.search_detectors, "results": rows}, sys.stdout,
-                  indent=2, ensure_ascii=False)
-        sys.stdout.write("\n")
-        return 0
-    if not rows:
-        print("No text-classification models matched.")
-        return 0
-    print("Hugging Face text-classification models (candidates only — a match is "
-          "not an endorsement, and many are not AI-text detectors):")
-    print()
-    for r in rows:
-        bits = [f"{r.get('downloads') or 0} downloads"]
-        if r.get("license"):
-            bits.append(str(r["license"]))
-        if r.get("gated"):
-            bits.append("gated")
-        if r.get("last_modified"):
-            bits.append("updated " + str(r["last_modified"])[:10])
-        print(f"  {r['key']}")
-        print(f"      {' · '.join(bits)}")
-    print()
-    print("Add one with:  --add-detector hf:<repo_id> [--ai-index N]")
-    return 0
-
-
-def _wait_for_detector(mm, key, json_mode):
-    """Block until detector ``key``'s background download finishes."""
-    import time
-    last = None
-    while True:
-        st = mm.detector_status(key)
-        if st.get("state") != "downloading":
-            return st
-        log = st.get("log") or []
-        line = log[-1] if log else None
-        if line and line != last and not json_mode:
-            sys.stderr.write(f"  {line}\n")
-            last = line
-        time.sleep(1.0)
-
-
-def run_add_detector(args):
-    """Handler for ``check --add-detector``: register (hf:) + install."""
-    from refchecker.ai_detection import hf_registry, model_manager as mm
-    spec = (args.add_detector or "").strip()
-    json_mode = bool(getattr(args, "json", False))
-    no_download = bool(getattr(args, "no_download", False))
-    if spec.lower() in mm.DETECTOR_REGISTRY:
-        key = spec.lower()
-    else:
-        try:
-            registered = hf_registry.register_custom(
-                spec, ai_index=args.ai_index, human_index=args.human_index)
-        except hf_registry.HFDetectorError as e:
-            if json_mode:
-                json.dump({"error": e.code, "message": str(e)}, sys.stdout, indent=2)
-                sys.stdout.write("\n")
-            else:
-                print(f"Error ({e.code}): {e}", file=sys.stderr)
-            return 1
-        key = str(registered["key"])
-        if not json_mode:
-            print(f"Registered {key} ({registered.get('arch')}, "
-                  f"~{registered.get('size_mb')} MB, license: {registered.get('license')}).")
-            print("  Not reviewed by RefChecker; uncalibrated (band capped at medium) "
-                  "until you run --calibrate-detector.")
-    status = mm.detector_status(key)
-    if not no_download:
-        if not json_mode:
-            sys.stderr.write(f"Downloading {key} ...\n")
-        started = mm.start_detector_download(key)
-        if started.get("state") == "downloading":
-            status = _wait_for_detector(mm, key, json_mode)
-        else:
-            status = {**mm.detector_status(key), **{k: v for k, v in started.items()
-                                                    if k in ("error", "message")}}
-    ok = bool(status.get("installed")) or no_download
-    if json_mode:
-        status = dict(status)
-        status.pop("log", None)
-        json.dump({"detector": status}, sys.stdout, indent=2, default=str)
-        sys.stdout.write("\n")
-    elif status.get("installed"):
-        print(f"Installed {key}. Run it with: --ai-detection local "
-              f"--ai-detection-consent --detectors {key}")
-    elif not ok:
-        msg = status.get("message") or status.get("error") or status.get("state")
-        print(f"Error: {key} was not installed ({msg}).", file=sys.stderr)
-        for line in (status.get("log") or [])[-5:]:
-            print(f"  {line}", file=sys.stderr)
-    return 0 if ok else 1
-
-
-def run_remove_detector(args):
-    """Handler for ``check --remove-detector KEY``."""
-    from refchecker.ai_detection import model_manager as mm
-    entry = mm.get_detector(args.remove_detector)
-    if not entry:
-        print(f"Error: unknown detector {args.remove_detector!r}.", file=sys.stderr)
-        return 1
-    key = str(entry["key"])
-    res = mm.remove_custom_detector(key) if entry.get("custom") else mm.delete_detector(key)
-    if getattr(args, "json", False):
-        res = dict(res)
-        res.pop("log", None)
-        json.dump({"detector": res}, sys.stdout, indent=2, default=str)
-        sys.stdout.write("\n")
-    else:
-        print(f"{key}: {res.get('message') or res.get('state')}")
-    return 1 if res.get("state") in ("error", "downloading") else 0
-
-
-def run_calibrate_detector(args):
-    """Handler for ``check --calibrate-detector KEY --human-text PATH``."""
-    from refchecker.ai_detection import calibration
-    paths = getattr(args, "human_text", None) or []
-    if not paths:
-        print("Error: --calibrate-detector needs --human-text PATH (known-human "
-              "text to measure the false-positive rate on).", file=sys.stderr)
-        return 1
-    json_mode = bool(getattr(args, "json", False))
-
-    def _progress(done, total):
-        if not json_mode and (done == total or done % 25 == 0):
-            sys.stderr.write(f"  scored {done}/{total} text windows\n")
-
-    try:
-        rec = calibration.calibrate_detector(args.calibrate_detector, paths,
-                                             progress=_progress)
-    except calibration.CalibrationError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except Exception as e:  # noqa: BLE001 — engine load / scoring failure
-        print(f"Error: calibration failed: {e}", file=sys.stderr)
-        return 1
-    if json_mode:
-        json.dump({"calibration": rec}, sys.stdout, indent=2, default=str)
-        sys.stdout.write("\n")
-        return 0
-    print(f"Calibrated {rec['detector']} on {rec['n_samples']} human {rec['unit']}s "
-          f"({rec['documents_read']} documents read).")
-    print(f"  Human scores: median {rec['human_score_median']:.3f}, "
-          f"max {rec['human_score_max']:.3f}")
-    print(f"  Threshold at 1% FPR:   {rec['threshold_fpr_1']:.4f}  "
-          "(now used as this detector's 'high' cut)")
-    t01 = rec.get("threshold_fpr_0_1")
-    if t01 is None:
-        print("  Threshold at 0.1% FPR: not estimable (needs >= 1000 samples)")
-    else:
-        print(f"  Threshold at 0.1% FPR: {t01:.4f}")
-    print("  These hold only for text like the corpus you supplied; they say "
-          "nothing about how much AI text the detector catches.")
-    return 0
-
-
-def run_clear_calibration(args):
-    """Handler for ``check --clear-calibration KEY``."""
-    from refchecker.ai_detection import calibration, model_manager as mm
-    entry = mm.get_detector(args.clear_calibration)
-    key = str(entry["key"]) if entry else str(args.clear_calibration).strip().lower()
-    removed = calibration.clear_calibration(key)
-    print(f"{key}: calibration removed." if removed else f"{key}: no stored calibration.")
-    return 0
 
 
 def _resolve_db_paths(args):
@@ -824,12 +490,24 @@ def _build_checker(args):
     db_paths = _resolve_db_paths(args)
     db_path = (db_paths or {}).get("s2") if db_paths else None
 
-    # Progress goes to stderr so stdout stays JSON-clean.
+    # Progress goes to stderr so stdout stays JSON-clean. The finished
+    # references are kept so Ctrl-C can still report them.
+    args._finished = finished = {}
+    show_steps = sys.stderr.isatty()
+
     async def progress_callback(event_type, data):
+        data = data if isinstance(data, dict) else {}
+        if event_type == "reference_result" and data.get("index"):
+            finished[data["index"]] = data
+        elif event_type == "references_extracted":
+            args._expected = data.get("total_refs")
+        message = data.get("message") or ""
         if args.debug:
-            msg = data.get("message") if isinstance(data, dict) else ""
-            sys.stderr.write(f"[{event_type}] {msg or ''}\n")
-            sys.stderr.flush()
+            print(f"[{event_type}] {message}", file=sys.stderr, flush=True)
+        elif event_type == "error":
+            args._reported = message
+        elif show_steps and event_type in ("extracting", "progress") and message:
+            print(message, file=sys.stderr, flush=True)
 
     ai_enabled = args.ai_detection is not None
     detection_mode = "both" if ai_enabled else "references"
@@ -861,7 +539,7 @@ def _build_checker(args):
             login_interactive("local")
             hallucination_api_key = get_access_token("local")
 
-    return ProgressRefChecker(
+    checker = ProgressRefChecker(
         llm_provider=args.llm_provider,
         llm_model=args.llm_model,
         api_key=extraction_api_key,
@@ -891,17 +569,30 @@ def _build_checker(args):
         provenance_metadata=bool(getattr(args, "provenance_metadata", False)),
         chatbot_traces=bool(getattr(args, "chatbot_traces", False)),
         openai_provenance=bool(getattr(args, "openai_provenance", False)),
-        openai_provenance_api_key=(
-            (getattr(args, "openai_provenance_key", None) or os.environ.get("OPENAI_API_KEY"))
-            if getattr(args, "openai_provenance", False) else None),
+        openai_provenance_api_key=openai_key(args),
         detection_mode=detection_mode,
         enrich_enabled=(not args.no_enrich),
         extra_sources=args.extra_sources,
     )
+    if not args.no_llm and getattr(checker, "llm", True) is None:
+        print(f"Note: no usable {args.llm_provider} API key, so the references are read without a language model. "
+              "Set the provider's key (or --llm-api-key), or pass --no-llm to hide this note.", file=sys.stderr)
+    if args.check_hallucinations and not getattr(checker.hallucination_verifier, "available", False):
+        raise CheckOptionError("--check-hallucinations needs an API key for "
+                               f"{args.hallucination_provider or args.llm_provider} "
+                               "(--hallucination-api-key, --llm-api-key or its environment variable)")
+    return checker
 
 
 def _references_of(result):
     return result.get("references") or []
+
+
+def _paper_title(result, source_type, paper_source, args):
+    title = result.get("paper_title")
+    if source_type == "file" and title in (None, "", "Unknown Paper"):
+        return "Standard input" if getattr(args, "_from_stdin", False) else Path(paper_source).name
+    return title
 
 
 async def _analyze_paper(args):
@@ -910,24 +601,12 @@ async def _analyze_paper(args):
     Each extra analysis calls the SAME backend function the web/API endpoints
     call, on the references / paper text produced by this run.
     """
-    if args.ai_detection is not None and not args.ai_detection_consent:
-        raise ConsentRequiredError(
-            "--ai-detection requires the explicit --ai-detection-consent flag "
-            "(AI-text detection is opt-in and advisory only)."
-        )
-
-    # Resolve + validate the multi-detector selection against the live registry
-    # (raises DetectorSelectionError listing installed vs available on a miss).
-    # ``--detectors`` only applies to the local backend; warn but don't fail if
-    # paired with a different backend so the run still proceeds honestly.
-    selected = _resolve_selected_detectors(getattr(args, "detectors", None))
-    if selected and args.ai_detection != "local":
-        sys.stderr.write(
-            "Note: --detectors only applies to --ai-detection local; "
-            "ignoring the multi-detector selection for this run.\n"
-        )
-        selected = []
-    args._selected_detectors = selected
+    try:
+        prepare_ai_checks(args)
+    except (ConsentRequiredError, DetectorSelectionError):
+        raise
+    except ValueError as e:
+        raise CheckOptionError(str(e)) from e
 
     source_type, paper_source = _infer_source_type(args.paper)
 
@@ -946,7 +625,7 @@ async def _analyze_paper(args):
     refs = _references_of(result)
 
     output = {
-        "paper_title": result.get("paper_title"),
+        "paper_title": _paper_title(result, source_type, paper_source, args),
         "paper_source": result.get("paper_source") or paper_source,
         "source_type": source_type,
         "extraction_method": result.get("extraction_method"),
@@ -954,6 +633,9 @@ async def _analyze_paper(args):
         "summary": result.get("summary", {}),
         "references": refs,
     }
+    for key in ("extraction_status", "extraction_failure_reason"):
+        if result.get(key):
+            output[key] = result[key]
     if "ai_detection" in result:
         output["ai_detection"] = result.get("ai_detection")
     if "watermark" in result:
@@ -969,8 +651,8 @@ async def _analyze_paper(args):
                     from backend.refchecker_wrapper import _extract_pdf_text_cli_style
                     paper_text = _extract_pdf_text_cli_style(paper_source, None)
                 else:
-                    with open(paper_source, "r", encoding="utf-8", errors="replace") as fh:
-                        paper_text = fh.read()
+                    from refchecker.utils.text_files import read_text_file
+                    paper_text = read_text_file(paper_source)
             except Exception:
                 paper_text = ""
         output["citation_order"] = inline_citation_report(paper_text or "", refs)
@@ -1021,9 +703,38 @@ def _run_claim_check(job, args, output):
         job.close()
 
 
+_STATUS_LINES = (
+    ("hallucination", "Likely hallucinated"), ("error", "Errors"), ("warning", "Warnings"), ("unverified", "Unverified"),
+)
+
+
+def _print_flagged_references(output):
+    """What to look at, most serious first, each reference once under its status."""
+    from backend.reference_status import effective_reference_status
+    by_status = {}
+    for ref in output.get("references") or []:
+        by_status.setdefault(effective_reference_status(ref), []).append(ref)
+    for status, heading in _STATUS_LINES:
+        refs = by_status.get(status) or []
+        if not refs:
+            continue
+        print(f"\n{heading}")
+        for ref in refs:
+            print(f"  [{ref.get('index')}] {ref.get('title') or ref.get('cited_url') or 'Untitled reference'}")
+            findings = [*(ref.get("errors") or []), *(ref.get("warnings") or [])]
+            if status == "hallucination":
+                findings.insert(0, {"error_details": (ref.get("hallucination_assessment") or {}).get("explanation")})
+            for finding in findings:
+                detail = finding.get("error_details") or finding.get("warning_details") or ""
+                for number, line in enumerate(str(detail).strip().splitlines()):
+                    print(f"      {'- ' if number == 0 else '  '}{line.strip()}")
+
+
 def _print_human_report(output):
     """Print a concise human-readable report to stdout."""
     s = output.get("summary", {}) or {}
+    if output.get("interrupted"):
+        print("INTERRUPTED: this report covers only the references checked so far.\n")
     title = output.get("paper_title") or "(unknown title)"
     print(f"Paper: {title}")
     print(f"Source: {output.get('paper_source')} [{output.get('source_type')}]")
@@ -1040,6 +751,7 @@ def _print_human_report(output):
     for number, ref in enumerate(output.get("references") or [], 1):
         if ref.get("repeats_reference"):
             print(f"  Reference {number} lists the same work as reference {ref['repeats_reference']}: {ref.get('title') or ''}")
+    _print_flagged_references(output)
 
     co = output.get("citation_order")
     if co is not None:
@@ -1069,118 +781,17 @@ def _print_human_report(output):
         if sg.get("note"):
             print(f"  note: {sg['note']}")
 
-    wm = output.get("watermark")
-    if isinstance(wm, dict):
-        from refchecker.watermark import summary_lines
-        print()
-        print("AI marks and chatbot traces (advisory)")
-        for line in summary_lines(wm):
-            print(f"  {line}")
-
-    ai = output.get("ai_detection")
-    if ai is not None and isinstance(ai, dict):
-        print()
-        band = ai.get("band") or ai.get("label") or "n/a"
-        score = ai.get("overall_score", ai.get("score"))
-        print(f"AI-text detection (advisory): band={band} score={score} "
-              f"backend={ai.get('backend_used') or ai.get('backend')}")
-        if ai.get("summary"):
-            print(f"  {ai['summary']}")
-        from refchecker.ai_detection.base import abstain_note
-        if abstain_note(ai):
-            print(f"  {abstain_note(ai)}")
-        if ai.get("calibrated") is False and str(ai.get("backend_used") or "").startswith("local"):
-            capped = " — band capped at medium" if ai.get("band_capped") else ""
-            print(f"  UNCALIBRATED detector ({ai.get('detector_key') or 'local'}): "
-                  f"no low-false-positive operating point{capped}.")
-        elif ai.get("calibrated") and ai.get("threshold_source"):
-            print(f"  high band at score >= {ai.get('high_threshold')} "
-                  f"({ai.get('threshold_source')})")
-        # Multi-detector compare (R61): show each detector's OWN verdict — no
-        # synthetic ensemble; an uninstalled detector shows no score.
-        multi = ai.get("multi")
-        if isinstance(multi, dict) and multi.get("detectors"):
-            print("  Detectors compared (each verdict shown honestly):")
-            for d in multi.get("detectors") or []:
-                dscore_raw = d.get("overall_score", d.get("score"))
-                dscore = dscore_raw if dscore_raw is not None else "—"
-                dband = d.get("band") or "n/a"
-                cal = "" if d.get("calibrated") or dscore_raw is None \
-                    else " [uncalibrated, capped at medium]"
-                print(f"    - {d.get('key')}: band={dband} score={dscore}{cal}")
-            comp = multi.get("comparison") or {}
-            if comp.get("band_agreement") is not None:
-                agree = "agree" if comp.get("band_agreement") else "DISAGREE"
-                print(f"    (document-band: {agree})")
-
-
-def run_watermark_admin(args):
-    """Paper-less watermark commands: list providers, save or remove a profile."""
-    from refchecker import watermark
-    from refchecker.watermark import profiles, providers
-
-    if getattr(args, "save_watermark_profile", None):
-        try:
-            with open(os.path.expanduser(args.save_watermark_profile), "r", encoding="utf-8") as fh:
-                view = profiles.save_profile(json.load(fh))
-        except (OSError, ValueError) as e:  # ProfileError is a ValueError
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-        print(f"Stored watermark profile '{view['name']}' "
-              f"({view['depth']} keys, fingerprint {view['fingerprint']}).")
-        return 0
-
-    if getattr(args, "remove_watermark_profile", None):
-        try:
-            removed = profiles.delete_profile(args.remove_watermark_profile)
-        except profiles.ProfileError as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-        if not removed:
-            print(f"Error: no stored watermark profile named "
-                  f"'{args.remove_watermark_profile}'.", file=sys.stderr)
-            return 1
-        print(f"Removed watermark profile '{args.remove_watermark_profile}'.")
-        return 0
-
-    payload = {"providers": providers.list_providers(),
-               "cannot_check": providers.list_cannot_check(),
-               "profiles": profiles.list_profiles(),
-               "disclaimer": watermark.DISCLAIMER}
-    if getattr(args, "json", False):
-        json.dump(payload, sys.stdout, indent=2, ensure_ascii=False)
-        sys.stdout.write("\n")
-        return 0
-    print("Watermark checks that can run")
-    for p in payload["providers"]:
-        print(f"  {p['key']:<16} {p['label']}")
-        print(f"      {p['description']}")
-    print()
-    print("Cannot be checked, and why")
-    for row in payload["cannot_check"]:
-        print(f"  {row['label']}")
-        print(f"      {row['reason']}")
-        print(f"      {row['link_label']}: {row['link']}")
-    print()
-    if payload["profiles"]:
-        print("Stored key profiles (use with --watermark-profile NAME)")
-        for v in payload["profiles"]:
-            print(f"  {v['name']}: tokenizer={v['tokenizer']} keys={v['depth']} "
-                  f"ngram_len={v['ngram_len']} fingerprint={v['fingerprint']}")
-    else:
-        print("No stored key profiles. Add one with --save-watermark-profile PATH, "
-              "or pass a profile file to --watermark-profile.")
-    print()
-    print(payload["disclaimer"])
-    return 0
+    from refchecker.core.ai_checks import report_lines
+    for line in report_lines(output):
+        print(line)
 
 
 def run_check(args):
     """Handler for the ``check`` subcommand."""
-    if (getattr(args, "list_watermark_providers", False)
-            or getattr(args, "save_watermark_profile", None)
-            or getattr(args, "remove_watermark_profile", None)):
-        return run_watermark_admin(args)
+    # Detector registry and watermark profiles: no paper, no pipeline.
+    ai_code = run_ai_command(args)
+    if ai_code is not None:
+        return ai_code
 
     if getattr(args, "check_update", False):
         from refchecker.__version__ import __version__
@@ -1190,20 +801,6 @@ def run_check(args):
     if getattr(args, "crash_reports", False):
         from refchecker.utils.crash_report import run_list_command
         return run_list_command()
-
-    # Registry-only query: no paper, no pipeline. Honors --json.
-    if getattr(args, "list_detectors", False):
-        return run_list_detectors(args)
-    if getattr(args, "search_detectors", None):
-        return run_search_detectors(args)
-    if getattr(args, "add_detector", None):
-        return run_add_detector(args)
-    if getattr(args, "remove_detector", None):
-        return run_remove_detector(args)
-    if getattr(args, "calibrate_detector", None):
-        return run_calibrate_detector(args)
-    if getattr(args, "clear_calibration", None):
-        return run_clear_calibration(args)
 
     # Live model list from the shared core (same function the web app calls).
     if getattr(args, "list_models", None) is not None:
@@ -1216,41 +813,155 @@ def run_check(args):
             as_json=bool(getattr(args, "json", False)),
         )
 
-    if not getattr(args, "paper", None):
-        print("Error: --paper is required (or use --list-detectors / --list-models).", file=sys.stderr)
-        return 1
-
+    problem = _prepare_check(args)
+    if problem:
+        return _failed(args, problem, EXIT_CODE_ERROR)
     _print_update_notice()
 
     from refchecker.claims.runner import ClaimCheckError
+    exit_code = EXIT_CODE_OK
     try:
-        claim_check = _claim_check_job(args)
-        output = asyncio.run(_analyze_paper(args))
-        if claim_check is not None:
-            _run_claim_check(claim_check, args, output)
-    except ConsentRequiredError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except (DetectorSelectionError, ClaimCheckError) as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except KeyboardInterrupt:
-        print("\nInterrupted.", file=sys.stderr)
-        return 130
+        # Anything a library prints belongs on stderr: stdout holds the result only.
+        with contextlib.redirect_stdout(sys.stderr):
+            claim_check = _claim_check_job(args)
+            try:
+                output = asyncio.run(_analyze_paper(args))
+                if claim_check is not None and _references_of(output):
+                    _run_claim_check(claim_check, args, output)
+            except KeyboardInterrupt:
+                output = _partial_output(args)
+                exit_code = EXIT_CODE_INTERRUPTED
+        if output is None:
+            return _failed(args, "interrupted before any reference was checked", EXIT_CODE_INTERRUPTED)
+        if output.get("extraction_status") == EXTRACTION_FAILED_STATUS:
+            exit_code = EXIT_CODE_EXTRACTION_FAILED
+        exports = [(path, _render_export(args, output, path)) for path in args.export or []]
+    except (ConsentRequiredError, CheckOptionError, DetectorSelectionError, ClaimCheckError) as e:
+        return _failed(args, e, EXIT_CODE_ERROR)
+    except (ValueError, OSError) as e:
+        # The paper itself could not be fetched or read: the same exit code as academic-refchecker.
+        return _failed(args, getattr(args, "_reported", None) or e, EXIT_CODE_EXTRACTION_FAILED)
+    except ModuleNotFoundError as e:
+        return _failed(args, f"the {e.name} package is not installed. "
+                             "Install it with: pip install 'academic-refchecker[webui]'", EXIT_CODE_ERROR)
     except Exception as e:  # noqa: BLE001
-        print(f"Error during check: {e}", file=sys.stderr)
         # Same shared crash report + one-line notice as academic-refchecker.
         from refchecker.utils.crash_report import print_crash_notice, record_crash
-        from refchecker.utils.extraction_status import EXIT_CODE_ERROR
         print_crash_notice(record_crash(e, source="cli"))
-        return EXIT_CODE_ERROR
+        return _failed(args, f"the check stopped: {e}", EXIT_CODE_ERROR)
 
     if args.json:
         json.dump(output, sys.stdout, indent=2, default=str, ensure_ascii=False)
         sys.stdout.write("\n")
     else:
         _print_human_report(output)
-    return 0
+    if exit_code == EXIT_CODE_EXTRACTION_FAILED:
+        print_error(output.get("extraction_failure_reason") or "no references could be read from the paper")
+    for path, content in exports:
+        try:
+            write_file_atomically(path, lambda handle, data=content: handle.write(data),
+                                  binary=isinstance(content, bytes))
+        except OSError as e:
+            print_error(f"could not write {path}: {e.strerror or e}")
+            return EXIT_CODE_ERROR
+        print(f"Written: {path}", file=sys.stderr)
+    if exit_code == EXIT_CODE_INTERRUPTED:
+        print("Interrupted.", file=sys.stderr)
+    return exit_code
+
+
+_EXPORT_FORMATS = {".html": "html", ".htm": "html", ".md": "md", ".pdf": "pdf", ".docx": "docx",
+                   ".json": "json", ".bib": "bibtex"}
+
+
+def _prepare_check(args):
+    """Validate the options and set up logging. Returns an error message, or None."""
+    from refchecker.core.refchecker import setup_logging
+    setup_logging(console_level=logging.INFO if args.debug else logging.ERROR)
+    if not args.debug:
+        # The check reports its own failure once, in plain words.
+        logging.getLogger("backend.refchecker_wrapper").setLevel(logging.CRITICAL)
+    if not args.paper:
+        return "nothing to check: give --paper (refchecker-webui check --help shows examples)"
+    if args.no_llm and (args.hallucination_provider or args.check_hallucinations):
+        if not args.hallucination_provider:
+            return "--check-hallucinations with --no-llm needs --hallucination-provider"
+    if args.corrections and not args.export:
+        return "--corrections has no effect without --export"
+    problem = (None if args.no_llm else provider_package_error(args.llm_provider)) \
+        or provider_package_error(args.hallucination_provider) or database_path_error(args)
+    if problem:
+        return problem
+    for path in args.export or []:
+        if os.path.splitext(path)[1].lower() not in _EXPORT_FORMATS:
+            return f"--export {path}: the name must end in {', '.join(_EXPORT_FORMATS)}"
+        problem = output_path_error(path)
+        if problem:
+            return problem
+    if args.paper == "-":
+        try:
+            args.paper = save_stdin_document()
+        except (OSError, ValueError) as e:
+            return str(e)
+        args._from_stdin = True
+    for option, variable in (("contact_email", "REFCHECKER_CONTACT_EMAIL"), ("ncbi_api_key", "NCBI_API_KEY"),
+                             ("s2_rps", "REFCHECKER_S2_RPS"), ("s2_max_attempts", "REFCHECKER_S2_MAX_ATTEMPTS")):
+        if getattr(args, option):
+            os.environ[variable] = str(getattr(args, option))
+    return _input_error(args.paper)
+
+
+def _failed(args, message, exit_code):
+    """Report a run without a result on stderr and, with --json, as the JSON document."""
+    print_error(message)
+    if args.json:
+        json.dump({"error": str(message), "exit_code": exit_code}, sys.stdout, indent=2, ensure_ascii=False)
+        sys.stdout.write("\n")
+    return exit_code
+
+
+def _partial_output(args):
+    """The result of an interrupted check: the references that were finished, or None."""
+    from backend.reference_status import effective_reference_status
+    finished = getattr(args, "_finished", None) or {}
+    references = [finished[index] for index in sorted(finished)
+                  if effective_reference_status(finished[index]) not in ("pending", "checking", "unchecked")]
+    if not references:
+        return None
+    statuses = [effective_reference_status(ref) for ref in references]
+    source_type, paper_source = _infer_source_type(args.paper)
+    return {
+        "paper_title": _paper_title({}, source_type, paper_source, args),
+        "paper_source": paper_source,
+        "source_type": source_type,
+        "interrupted": True,
+        "summary": {
+            "total_refs": getattr(args, "_expected", None) or len(references),
+            "processed_refs": len(references),
+            "errors_count": sum(len(ref.get("errors") or []) for ref in references),
+            "warnings_count": sum(len(ref.get("warnings") or []) for ref in references),
+            "suggestions_count": sum(len(ref.get("suggestions") or []) for ref in references),
+            "unverified_count": statuses.count("unverified"),
+            "hallucination_count": statuses.count("hallucination"),
+            "verified_count": statuses.count("verified") + statuses.count("suggestion"),
+        },
+        "references": references,
+    }
+
+
+def _render_export(args, output, path):
+    """The content of one ``--export`` file, from the web app's own export code."""
+    from backend import export
+    form = _EXPORT_FORMATS[os.path.splitext(path)[1].lower()]
+    if form == "json":
+        return json.dumps(output, indent=2, default=str, ensure_ascii=False) + "\n"
+    if form == "bibtex":
+        rows = export.serialize_reference_list(_references_of(output), form)
+        return "\n\n".join(row["formatted"] for row in rows) + "\n"
+    try:
+        return export.render_export(output, form, corrections=args.corrections)[0]
+    except export.PdfEngineUnavailableError as e:
+        raise CheckOptionError(str(e)) from e
 
 
 # ----------------------------------------------------------------------------
@@ -1258,11 +969,12 @@ def run_check(args):
 # ----------------------------------------------------------------------------
 
 def build_parser():
-    parser = argparse.ArgumentParser(
+    parser = CliParser(
         prog="refchecker-webui",
         description="RefChecker backend: serve the Web UI/API, or check a paper from the CLI.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    _add_version(parser)
     subparsers = parser.add_subparsers(dest="command")
     build_serve_parser(subparsers)
     build_check_parser(subparsers)
@@ -1280,8 +992,13 @@ def parse_args(argv=None):
         argv = sys.argv[1:]
     known_subcommands = {"serve", "check"}
     first_positional = next((a for a in argv if not a.startswith("-")), None)
-    wants_help = "-h" in argv or "--help" in argv
+    wants_help = "-h" in argv or "--help" in argv or "--version" in argv
 
+    if argv and argv[0] == "check":
+        # On its own, so an unknown option points to the help of ``check``.
+        args = build_check_parser().parse_args(argv[1:])
+        args.command = "check"
+        return args
     if first_positional in known_subcommands or wants_help:
         parser = build_parser()
         args = parser.parse_args(argv)
@@ -1315,10 +1032,13 @@ def main():
     except Exception:  # noqa: BLE001
         pass
     handler = getattr(args, "_handler", run_serve)
-    rc = handler(args)
-    if rc:
-        sys.exit(rc)
+    return handler(args) or 0
+
+
+def run():
+    """Entry point of the ``refchecker-webui`` command."""
+    leave(main())
 
 
 if __name__ == "__main__":
-    main()
+    run()

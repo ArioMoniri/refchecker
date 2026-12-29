@@ -80,10 +80,14 @@ def cache_key_for_spec(input_spec: str) -> str:
     if re.match(r'^\d{4}\.\d{4,5}(v\d+)?$', spec):
         return f"arxiv_{spec}"
 
-    # Local file — use basename + content hash if file exists
+    # Local file: basename + hash of its content, so an edited file is read again
     expanded = os.path.expanduser(spec)
     if os.path.isfile(expanded):
-        file_hash = hashlib.sha256(expanded.encode()).hexdigest()[:16]
+        try:
+            with open(expanded, 'rb') as handle:
+                file_hash = hashlib.sha256(handle.read()).hexdigest()[:16]
+        except OSError:
+            file_hash = hashlib.sha256(expanded.encode()).hexdigest()[:16]
         base = os.path.splitext(os.path.basename(expanded))[0]
         # Sanitise the basename for filesystem safety
         safe = re.sub(r'[^\w\-.]', '_', base)[:60]

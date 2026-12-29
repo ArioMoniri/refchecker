@@ -107,7 +107,7 @@ def test_parse_references_bulk_records_missing_llm_diagnostic():
 
     assert references == []
     assert checker.fatal_error is True
-    assert 'no LLM extractor is configured' in checker.fatal_error_message
+    assert 'configure an LLM provider (--llm-provider)' in checker.fatal_error_message
 
 
 def test_extract_bibliography_bulk_records_missing_section_diagnostic():
