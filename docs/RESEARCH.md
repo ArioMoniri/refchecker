@@ -340,10 +340,56 @@ recorded in the manifest.
 
 ### Resuming
 
-Rows are appended and synced to disk after every paper, and progress is kept
-in `PREFIX.checkpoint.jsonl`. After a crash or Ctrl-C, run the same command
-again. Finished papers are skipped, the paper in flight is redone, and rows
-from a half-written paper are removed first, so no reference is counted twice.
+Run the same command again after a stop, a crash or a kill. Finished papers
+(`PREFIX.checkpoint.jsonl`) are skipped. Unfinished papers go on where they
+were: every reference is saved in `PREFIX.partial.jsonl` as soon as it is
+looked up, so only the references being looked up at that moment are looked up
+again (with the defaults at most 36: 6 papers with `--max-workers` 6 each). The files of a resumed run are the same as those of a run that was
+never stopped, apart from times and the order in which sources answered. A row
+keeps the time of its lookup (`checked_at`).
+
+A saved reference is used only when nothing that could change its result has
+changed: the reference list of the paper, the verification logic version, the
+model, the sources, the rule for "not found" and the local databases.
+Otherwise it is looked up again, and the run says how many were. Options for speed
+and output (`--max-workers`, `--s2-rps`, `--s2-max-attempts`, `--report-file`)
+and the choice of papers can change. Papers that are finished keep their rows
+whatever changed; use a new PREFIX to check them again.
+
+The reference list itself is fetched or read again on resume. When a language
+model reads it from a PDF, add `--cache DIR`: a model can give a slightly
+different list the second time, and then the paper starts again.
+
+`PREFIX.partial.jsonl` is deleted when the run is complete. Lists checked with
+`--report-file` and no `--research-export` resume in the same way.
+
+### Stopping a run
+
+| How | What happens | Exit code |
+|---|---|---|
+| `--max-runtime 2h` | No new reference is started once the time is up, counted from the start of the command. References being looked up get up to 8 seconds, then everything is saved. | 4 |
+| SIGTERM (`kill`, a batch system, `docker stop`) | The same. | 4 |
+| A second SIGTERM, or Ctrl-C | The run ends at once. References already looked up are saved. | 130 |
+| SIGKILL, power loss | The same command resumes all the same. | none |
+
+The tables and the summary are then written for the papers finished so far,
+which can take some seconds for a large export, so set `--max-runtime` a few
+minutes below the limit of the machine. `TIME` is written as `2h`, `90m`,
+`1h30m` or `45s`; a plain number is minutes. To run until a list is done on a
+machine that limits job time, start the same command while it returns 4:
+
+```bash
+until academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit --max-runtime 110m
+      [ $? -ne 4 ]; do sleep 5; done
+```
+
+Windows does not deliver SIGTERM: ending the program from the Task Manager or
+with `taskkill /F` is a kill. Use `--max-runtime`, or press Ctrl-Break, which
+stops like SIGTERM does elsewhere. A check of one paper without
+`--research-export` cannot be resumed; the same signals end it like Ctrl-C,
+with exit code 4, and what was checked is printed and saved.
+
+### Retrying failures
 
 Failed papers are not retried on a plain resume. Add `--retry-failed` to run
 them again, for example after an outage. It re-runs every paper with status
@@ -391,11 +437,40 @@ that still hold a failed answer.
 academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit --retry-indeterminate
 ```
 
-Progress goes to stderr, one line per finished paper with an ETA:
+### Progress
+
+Progress goes to stderr: a line per finished paper, and at least one a minute
+while long lists are being checked.
 
 ```
-[refchecker] 412/2000 papers  failed=9 no_refs=2 refs=15873 elapsed 5120s eta 5h28m51s
+[refchecker] 412/2000 papers  failed=9 no_refs=2 refs=15873/16210 rate_limited=14 elapsed 5120s eta 5h28m51s
 ```
+
+- `refs` gives references done and references known, over all sessions of the
+  run. The list of a paper is known once the paper is started, so the second
+  number grows until the last papers begin.
+- `rate_limited` counts requests of this session that a source refused because
+  of its rate limit.
+- `eta` follows from the references per second of the last 10 minutes. Papers
+  not started yet count with the average length of the lists so far. It appears
+  once 20 references were looked up in the session.
+
+### Progress without results
+
+`--progress-only` is for blinded studies: whoever runs the check sees how far
+it is, and nothing about what it found. The screen, both stdout and stderr,
+shows papers, references, failed papers with the reason, rate limits and the
+time left. It does not show errors, warnings, unverified or flagged
+references, retractions, repeated entries, results of the citation and AI-text
+checks, titles of cited works, failed lookups per source, or the number of
+flagged references in a validation sample.
+
+**It hides nothing in the files.** The export, the report and the summary are
+complete, and so is the validation key: keep them from whoever must stay
+blinded. For the same reason the option needs `--research-export`,
+`--report-file` or `--output-file`, and it cannot be combined with `--json` or
+`--debug`. In the web UI and desktop app, tick **Show progress only**; **Show
+findings** on the finished run ends the blinding.
 
 ## 3. Read the outputs
 
@@ -407,7 +482,8 @@ Progress goes to stderr, one line per finished paper with an ETA:
 | `PREFIX.summary.csv` | The venue/year table. |
 | `PREFIX.journals.csv` | Per journal: how many references give a place that can be looked up, which fields are missing, and what the lookups found. See [Cited page and DOI](#cited-page-and-doi). |
 | `PREFIX.manifest.json` | Tool version, git SHA, options, thresholds, model ids, seed, input hash, sessions, API call counts, LLM usage. |
-| `PREFIX.checkpoint.jsonl` | Resume state. Keep it with the outputs. |
+| `PREFIX.checkpoint.jsonl` | Resume state: finished papers. Keep it with the outputs. |
+| `PREFIX.partial.jsonl` | Resume state: single references. Only there until the run is complete. |
 
 The summary reports every rate over two denominators: all references, and
 academic-paper-like references (`reference_type` of `paper` or `thesis`). It
@@ -627,7 +703,8 @@ git in a source checkout), `status`, `deterministic_no_llm`, `model_ids`,
 `seed`, `input_list_sha256`, `input_count`, `structured_sources`, `extra_sources`,
 `thresholds`, `config` (credentials replaced by `<set>`), `counts`,
 `excluded_or_qualified_references`, and `sessions`. Each session has start and
-end time, status, exit code, papers resumed and processed, API call counts per
+end time, status (`stopped` and a `stop_reason` after SIGTERM or `--max-runtime`), exit code, papers resumed and
+processed, `references_reused` (saved references of unfinished papers), API call counts per
 source (including `pubmed`) and LLM usage, and the `tool_version` and
 `git_sha` that ran it, so a run resumed with a newer version shows which
 rows each version wrote. While a run is going, the manifest is rewritten
@@ -792,7 +869,8 @@ academic-like denominator uses it. Check it in the validation sample.
 | 1 | Configuration, start-up or other fatal error. |
 | 2 | The run finished and some papers, but not all, are not `ok`. See `papers.csv`. Only with `--research-export`. |
 | 3 | No paper yielded references: a single paper whose bibliography could not be extracted, or a list in which every paper failed. |
-| 130 | Interrupted. Outputs so far are valid; rerun to resume. |
+| 4 | Stopped by SIGTERM or `--max-runtime`. What was checked is saved; the same command resumes. |
+| 130 | Interrupted with Ctrl-C or a second signal. What was checked is saved; the same command resumes. |
 
 The codes are the same for every way of running the checker. Without
 `--research-export` there is no per-paper table, so a list in which only some
@@ -945,7 +1023,7 @@ Everything in this guide is also available in the web UI and the desktop app:
   (deterministic no-LLM mode, structured sources, not-found minimum sources,
   sample N with a stratify column and seed, retry failed papers, contact
   e-mail and NCBI key). Progress streams live; **Stop** keeps every finished
-  paper and **Resume** continues the run, like re-running the CLI command.
+  paper and every reference already checked, and **Resume** continues the run, like re-running the CLI command.
 - **Download the export** from **Research & Benchmark** in the sidebar:
   `references.csv`/`.jsonl`, `papers.csv`, `summary.json`/`.csv` and
   `manifest.json`.
