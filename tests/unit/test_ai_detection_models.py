@@ -590,6 +590,40 @@ def test_single_logit_classifier_uses_a_sigmoid(tmp_path):
     assert eng.score(_TEXT) == pytest.approx(expected, abs=1e-5)
 
 
+def test_two_class_built_ins_with_unnamed_classes_state_which_one_is_ai():
+    """Their configs do not name the classes, so without this they install and
+    then refuse every text."""
+    assert mm.DETECTOR_REGISTRY["e5-small-lora"]["ai_index"] == 1
+    assert mm.DETECTOR_REGISTRY["mage"]["ai_index"] == 0
+
+
+def test_superannotate_checkpoint_without_a_model_type_loads(tmp_path):
+    """The repo ships its own small config and one linear layer on the first
+    token, which AutoModel does not recognise."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    from safetensors.torch import save_file
+    torch.manual_seed(0)
+    vocab = {t: i for i, t in enumerate(["<s>", "<pad>", "</s>", "<unk>", "w", "a", "b", "\u0120", "<mask>"])}
+    (tmp_path / "vocab.json").write_text(json.dumps(vocab), encoding="utf-8")
+    (tmp_path / "merges.txt").write_text("#version: 0.2\n", encoding="utf-8")
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"pretrain_checkpoint": "FacebookAI/roberta-large", "num_labels": 1, "id2label": {"0": "GENERATED"}}))
+    encoder = transformers.RobertaModel(transformers.RobertaConfig(
+        vocab_size=len(vocab), hidden_size=64, num_hidden_layers=2, num_attention_heads=1,
+        intermediate_size=96, max_position_embeddings=66, type_vocab_size=1), add_pooling_layer=False).eval()
+    dense = torch.nn.Linear(64, 1)
+    save_file({**{f"roberta.{k}": v.contiguous() for k, v in encoder.state_dict().items() if "position_ids" not in k},
+               "dense.weight": dense.weight.detach(), "dense.bias": dense.bias.detach()},
+              str(tmp_path / "model.safetensors"))
+    eng = local_backend._build_engine_at(str(tmp_path), "sequence_classification", {"max_tokens": 512})
+    enc = eng.tokenizer("wab ab wa", return_tensors="pt")
+    with torch.no_grad():
+        expected = torch.sigmoid(dense(encoder(**enc)[0][:, 0, :])).item()
+    assert eng.score("wab ab wa") == pytest.approx(expected, abs=1e-5)
+    assert eng._max_tokens == 64
+
+
 # ── Service adapters (mocked HTTP) ─────────────────────────────────────────
 
 def _resp(body, status=200):

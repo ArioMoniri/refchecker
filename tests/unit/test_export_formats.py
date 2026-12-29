@@ -325,6 +325,38 @@ def test_disclaimer_present_in_pdf_html_high_band():
     assert "Advisory signal only" in pdf_html
 
 
+def _ai_texts(check):
+    m = export._model(check, corrections=False, sections=set(export.ALL_SECTIONS))
+    docx = zipfile.ZipFile(io.BytesIO(export.render_check_to_docx(check))).read("word/document.xml").decode("utf-8")
+    return (export.serialize_check_to_html(check), export.serialize_check_to_markdown(check),
+            export._pdf_html_for_model(m), docx)
+
+
+def test_scores_are_not_labelled_as_authorship():
+    html, md = _ai_texts(_ai_check("high"))[:2]
+    assert "High scores 80%" in html and "high scores 80%" in md
+    assert "Human 5%" not in html + md
+
+
+def test_every_format_lists_each_detector_that_ran():
+    check = _ai_check("medium")
+    check["ai_detection"]["multi"] = {"detectors": [
+        {"key": "a", "label": "Detector A", "band": "medium", "overall_score": 0.61},
+        {"key": "b", "label": "Detector B", "band": "unavailable", "overall_score": None,
+         "abstain_reason": "not_enough_memory", "abstain_detail": "Needs about 1200 MB."}]}
+    for text in _ai_texts(check):
+        assert "Detector A: medium, score 61 of 100" in text
+        assert "Detector B: no score. Needs about 1200 MB." in text
+
+
+def test_every_format_says_why_there_is_no_score():
+    check = _check(ai_detection={"band": "inconclusive", "summary": "No score.",
+                                 "abstain_reason": "unsupported_language",
+                                 "abstain_detail": "The text does not look like English."})
+    for text in _ai_texts(check):
+        assert "The text does not look like English." in text
+
+
 def test_disclaimer_present_in_docx_high_band():
     data = export.render_check_to_docx(_ai_check("high"))
     doc = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8")

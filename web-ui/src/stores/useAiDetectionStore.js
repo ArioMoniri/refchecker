@@ -80,8 +80,11 @@ export function normalizeResultsByDetector(detection) {
   const out = {}
   const tagKey = (row, fallback) =>
     row?.detector_key || row?.key || row?.detector || row?.name || fallback
-  if (Array.isArray(detection.detectors)) {
-    detection.detectors.forEach((row, i) => {
+  // The server attaches a side-by-side run under `multi`; an empty one (nothing
+  // came back) falls through to the single result.
+  const rows = detection.multi?.detectors || detection.detectors
+  if (Array.isArray(rows) && rows.length > 0) {
+    rows.forEach((row, i) => {
       const key = tagKey(row, `detector_${i}`)
       out[key] = row
     })

@@ -61,9 +61,9 @@ if _pkg_src.exists():
             rel_parent = path.parent.relative_to(_src_root)
             datas.append((str(path), str(rel_parent)))
     # Package data read next to the modules (refchecker/data/…), e.g. the
-    # NLM journal catalogue used for venue matching.
-    for path in (_pkg_src / "data").glob("*.gz"):
-        if path.is_file():
+    # NLM journal catalogue used for venue matching and the C2PA trust lists.
+    for path in (_pkg_src / "data").iterdir():
+        if path.suffix in (".gz", ".pem"):
             datas.append((str(path), str(path.parent.relative_to(_src_root))))
 
 datas += collect_data_files("uvicorn")
@@ -140,6 +140,16 @@ try:
 except Exception:
     pass
 
+# c2pa-python (Content Credential validation) loads its native library from its
+# own package folder, so that folder has to be bundled as it is.
+_c2pa_bins = []
+try:
+    _c2_datas, _c2pa_bins, _c2_hidden = collect_all("c2pa")
+    datas += _c2_datas
+    hiddenimports += _c2_hidden
+except Exception:
+    pass  # not installed at build time: the app says the library is missing
+
 # Ship the FULL Python standard library. The optional AI-detection runtime
 # (torch / transformers, pip-installed at runtime into a --target dir) imports
 # stdlib modules the base app never uses — e.g. torch needs `timeit`, which
@@ -168,7 +178,7 @@ for _pkg in ("xml", "concurrent", "ctypes", "multiprocessing", "logging",
 a = Analysis(
     [ENTRY_SCRIPT],
     pathex=PATHS,
-    binaries=[],
+    binaries=_c2pa_bins,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

@@ -425,7 +425,11 @@ export default function MainPanel({ banner = null }) {
 
         {/* Opt-in watermark / provenance checks */}
         {showContent && displayWatermark && (
-          <WatermarkPanel key={`wm-${selectedCheckId}`} result={displayWatermark} />
+          <WatermarkPanel
+            key={`wm-${selectedCheckId}`}
+            result={displayWatermark}
+            checkId={(selectedCheckId && selectedCheckId > 0) ? selectedCheckId : currentCheckId}
+          />
         )}
 
         {showContent && hasEnded && (

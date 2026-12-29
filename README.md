@@ -87,7 +87,7 @@ For every build, see the
 - [CLI](#cli)
 - [Hallucination Detection](#hallucination-detection)
 - [AI-Generated Text Detection](#ai-generated-text-detection)
-- [Watermark & Provenance Checks](#watermark--provenance-checks)
+- [AI Marks & Chatbot Traces](#ai-marks--chatbot-traces)
 - [Bulk Checking](#bulk-checking)
 - [OpenReview Integration](#openreview-integration)
 - [Output & Reports](#output--reports)
@@ -189,8 +189,8 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Gap-finder / co-citation suggestions | ✅ | ✅ | ✅ `--suggest-missing` | ✅ | OpenAlex-resolved real works only |
 | Enrichment (counts · abstract · claim/TL;DR · funding · author metrics incl. ORCID · h-index) | ✅ | ✅ | ✅ on by default (`--no-enrich`) | ✅ | Mirrors the web/API default |
 | Add-to-reference-list (dedup + renumbered list + tracked PDF diff) | ✅ | ✅ | — | — | Interactive editing surface |
-| AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,api}` + `--ai-detection-consent` | ✅ | Opt-in + consent required; never proof of misconduct |
-| Watermark & provenance checks (opt-in, advisory) | ✅ | ✅ | ✅ `--watermark-profile` · `--provenance-metadata` · `--list-watermark-providers` | ✅ | Only a SynthID-Text watermark made with keys you supply; cannot check Gemini / Claude / ChatGPT text; "not detected" ≠ human |
+| AI-generated-text detection (opt-in, advisory) | ✅ | ✅ | ✅ `--ai-detection {local,llm-judge,api}` + `--ai-detection-consent` | ✅ | Opt-in + consent required; never proof of misconduct |
+| AI marks & chatbot traces (opt-in, advisory) | ✅ | ✅ | ✅ `--chatbot-traces` · `--provenance-metadata` · `--openai-provenance` · `--watermark-profile` · `--list-watermark-providers` | ✅ | Leftover chatbot text, Content Credentials, OpenAI picture marks, own-key SynthID-Text; cannot read the text watermarks of Claude, ChatGPT or Gemini; "none found" ≠ human |
 | Multi-detector compare + checkbox export (RAID-informed roster) | ✅ | ✅ | ✅ `--detectors key1,key2` · `--list-detectors` | ✅ | Per-detector scores shown honestly; no synthetic ensemble; uninstalled ⇒ abstains |
 | Add a Hugging Face detector by id · search the Hub | ✅ | ✅ | ✅ `--add-detector hf:<repo>` · `--search-detectors` | ✅ | Never runs repo code; uncalibrated until calibrated |
 | Detector calibration on known-human text | shows status | shows status | ✅ `--calibrate-detector KEY --human-text PATH` | ✅ | The corpus is a local folder, so calibration runs from the CLI |
@@ -579,7 +579,8 @@ all progress logging goes to **stderr**, so stdout stays machine-readable. The
 document always carries `paper_title`, `paper_source`, `source_type`, `summary`,
 and `references`, plus — only when you set the corresponding flag — `citation_order`
 (`--check-citation-order`), `retractions` (`--check-retractions`), `suggestions`
-(`--suggest-missing`), and `ai_detection` (`--ai-detection`).
+(`--suggest-missing`), `ai_detection` (`--ai-detection`) and `watermark`
+(the checks under [AI marks & chatbot traces](#ai-marks--chatbot-traces)).
 
 **Web/desktop-only — not on the CLI.** The native in-app PDF viewers and in-PDF
 citation hyperlinks, the seen-library / similar-papers 3D graphs, the shareable
@@ -641,9 +642,9 @@ F. Badalova and P. Mayr's independent evaluation using their [manually annotated
 
 ## AI-Generated Text Detection
 
-> **Opt-in and advisory only.** AI-text detection is unreliable on academic, technical, and non-native-English writing, and on human text polished with AI. RefChecker frames every result as a low/medium/high *likelihood band* with a permanent disclaimer — **never** a binary verdict or proof of misconduct, and never a basis for an accusation, grade, or decision. Below ~300 words, or on equation/code/citation-heavy passages, it abstains (`inconclusive`).
+> **Opt-in and advisory only.** AI-text detection is unreliable on academic, technical, and non-native-English writing, and on human text polished with AI. RefChecker frames every result as a low/medium/high *likelihood band* with a permanent disclaimer — **never** a binary verdict or proof of misconduct, and never a basis for an accusation, grade, or decision. Expect false alarms on text that people wrote. Below ~300 words, on equation/code/citation-heavy passages, and on text that is not English, it abstains (`inconclusive`): the detectors were trained on English.
 
-When enabled (Settings → AI Detection), each checked article's **body text** is analyzed for AI-generated likelihood, in **single and batch** modes. Results include a **confidence donut**, **AI / Mixed / Human** probability pills, a **page-by-page** breakdown, **Top AI / Top Human** sentence lists, and advisory **flagged passages** you can open highlighted in the document — alongside the engine/model used and a permanent disclaimer.
+When enabled (Settings → AI Detection), each checked article's **body text** is analyzed for AI-generated likelihood, in **single and batch** modes. Results show how many passages scored **high, in between or low**, a **part-by-part** breakdown (about 500 words each), the **highest and lowest scoring sentences** (places to read, not verdicts), and advisory **flagged passages** you can open highlighted in the document — alongside the engine/model used and a permanent disclaimer.
 
 **Run mode.** Settings → *Run mode* controls what a check actually runs:
 
@@ -667,7 +668,7 @@ AssetFeed supports English text only. Its overall score covers at most approxima
 the first 3,000 words, not necessarily the full manuscript. It bills in credits;
 the usage meter reports its USD cost as unknown rather than free.
 
-The local model needs an inference runtime (`torch` + `transformers`) that is **not** bundled, to keep the desktop app small. Click **Install runtime** under Settings → AI Detection to fetch it on demand (installed into the app's data folder and used without a restart), or install it yourself with `pip install torch transformers`. The LLM-judge and External-API engines need no runtime.
+The local model needs an inference runtime (`torch` + `transformers`) that is **not** bundled, to keep the desktop app small. Click **Install runtime** under Settings → AI Detection to fetch it on demand (installed into the app's data folder and used without a restart), or install it yourself with `pip install torch transformers`. The LLM-judge and External-API engines need no runtime. A detector needs roughly twice its download size plus 400 MB of free memory; if that is not free, it says so and does not run.
 
 ### Multi-detector compare (RAID-leaderboard-informed roster)
 
@@ -740,22 +741,33 @@ On the reliability of detectors for academic/non-native-English text, see Liang 
 
 ---
 
-## Watermark & Provenance Checks
+## AI Marks & Chatbot Traces
 
-> **Opt-in, local and advisory.** These checks say something narrow. Read the limits before relying on them.
+> **Opt-in and advisory.** These checks look for things AI tools leave behind. They do not guess from writing style. A finding means a tool was probably used at that spot, which can be allowed (proofreading, translation). Finding nothing never means a person wrote the text.
 
 **What can be checked**
 
-| Check | What it does | What it does *not* do |
-|-------|--------------|------------------------|
-| **SynthID-Text, your own keys** (`synthid-keyed`) | Tests the manuscript text for a [SynthID-Text](https://www.nature.com/articles/s41586-024-08025-4) watermark using a key profile **you supply**, and reports a p-value. Applies to open models that you (or a collaborator who shares the keys) run with the open-source SynthID-Text sampler. | It cannot detect a watermark in text from Gemini, Claude, ChatGPT or any other hosted product: those keys are private, and a watermark can only be tested with the keys it was made with. |
-| **PDF provenance metadata** | Reports the PDF's producer / creator tool, any declared IPTC digital-source type, and whether a C2PA manifest marker is embedded. | It does not validate a C2PA signature, and the metadata is trivially removed or forged (re-saving or printing to PDF replaces it). Missing metadata means nothing. |
+| Check | What it finds | Limits |
+|-------|---------------|--------|
+| **Leftover chatbot text** (`--chatbot-traces`; always on together with AI-text detection) | Citation codes (`oaicite`, `contentReference`, `turn0search1`, `[cite_start]`), links with a chatbot's label (`utm_source=chatgpt.com`, also when the address is not printed), sentences such as "As an AI language model, I …", and unfilled blanks such as "[Insert your name]". Each is quoted exactly with its page. | Plain text search on your own computer, no model. Wording in quotation marks is counted but not reported. Blanks, and example sentences in papers about chatbots, are marked "can have another cause". Easily removed by the author. |
+| **Content Credentials** ([C2PA](https://c2pa.org)) (`--provenance-metadata`) | Validates the signature on credentials in the PDF and in its JPEG pictures, names the signer (for example OpenAI, Adobe, Google or Claude) and says whether the file declares AI use. | "Signer confirmed" only if the certificate is on the C2PA trust list; otherwise the name is unconfirmed. Making a PDF removes credentials from PNG and other pictures. A credential describes a file or picture, not the text. Needs `c2pa-python` (below). |
+| **OpenAI marks in pictures** (`--openai-provenance`) | Asks OpenAI's [Content Provenance API](https://developers.openai.com/api/docs/guides/content-provenance) whether the pictures in the PDF carry OpenAI's credential or its SynthID picture watermark. | **Sends the pictures to OpenAI, never the text.** Needs your own OpenAI key. At most 20 pictures of 128 pixels or more. Recognises OpenAI's marks only. |
+| **SynthID-Text, your own keys** (`--watermark-profile`) | Tests the text for a [SynthID-Text](https://www.nature.com/articles/s41586-024-08025-4) watermark with a key profile **you supply**, and reports a p-value. For open models that you, or a collaborator who shares the keys, run with that watermark. | Says nothing about any hosted product. |
+| **PDF metadata** (`--provenance-metadata`) | Which program made the PDF, and whether it names an AI tool. | Trivially removed or forged. |
 
-**What is not offered**
+**What cannot be checked, and why**
 
-Google's SynthID Detector (Gemini text), Anthropic (Claude text) and OpenAI (ChatGPT text) are not offered: their detection access is granted by each vendor and is not public. RefChecker lists only the check it can run, ships no endpoint for these and never contacts them.
+| Mark | Why not | Where to ask |
+|------|---------|--------------|
+| **Claude's text watermark** | Text from current Claude models carries an invisible watermark. Only Anthropic can read it. Its detector is in private preview for approved organisations, and how to call it is not published. | [How Claude marks content, with the access request](https://support.claude.com/en/articles/16266773-how-claude-marks-ai-generated-content) |
+| **ChatGPT's text watermark** | OpenAI gives its text detector to approved research and academic organisations only. | [Provenance signals in OpenAI content](https://help.openai.com/en/articles/8912793-provenance-signals-in-content-processed-by-openai-tools) |
+| **Gemini's text watermark (SynthID)** | Google's public SynthID Detector accepts pictures, video and audio, not text. | [SynthID Detector](https://synthid.com) |
 
-**Reading a result**
+RefChecker does not guess these services' addresses and does not offer a field to type in a result from them, because it could not verify such a result. It never adds, copies or removes a mark.
+
+**Install the credential check.** Docker and the desktop app include it. For a pip install: `pip install 'academic-refchecker[webui,provenance]'`. Without it the check says that it could not run. The two C2PA trust lists that RefChecker ships come from the [C2PA conformance programme](https://github.com/c2pa-org/conformance-public) (CC BY 4.0).
+
+**Reading a SynthID-Text result**
 
 - `detected` — the text carries the watermark of *this key profile* (p below the profile's threshold, default 0.001, after correcting for the passages searched). This is statistical evidence about the text, not about who wrote it.
 - `not_detected` — no watermark *for this key profile*. **This is not evidence the text was written by a person.** Most AI text carries no watermark RefChecker can test, and watermarks do not survive heavy editing, paraphrasing or translation.
@@ -783,15 +795,21 @@ Long documents are also scanned in 400-token windows, so a watermarked passage i
 **Using it**
 
 ```bash
-# What can and cannot be checked, and which profiles are stored
+# What can and cannot be checked, and which key profiles are stored
 refchecker-webui check --list-watermark-providers
 
-# Store a profile, then use it by name (or pass the file path directly)
+# Chatbot traces, Content Credentials and PDF metadata, all on this computer
+refchecker-webui check --paper ./paper.pdf --chatbot-traces --provenance-metadata
+
+# Also ask OpenAI about the pictures (uses OPENAI_API_KEY unless a key is given)
+refchecker-webui check --paper ./paper.pdf --openai-provenance
+
+# Store a key profile, then use it by name (or pass the file path directly)
 refchecker-webui check --save-watermark-profile ./my-lab-model.json
-refchecker-webui check --paper ./paper.pdf --watermark-profile my-lab-model --provenance-metadata --json
+refchecker-webui check --paper ./paper.pdf --watermark-profile my-lab-model --json
 ```
 
-In the web UI: **Settings → AI Detection → Watermark & provenance**. The result appears under the summary of each check, is stored with the check, and is included in the Markdown / HTML / PDF / DOCX exports (single and batch) and in the CLI `--json` output as `watermark`. Over the API a check can only name a profile stored on the server (`watermark_profile`, `provenance_metadata` on `/api/check` and the batch endpoints); in multi-user mode only admins can add or remove profiles.
+In the web UI: **Settings → AI Detection → AI marks & chatbot traces**. The result has its own panel in each check, is stored with the check, and is in the Markdown / HTML / PDF / DOCX exports (single and batch) and in the CLI `--json` output as `watermark`. Over the API, `/api/check` and the batch endpoints take `chatbot_traces`, `provenance_metadata`, `openai_provenance` with `openai_provenance_api_key`, and `watermark_profile` (the name of a profile stored on the server; in multi-user mode only admins can add or remove profiles).
 
 ---
 

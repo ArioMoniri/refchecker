@@ -529,3 +529,9 @@ def test_list_detectors_json(monkeypatch):
     assert by_key["binoculars"]["tier"] == 2
     # default sorts first
     assert doc["detectors"][0]["key"] == "desklib"
+
+
+def test_cli_offers_every_detection_engine_the_web_app_has():
+    from refchecker.ai_detection import VALID_BACKENDS
+    for engine in VALID_BACKENDS:
+        assert cli.parse_args(["check", "--paper", "x", "--ai-detection", engine]).ai_detection == engine

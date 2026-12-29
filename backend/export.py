@@ -50,6 +50,8 @@ _STATUS_COLOR = {
 }
 _BAND_COLOR = {"high": "#ef4146", "medium": "#f59e0b", "low": "#10a37f"}
 _SEG = {"AI": "#ef4146", "Mixed": "#f59e0b", "Human": "#10a37f"}
+# The stored keys say who wrote the text; a score cannot, so readers see this.
+_SEG_LABEL = {"AI": "High scores", "Mixed": "In between", "Human": "Low scores"}
 
 # Status glyphs mirror the in-app traffic-light language (green/amber/red plus a
 # distinct hallucination mark). Used in the plain-text formats (Markdown / DOCX)
@@ -928,7 +930,7 @@ def _donut_svg(dist: Dict[str, float], score_pct: Optional[int]) -> str:
     )
 
 
-_WATERMARK_HEADING = "Watermark / provenance (advisory)"
+_WATERMARK_HEADING = "AI marks and chatbot traces (advisory)"
 
 
 def _watermark_lines(m: Dict[str, Any]) -> List[str]:
@@ -959,13 +961,21 @@ def _ai_disclaimer(ai: Dict[str, Any]) -> str:
     )
 
 
+def _ai_notes(ai: Dict[str, Any]) -> List[str]:
+    """Same wording as the CLI: why there is no score, and each detector's own."""
+    from refchecker.ai_detection.base import result_notes
+    return result_notes(ai)
+
+
 def _ai_section_html(ai: Dict[str, Any]) -> str:
     if not ai:
         return ""
     band = ai.get("band") or "unavailable"
+    notes = "".join(f'<li>{_e(n)}</li>' for n in _ai_notes(ai))
+    notes = f'<ul class="small">{notes}</ul>' if notes else ""
     if band in ("unavailable", "inconclusive"):
         return ('<section class="card"><h2>AI-text detection</h2>'
-                f'<p class="muted">{_e(ai.get("summary") or "Not analyzed.")}</p>'
+                f'<p class="muted">{_e(ai.get("summary") or "Not analyzed.")}</p>{notes}'
                 f'<p class="disclaimer">⚠ {_e(_ai_disclaimer(ai))}</p></section>')
     score_pct = round(ai["overall_score"] * 100) if isinstance(ai.get("overall_score"), (int, float)) else None
     # Defensive coercion (mirrors the references path): stored ai_detection_json
@@ -974,13 +984,13 @@ def _ai_section_html(ai: Dict[str, Any]) -> str:
     dist = dist if isinstance(dist, dict) else {}
     pills = "".join(
         f'<span class="pill" style="border-color:{_SEG[k]}">'
-        f'<span class="dot" style="background:{_SEG[k]}"></span>{k} {round((dist.get(k) or 0) * 100)}%</span>'
+        f'<span class="dot" style="background:{_SEG[k]}"></span>{_SEG_LABEL[k]} {round((dist.get(k) or 0) * 100)}%</span>'
         for k in ("AI", "Mixed", "Human")
     ) if dist else ""
     pages = ai.get("per_page_scores")
     pages = [p for p in pages if isinstance(p, dict)] if isinstance(pages, list) else []
     page_rows = "".join(
-        f'<div class="pagebar"><span class="pglbl">Page {p.get("page")}</span>'
+        f'<div class="pagebar"><span class="pglbl">Part {p.get("page")}</span>'
         f'<span class="track"><span class="fill" style="width:{round((p.get("score") or 0) * 100)}%;'
         f'background:{_BAND_COLOR.get(p.get("band"), "#888")}"></span></span>'
         f'<span class="pgval" style="color:{_BAND_COLOR.get(p.get("band"), "#888")}">{round((p.get("score") or 0) * 100)}</span></div>'
@@ -1007,7 +1017,8 @@ def _ai_section_html(ai: Dict[str, Any]) -> str:
           <div class="pills">{pills}</div>
         </div>
       </div>
-      {f'<div class="pages">{page_rows}</div>' if page_rows else ""}
+      {notes}
+      {f'<p class="muted small">Score by part of about 500 words (not the pages of the PDF)</p><div class="pages">{page_rows}</div>' if page_rows else ""}
       {f'<h3>Flagged passages</h3><ul class="spans">{span_html}</ul>' if span_html else ""}
       <p class="disclaimer">⚠ {_e(_ai_disclaimer(ai))}</p>
     </section>"""
@@ -1368,6 +1379,7 @@ def _ai_markdown(ai: Dict[str, Any], level: int) -> str:
     out = [f"{h} AI-text detection", ""]
     if band in ("unavailable", "inconclusive"):
         out.append(ai.get("summary") or "Not analyzed.")
+        out.extend(["", *(f"- {n}" for n in _ai_notes(ai))])
         out.append("")
         out.append(f"> {_ai_disclaimer(ai)}")
         out.append("")
@@ -1378,11 +1390,13 @@ def _ai_markdown(ai: Dict[str, Any], level: int) -> str:
     if ai.get("summary"):
         out.append("")
         out.append(ai["summary"])
+    if _ai_notes(ai):
+        out.extend(["", *(f"- {n}" for n in _ai_notes(ai))])
     dist = ai.get("probability_distribution")
     dist = dist if isinstance(dist, dict) else {}
     if dist:
         out.append("")
-        out.append("Distribution: " + ", ".join(f"{k} {round((dist.get(k) or 0) * 100)}%" for k in ("AI", "Mixed", "Human")))
+        out.append("Passages: " + ", ".join(f"{_SEG_LABEL[k].lower()} {round((dist.get(k) or 0) * 100)}%" for k in ("AI", "Mixed", "Human")))
     spans = ai.get("spans")
     spans = [s for s in spans if isinstance(s, dict)] if isinstance(spans, list) else []
     if spans:
@@ -1472,6 +1486,7 @@ def _pdf_html_for_model(m: Dict[str, Any], *, header: bool = True) -> str:
         parts.append(f'{_h2}AI-text detection</h2>')
         parts.append(f'<p><b><font color="{bc}">AI-likelihood: {_e(band.capitalize())}</font></b><br/>'
                      f'<font color="#8e8ea0" style="font-size:9pt">{_e(ai.get("summary"))}</font></p>')
+        parts.extend(f'<p style="font-size:9pt;margin:2pt 0">{_e(n)}</p>' for n in _ai_notes(ai))
         parts.append(f'<p style="color:#8e8ea0;font-size:8pt;margin:4pt 0">! {_e(_ai_disclaimer(ai))}</p>')
     wm_lines = _watermark_lines(m)
     if wm_lines:
@@ -1593,6 +1608,8 @@ def _docx_blocks_for_model(m: Dict[str, Any]) -> List[str]:
                                  color=_BAND_COLOR.get(band, "#8e8ea0").lstrip("#").upper()))
         if ai.get("summary"):
             blocks.append(_docx_para(str(ai["summary"]), size=20, color="8E8EA0"))
+        for n in _ai_notes(ai):
+            blocks.append(_docx_para(n, size=20))
         blocks.append(_docx_para(f"Note: {_ai_disclaimer(ai)}", size=18, color="8E8EA0", italic=True))
     wm_lines = _watermark_lines(m)
     if wm_lines:

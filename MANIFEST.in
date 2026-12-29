@@ -51,3 +51,6 @@ exclude backend/.encryption_key
 
 # NLM journal catalogue (venue matching)
 recursive-include src/refchecker/data *.gz
+
+# C2PA trust lists (Content Credential validation)
+recursive-include src/refchecker/data *.pem
