@@ -7923,13 +7923,15 @@ def _main():
                         help="Verbose logging on stderr; also saves a log and the extracted text in ./logs and ./debug")
     inputs.add_argument("--paper", type=str,
                         help="Paper to check: arXiv ID or URL, DOI, PMID, PMCID, PDF or OpenReview URL, or a local file "
-                             "(.pdf, .tex, .bbl, .bib, or .txt with one reference per entry). '-' reads the "
+                             "(.pdf, .tex, .bbl, .bib, .txt with one reference per entry, or a .csv/.tsv reference "
+                             "list as for --paper-list). '-' reads the "
                              "document from standard input. A folder or a glob checks every file in it")
     inputs.add_argument("--paper-list", type=str,
                         help="Path to a list of papers for bulk scans: one identifier per line (arXiv id/URL, DOI, "
                              "PMID, PMCID, OpenAlex id, file, directory or glob), or a .csv/.tsv with an identifier "
                              "column (id, doi, pmcid, pmid, arxiv_id, openalex_id, url, path) plus optional "
-                             "venue/year columns")
+                             "venue/year columns. With the columns citation, source and retrieved, a .csv/.tsv holds "
+                             "your own reference lists, one citation per row (docs/RESEARCH.md)")
     inputs.add_argument("--openreview", type=str,
                         help=f"Fetch papers for a supported OpenReview venue shorthand such as iclr2024 and run a bulk scan. {supported_openreview_help}")
     inputs.add_argument("--openreview-status", choices=["accepted", "submitted"], default="accepted",
@@ -8345,7 +8347,23 @@ def _run_command(args, results=None):
     if args.paper:
         from refchecker.core.corpus import expand_input_specs, detect_spec_type, STRUCTURED_SPEC_TYPES, SPEC_DIRECTORY, SPEC_GLOB
         paper_spec_type = detect_spec_type(args.paper)[0]
-        if paper_spec_type in STRUCTURED_SPEC_TYPES or paper_spec_type in (SPEC_DIRECTORY, SPEC_GLOB):
+        from refchecker.core.reference_lists import is_table, read_reference_lists
+        if is_table(args.paper) and paper_spec_type not in (SPEC_DIRECTORY, SPEC_GLOB):
+            try:
+                supplied = read_reference_lists(args.paper)
+            except OSError as e:
+                print_error(f"cannot read {args.paper}: {e.strerror or e}")
+                return 1
+            except ValueError as e:
+                print_error(e)
+                return 1
+            if len(supplied) != 1:
+                print_error(f"{args.paper} is not one reference list: "
+                            + (f"it holds the lists of {len(supplied)} papers" if supplied else "it has no citation column")
+                            + ". Use --paper-list for a list of papers")
+                return 1
+            input_specs = [supplied[0].spec]
+        elif paper_spec_type in STRUCTURED_SPEC_TYPES or paper_spec_type in (SPEC_DIRECTORY, SPEC_GLOB):
             # DOI/PMID/PMCID/OpenAlex ids, directories and globs go through the bulk pipeline.
             input_specs = expand_input_specs([args.paper])
             if not input_specs:

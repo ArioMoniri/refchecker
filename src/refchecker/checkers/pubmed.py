@@ -16,6 +16,9 @@ PubMed/PMC requests that fetch structured reference lists, so a research run
 stays within one budget. The contact e-mail (``REFCHECKER_CONTACT_EMAIL`` /
 ``--contact-email``) is sent as NCBI asks.
 
+Citations with a journal, year, volume, first page and author can be looked up
+many at a time with ECitMatch (same chapter), see :meth:`prefetch_citations`.
+
 Failures are raised as ``requests`` exceptions (timeout, HTTP 429, HTTP 5xx)
 after a bounded retry, so the hybrid checker records them as
 ``failed(timeout|rate_limited|server_error)`` and never as "not found".
@@ -44,6 +47,11 @@ logger = logging.getLogger(__name__)
 EUTILS_HOST = 'eutils.ncbi.nlm.nih.gov'
 ESEARCH_URL = f'https://{EUTILS_HOST}/entrez/eutils/esearch.fcgi'
 ESUMMARY_URL = f'https://{EUTILS_HOST}/entrez/eutils/esummary.fcgi'
+ECITMATCH_URL = f'https://{EUTILS_HOST}/entrez/eutils/ecitmatch.cgi'
+#: Citations per ECitMatch request. NCBI documents no limit; this keeps the URL short.
+ECITMATCH_CHUNK = 50
+#: Records per ESummary request (NCBI asks for POST above about 200 ids).
+ESUMMARY_CHUNK = 100
 PUBMED_RECORD_URL = 'https://pubmed.ncbi.nlm.nih.gov/{pmid}/'
 
 SIMILARITY_THRESHOLD = get_config()['text_processing']['similarity_threshold']
@@ -181,6 +189,8 @@ class PubMedReferenceChecker:
         self.email = email or None
         self.api_key = api_key or None
         self.timeout = timeout or self.REQUEST_TIMEOUT
+        #: Records that ECitMatch found, by cited place (see prefetch_citations).
+        self._at_place: Dict[Tuple[str, ...], Dict[str, Any]] = {}
         self.session = requests.Session()
         self.session.headers.update({
             'Accept': 'application/json',
@@ -227,8 +237,8 @@ class PubMedReferenceChecker:
         return None
 
     # -- HTTP ------------------------------------------------------------
-    def _get(self, url: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """GET a JSON E-utilities response with spacing and bounded retry.
+    def _get(self, url: str, params: Dict[str, Any], as_text: bool = False) -> Any:
+        """GET a JSON (or plain text) E-utilities response with spacing and bounded retry.
 
         Raises ``requests.Timeout`` / ``requests.HTTPError`` (429 or 5xx) /
         ``requests.RequestException`` when NCBI cannot answer.
@@ -255,6 +265,9 @@ class PubMedReferenceChecker:
                 continue
             status = response.status_code
             payload: Any = None
+            if status == 200 and as_text:
+                _record_call(True)
+                return response.text
             if status == 200:
                 try:
                     payload = response.json()
@@ -323,6 +336,73 @@ class PubMedReferenceChecker:
             if isinstance(record, dict) and not record.get('error'):
                 records.append(self._to_verified_data(record))
         return records
+
+    # -- citation matching ---------------------------------------------------
+    @staticmethod
+    def _place_key(reference: Dict[str, Any]) -> Optional[Tuple[str, ...]]:
+        """``(journal, year, volume, first page, surname)``, or None when one is missing or an identifier is cited."""
+        from refchecker.core.place_check import cited_place
+        if not reference.get('title') or reference.get('pmid') or reference.get('arxiv_id') or reference.get('type') == 'arxiv':
+            return None
+        place = cited_place(reference)
+        surname = _first_surname((reference.get('authors') or [])[:1])
+        if place.doi or not (place.journal and place.year and place.volume and place.page and surname):
+            return None
+        fields = (place.journal, str(place.year), place.volume, place.page.text, surname)
+        return tuple(re.sub(r'[|\s]+', ' ', field).strip() for field in fields)
+
+    def prefetch_citations(self, references: List[Dict[str, Any]]) -> int:
+        """Look up what PubMed holds at the cited places, many per request. Returns the number of records.
+
+        Only :meth:`confirmed_citation` uses the records. A citation that
+        ECitMatch does not find, or that could not be asked for, takes the
+        ordinary way: this is never a negative answer.
+        """
+        keys = [key for key in dict.fromkeys(map(self._place_key, references)) if key and key not in self._at_place]
+        if len(keys) < 2:
+            return 0
+        pmids: Dict[Tuple[str, ...], str] = {}
+        for start in range(0, len(keys), ECITMATCH_CHUNK):
+            chunk = keys[start:start + ECITMATCH_CHUNK]
+            # journal_title|year|volume|first_page|author_name|your_key|
+            citations = '\r'.join('|'.join(key) + f'|{number}|' for number, key in enumerate(chunk))
+            answer = self._get(ECITMATCH_URL, {'db': 'pubmed', 'retmode': 'xml', 'bdata': citations}, as_text=True)
+            for line in answer.splitlines():
+                parts = line.strip().split('|')
+                if len(parts) >= 7 and parts[5].isdigit() and int(parts[5]) < len(chunk) and parts[6].strip().isdigit():
+                    pmids[chunk[int(parts[5])]] = parts[6].strip()
+        wanted = list(dict.fromkeys(pmids.values()))
+        records: Dict[str, Dict[str, Any]] = {}
+        for start in range(0, len(wanted), ESUMMARY_CHUNK):
+            records.update((record['pmid'], record) for record in self._esummary(wanted[start:start + ESUMMARY_CHUNK]))
+        found = {key: records[pmid] for key, pmid in pmids.items() if pmid in records}
+        self._at_place.update(found)
+        return len(found)
+
+    def confirmed_citation(self, reference: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The prefetched record, when the citation agrees with it in every field; no request is made.
+
+        Title, authors, journal, year, volume and first page must all agree.
+        With any difference the other sources are asked as usual.
+        """
+        from refchecker.checkers.locator_match import _same_journal
+        from refchecker.core.place_check import _person_names
+        from refchecker.utils.same_work import same_place
+        from refchecker.utils.text_utils import find_title_word_substitutions
+        key = self._place_key(reference) if self._at_place else None
+        record = self._at_place.get(key) if key else None
+        if record is None or str(record.get('year')) != key[1] or not same_place(reference, record):
+            return None
+        title = str(reference['title'])
+        if calculate_title_similarity(title, record['title']) < 0.95 or find_title_word_substitutions(title, record['title']):
+            return None
+        cited, listed = _person_names(reference['authors']), record.get('authors') or []
+        cut_short = len(cited) < len(reference['authors'])  # it ends with "et al."
+        if len(cited) > len(listed) or (len(cited) < len(listed) and not cut_short):
+            return None
+        if record_errors(reference, record) or not _same_journal(key[0], record):
+            return None
+        return dict(record)
 
     def records_at_locator(self, journal: str, volume: str, first_page: str, year: int) -> List[Dict[str, Any]]:
         """Records of *journal* that start on *first_page* of *volume* in *year*."""
@@ -414,12 +494,14 @@ class PubMedReferenceChecker:
         """Whether a record found by PMID is the work the citation names.
 
         A PMID in PubMed's own reference lists was assigned by NLM's matching,
-        not by the authors, so the citation text must agree with the record:
+        and one in a supplied list by whoever made it, not by the authors, so the citation text must agree with the record:
         its title, or for an untitled citation the first author and year, or
         the journal, year, volume and first page.
         """
-        if reference.get('deposit_source') != 'pubmed_reference_list':
+        if reference.get('deposit_source') not in ('pubmed_reference_list', 'supplied_list'):
             return True
+        if not (reference.get('title') or reference.get('raw_text')):
+            return True  # a PMID alone: there is no text to compare
         from refchecker.utils.doi_title_repair import _find, _locate, _words
         title, raw = str(reference.get('title') or ''), str(reference.get('raw_text') or '')
         if title and calculate_title_similarity(title, record.get('title') or '') >= SIMILARITY_THRESHOLD:

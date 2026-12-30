@@ -261,6 +261,17 @@ class BulkPaperResult:
     repeated_references: List[Dict[str, Any]] = field(default_factory=list)
     #: ``ai_detection`` and ``watermark`` with the paper they belong to, when those checks ran
     ai_checks: Optional[Dict[str, Any]] = None
+    #: Which supplied reference list was checked (``ReferenceList.key``), '' for none.
+    supplied_list: str = ''
+
+
+def _supplied_list(research_run: Any, spec: str) -> Any:
+    return (getattr(research_run, 'supplied_lists', None) or {}).get(spec)
+
+
+def _supplied_list_key(research_run: Any, spec: str) -> str:
+    supplied = _supplied_list(research_run, spec)
+    return supplied.key() if supplied is not None else ''
 
 
 def _get_checkpoint_path(report_file: Optional[str]) -> Optional[str]:
@@ -723,6 +734,12 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         if ai_checks is not None:
             # A paper checked before these options were given is checked again.
             result_map = {index: result for index, result in result_map.items() if result.ai_checks or result.fatal_error}
+        edited = [index for index, previous in result_map.items()
+                  if previous.supplied_list != _supplied_list_key(research_run, previous.input_spec)]
+        for index in edited:
+            del result_map[index]
+        if edited:
+            announce(f'♻️  The reference lists of {len(edited)} completed paper(s) changed: they are checked again')
         if research_run is not None and research_run.retry_failed:
             from refchecker.core.research_export import is_transient_failure
             transient_only = research_run.retry_failed == 'transient'
@@ -1390,6 +1407,10 @@ def _resolve_structured_spec(checker: Any, job: BulkPaperJob, research_run: Any)
     """
     from refchecker.core import corpus
 
+    supplied = _supplied_list(research_run, job.input_spec)
+    if supplied is not None:  # the user gave the list: nothing is fetched
+        from refchecker.core.reference_lists import as_paper
+        return as_paper(supplied)
     spec_type, identifier = corpus.detect_spec_type(job.input_spec)
     if spec_type not in corpus.STRUCTURED_SPEC_TYPES:
         return None
@@ -1629,6 +1650,11 @@ def _process_structured_paper(
     return result, pending_halluc
 
 
+def _list_origin(research_run: Any, spec: str) -> Dict[str, str]:
+    supplied = _supplied_list(research_run, spec)
+    return {'list_source': supplied.source, 'list_retrieved': supplied.retrieved} if supplied is not None else {}
+
+
 def _research_paper_context(checker: Any, job: BulkPaperJob, paper: Any, research_run: Any) -> Dict[str, Any]:
     from refchecker.core.corpus import detect_spec_type
 
@@ -1650,6 +1676,7 @@ def _research_paper_context(checker: Any, job: BulkPaperJob, paper: Any, researc
         'extraction_method': getattr(checker, 'extraction_method', '') or '',
         'extraction_notes': '; '.join([*(getattr(checker, '_research_extraction_notes', None) or []),
                                        *(getattr(checker, 'extraction_problems', None) or [])]),
+        **_list_origin(research_run, job.input_spec),
         'n_duplicates_removed': 0,  # kept for readers of older exports: repeats stay in the list
         'n_repeated_references': getattr(checker, '_repeated_references', 0),
         'strata': strata,
@@ -1749,6 +1776,7 @@ def _research_fallback_paper(result: BulkPaperResult, research_run: Any) -> Dict
         'paper_url': result.source_url,
         'extraction_method': (extraction_failure or {}).get('extraction_method', '') or '',
         'elapsed_seconds': round(result.elapsed_seconds, 2),
+        **_list_origin(research_run, result.input_spec),
         **{key: value for key, value in (result.ai_checks or {}).items() if key in ('ai_detection', 'watermark')},
     }
     for key, value in strata.items():
@@ -1802,6 +1830,7 @@ def _build_bulk_result(checker: Any, job: BulkPaperJob, paper_id: str, title: st
             for number, (reference, _result, _cached) in enumerate(getattr(checker, '_last_reference_results', None) or [], 1)
             if reference.get(REPEATS_KEY)
         ],
+        supplied_list=_supplied_list_key(getattr(checker, 'research_run', None), job.input_spec),
     )
 
 

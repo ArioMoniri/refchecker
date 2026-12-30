@@ -104,7 +104,8 @@ logger = logging.getLogger(__name__)
 #    be tested), author_near_miss*, ref_issue, and PREFIX.journals.csv.
 #    Repeated entries are kept (repeats_ref_index, n_repeated_references);
 #    n_duplicates_removed is always 0.
-SCHEMA_VERSION = 7
+# 8: list_source and list_retrieved, for a reference list the user supplied.
+SCHEMA_VERSION = 8
 #: Cited years before routine MEDLINE indexing (1966): a database negative is
 #: weak evidence for them (``pre_indexing_era``).
 PRE_INDEXING_YEAR = 1966
@@ -171,7 +172,7 @@ def is_transient_failure(reason: Optional[str]) -> bool:
 
 REFERENCE_COLUMNS = [
     'schema_version', 'paper_id', 'input_spec', 'paper_title', 'paper_year', 'paper_venue', 'paper_url',
-    'extraction_method', 'extraction_confidence', 'ref_index', 'repeats_ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
+    'extraction_method', 'list_source', 'list_retrieved', 'extraction_confidence', 'ref_index', 'repeats_ref_index', 'raw_text', 'ref_title', 'ref_authors', 'ref_year', 'ref_venue',
     'ref_doi', 'ref_arxiv_id', 'ref_url', 'ref_volume', 'ref_issue', 'ref_first_page', 'reference_type', 'academic_like',
     'pre_indexing_era',
     'outcome', 'outcome_reason', 'outcome_reason_text', 'verdict', 'error_codes', 'minor_error_codes', 'warning_codes', 'info_codes', 'error_details',
@@ -192,7 +193,7 @@ REFERENCE_COLUMNS = [
 
 PAPER_COLUMNS = [
     'paper_id', 'input_spec', 'spec_type', 'status', 'failure_reason', 'paper_title', 'paper_year',
-    'paper_venue', 'paper_url', 'extraction_method', 'extraction_notes',
+    'paper_venue', 'paper_url', 'extraction_method', 'list_source', 'list_retrieved', 'extraction_notes',
     'n_references', 'n_academic_like', 'n_low_confidence', 'n_verified', 'n_not_found', 'n_indeterminate', 'n_not_checked',
     'n_not_a_public_work', 'n_not_indexed_expected',
     'n_with_errors', 'n_flagged', 'n_flagged_academic_like', 'n_repeated_references', 'elapsed_seconds',
@@ -749,7 +750,8 @@ def doi_source(reference: Dict[str, Any], matched_id: str = '') -> str:
 
     ``cited`` (written in the citation), ``publisher`` or ``crossref`` (a
     Crossref deposit; ``crossref`` means Crossref's own matching asserted
-    it, not the citing publisher), ``matched`` (no DOI was cited; RefChecker
+    it, not the citing publisher), ``supplied`` (given next to the citation in
+    a list the user supplied), ``matched`` (no DOI was cited; RefChecker
     found the work and it has one), or empty. A DOI asserted by matching
     implies the work exists, so audits restricted to references with
     identifiers must not count ``crossref`` DOIs as independent evidence.
@@ -969,6 +971,8 @@ def build_reference_row(
         'paper_venue': paper_context.get('paper_venue', ''),
         'paper_url': paper_context.get('paper_url', ''),
         'extraction_method': paper_context.get('extraction_method', ''),
+        'list_source': paper_context.get('list_source') or '',
+        'list_retrieved': paper_context.get('list_retrieved') or '',
         # 'low' = fields came from the deterministic plain-text heuristics.
         'extraction_confidence': str(reference.get('extraction_confidence') or 'normal'),
         'ref_index': ref_index,
@@ -1660,7 +1664,10 @@ class ResearchRun:
         embedded: bool = False,
         not_found_sources: Sequence[str] = (),
         progress_only: bool = False,
+        supplied_lists: Optional[Dict[str, Any]] = None,
     ) -> None:
+        #: Reference lists the user supplied, by paper (refchecker.core.reference_lists).
+        self.supplied_lists = dict(supplied_lists or {})
         self.export = ResearchExport(export_prefix) if export_prefix else None
         self.structured_sources = tuple(structured_sources)
         self.min_negative_sources = int(min_negative_sources or 0)
@@ -2068,6 +2075,10 @@ class ResearchRun:
             'config': redact_config(self.config),
             'sessions': sessions,
         }
+        if self.supplied_lists:
+            from refchecker.core.reference_lists import describe
+            manifest['supplied_reference_lists'] = describe(
+                {spec: self.supplied_lists[spec] for spec in self.input_specs if spec in self.supplied_lists})
         if summary:
             manifest['counts'] = summary.get('overall')
             manifest['excluded_or_qualified_references'] = summary.get('excluded_or_qualified_references')

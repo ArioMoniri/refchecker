@@ -814,6 +814,12 @@ def run_benchmark(
                 progress(finished[0], len(items), outcome)
         return outcome
 
+    # As for a paper's reference list: what many references need is fetched in a few requests.
+    prefetch = getattr(getattr(checker, 'non_arxiv_checker', None), 'prefetch_dois', None)
+    if callable(prefetch):
+        ahead = [build_reference(checker, item) for item in items if item.fields and item.item_id not in kept]
+        prefetch([reference for reference in ahead if reference])
+
     try:
         if max_workers and max_workers > 1 and len(items) > 1:
             with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='Benchmark') as executor:
