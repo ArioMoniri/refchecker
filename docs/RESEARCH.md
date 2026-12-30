@@ -239,7 +239,7 @@ with one of these states:
 | `negative` | Was called and gave a valid answer without a match. | evidence of absence |
 | `failed(reason)` | Was called and could not answer. `reason` is, for example, `rate_limited`, `timeout`, `server_error`, `error`, or `non_json_response` (DBLP sent a web page, such as a bot-check page, instead of JSON). | could not check |
 | `not_applicable(reason)` | Cannot hold this reference, so was not called: DataCite without a DOI (`no_doi`), a proceedings index for another venue (`no_known_program`), a source that needs a title (`no_title`), DBLP for a reference that is clearly outside computing (`non_cs_venue`: a biomedical or clinical work, not an arXiv preprint, with no computing word in its title or venue). | neither |
-| `skipped(reason)` | Not called for another reason: the local database already answered for it (`local_s2_answered`), its search cannot be used (`search_results_rendered_client_side` for ACL Anthology, whose search page is built in the browser), or Semantic Scholar was paused after a 429 and another source verified the reference (`rate_limit_pause`, see [Semantic Scholar pacing](#semantic-scholar-pacing)). | neither |
+| `skipped(reason)` | Not called for another reason: the local database already answered for it (`local_s2_answered`), its search cannot be used (`search_results_rendered_client_side` for ACL Anthology, whose search page is built in the browser), Semantic Scholar was paused after a 429 and another source verified the reference (`rate_limit_pause`, see [Semantic Scholar pacing](#semantic-scholar-pacing)), or PubMed's record agrees with the citation in every field (`confirmed_by_pubmed`, see [References without a DOI](#references-without-a-doi)). | neither |
 
 From these:
 
@@ -373,6 +373,30 @@ reference that Semantic Scholar and another source both hold can be
 decided by the other source's record (verification logic version 13).
 Lowering `--s2-rps` does not prevent 429s on its own; this is what keeps a
 few 429s from stalling every worker in a large research audit.
+
+#### References without a DOI
+
+A reference without a DOI is searched by title, one request per source and
+reference, and Semantic Scholar's rate then sets the pace of a long list. For
+a list, RefChecker first sends the journal, year, volume, first page and first
+author of all such references to PubMed's citation matcher
+([ECitMatch](https://www.ncbi.nlm.nih.gov/books/NBK25499/)), 50 per request.
+
+PubMed's record is accepted only when the title, all authors, the journal,
+year, volume and first page agree with the citation. The other sources are
+then recorded as `skipped(confirmed_by_pubmed)`: not asked, and not a negative
+answer. With any difference, with no match, and when PubMed does not answer,
+the reference is searched in all sources in the usual order, so a reference is
+only `not_found` after the same sources as before.
+
+Measured in December 2026 on 98 public references without a DOI (half drawn
+from PubMed, half from Crossref) and 17 altered copies, one live run each: 59
+needed no other source, requests to Crossref fell from 165 to 73 and to
+Semantic Scholar from 172 to 136 (it was often rate limited), and the time
+from 533 to 342 seconds. No reference that was verified became unverified, and
+no altered one was cleared. Four venue or year warnings disappeared, each
+caused by a Semantic Scholar record that differs from PubMed's. A list outside
+medicine gains little.
 
 #### DBLP
 
@@ -826,6 +850,10 @@ a random one, 2% were below it, and 5% of those with three random typing
 errors; at 0.6 these would be 19% and 14%. Of 499 preprints, 8% were published
 under a title that falls below it: cite such a preprint with its DOI or arXiv
 id. A translated title is matched by its place in the journal, not by title.
+In live checks none of 173 correct references changed its status through this
+rule: 98 random ones from PubMed and Crossref, 39 of those renamed preprints
+(the preprint record itself was found), and the 36 correct ones of the
+[regression set](../tests/fixtures/detection_regression/README.md).
 
 ### Cited page and DOI
 

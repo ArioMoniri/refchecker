@@ -58,6 +58,8 @@ logger = logging.getLogger(__name__)
 #: ``_try_api`` failure type of a Semantic Scholar lookup that yielded to a
 #: 429 pause instead of waiting (recorded as ``skipped(rate_limit_pause)``).
 FAILURE_PAUSED = 'paused'
+#: Why a source was not asked: PubMed's record agrees with the citation in every field.
+SKIP_CONFIRMED = 'confirmed_by_pubmed'
 
 
 def _venue_text(venue: Any) -> str:
@@ -2337,6 +2339,7 @@ class EnhancedHybridReferenceChecker:
         through the ordinary single lookup, so results are the same without it.
         Returns the number of records fetched.
         """
+        self._prefetch_citations(references)
         fetch = getattr(self.crossref, 'prefetch_works', None) if self.crossref else None
         if not callable(fetch):
             return 0
@@ -2347,6 +2350,35 @@ class EnhancedHybridReferenceChecker:
         except Exception as exc:
             logger.debug('DOI prefetch failed: %s', exc)
             return 0
+
+    def _prefetch_citations(self, references: List[Dict[str, Any]]) -> None:
+        """Ask PubMed for the cited places of references without an identifier (see _confirmed_by_pubmed)."""
+        fetch = getattr(getattr(self, 'pubmed', None), 'prefetch_citations', None)
+        if not callable(fetch):
+            return
+        try:
+            fetch([reference for reference in references if not self._cited_doi(reference)])
+        except Exception as exc:
+            logger.debug('Citation matching failed: %s', exc)
+
+    def _confirmed_by_pubmed(self, reference, attempted_apis):
+        """The result for a citation that agrees with PubMed's record in every field, or None.
+
+        Asking the other sources could not change it, so they are recorded as
+        skipped: not asked, and not a negative answer.
+        """
+        confirm = getattr(getattr(self, 'pubmed', None), 'confirmed_citation', None)
+        record = confirm(reference) if callable(confirm) else None
+        if not isinstance(record, dict):
+            return None
+        self._append_attempted_api(attempted_apis, 'pubmed')
+        self._note_source_answer('pubmed', STATE_FOUND)
+        self._update_api_stats('pubmed', True, 0.0)
+        answers = getattr(self._trace_local(), 'answers', None) or {}
+        for name in self._source_names():
+            if name not in answers:
+                self._note_source_answer(name, STATE_SKIPPED, SKIP_CONFIRMED)
+        return self._annotate_match_source(record, 'pubmed', self.pubmed), [], record.get('url') or None
 
     def _source_names(self) -> List[str]:
         """Names of the configured sources, in the order they are asked."""
@@ -2832,6 +2864,10 @@ class EnhancedHybridReferenceChecker:
                     # See note above: only local_s2 controls skip_ss behavior.
                     db_not_found = self._local_db_miss_is_authoritative(local_checker)
             
+            confirmed = self._confirmed_by_pubmed(reference, attempted_apis)
+            if confirmed is not None:
+                return confirmed
+
             # Skip SS API when the 233M-paper local DB returned not_found —
             # if it's not in the DB, it's almost certainly not on SS either.
             result, incomplete_data = self._verify_non_arxiv_parallel(reference, failed_apis, attempted_apis, skip_ss=db_not_found)

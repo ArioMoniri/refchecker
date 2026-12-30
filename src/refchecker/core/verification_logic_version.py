@@ -109,7 +109,9 @@ History:
         or arXiv id, or volume and first page, agree. The reference is
         unverified, the source's answer is negative, and a note names the
         record. A Semantic Scholar record found by its DOI is compared by
-        title as well.
+        title as well. In a list, a reference without a DOI whose title,
+        authors, journal, year, volume and first page all agree with PubMed's
+        record is verified by it, and the other sources are skipped.
 """
 
 VERIFICATION_LOGIC_VERSION = 18
