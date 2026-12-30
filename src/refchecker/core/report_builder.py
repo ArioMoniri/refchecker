@@ -100,7 +100,7 @@ class ReportBuilder:
         if any(keyword in error_details for keyword in ('non-existent', 'does not reference')):
             reasons.append('url_verification_failed')
 
-        if error_type in {'arxiv_id', 'arxiv', 'doi'} or any(
+        if error_type in {'arxiv_id', 'arxiv', 'doi', 'pmid'} or any(
             keyword in error_details for keyword in ('arxiv id', 'doi mismatch', 'incorrect arxiv id')
         ):
             reasons.append('identifier_conflict')

@@ -29,6 +29,7 @@ from refchecker.utils.text_utils import enhanced_name_match
 _SUSPICIOUS_ERROR_TYPES = frozenset({
     'unverified',       # Could not be verified by any checker
     'doi',              # DOI conflict
+    'pmid',             # PMID names another work
     'arxiv_id',         # ArXiv ID points to different paper
     'arxiv',            # ArXiv-related conflict
     'multiple',         # Multiple issues (may include title/author mismatches)
@@ -1507,7 +1508,7 @@ def _is_title_only_identifier_version_issue(
     overlap = _reference_assessment_author_overlap(reference, assessment)
     if overlap is None or overlap < _AUTHOR_MATCH_THRESHOLD:
         return False
-    hard_types = {'author', 'doi', 'arxiv', 'arxiv_id', 'unverified', 'url'}
+    hard_types = {'author', 'doi', 'pmid', 'arxiv', 'arxiv_id', 'unverified', 'url'}
     hard_text = ('author mismatch', 'author count mismatch', 'first author mismatch')
     for issue in issues:
         issue_type = (issue.get('error_type') or issue.get('warning_type') or '').lower()
@@ -1748,7 +1749,7 @@ def _rerun_hallucination_for_reverified_errors(
 
     new_errors = [
         e for e in result.get('errors', [])
-        if e.get('error_type') in ('title', 'author', 'doi', 'arxiv_id', 'arxiv', 'multiple', 'url')
+        if e.get('error_type') in ('title', 'author', 'doi', 'pmid', 'arxiv_id', 'arxiv', 'multiple', 'url')
         and not e.get('is_suggestion')
     ]
     if not new_errors:

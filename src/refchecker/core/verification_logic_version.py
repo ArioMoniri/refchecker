@@ -112,8 +112,12 @@ History:
         title as well. In a list, a reference without a DOI whose title,
         authors, journal, year, volume and first page all agree with PubMed's
         record is verified by it, and the other sources are skipped.
+   19 - A DOI or PMID whose record has neither the cited title nor a cited
+        author is no match. The work is searched for by its text, and the
+        identifier is reported as belonging to a different work. A record
+        found by PMID is compared by title as well.
 """
 
-VERIFICATION_LOGIC_VERSION = 18
+VERIFICATION_LOGIC_VERSION = 19
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]

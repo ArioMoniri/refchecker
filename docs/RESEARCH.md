@@ -839,6 +839,21 @@ it. The source's answer counts as `negative`. The record is shown as a hint
 `near_miss_*` columns when it is the closest one. Nothing calls the reference
 fabricated for this reason: an author may have given a real work a wrong title.
 
+An identifier alone does not make a match either. When the record of the cited
+DOI or PMID has another title (similarity below 0.5) and none of the cited
+authors, the work is searched for again by its text, without the identifier:
+
+- Found: it is matched, with the error "Cited DOI ... belongs to a different
+  work". This is what a mistyped DOI on a real reference looks like.
+- Not found: it is unverified (`not_found` or `indeterminate`) with the same
+  error.
+
+`error_codes` then holds `doi` or `pmid`. The record is kept as the match when a
+group is cited or listed as author, when names or the title are in another
+script, or when the citation text holds the record's title (a chapter cited with
+the DOI of its book). A wrong PMID is noticed only when PubMed is asked, which
+is not the case when another source has matched the reference first.
+
 The similarity is computed after typing errors and shortened words are set
 right. A title cut at the colon, a subtitle alone, and a record title that
 stands word for word in the citation text count as the same title. Roman and
