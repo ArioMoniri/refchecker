@@ -340,7 +340,6 @@ def test_possible_deposit_merge():
 
 @pytest.mark.parametrize('reference,search', [
     (_deposit(deposit_source=''), [_other()]),                                             # not a deposit
-    (_deposit(authors=['Dogwood', 'et al.']), [_other()]),                                 # the DOI has other authors
     (_deposit(), [_other(author=[{'given': 'B.', 'family': 'Alder'}])]),                   # the same author wrote both
     (_deposit(), [_other(DOI=DOI)]),                                                       # one work
     (_deposit(), [_other(title=['Some other invented work'])]),                            # the title is nowhere
@@ -353,6 +352,12 @@ def test_possible_deposit_merge():
 def test_no_merge(reference, search):
     errors, _row = _verify_deposit(reference, search)
     assert 'title' in _codes(errors) and 'possible_deposit_merge' not in _codes(errors)
+
+
+def test_no_merge_when_the_doi_has_other_authors():
+    errors, _row = _verify_deposit(_deposit(authors=['Dogwood', 'et al.']), [_other()])
+    assert _codes(errors) == ['author', 'doi']  # compared with the work of that title, not with the DOI's
+    assert 'belongs to a different work' in errors[1]['error_details']
 
 
 def test_no_merge_when_the_search_fails():

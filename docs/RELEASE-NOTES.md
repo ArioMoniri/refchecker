@@ -6,6 +6,15 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.23 · desktop v0.14.1 — an identifier of another work is no match
+
+**Changed**
+- **A DOI or PMID that belongs to a different work no longer counts as a match.** When neither the title nor any author agrees with the identifier's record, RefChecker searches for the cited work by its text and reports the identifier as wrong. A real reference with a mistyped DOI is now found by its title instead of being compared with the wrong paper.
+- Verification logic version 19: references checked by an earlier version are looked up again once.
+
+**Fixes**
+- A record found by its PMID is now compared with the cited title.
+
 ### v3.4.22 · desktop v0.14.0 — long runs that continue where they stopped, stricter title matching, your own reference lists
 
 **New**

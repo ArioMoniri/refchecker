@@ -1057,13 +1057,22 @@ def _doi_names_another_work(errors: Optional[Sequence[Dict[str, Any]]]) -> bool:
                for error in errors or [])
 
 
+def _found_by_its_text(verified_data: Dict[str, Any], errors: Optional[Sequence[Dict[str, Any]]]) -> bool:
+    """True when the match is the cited work itself and not the work that the cited DOI names."""
+    title = verified_data.get('title') or ''
+    title = str(title[0] if isinstance(title, list) and title else title)
+    return not any(
+        error.get('error_type') == 'doi' and str(error.get('error_details') or '').endswith(f"different work: '{title}'")
+        for error in errors or [])
+
+
 def was_unmatched(verified_data: Optional[Dict[str, Any]], errors: Optional[Sequence[Dict[str, Any]]]) -> bool:
     """True when the reference was searched for and stays without a match.
 
     A record found by the cited DOI that is another work is no match either.
     """
     from refchecker.core.not_found_kind import NOTHING_SEARCHED_KINDS, unverified_kind
-    if _doi_names_another_work(errors):
+    if _doi_names_another_work(errors) and not (verified_data and _found_by_its_text(verified_data, errors)):
         return True
     return (not verified_data and any(error.get('error_type') == 'unverified' for error in errors or [])
             and unverified_kind(errors)[0] not in NOTHING_SEARCHED_KINDS
@@ -1147,6 +1156,9 @@ def result_of_match(reference: Dict[str, Any], verified_data: Optional[Dict[str,
     external = data.get('externalIds') if isinstance(data.get('externalIds'), dict) else {}
     from refchecker.utils.doi_utils import normalize_doi
     own = [normalize_doi(str(value)) for value in (data.get('doi'), data.get('DOI'), external.get('DOI')) if value]
+    if doi and doi not in own and _doi_names_another_work(errors):
+        row.update(place_doi_result=OTHER_WORK, place_doi_reason='title_and_authors',
+                   place_text=next(error['error_details'] for error in errors or [] if _doi_names_another_work([error])))
     if not doi or doi not in own:
         return row
     title = data.get('title')
