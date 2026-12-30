@@ -25,6 +25,7 @@ The newest build is first. For every build (including patch releases), see the
 - List runs now use local OpenAlex, Crossref, DBLP and ACL databases; they used only the Semantic Scholar one.
 - A record found by a DOI in Semantic Scholar is now compared with the cited title.
 - A progress file cut off in the middle of a character no longer stops a run from continuing.
+- Ctrl-C pressed just as a check starts no longer drops finished references from the summary.
 
 **Privacy**
 - The developer's personal address was removed from requests to other services and from the desktop app's details.

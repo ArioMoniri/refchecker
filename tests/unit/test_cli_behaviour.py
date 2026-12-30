@@ -153,6 +153,30 @@ def test_ctrl_c_saves_what_was_checked(cli, capsys, tmp_path, monkeypatch, reque
     assert 'INTERRUPTED' in capsys.readouterr().out
 
 
+def test_ctrl_c_while_the_workers_start_keeps_what_was_checked():
+    from refchecker.core import parallel_processor
+
+    class Checker:
+        def verify_reference(self, _paper, _reference):
+            return [], None, {}
+
+    class Interrupted(threading.Thread):
+        def start(self):
+            super().start()
+            if self.name.startswith('RefWorker'):
+                self.join(10)
+                raise KeyboardInterrupt
+
+    results = []
+    processor = parallel_processor.ParallelReferenceProcessor(Checker(), max_workers=1)
+    processor._finish_result = lambda result, _callback: (time.sleep(0.05), results.append(result.index))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(parallel_processor, 'Thread', Interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            processor.verify_references_parallel(None, [{'title': 'a'}, {'title': 'b'}, {'title': 'c'}])
+    assert results == [0, 1, 2]
+
+
 def test_ctrl_c_in_a_list_run_keeps_the_finished_papers_and_resumes(cli, capsys, tmp_path, monkeypatch, request):
     (tmp_path / 'slow.bib').write_text(BIB.replace('Synthetic', 'Slow synthetic'))
     (tmp_path / 'papers.txt').write_text('refs.bib\nslow.bib\n')
