@@ -22,15 +22,39 @@ SAME_WORK_TITLE = 0.8
 #: A title part or a shortened title must have this many words to identify a work.
 _MIN_WORDS = 4
 _MIN_CONTENT_WORDS = 4
+#: A title from which words were left out ('ESC guidelines on heart failure') must keep this many.
+_MIN_KEPT_WORDS = 3
 _PART_RE = re.compile(r'\s*[:?!;\u2013\u2014]\s+|\.\s+|\s+-\s+')
 _FUNCTION_WORDS = frozenset(
     'a an and are as at be by for from in into is it its of on or the to with without via their than that this these '
     'those vs versus using'.split())
 
 
+_ROMAN = {'ii': '2', 'iii': '3', 'iv': '4', 'vi': '6', 'vii': '7', 'viii': '8', 'ix': '9'}
+
+
+def _greek_name(char: str) -> str:
+    name = unicodedata.name(char, '')
+    return f' {name.split()[3].lower()} ' if re.match(r'GREEK \w+ LETTER \w+$', name) else char
+
+
 def _words(text: str) -> List[str]:
+    """The words of a title, with Greek letters named and Roman numerals as digits."""
     text = ''.join(char for char in unicodedata.normalize('NFKD', text) if not unicodedata.combining(char))
-    return re.findall(r'[^\W_]+', text.casefold())
+    if len(re.findall(r'[\u0370-\u03ff]{2,}', text)) < 2:  # single letters, not a Greek title
+        text = re.sub(r'(?<![\u0370-\u03ff])[\u0370-\u03ff](?![\u0370-\u03ff])', lambda match: _greek_name(match.group()), text)
+    return [_ROMAN.get(word, word) for word in re.findall(r'[^\W_]+', text.casefold())]
+
+
+def _content(words: List[str]) -> List[str]:
+    return [word for word in words if word not in _FUNCTION_WORDS]
+
+
+def _is_shortened(shorter: List[str], longer: List[str]) -> bool:
+    """Every content word of *shorter* stands in *longer*, in the same order."""
+    rest = iter(_content(longer))
+    wanted = _content(shorter)
+    return len(wanted) >= _MIN_KEPT_WORDS and all(any(_same_word(word, other) for other in rest) for word in wanted)
 
 
 def _contains(longer: List[str], shorter: List[str]) -> bool:
@@ -66,7 +90,8 @@ def title_agreement(cited: str, found: str, raw_text: str = '') -> float:
     words are set right, so that it measures different words and not spelling.
     A title cut short, a main title or a subtitle alone, and a record title
     that stands word for word in the citation text (the title was read wrongly
-    from it) agree in full.
+    from it) agree in full. A title that only leaves words out scores at least
+    :data:`OTHER_WORK_TITLE`.
     """
     from refchecker.utils.text_utils import calculate_title_similarity, strip_html_markup, strip_latex_commands
     if not cited or not found:
@@ -76,7 +101,7 @@ def title_agreement(cited: str, found: str, raw_text: str = '') -> float:
     if len(found_words) >= _MIN_WORDS and _contains(_words(raw_text), found_words):
         return 1.0
     shorter, longer = sorted((cited_words, found_words), key=len)
-    if len([word for word in shorter if word not in _FUNCTION_WORDS]) >= _MIN_CONTENT_WORDS and _contains(longer, shorter):
+    if len(_content(shorter)) >= _MIN_CONTENT_WORDS and _contains(longer, shorter):
         return 1.0
 
     def similarity(first: List[str], second: List[str]) -> float:
@@ -87,6 +112,8 @@ def title_agreement(cited: str, found: str, raw_text: str = '') -> float:
     if min(len(part) for part in parts) == 1:  # one of them may be only the main title or only the subtitle
         whole, divided = sorted(parts, key=len)
         score = max([score] + [similarity(whole[0], part) for part in divided if len(part) >= _MIN_WORDS])
+    if _is_shortened(shorter, longer):  # words left out: only a contradicting place makes it another work
+        score = max(score, OTHER_WORK_TITLE)
     return score
 
 

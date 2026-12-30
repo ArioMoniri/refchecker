@@ -841,13 +841,16 @@ fabricated for this reason: an author may have given a real work a wrong title.
 
 The similarity is computed after typing errors and shortened words are set
 right. A title cut at the colon, a subtitle alone, and a record title that
-stands word for word in the citation text count as the same title.
+stands word for word in the citation text count as the same title. Roman and
+Arabic numerals, and Greek letters and their names, are equal. A title that only
+leaves words out ("ESC guidelines on heart failure") scores at least 0.5, so
+only a contradicting volume and page make it another work.
 
 The limit of 0.5 comes from public metadata (Crossref and OpenAlex, December
-2026). Of 172 works, 96% of the most similar titles by the same first author
+2026). Of 172 works, 95% of the most similar titles by the same first author
 within one year were below it. Of 686 correct titles with one word replaced by
 a random one, 2% were below it, and 5% of those with three random typing
-errors; at 0.6 these would be 19% and 14%. Of 499 preprints, 8% were published
+errors; at 0.6 these would be 19% and 14%. Of 499 preprints, 7% were published
 under a title that falls below it: cite such a preprint with its DOI or arXiv
 id. A translated title is matched by its place in the journal, not by title.
 In live checks none of 173 correct references changed its status through this
