@@ -30,6 +30,7 @@ DROPPED_FIELDS = frozenset({
     'concepts', 'topics', 'keywords', 'mesh', 'counts_by_year', 'institutions', 'affiliations', 'affiliation',
     'raw_affiliation_strings', 'sustainable_development_goals', 'tldr', 'embedding', 'assertion', 'indexed',
     'content-domain', 'citation_normalized_percentile', 'cited_by_percentile_year', 'x_query', 'funder', 'awards',
+    'role', 'sequence', 'ORCID', 'listed_in', 'disclaimer', 'created', 'deposited', 'update-policy',
     'funders', 'apc_list', 'apc_paid', 'corresponding_institution_ids', 'history',
 })
 
@@ -94,7 +95,8 @@ class Recording:
         # No name and no time in the gzip header: the same answers give the same file.
         with open(path, 'wb') as raw, gzip.GzipFile(filename='', fileobj=raw, mode='wb', mtime=0) as handle:
             for key in sorted(self.entries):
-                line = json.dumps({'request': key, **self.entries[key]}, ensure_ascii=False)
+                entry = dict(self.entries[key], body=_stored_body(self.entries[key]['body']))
+                line = json.dumps({'request': key, **entry}, ensure_ascii=False)
                 handle.write(line.encode('utf-8') + b'\n')
 
     @contextlib.contextmanager

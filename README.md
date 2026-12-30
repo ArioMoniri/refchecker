@@ -1011,6 +1011,10 @@ out of the rates — a failed lookup is not evidence of fabrication. `--benchmar
 "not found" when at most N sources failed. Re-running with the same `--benchmark-output` resumes and retries
 only the indeterminate rows.
 
+The repository has a small public [regression set](tests/fixtures/detection_regression/README.md) of correct, altered and
+invented references in this format. It is run before every release and shows whether a change lost a detection. It is too small
+and too hand-picked to give an accuracy figure.
+
 ### Structured Reports
 
 Write machine-readable reports with `--report-file` and `--report-format`:

@@ -73,6 +73,16 @@ Broader checks for:
 
 `tests/integration/test_grobid_integration.py` requires Docker and local PDF fixtures.
 
+### Detection regression set
+
+`tests/integration/test_detection_regression_set.py` checks a small set of
+correct, altered and invented references against recorded source answers, with
+exact pass marks for misses and false alarms. Before a release the same set is
+run live with `--benchmark`. The commands, the limits of the set and how to
+change a mark are in
+[its README](../tests/fixtures/detection_regression/README.md). It is a
+tripwire, not an accuracy figure.
+
 ### End-to-End Tests
 
 `tests/e2e/` is currently minimal and reserved for browser or workflow coverage that does not fit the unit or integration buckets.
