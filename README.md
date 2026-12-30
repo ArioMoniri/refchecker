@@ -453,7 +453,8 @@ report, and `--json` prints one valid document even when the run fails: `{"error
 | 1 | Wrong options, a missing file, key or package, or an output file that could not be written |
 | 2 | `--research-export` only: some papers failed |
 | 3 | No references could be read from the paper, or from any paper of a list |
-| 130 | Stopped with Ctrl-C. The report covers what was checked; run a list or research export again to continue it |
+| 4 | Stopped by SIGTERM or `--max-runtime`. What was checked is saved; the same command resumes a list or research export |
+| 130 | Stopped with Ctrl-C or a second signal. The report covers what was checked; run a list or research export again to continue it |
 
 To fail a build on errors:
 
@@ -462,7 +463,7 @@ academic-refchecker --paper refs.bib --no-llm --json > report.json &&
   jq -e '.summary.total_errors_found == 0' report.json
 ```
 
-`refchecker-webui check` uses the same exit codes.
+`refchecker-webui check` uses the same exit codes, except 2 and 4, which need a list of papers or a time limit.
 
 ### All CLI Options
 
@@ -472,9 +473,11 @@ academic-refchecker --paper refs.bib --no-llm --json > report.json &&
 ```
 Input (choose one):
   --paper PAPER              arXiv ID or URL, DOI, PMID, PMCID, PDF or OpenReview URL, or a local .pdf, .tex, .bbl,
-                             .bib or .txt file, a folder or a glob; '-' reads the document from standard input
+                             .bib or .txt file, a .csv/.tsv reference list, a folder or a glob; '-' reads the document
+                             from standard input
   --paper-list PATH          List of papers: arXiv ids, DOIs, PMIDs, PMCIDs, OpenAlex ids, URLs, files,
-                             directories or globs, one per line, or a CSV with an id column ('-' for standard input)
+                             directories or globs, one per line, or a CSV with an id column ('-' for standard input).
+                             A CSV with a citation column holds your own reference lists
   --openreview VENUE         Fetch papers from a supported OpenReview venue (iclr, icml, aistats, uai, corl)
   --openreview-status MODE   accepted (default) or submitted
   --openreview-list-only     Fetch the OpenReview paper list and exit without scanning
@@ -524,6 +527,11 @@ Verification:
   --ncbi-api-key KEY         NCBI key for higher PubMed limits (or NCBI_API_KEY)
   --disable-parallel         Run verification sequentially
   --max-workers N            Max parallel verification threads (default: 6)
+
+Running:
+  --max-runtime TIME         Stop after TIME (2h, 90m, 1h30m), save, exit with code 4. SIGTERM does the same.
+                             The same command resumes a list, also within a paper
+  --progress-only            Print progress, failures and rate limits but no findings. The files are complete
 
 Output:
   --output-file [PATH]       Human-readable output (default: reference_errors.txt)
@@ -914,7 +922,7 @@ academic-refchecker --paper-list papers.txt --report-file bulk_report.json
 ```
 
 The report includes per-paper rollups and a cross-paper summary with flagged reference counts. If a run is stopped, run the
-same command again: papers that were finished are not checked twice.
+same command again: what was checked before the stop, also within an unfinished paper, is not checked twice.
 
 ### Research-scale audits
 
@@ -926,9 +934,12 @@ read from structured reference lists (PubMed Central XML, Crossref deposits) ins
 academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit --validation-sample 200 --seed 1
 ```
 
+If you already have the reference lists, put them in the CSV, one citation per row with its source and
+retrieval date: see [Your own reference lists](docs/RESEARCH.md#your-own-reference-lists).
+
 This writes one row per reference (JSONL and CSV) with a `verified` / `not_found` / `indeterminate`
 outcome and the sources queried, per-paper and per-venue/year summaries, a run manifest, and a
-blinded sheet for manual validation. An interrupted run resumes when the same command is run again;
+blinded sheet for manual validation. An interrupted run resumes when the same command is run again, also within an unfinished paper;
 add `--retry-indeterminate` to re-check only the references a source could not answer for
 (`--retry-sources semantic_scholar` to limit it to one source). For unmatched references the export
 also records what is actually published at the cited journal, volume and page.
@@ -999,6 +1010,10 @@ A reference that was not found while a source was rate-limited or down is report
 out of the rates — a failed lookup is not evidence of fabrication. `--benchmark-max-failed-sources N` trusts a
 "not found" when at most N sources failed. Re-running with the same `--benchmark-output` resumes and retries
 only the indeterminate rows.
+
+The repository has a small public [regression set](tests/fixtures/detection_regression/README.md) of correct, altered and
+invented references in this format. It is run before every release and shows whether a change lost a detection. It is too small
+and too hand-picked to give an accuracy figure.
 
 ### Structured Reports
 

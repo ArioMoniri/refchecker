@@ -204,6 +204,9 @@ class ClaimCheckJob:
         self._factory = model_factory
         self._model: Optional[ClaimModel] = None
         self._staged: Dict[int, Tuple[Any, List[Tuple[Dict[str, Any], Any]], Dict[str, Any]]] = {}
+        #: Asked while a check is going; a check ended by it is not complete (``cut_short``).
+        self.should_stop: Callable[[], bool] = lambda: False
+        self.cut_short = False
         self._lock = threading.Lock()
         self.runs = 0
 
@@ -262,6 +265,9 @@ class ClaimCheckJob:
         while thread.is_alive():
             try:
                 thread.join(timeout=0.5)
+                if self.should_stop() and not stop.is_set():
+                    self.cut_short = True
+                    stop.set()
             except KeyboardInterrupt:
                 interrupted = True
                 self.printer('Stopping after the calls in progress.')

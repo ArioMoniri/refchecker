@@ -6,6 +6,30 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.22 · desktop v0.14.0 — long runs that continue where they stopped, stricter title matching, your own reference lists
+
+**New**
+- **Stopped list runs continue within a paper**: finished references are kept in `PREFIX.partial.jsonl`, so only the lookups in progress are repeated. Reviews by a model are repeated for papers that were not finished.
+- **`--max-runtime TIME`** ends a list run cleanly, saves the work and says how to continue (exit code 4). A stop request from the system does the same.
+- **`--progress-only`**, and **Show progress only** in the web app, keep findings off the screen for blinded studies. The saved files are complete.
+- **Your own reference lists**: a CSV or TSV with one citation per row, its source and the date you retrieved it, for `--paper`, `--paper-list` and research runs in the web app. Both are in the export (schema 8).
+- **A public test set for detection** (73 references) is checked before each release. It is a tripwire for regressions, not a measure of accuracy.
+
+**Changed**
+- **Another work by the same authors is no longer taken for the cited one.** A real author list with an invented title used to be "verified with a title error". It is now unverified, with a note naming the article found, unless a DOI, PMID or arXiv id, or the volume and first page, agree. An author can also have given a real work a wrong title, so this alone never counts as fabricated.
+- **Medical references without a DOI** are confirmed through PubMed's citation matcher when every field agrees, which saves asking the other sources.
+- Progress of list runs counts across sessions, the time left is steadier, and a line appears at least once a minute.
+- Verification logic version 18: references checked by an earlier version are looked up again once.
+
+**Fixes**
+- List runs now use local OpenAlex, Crossref, DBLP and ACL databases; they used only the Semantic Scholar one.
+- A record found by a DOI in Semantic Scholar is now compared with the cited title.
+- A progress file cut off in the middle of a character no longer stops a run from continuing.
+- Ctrl-C pressed just as a check starts no longer drops finished references from the summary.
+
+**Privacy**
+- The developer's personal address was removed from requests to other services and from the desktop app's details.
+
 ### v3.4.21 · desktop v0.13.0 — every control checked, a complete command line, notices on cited works, chatbot-text traces
 
 **New**

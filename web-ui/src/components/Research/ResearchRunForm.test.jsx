@@ -60,6 +60,7 @@ describe('ResearchRunForm', () => {
     mocks.startResearchRun.mockResolvedValue({ data: { run_id: 'b'.repeat(32), status: 'queued' } })
     render(<ResearchRunForm initialIdentifiers={'doi:10.1000/x\n'} />)
 
+    fireEvent.click(screen.getByLabelText(/Show progress only/))
     fireEvent.click(screen.getByLabelText(/Retry indeterminate references/))
     fireEvent.change(screen.getByLabelText('Semantic Scholar requests per second (optional)'), { target: { value: '0.5' } })
     fireEvent.change(screen.getByLabelText('Semantic Scholar attempts per request (optional)'), { target: { value: '8' } })
@@ -70,6 +71,7 @@ describe('ResearchRunForm', () => {
     expect(body.get('retry_indeterminate')).toBe('true')
     expect(body.get('s2_rps')).toBe('0.5')
     expect(body.get('s2_max_attempts')).toBe('8')
+    expect(body.get('progress_only')).toBe('true')
   })
 
   it('rejects a Semantic Scholar rate that is not positive', async () => {

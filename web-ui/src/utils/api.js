@@ -136,7 +136,8 @@ const runPath = (runId) => `/research/runs/${encodeURIComponent(runId)}`
 export const startResearchRun = (formData) => api.post('/research/runs', formData, multipart)
 export const resumeResearchRun = (runId, formData) => api.post(`${runPath(runId)}/resume`, formData, multipart)
 export const listResearchRuns = (kind) => api.get('/research/runs', { params: kind ? { kind } : {} })
-export const getResearchRun = (runId) => api.get(runPath(runId))
+export const getResearchRun = (runId, showFindings = false) =>
+  api.get(runPath(runId), showFindings ? { params: { show_findings: true } } : undefined)
 export const cancelResearchRun = (runId) => api.post(`${runPath(runId)}/cancel`)
 export const deleteResearchRun = (runId) => api.delete(runPath(runId))
 export const downloadResearchFile = (runId, name) =>

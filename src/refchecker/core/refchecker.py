@@ -65,7 +65,7 @@ from refchecker.utils.url_utils import (
 )
 from refchecker.utils.database_config import resolve_database_paths, resolve_database_update_paths, DATABASE_LABELS, DATABASE_UPDATE_ORDER
 from refchecker.utils.cli_support import (
-    CliParser, ResultStream, database_path_error, leave, output_path_error, positive_int,
+    CliParser, ResultStream, database_path_error, leave, output_path_error, duration, positive_int,
     print_error, provider_package_error, save_stdin_document, write_file_atomically,
 )
 from refchecker.utils.config_validator import ConfigValidator
@@ -7896,6 +7896,7 @@ def _main():
             "  academic-refchecker --paper ./refs.bib --output-file errors.txt\n"
             "  academic-refchecker --paper-list papers.txt\n"
             "  academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit\n"
+            "  academic-refchecker --paper-list corpus.csv --research-export out/audit --max-runtime 2h --progress-only\n"
             "  academic-refchecker --research-export out/audit --validation-sample 200 --seed 7\n"
             "  academic-refchecker --validation-score out/audit.validation_key.json rater1.csv rater2.csv\n\n"
             "Results are printed to stdout; errors and logs go to stderr.\n\n"
@@ -7904,7 +7905,8 @@ def _main():
             "  1    wrong options, missing file or key, or an output file that could not be written\n"
             "  2    --research-export only: some papers failed\n"
             "  3    no references could be read from the paper (or from any paper of a list)\n"
-            "  130  stopped with Ctrl-C; what was checked is saved\n\n"
+            "  4    stopped by SIGTERM or --max-runtime; what was checked is saved, and the same command resumes a list\n"
+            "  130  stopped with Ctrl-C or a second signal; what was checked is saved\n\n"
             "Citation-order and missing-work checks, and the web app's HTML, PDF and Word reports of one paper:\n"
             "  refchecker-webui check --help"
         ),
@@ -7921,13 +7923,15 @@ def _main():
                         help="Verbose logging on stderr; also saves a log and the extracted text in ./logs and ./debug")
     inputs.add_argument("--paper", type=str,
                         help="Paper to check: arXiv ID or URL, DOI, PMID, PMCID, PDF or OpenReview URL, or a local file "
-                             "(.pdf, .tex, .bbl, .bib, or .txt with one reference per entry). '-' reads the "
+                             "(.pdf, .tex, .bbl, .bib, .txt with one reference per entry, or a .csv/.tsv reference "
+                             "list as for --paper-list). '-' reads the "
                              "document from standard input. A folder or a glob checks every file in it")
     inputs.add_argument("--paper-list", type=str,
                         help="Path to a list of papers for bulk scans: one identifier per line (arXiv id/URL, DOI, "
                              "PMID, PMCID, OpenAlex id, file, directory or glob), or a .csv/.tsv with an identifier "
                              "column (id, doi, pmcid, pmid, arxiv_id, openalex_id, url, path) plus optional "
-                             "venue/year columns")
+                             "venue/year columns. With the columns citation, source and retrieved, a .csv/.tsv holds "
+                             "your own reference lists, one citation per row (docs/RESEARCH.md)")
     inputs.add_argument("--openreview", type=str,
                         help=f"Fetch papers for a supported OpenReview venue shorthand such as iclr2024 and run a bulk scan. {supported_openreview_help}")
     inputs.add_argument("--openreview-status", choices=["accepted", "submitted"], default="accepted",
@@ -8044,6 +8048,13 @@ def _main():
                         help="Disable parallel processing and run sequentially")
     running.add_argument("--max-workers", type=positive_int, default=6,
                         help="Maximum number of worker threads for parallel processing (default: 6)")
+    running.add_argument("--max-runtime", type=duration, metavar="TIME",
+                        help="Stop after TIME, e.g. 2h, 90m or 1h30m (a plain number is minutes): no new reference is "
+                             "started, those being looked up may finish, the results are saved and the exit code is 4. "
+                             "SIGTERM does the same. With --research-export or --report-file the same command resumes")
+    running.add_argument("--progress-only", action="store_true",
+                        help="Print papers, references, failures, rate limits and the time left, but nothing about what "
+                             "was found. The files are complete. Needs --research-export, --report-file or --output-file")
     parser.add_argument("--check-update", action="store_true",
                         help="Check for a newer RefChecker release, print its release notes, and exit")
     parser.add_argument("--crash-reports", action="store_true",
@@ -8188,6 +8199,11 @@ def _run_command(args, results=None):
         from refchecker.utils.crash_report import run_list_command
         return run_list_command()
     maybe_print_cli_update_notice(__version__)
+    from refchecker.core.run_control import StopControl
+    stop_control = StopControl(max_runtime=args.max_runtime)
+    if (args.max_runtime or args.progress_only) and not (args.paper or args.paper_list or args.openreview):
+        print_error(f"{'--max-runtime' if args.max_runtime else '--progress-only'} needs --paper, --paper-list or --openreview")
+        return 1
 
     as_json = args.json or args.report_format in ('json', 'jsonl')
 
@@ -8331,13 +8347,29 @@ def _run_command(args, results=None):
     if args.paper:
         from refchecker.core.corpus import expand_input_specs, detect_spec_type, STRUCTURED_SPEC_TYPES, SPEC_DIRECTORY, SPEC_GLOB
         paper_spec_type = detect_spec_type(args.paper)[0]
-        if paper_spec_type in STRUCTURED_SPEC_TYPES or paper_spec_type in (SPEC_DIRECTORY, SPEC_GLOB):
+        from refchecker.core.reference_lists import is_table, read_reference_lists
+        if is_table(args.paper) and paper_spec_type not in (SPEC_DIRECTORY, SPEC_GLOB):
+            try:
+                supplied = read_reference_lists(args.paper)
+            except OSError as e:
+                print_error(f"cannot read {args.paper}: {e.strerror or e}")
+                return 1
+            except ValueError as e:
+                print_error(e)
+                return 1
+            if len(supplied) != 1:
+                print_error(f"{args.paper} is not one reference list: "
+                            + (f"it holds the lists of {len(supplied)} papers" if supplied else "it has no citation column")
+                            + ". Use --paper-list for a list of papers")
+                return 1
+            input_specs = [supplied[0].spec]
+        elif paper_spec_type in STRUCTURED_SPEC_TYPES or paper_spec_type in (SPEC_DIRECTORY, SPEC_GLOB):
             # DOI/PMID/PMCID/OpenAlex ids, directories and globs go through the bulk pipeline.
             input_specs = expand_input_specs([args.paper])
             if not input_specs:
                 print_error(f"no supported files found for {args.paper}")
                 return 1
-        elif args.research_export:
+        elif args.research_export or args.progress_only:
             input_specs = [args.paper.strip()]
         else:
             try:
@@ -8377,14 +8409,16 @@ def _run_command(args, results=None):
     
     from refchecker.claims.runner import job_from_args
     try:
+        printer = {'printer': lambda _line: None} if args.progress_only else {}
         if args.check_claims and args.benchmark:
             raise ValueError('--check-claims cannot be used with --benchmark.')
         claim_check = job_from_args(
             args, provider=args.llm_provider, model=args.llm_model, api_key=api_key, endpoint=args.llm_endpoint,
             cache_dir=args.cache, several=bool(args.research_export or (input_specs and len(input_specs) > 1)),
+            **printer,
         )
         from refchecker.notices.job import group, job_from_args as notice_job_from_args
-        claim_check = group(notice_job_from_args(args), claim_check)
+        claim_check = group(notice_job_from_args(args, **printer), claim_check)
         from refchecker.ai_detection.cli import prepare as prepare_ai_checks
         from refchecker.core.ai_checks import AIChecks
         if args.ai_detection == 'llm-judge' and not (args.llm_provider or args.hallucination_provider or args.no_llm):
@@ -8444,21 +8478,24 @@ def _run_command(args, results=None):
         if args.benchmark:
             return _run_benchmark_cli(checker, args, results)
         
-        research_run = build_research_run(args, input_specs, research_strata, llm_config)
+        research_run = build_research_run(args, input_specs, research_strata, llm_config,
+                                          should_stop=stop_control.should_stop)
         if research_run is not None:
             # Same sequence as the web UI's research runs (shared core).
             from refchecker.core.research_cli import run_research
-            research_exit_code = run_research(checker, args, research_run, input_specs)
+            with stop_control.active(resumable=True):
+                research_exit_code = run_research(checker, args, research_run, input_specs)
             if research_exit_code is not None:
                 return research_exit_code
         else:
             # Run the checker
-            checker.run(
-                debug_mode=args.debug,
-                specific_paper_id=paper_id,
-                local_pdf_path=local_pdf_path,
-                input_specs=input_specs,
-            )
+            with stop_control.active(resumable=False):
+                checker.run(
+                    debug_mode=args.debug,
+                    specific_paper_id=paper_id,
+                    local_pdf_path=local_pdf_path,
+                    input_specs=input_specs,
+                )
         if claim_check is not None:
             claim_check.close()
 
@@ -8478,9 +8515,17 @@ def _run_command(args, results=None):
         return 0
 
     except KeyboardInterrupt:
-        print("\nInterrupted.", file=sys.stderr)
         research_run = locals().get('research_run')
+        if research_run is None and stop_control.reason:
+            # One paper: there is nothing to continue, so it stops like Ctrl-C.
+            from refchecker.core.run_control import REASON_TEXT
+            from refchecker.utils.extraction_status import EXIT_CODE_STOPPED
+            print(f"\nStopped by {REASON_TEXT[stop_control.reason]}. The results cover what was checked. "
+                  "With --research-export PREFIX a stopped check can be resumed.", file=sys.stderr)
+            return EXIT_CODE_STOPPED
+        print("\nInterrupted.", file=sys.stderr)
         if research_run is not None and research_run.export is not None:
+            print("What was checked is saved. To continue, resume with the same command.", file=sys.stderr)
             research_run.write_manifest('interrupted', exit_code=130)
         return 130
     except Exception as e:

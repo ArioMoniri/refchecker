@@ -131,9 +131,9 @@ class ParallelReferenceProcessor:
         # requests that are still open.
         workers = [Thread(target=self._worker_loop, args=(worker_id,), name=f'RefWorker_{worker_id}', daemon=True)
                    for worker_id in range(self.max_workers)]
-        for worker in workers:
-            worker.start()
         try:
+            for worker in workers:
+                worker.start()
             # In short steps: Ctrl-C cannot interrupt an untimed join on Windows.
             for thread in (*workers, printer_thread):
                 while thread.is_alive():

@@ -1,0 +1,52 @@
+{
+  "measured": "2026-12-29",
+  "verification_logic_version": 18,
+  "offline": {
+    "max_failed_sources": 1,
+    "rules": {
+      "identity": {
+        "missed": [
+          "bad-chimera-cox-kaplan",
+          "bad-doi-on-real-work",
+          "bad-place-blast",
+          "bad-place-crispr",
+          "bad-place-kaplan",
+          "bad-place-resnet"
+        ],
+        "false_alarms": [],
+        "undecided": []
+      },
+      "strict": {
+        "missed": [
+          "bad-place-blast",
+          "bad-place-crispr",
+          "bad-place-resnet"
+        ],
+        "false_alarms": [
+          "hard-group-dcct",
+          "hard-group-helsinki",
+          "hard-suppl-ada-2021",
+          "hard-translated-gruentzig-de",
+          "hard-translated-gruentzig-en",
+          "ok-kuhn-book"
+        ],
+        "undecided": []
+      }
+    }
+  },
+  "live": {
+    "max_failed_sources": 1,
+    "rules": {
+      "identity": {
+        "max_missed": 7,
+        "max_false_alarms": 1,
+        "max_undecided": 4
+      },
+      "strict": {
+        "max_missed": 4,
+        "max_false_alarms": 7,
+        "max_undecided": 4
+      }
+    }
+  }
+}

@@ -179,14 +179,15 @@ through the same shared core (`refchecker.core.research_cli` and
 [RESEARCH.md](RESEARCH.md#in-the-web-ui-and-desktop-app) for the workflow.
 
 - **Bulk → Research export**: paste identifiers/URLs or upload a CSV/TXT/TSV
-  paper list; options match the CLI (no-LLM, structured sources, not-found
+  paper list, or a CSV with [your own reference lists](RESEARCH.md#your-own-reference-lists); options match the CLI (no-LLM, structured sources, not-found
   minimum sources, **Sources that count toward K** (`--not-found-sources`, a
   comma-separated list such as `crossref,openalex,pubmed`; it needs a minimum
   above 0), sample N + stratify column + seed, retry failed, **Retry
   indeterminate references** (`--retry-indeterminate`) with **Only where
   these sources failed** (`--retry-sources`), **Semantic Scholar
   requests per second** (`--s2-rps`) and **attempts per request**
-  (`--s2-max-attempts`), contact e-mail, NCBI key). The resume controls
+  (`--s2-max-attempts`), **Show progress only** (`--progress-only`: no counts of what was found until you press
+  **Show findings**; the files are complete), contact e-mail, NCBI key). The resume controls
   also offer **Retry indeterminate references** and **Only where these
   sources failed**, including for a finished run. The contact e-mail and NCBI key are used for that run
   only and never stored or returned.
@@ -349,8 +350,8 @@ Interactive surfaces (native PDF viewers + in-PDF links, 3D library / similar-pa
 | DELETE | `/api/watermark/profiles/{name}` | Delete a stored key profile (admin-only in multi-user mode) |
 | POST | `/api/research/runs` | Start a research export (multipart: `paper_list` file or `identifiers`, CLI options such as `not_found_min_sources`, `not_found_sources`, `retry_indeterminate`, `s2_rps` and `s2_max_attempts`, LLM fields) |
 | GET | `/api/research/runs?kind=research\|benchmark` | List the current user's research runs and benchmarks |
-| GET | `/api/research/runs/{run_id}` | One run: status, progress, summary, files, validation result |
-| POST | `/api/research/runs/{run_id}/resume` | Resume a stopped or finished research run (finished papers are kept; `retry_failed`, `retry_indeterminate`, `s2_rps`, `s2_max_attempts`) |
+| GET | `/api/research/runs/{run_id}` | One run: status, progress, summary, files, validation result. A run started with `progress_only` has no summary unless `show_findings=true` |
+| POST | `/api/research/runs/{run_id}/resume` | Resume a stopped or finished research run (finished papers and the references checked in unfinished ones are kept; `retry_failed`, `retry_indeterminate`, `s2_rps`, `s2_max_attempts`) |
 | POST | `/api/research/runs/{run_id}/cancel` | Stop a running research run or benchmark |
 | DELETE | `/api/research/runs/{run_id}` | Delete a run and its files |
 | GET | `/api/research/runs/{run_id}/files/{name}` | Download an export file (fixed names only, e.g. `references.csv`, `summary.json`) |
@@ -375,7 +376,7 @@ Common message types:
 - `error`
 
 Research runs and benchmarks use their run id as the session id and send
-`run_started`, `run_progress` (`{completed, total, ...}`) and `run_finished`
+`run_started`, `run_progress` (`{completed, total, references, references_known, rate_limited, eta_seconds, ...}`) and `run_finished`
 (`{status, error}`).
 
 ## Hallucination Check Flow

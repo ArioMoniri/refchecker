@@ -557,4 +557,4 @@ def test_a_notice_reaches_the_reference_list_of_the_citation_check(stubbed, web,
 
 def test_the_notice_check_runs_before_the_citation_check():
     import inspect
-    assert 'group(notice_job_from_args(args), claim_check)' in inspect.getsource(refchecker_module)
+    assert 'group(notice_job_from_args(args, **printer), claim_check)' in inspect.getsource(refchecker_module)

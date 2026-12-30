@@ -83,7 +83,7 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
       <Field
         label="Paper list"
         htmlFor="research-identifiers"
-        hint="One identifier or URL per line: arXiv IDs, DOIs, PMIDs, PMCIDs, OpenAlex IDs or PDF links. Or upload a CSV/TXT list (a CSV needs an identifier column such as id, doi, pmid or url; other columns can be used to stratify)."
+        hint="One identifier or URL per line: arXiv IDs, DOIs, PMIDs, PMCIDs, OpenAlex IDs or PDF links. Or upload a CSV/TXT list (a CSV needs an identifier column such as id, doi, pmid or url; other columns can be used to stratify). A CSV with the columns citation, source and retrieved holds your own reference lists, one citation per row."
       >
         {file ? (
           <div
@@ -148,6 +148,9 @@ export default function ResearchRunForm({ initialIdentifiers = '', onStarted, di
         <Checkbox id="research-retry-indeterminate" label="Retry indeterminate references"
           checked={options.retryIndeterminate} onChange={set('retryIndeterminate')}
           hint="On resume, re-check only the references a source could not answer for (failed in source_answers); other rows are kept." />
+        <Checkbox id="research-progress-only" label="Show progress only" checked={options.progressOnly}
+          onChange={set('progressOnly')}
+          hint="For blinded studies: the app shows no counts of what was found. The files to download are complete." />
       </div>
 
       <Field label="Only where these sources failed (optional)" htmlFor="research-retry-sources"

@@ -1097,6 +1097,32 @@ def remark_on_unmatched(reference: Dict[str, Any], verified_data: Optional[Dict[
         return errors
 
 
+def remark_on_other_work(reference: Dict[str, Any], verified_data: Optional[Dict[str, Any]],
+                         errors: Optional[List[Dict[str, Any]]], works: Sequence[Tuple[str, Dict[str, Any]]]
+                         ) -> Optional[List[Dict[str, Any]]]:
+    """*errors* with a note naming the work by the same authors that a source returned instead.
+
+    *works* are ``(source label, record)`` pairs that were not taken as the
+    cited work because the title is another one.
+    """
+    if not works or not was_unmatched(verified_data, errors):
+        return errors
+    from refchecker.utils.same_work import record_place, title_agreement
+    title = str(reference.get('title') or '')
+    source, record = max(works, key=lambda work: title_agreement(title, str(work[1].get('title') or '')))
+    found = str(record.get('title') or '')
+    if any(error.get('info_type') in (NEAR_MISS_NOTE, PLACE_NOTE) and _shorten(found) in str(error.get('info_details') or '')
+           for error in errors or []):
+        return errors  # named already
+    year = _year(record.get('year') or record.get('publication_year'))
+    details = [detail for detail in (record_place(record)[0], str(year or '')) if detail]
+    text = (f'{source} has another work by the cited authors: “{_shorten(found)}”'
+            + (f" ({', '.join(details)})" if details else '')
+            + '. Its title is not the cited one, so it was not taken as a match. '
+              'The citation may give a wrong title for that work. This is a hint, not a match.')
+    return list(errors or []) + [{'info_type': NEAR_MISS_NOTE, 'info_details': text, 'note': True}]
+
+
 def columns_for(reference: Dict[str, Any], trace: Optional[Dict[str, Any]], verified_data: Optional[Dict[str, Any]],
                 errors: Optional[Sequence[Dict[str, Any]]], find: Optional[Callable[[], Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The :data:`PLACE_COLUMNS` of an export row.

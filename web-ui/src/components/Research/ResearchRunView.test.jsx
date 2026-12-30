@@ -101,6 +101,21 @@ describe('ResearchRunView', () => {
     expect(screen.getByTitle('Download summary.json')).toBeInTheDocument()
   })
 
+  it('hides the findings of a progress-only run until they are asked for', async () => {
+    mocks.getResearchRun.mockResolvedValue({ data: { ...completedRun, summary: null, findings_hidden: true } })
+    render(<ResearchRunView runId={RUN_ID} />)
+    expect(await screen.findByText('Findings are hidden')).toBeInTheDocument()
+    expect(screen.queryByText(/Flagged$/)).toBeNull()
+    expect(screen.getByTitle('Download references.csv')).toBeInTheDocument()
+    expect(mocks.getResearchRun).toHaveBeenCalledWith(RUN_ID)
+
+    mocks.getResearchRun.mockResolvedValue({ data: { ...completedRun, findings_hidden: false } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show findings' }))
+    expect(await screen.findByText('25.0% of all references')).toBeInTheDocument()
+    expect(mocks.getResearchRun).toHaveBeenLastCalledWith(RUN_ID, true)
+    expect(screen.queryByText('Findings are hidden')).toBeNull()
+  })
+
   it('streams progress over the WebSocket and can be stopped', async () => {
     mocks.getResearchRun.mockResolvedValue({
       data: { ...completedRun, status: 'running', summary: null, files: [], progress: { completed: 0, total: 3 } },
@@ -113,9 +128,10 @@ describe('ResearchRunView', () => {
     act(() => {
       mocks.ws.handlers.onMessage({
         type: 'run_progress', run_id: RUN_ID,
-        progress: { completed: 2, total: 3, failed: 1, references: 9, no_references: 0, eta_seconds: 30 },
+        progress: { completed: 2, total: 3, failed: 1, references: 9, references_known: 41, rate_limited: 2, no_references: 0, eta_seconds: 30 },
       })
     })
+    expect(screen.getByText(/9 of 41 known references .* 2 requests rate-limited/)).toBeInTheDocument()
     expect(screen.getByText('2 / 3 (67%)')).toBeInTheDocument()
     expect(screen.getByText(/about 30s left/)).toBeInTheDocument()
     // Messages for another session are ignored.

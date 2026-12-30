@@ -77,6 +77,49 @@ doi,venue,year
 10.1145/3292500.3330701,KDD,2019
 ```
 
+### Your own reference lists
+
+When you have the reference lists already (from a publisher's page, a citation
+index or your own transcription), put them in the paper list: a `.csv` or
+`.tsv` with one row per **citation** and a `citation` column. Nothing is then
+fetched for the citing article, and every citation is checked like any other.
+
+```csv
+doi,position,citation,citation_doi,citation_pmid,source,retrieved,venue,year
+10.5555/example.1,1,"Roe J, Doe A. An invented example. J Example Stud. 2019;4(2):11-19.",,,Publisher page,2026-01-31,J Example Med,2024
+10.5555/example.1,2,"Doe A. A second invented example. J Example Stud. 2020;5(1):3-9.",10.5555/jes.2020.3,,Publisher page,2026-01-31,J Example Med,2024
+10.5555/example.2,1,"Stud E. A third invented example. Example Lett. 2018;2:41-44.",,,Citation index export,2026-02-02,Example Lett,2023
+```
+
+| Column | | Content |
+|---|---|---|
+| `doi` (or `pmid`, `pmcid`, `openalex_id`, `arxiv_id`, `id`) | required | The **citing** article, on every row. |
+| `citation` | required column | The citation as printed, in double quotes when it contains a comma. A cell may be empty when the row has a `citation_doi` or `citation_pmid`. |
+| `source` | required | Where the list comes from, in your words. The same on all rows of an article. |
+| `retrieved` | required | The day you took it from there, as `2026-01-31`. The same on all rows of an article. |
+| `position` | optional | The number of the citation in the list, from 1 without gaps. Without the column the order of the rows counts. |
+| `citation_doi`, `citation_pmid` | optional | Identifiers of the **cited** work. A PMID is used only when its record agrees with the citation text. |
+| any other | optional | Describes the citing article (`venue`, `year`, `title`, your own strata), as in any paper list. The same on all rows of an article. |
+
+```bash
+academic-refchecker --paper-list lists.csv --no-llm --research-export out/audit
+academic-refchecker --paper one_article.csv --no-llm
+```
+
+`--paper` takes a file with the list of one article. In the web UI, upload the
+file under **Bulk → Research export**. A file with mistakes is not started; the
+message names each line and column, for example
+`line 7, retrieved: "31.1.2026" is not a date like 2026-01-31`.
+
+The export gives `extraction_method` `supplied_list`, and `list_source` and
+`list_retrieved` on every reference and paper. A DOI from `citation_doi` that
+the citation text does not contain has `ref_doi_source` `supplied`. The
+manifest lists the origins with their dates and counts and a hash of all lists
+(`supplied_reference_lists`). The citation text is parsed as described under
+[Deterministic mode](#deterministic-mode), or by the language model when one is
+set. When you edit a list and resume the run, the articles that changed are
+checked again in full.
+
 ### Sampling
 
 ```bash
@@ -103,6 +146,7 @@ list instead of parsing a PDF. Each paper records which one it used in
 | `pmc_jats` | PubMed Central full-text XML | Tagged fields per reference. References the publisher supplied as untagged text are parsed from the citation string (`extraction_confidence` `low` without an LLM). |
 | `crossref_deposited` | References the publisher deposited with Crossref | Often only the first author, so author errors from this source concern the first author only. Some publishers (Elsevier among them) often deposit no article title: such a reference is verified by its DOI alone, with no title check, and is never searched by author and journal. Some publishers deposit one unparsed string per reference (parsed the same way), or nothing. |
 | `pubmed_reference_list` | The reference list of the article's PubMed record (`ReferenceList`) | **Opt-in** (`pubmed`). Citation strings with the DOI, PMID and PMCID NLM matched to them, also for articles whose XML PMC withholds. Entries without ids are kept. Many articles have no list, and a list can be partial. `ref_doi_source` is `pubmed`: the authors did not write these ids. |
+| `supplied_list` | Your own list in the paper list | See [Your own reference lists](#your-own-reference-lists). |
 | `openalex_referenced_works` | OpenAlex outgoing citations | **Opt-in.** Lists only references OpenAlex resolved to a real work, so a fabricated reference cannot appear. Not usable for fabrication rates. |
 | `latex_source_bbl`, `latex_source_bib`, `latex_file`, `bibtex_file`, `text_file` | arXiv source (compiled `.bbl` or `.bib`) or local files | Author-supplied fields. |
 | `pdf_llm`, `pdf_grobid`, `pdf_text_regex`, `pdf_text_heuristic` | PDF text | Subject to extraction errors; see [Caveats](#caveats). `pdf_text_heuristic` is the deterministic parser used when neither an LLM nor GROBID is available, and is the least reliable. |
@@ -195,7 +239,7 @@ with one of these states:
 | `negative` | Was called and gave a valid answer without a match. | evidence of absence |
 | `failed(reason)` | Was called and could not answer. `reason` is, for example, `rate_limited`, `timeout`, `server_error`, `error`, or `non_json_response` (DBLP sent a web page, such as a bot-check page, instead of JSON). | could not check |
 | `not_applicable(reason)` | Cannot hold this reference, so was not called: DataCite without a DOI (`no_doi`), a proceedings index for another venue (`no_known_program`), a source that needs a title (`no_title`), DBLP for a reference that is clearly outside computing (`non_cs_venue`: a biomedical or clinical work, not an arXiv preprint, with no computing word in its title or venue). | neither |
-| `skipped(reason)` | Not called for another reason: the local database already answered for it (`local_s2_answered`), its search cannot be used (`search_results_rendered_client_side` for ACL Anthology, whose search page is built in the browser), or Semantic Scholar was paused after a 429 and another source verified the reference (`rate_limit_pause`, see [Semantic Scholar pacing](#semantic-scholar-pacing)). | neither |
+| `skipped(reason)` | Not called for another reason: the local database already answered for it (`local_s2_answered`), its search cannot be used (`search_results_rendered_client_side` for ACL Anthology, whose search page is built in the browser), Semantic Scholar was paused after a 429 and another source verified the reference (`rate_limit_pause`, see [Semantic Scholar pacing](#semantic-scholar-pacing)), or PubMed's record agrees with the citation in every field (`confirmed_by_pubmed`, see [References without a DOI](#references-without-a-doi)). | neither |
 
 From these:
 
@@ -330,6 +374,30 @@ decided by the other source's record (verification logic version 13).
 Lowering `--s2-rps` does not prevent 429s on its own; this is what keeps a
 few 429s from stalling every worker in a large research audit.
 
+#### References without a DOI
+
+A reference without a DOI is searched by title, one request per source and
+reference, and Semantic Scholar's rate then sets the pace of a long list. For
+a list, RefChecker first sends the journal, year, volume, first page and first
+author of all such references to PubMed's citation matcher
+([ECitMatch](https://www.ncbi.nlm.nih.gov/books/NBK25499/)), 50 per request.
+
+PubMed's record is accepted only when the title, all authors, the journal,
+year, volume and first page agree with the citation. The other sources are
+then recorded as `skipped(confirmed_by_pubmed)`: not asked, and not a negative
+answer. With any difference, with no match, and when PubMed does not answer,
+the reference is searched in all sources in the usual order, so a reference is
+only `not_found` after the same sources as before.
+
+Measured in December 2026 on 98 public references without a DOI (half drawn
+from PubMed, half from Crossref) and 17 altered copies, one live run each: 59
+needed no other source, requests to Crossref fell from 165 to 73 and to
+Semantic Scholar from 172 to 136 (it was often rate limited), and the time
+from 533 to 342 seconds. No reference that was verified became unverified, and
+no altered one was cleared. Four venue or year warnings disappeared, each
+caused by a Semantic Scholar record that differs from PubMed's. A list outside
+medicine gains little.
+
 #### DBLP
 
 DBLP sometimes answers automated clients with a bot-check web page instead
@@ -340,10 +408,56 @@ recorded in the manifest.
 
 ### Resuming
 
-Rows are appended and synced to disk after every paper, and progress is kept
-in `PREFIX.checkpoint.jsonl`. After a crash or Ctrl-C, run the same command
-again. Finished papers are skipped, the paper in flight is redone, and rows
-from a half-written paper are removed first, so no reference is counted twice.
+Run the same command again after a stop, a crash or a kill. Finished papers
+(`PREFIX.checkpoint.jsonl`) are skipped. Unfinished papers go on where they
+were: every reference is saved in `PREFIX.partial.jsonl` as soon as it is
+looked up, so only the references being looked up at that moment are looked up
+again (with the defaults at most 36: 6 papers with `--max-workers` 6 each). The files of a resumed run are the same as those of a run that was
+never stopped, apart from times and the order in which sources answered. A row
+keeps the time of its lookup (`checked_at`).
+
+A saved reference is used only when nothing that could change its result has
+changed: the reference list of the paper, the verification logic version, the
+model, the sources, the rule for "not found" and the local databases.
+Otherwise it is looked up again, and the run says how many were. Options for speed
+and output (`--max-workers`, `--s2-rps`, `--s2-max-attempts`, `--report-file`)
+and the choice of papers can change. Papers that are finished keep their rows
+whatever changed; use a new PREFIX to check them again.
+
+The reference list itself is fetched or read again on resume. When a language
+model reads it from a PDF, add `--cache DIR`: a model can give a slightly
+different list the second time, and then the paper starts again.
+
+`PREFIX.partial.jsonl` is deleted when the run is complete. Lists checked with
+`--report-file` and no `--research-export` resume in the same way.
+
+### Stopping a run
+
+| How | What happens | Exit code |
+|---|---|---|
+| `--max-runtime 2h` | No new reference is started once the time is up, counted from the start of the command. References being looked up get up to 8 seconds, then everything is saved. | 4 |
+| SIGTERM (`kill`, a batch system, `docker stop`) | The same. | 4 |
+| A second SIGTERM, or Ctrl-C | The run ends at once. References already looked up are saved. | 130 |
+| SIGKILL, power loss | The same command resumes all the same. | none |
+
+The tables and the summary are then written for the papers finished so far,
+which can take some seconds for a large export, so set `--max-runtime` a few
+minutes below the limit of the machine. `TIME` is written as `2h`, `90m`,
+`1h30m` or `45s`; a plain number is minutes. To run until a list is done on a
+machine that limits job time, start the same command while it returns 4:
+
+```bash
+until academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit --max-runtime 110m
+      [ $? -ne 4 ]; do sleep 5; done
+```
+
+Windows does not deliver SIGTERM: ending the program from the Task Manager or
+with `taskkill /F` is a kill. Use `--max-runtime`, or press Ctrl-Break, which
+stops like SIGTERM does elsewhere. A check of one paper without
+`--research-export` cannot be resumed; the same signals end it like Ctrl-C,
+with exit code 4, and what was checked is printed and saved.
+
+### Retrying failures
 
 Failed papers are not retried on a plain resume. Add `--retry-failed` to run
 them again, for example after an outage. It re-runs every paper with status
@@ -391,11 +505,40 @@ that still hold a failed answer.
 academic-refchecker --paper-list corpus.csv --no-llm --research-export out/audit --retry-indeterminate
 ```
 
-Progress goes to stderr, one line per finished paper with an ETA:
+### Progress
+
+Progress goes to stderr: a line per finished paper, and at least one a minute
+while long lists are being checked.
 
 ```
-[refchecker] 412/2000 papers  failed=9 no_refs=2 refs=15873 elapsed 5120s eta 5h28m51s
+[refchecker] 412/2000 papers  failed=9 no_refs=2 refs=15873/16210 rate_limited=14 elapsed 5120s eta 5h28m51s
 ```
+
+- `refs` gives references done and references known, over all sessions of the
+  run. The list of a paper is known once the paper is started, so the second
+  number grows until the last papers begin.
+- `rate_limited` counts requests of this session that a source refused because
+  of its rate limit.
+- `eta` follows from the references per second of the last 10 minutes. Papers
+  not started yet count with the average length of the lists so far. It appears
+  once 20 references were looked up in the session.
+
+### Progress without results
+
+`--progress-only` is for blinded studies: whoever runs the check sees how far
+it is, and nothing about what it found. The screen, both stdout and stderr,
+shows papers, references, failed papers with the reason, rate limits and the
+time left. It does not show errors, warnings, unverified or flagged
+references, retractions, repeated entries, results of the citation and AI-text
+checks, titles of cited works, failed lookups per source, or the number of
+flagged references in a validation sample.
+
+**It hides nothing in the files.** The export, the report and the summary are
+complete, and so is the validation key: keep them from whoever must stay
+blinded. For the same reason the option needs `--research-export`,
+`--report-file` or `--output-file`, and it cannot be combined with `--json` or
+`--debug`. In the web UI and desktop app, tick **Show progress only**; **Show
+findings** on the finished run ends the blinding.
 
 ## 3. Read the outputs
 
@@ -407,7 +550,8 @@ Progress goes to stderr, one line per finished paper with an ETA:
 | `PREFIX.summary.csv` | The venue/year table. |
 | `PREFIX.journals.csv` | Per journal: how many references give a place that can be looked up, which fields are missing, and what the lookups found. See [Cited page and DOI](#cited-page-and-doi). |
 | `PREFIX.manifest.json` | Tool version, git SHA, options, thresholds, model ids, seed, input hash, sessions, API call counts, LLM usage. |
-| `PREFIX.checkpoint.jsonl` | Resume state. Keep it with the outputs. |
+| `PREFIX.checkpoint.jsonl` | Resume state: finished papers. Keep it with the outputs. |
+| `PREFIX.partial.jsonl` | Resume state: single references. Only there until the run is complete. |
 
 The summary reports every rate over two denominators: all references, and
 academic-paper-like references (`reference_type` of `paper` or `thesis`). It
@@ -520,7 +664,8 @@ A reproducible report states:
 ### `PREFIX.references.*`
 
 In CSV, list fields are joined with `; ` and `sources_failed` is written as
-`name:reason` pairs. `schema_version` is 7. Version 7 added the `place_*` and
+`name:reason` pairs. `schema_version` is 8. Version 8 added `list_source` and
+`list_retrieved`. Version 7 added the `place_*` and
 `author_near_miss*` columns at the end of the row, `ref_issue`, `repeats_ref_index` and
 `PREFIX.journals.csv`; no older column was renamed. Entries that repeat an earlier one are
 now kept and counted in `n_repeated_references`; before, they were dropped and counted in
@@ -547,6 +692,7 @@ and `n_low_confidence`, and renamed the paper status
 | `paper_id`, `input_spec` | Identifier of the citing paper, and the list line it came from. |
 | `paper_title`, `paper_year`, `paper_venue`, `paper_url` | Citing paper. Venue and year come from the list when it has those columns. |
 | `extraction_method` | How the reference list was obtained (see above). |
+| `list_source`, `list_retrieved` | For a list you supplied: where it comes from and the day it was retrieved. |
 | `extraction_confidence` | `normal`, or `low` when the fields of this reference were split out of a free-text citation string by deterministic heuristics. |
 | `ref_index` | Position in the reference list, from 1. |
 | `raw_text` | Citation string as given by the source. When a source deposited separate fields and no string, it is assembled from them: `Doe (2020) Widget repair outcomes. J Example Med 12(3):300`. |
@@ -565,7 +711,7 @@ and `n_low_confidence`, and renamed the paper status
 | `matched_title`, `matched_authors`, `matched_year`, `matched_venue` | Metadata of the matched record. |
 | `matched_by` | `locator` when the record was matched by first author, journal, year, volume and first page because the cited title is a translation; `title_similarity` is the real one. Otherwise empty. |
 | `verified_by` | All sources that confirmed the match, when more than one did. |
-| `ref_doi_source` | Where the reference's DOI came from: `cited` (written in the citation), `publisher` (a Crossref deposit whose DOI the citing publisher asserted), `crossref` (a Crossref deposit whose DOI Crossref's own matching asserted), `matched` (no DOI was cited; the matched record has one), or empty. A `crossref` DOI implies the work was already found, so audits limited to references with identifiers should not treat it as independent. |
+| `ref_doi_source` | Where the reference's DOI came from: `cited` (written in the citation), `publisher` (a Crossref deposit whose DOI the citing publisher asserted), `crossref` (a Crossref deposit whose DOI Crossref's own matching asserted), `supplied` (given in `citation_doi` of a list you supplied, and not in the citation text), `matched` (no DOI was cited; the matched record has one), or empty. A `crossref` DOI implies the work was already found, so audits limited to references with identifiers should not treat it as independent. |
 | `title_repaired_from_doi`, `title_as_parsed` | True when the title was read from the record of the cited DOI, and the title as first parsed. `ref_title` is then the record's title and `title_similarity` is 1.0 by construction: it is not independent evidence. |
 | `title_repair_doi`, `title_repair_match`, `title_repair_similarity` | The DOI used, `exact` or `fuzzy`, and how similar the citation text is to the title. |
 | `merge_title`, `merge_doi`, `merge_source` | With the warning `possible_deposit_merge`: the work the cited title belongs to. The `matched_*` columns hold the work of the DOI. |
@@ -612,6 +758,7 @@ and `n_low_confidence`, and renamed the paper status
 | `failure_reason` | Why a paper is not `ok`. |
 | `paper_title`, `paper_year`, `paper_venue`, `paper_url` | Paper metadata. |
 | `extraction_method`, `extraction_notes` | Reference source and anything notable about it. |
+| `list_source`, `list_retrieved` | As on the reference rows. |
 | `n_references`, `n_academic_like` | Denominators. |
 | `n_verified`, `n_not_found`, `n_indeterminate`, `n_not_checked`, `n_not_a_public_work`, `n_not_indexed_expected` | Outcome counts; they add up to `n_references`. |
 | `n_low_confidence` | References with `extraction_confidence` `low`. |
@@ -626,8 +773,10 @@ and `n_low_confidence`, and renamed the paper status
 git in a source checkout), `status`, `deterministic_no_llm`, `model_ids`,
 `seed`, `input_list_sha256`, `input_count`, `structured_sources`, `extra_sources`,
 `thresholds`, `config` (credentials replaced by `<set>`), `counts`,
-`excluded_or_qualified_references`, and `sessions`. Each session has start and
-end time, status, exit code, papers resumed and processed, API call counts per
+`excluded_or_qualified_references`, `supplied_reference_lists` (for lists you
+supplied: origins, dates, counts and a hash), and `sessions`. Each session has start and
+end time, status (`stopped` and a `stop_reason` after SIGTERM or `--max-runtime`), exit code, papers resumed and
+processed, `references_reused` (saved references of unfinished papers), API call counts per
 source (including `pubmed`) and LLM usage, and the `tool_version` and
 `git_sha` that ran it, so a run resumed with a newer version shows which
 rows each version wrote. While a run is going, the manifest is rewritten
@@ -669,6 +818,45 @@ article at the cited place does not have the cited first author. It runs in the 
 uses the same contact details and per-host spacing as the verification
 sources, and runs again on rows that the `--retry-indeterminate` pass leaves
 `not_found`.
+
+### Another work by the same authors
+
+When a source does not hold the cited work, its search often returns another
+paper by the same authors. Such a record is not taken as the cited work unless
+an identifier in the citation (DOI, PMID, PMCID, arXiv id) or the volume and
+first page are the record's own:
+
+| Title of the record | Volume and first page | Result |
+|---|---|---|
+| Similarity below 0.5 | not both the same | another work |
+| Similarity from 0.5 to 0.8 | both different | another work |
+| Similarity from 0.5 to 0.8 | not given, or only one differs | the cited work, with a title error |
+| Any | both the same, or an identifier agrees | the cited work, with a title error where the titles differ |
+
+The reference then goes on to the other sources and is `not_found` when none has
+it. The source's answer counts as `negative`. The record is shown as a hint
+("Semantic Scholar has another work by the cited authors ...") and in the
+`near_miss_*` columns when it is the closest one. Nothing calls the reference
+fabricated for this reason: an author may have given a real work a wrong title.
+
+The similarity is computed after typing errors and shortened words are set
+right. A title cut at the colon, a subtitle alone, and a record title that
+stands word for word in the citation text count as the same title. Roman and
+Arabic numerals, and Greek letters and their names, are equal. A title that only
+leaves words out ("ESC guidelines on heart failure") scores at least 0.5, so
+only a contradicting volume and page make it another work.
+
+The limit of 0.5 comes from public metadata (Crossref and OpenAlex, December
+2026). Of 172 works, 95% of the most similar titles by the same first author
+within one year were below it. Of 686 correct titles with one word replaced by
+a random one, 2% were below it, and 5% of those with three random typing
+errors; at 0.6 these would be 19% and 14%. Of 499 preprints, 7% were published
+under a title that falls below it: cite such a preprint with its DOI or arXiv
+id. A translated title is matched by its place in the journal, not by title.
+In live checks none of 173 correct references changed its status through this
+rule: 98 random ones from PubMed and Crossref, 39 of those renamed preprints
+(the preprint record itself was found), and the 36 correct ones of the
+[regression set](../tests/fixtures/detection_regression/README.md).
 
 ### Cited page and DOI
 
@@ -760,7 +948,8 @@ academic-like denominator uses it. Check it in the validation sample.
 | 1 | Configuration, start-up or other fatal error. |
 | 2 | The run finished and some papers, but not all, are not `ok`. See `papers.csv`. Only with `--research-export`. |
 | 3 | No paper yielded references: a single paper whose bibliography could not be extracted, or a list in which every paper failed. |
-| 130 | Interrupted. Outputs so far are valid; rerun to resume. |
+| 4 | Stopped by SIGTERM or `--max-runtime`. What was checked is saved; the same command resumes. |
+| 130 | Interrupted with Ctrl-C or a second signal. What was checked is saved; the same command resumes. |
 
 The codes are the same for every way of running the checker. Without
 `--research-export` there is no per-paper table, so a list in which only some
@@ -913,7 +1102,7 @@ Everything in this guide is also available in the web UI and the desktop app:
   (deterministic no-LLM mode, structured sources, not-found minimum sources,
   sample N with a stratify column and seed, retry failed papers, contact
   e-mail and NCBI key). Progress streams live; **Stop** keeps every finished
-  paper and **Resume** continues the run, like re-running the CLI command.
+  paper and every reference already checked, and **Resume** continues the run, like re-running the CLI command.
 - **Download the export** from **Research & Benchmark** in the sidebar:
   `references.csv`/`.jsonl`, `papers.csv`, `summary.json`/`.csv` and
   `manifest.json`.

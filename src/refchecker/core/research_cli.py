@@ -6,7 +6,7 @@ future WebUI export) without importing the CLI.
 
 Exit codes are defined once, in ``refchecker.utils.extraction_status``:
 0 ok, 1 error, 2 some papers failed (research-export runs), 3 no paper yielded
-references, 130 interrupted.
+references, 4 stopped by SIGTERM or --max-runtime, 130 interrupted.
 """
 
 from __future__ import annotations
@@ -27,7 +27,6 @@ from refchecker.utils.cli_support import print_error
 from refchecker.utils.extraction_status import (
     EXIT_CODE_ERROR as EXIT_ERROR,
     EXIT_CODE_EXTRACTION_FAILED as EXIT_ALL_FAILED,
-    EXIT_CODE_INTERRUPTED as EXIT_INTERRUPTED,
     EXIT_CODE_OK as EXIT_OK,
     EXIT_CODE_PARTIAL_FAILURE as EXIT_PARTIAL,
 )
@@ -109,6 +108,18 @@ def validate_research_args(args: Any) -> Optional[str]:
     except (TypeError, ValueError) as exc:
         message = str(exc)
         return message if message.startswith('--') else f'invalid Semantic Scholar rate option: {message}'
+    if getattr(args, 'progress_only', False):
+        if getattr(args, 'debug', False):
+            return '--progress-only cannot be combined with --debug, which prints every result'
+        if getattr(args, 'report_file', None) == '-':
+            return '--progress-only cannot be combined with a report on stdout; give --report-file a path'
+        if not any(getattr(args, name, None) for name in ('research_export', 'report_file', 'output_file')):
+            return ('--progress-only prints no findings, so they would be lost: '
+                    'add --research-export PREFIX, --report-file PATH or --output-file PATH')
+        for check, output in (('check_claims', 'claims_output'), ('check_retractions', 'retractions_output')):
+            if getattr(args, check, False) and not getattr(args, output, None):
+                return (f"--progress-only prints no findings: with --{check.replace('_', '-')} "
+                        f"add --{output.replace('_', '-')} PREFIX")
     if (getattr(args, 'not_found_min_sources', 0) or 0) < 0:
         return '--not-found-min-sources must be >= 0'
     if getattr(args, 'not_found_sources', None):
@@ -172,7 +183,9 @@ def _write_validation_sample(args: Any, export: ResearchExport) -> int:
         print_error(exc)
         return EXIT_ERROR
     frame = result['frame']
-    if 'excluded_indeterminate_or_unchecked' in frame:
+    if getattr(args, 'progress_only', False):
+        pass  # how many references are flagged is a finding
+    elif 'excluded_indeterminate_or_unchecked' in frame:
         print(
             f"Validation sample: {frame['sampled'][validation.STRATUM_FLAGGED]} flagged + "
             f"{frame['sampled'][validation.STRATUM_UNFLAGGED]} unflagged references "
@@ -338,6 +351,8 @@ def research_command_line(args: Any) -> List[str]:
         argv += ['--hallucination-provider', args.hallucination_provider]
         if getattr(args, 'hallucination_model', None):
             argv += ['--hallucination-model', args.hallucination_model]
+    if getattr(args, 'progress_only', False):
+        argv.append('--progress-only')
     if getattr(args, 'contact_email', None):
         argv += ['--contact-email', args.contact_email]
     if getattr(args, 'ncbi_api_key', None):
@@ -381,6 +396,11 @@ def build_research_run(
     contact_email = getattr(args, 'contact_email', None) or os.getenv('REFCHECKER_CONTACT_EMAIL') or None
     ncbi_api_key = getattr(args, 'ncbi_api_key', None) or os.getenv('NCBI_API_KEY') or None
     export_prefix = getattr(args, 'research_export', None)
+    # Reference lists in the paper list itself. They are read here, on every
+    # start, so that a resumed run sees an edited file.
+    from refchecker.core.reference_lists import read_reference_lists
+    list_path = getattr(args, 'paper_list', None) or getattr(args, 'paper', None)
+    supplied = read_reference_lists(list_path) if list_path and os.path.isfile(list_path) else []
     config = {
         'paper_list': getattr(args, 'paper_list', None),
         'paper': getattr(args, 'paper', None),
@@ -421,12 +441,14 @@ def build_research_run(
         seed=getattr(args, 'seed', None),
         config=config,
         strata=strata or {},
-        progress_stream=sys.stderr if export_prefix and not embedded else None,
+        progress_stream=None if embedded else sys.stderr,
+        progress_only=bool(getattr(args, 'progress_only', False)),
         progress_callback=progress_callback,
         should_stop=should_stop,
         contact_email=contact_email,
         ncbi_api_key=ncbi_api_key,
         embedded=embedded,
+        supplied_lists={reference_list.spec: reference_list for reference_list in supplied},
     )
 
 
@@ -435,14 +457,15 @@ def run_research(checker: Any, args: Any, research_run: ResearchRun, input_specs
 
     The one sequence shared by the CLI and the web UI: attach the run, check
     every paper through the shared bulk pipeline, then do the post-run steps
-    (validation sample, exit code). A run stopped by its host returns 130.
+    (validation sample, exit code). A run stopped by its host returns 130, one
+    stopped by SIGTERM or ``--max-runtime`` 4.
     """
     checker.research_run = research_run
     if parse_extra_sources(getattr(args, 'extra_sources', None)):
         checker.set_extra_sources(args.extra_sources)
     checker.run(debug_mode=bool(getattr(args, 'debug', False)), input_specs=list(input_specs))
     if research_run.cancelled:
-        return EXIT_INTERRUPTED
+        return research_run.stop_exit_code
     return finish_research_run(args, research_run)
 
 

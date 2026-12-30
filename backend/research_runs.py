@@ -241,8 +241,12 @@ def load_json(path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def public_run(directory: Path, meta: Dict[str, Any]) -> Dict[str, Any]:
-    """The run record as returned to its owner (no credentials are ever stored)."""
+def public_run(directory: Path, meta: Dict[str, Any], show_findings: bool = False) -> Dict[str, Any]:
+    """The run record as returned to its owner (no credentials are ever stored).
+
+    A run with ``progress_only`` (``--progress-only``) leaves out the counts of
+    what was found, unless the owner asks for them with *show_findings*.
+    """
     kind = meta.get('kind')
     payload = {key: meta.get(key) for key in (
         'run_id', 'kind', 'label', 'status', 'created_at', 'updated_at', 'started_at', 'finished_at',
@@ -255,6 +259,14 @@ def public_run(directory: Path, meta: Dict[str, Any]) -> Dict[str, Any]:
     if kind == KIND_RESEARCH:
         payload['validation_result'] = load_json(directory / (EXPORT_PREFIX + '.validation_result.json'))
         payload['note'] = FLAG_NOTE
+        payload['findings_hidden'] = bool((meta.get('options') or {}).get('progress_only')) and not show_findings
+        if payload['findings_hidden']:
+            payload['summary'] = payload['validation_result'] = None
+            if payload.get('validation'):
+                # How many references of a stratum exist is a finding; how many were drawn is not.
+                validation = dict(payload['validation'])
+                validation['frame'] = {'sampled': (validation.get('frame') or {}).get('sampled')}
+                payload['validation'] = validation
     return payload
 
 
@@ -286,6 +298,7 @@ def research_args(directory: Path, options: Dict[str, Any], *, contact_email: Op
         retry_sources=options.get('retry_sources') or None,
         s2_rps=options.get('s2_rps'),
         s2_max_attempts=options.get('s2_max_attempts'),
+        progress_only=bool(options.get('progress_only')),
         sample=options.get('sample'),
         sample_stratify_by=options.get('sample_stratify_by') or None,
         seed=int(options.get('seed') or 0),
