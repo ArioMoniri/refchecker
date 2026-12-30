@@ -70,10 +70,11 @@ scripted requests for hours at a time and did so when the set was recorded.
 
 ## What was measured
 
-On 2026-12-29, live and on the recorded answers alike, with verification logic
-version 18 and without a language model: `identity` flagged 31 of 37 altered or
+On 2026-12-30, on the recorded answers, with verification logic
+version 19 and without a language model: `identity` flagged 31 of 37 altered or
 invented references and none of 36 correct ones; `strict` flagged 34 of 37 and 6
-of 36. The live marks allow one miss and one false alarm more. The ids are in
+of 36. Live, while Crossref refused part of the requests, `strict` missed one more
+(`bad-place-kaplan`). The live marks allow one miss and one false alarm more. The ids are in
 `pass_marks.json`. Known weak points it shows: a group author whose name
 contains "and", a title or journal name given in German, and a real article
 cited with another journal (`bad-place-crispr`), which goes unremarked when

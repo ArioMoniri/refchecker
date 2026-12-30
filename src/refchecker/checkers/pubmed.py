@@ -37,7 +37,8 @@ import requests
 from refchecker.config.settings import get_config
 from refchecker.utils.source_trace import logs_query
 from refchecker.utils.doi_utils import compare_dois, extract_doi_from_url, normalize_doi
-from refchecker.utils.error_utils import format_doi_mismatch, format_year_mismatch
+from refchecker.utils.error_utils import create_title_error, format_doi_mismatch, format_title_mismatch, format_year_mismatch
+from refchecker.utils.same_work import title_agreement
 from refchecker.utils.text_utils import (
     calculate_title_similarity, clean_title_for_search, compare_authors, find_best_match,
 )
@@ -553,4 +554,9 @@ class PubMedReferenceChecker:
                 return None, [], None
             candidate = best
 
-        return candidate, record_errors(reference, candidate), candidate.get('url') or None
+        errors = record_errors(reference, candidate)
+        title = str(reference.get('title') or '')
+        if title and title_agreement(title, candidate['title'], str(reference.get('raw_text') or '')) < SIMILARITY_THRESHOLD:
+            # Found by its PMID: the title was not compared yet.
+            errors.insert(0, create_title_error(format_title_mismatch(title, candidate['title']), candidate['title']))
+        return candidate, errors, candidate.get('url') or None

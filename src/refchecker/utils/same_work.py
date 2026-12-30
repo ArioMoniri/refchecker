@@ -208,5 +208,51 @@ def _surnames(authors: Any) -> Set[str]:
     return found
 
 
+def _persons(authors: Any) -> List[str]:
+    """The names of *authors* in Latin script without "et al."; [] when a group or a name in another script is among them."""
+    from refchecker.utils.text_utils import _is_collective_author_shorthand, _is_et_al_author_token, _is_group_author
+    names = [str((author.get('name') if isinstance(author, dict) else author) or '').strip() for author in authors or []]
+    names = [name for name in names if name and not _is_et_al_author_token(name)]
+    if any(_is_group_author(name) or _is_collective_author_shorthand(name) or not re.search(r'[A-Za-z]', name) for name in names):
+        return []
+    return names
+
+
+def wrong_identifier(reference: Mapping[str, Any], record: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The cited identifier ('DOI ...' or 'PMID ...') that led to *record*, when *record* is another work.
+
+    An identifier alone does not make a record the cited work: title and
+    authors must not both be others. A mistyped, translated or later title
+    keeps the authors, and a wrong author list keeps the title; those are
+    findings about the cited work. Without persons on both sides nothing is said.
+    """
+    from refchecker.utils.doi_utils import normalize_doi
+    title, found = str(reference.get('title') or ''), _title(record or {})
+    if not title.strip() or not found.strip() or not re.search(r'[A-Za-z]{3}', title):
+        return None
+    cited_authors, authors = _persons(reference.get('authors')), _persons((record or {}).get('authors'))
+    if not cited_authors or not authors or _surnames(cited_authors) & _surnames(authors):
+        return None
+    if title_agreement(title, found, str(reference.get('raw_text') or '')) >= OTHER_WORK_TITLE:
+        return None
+    ids = {str(name).lower(): str(value).strip() for name, value in (record.get('externalIds') or {}).items() if value}
+    dois = {normalize_doi(str(value)) for value in (record.get('doi'), record.get('DOI'), ids.get('doi')) if value}
+    for name in ('doi', 'url', 'cited_url'):
+        doi = normalize_doi(str(reference.get(name) or ''))
+        if doi and doi in dois and not doi.startswith('10.48550/arxiv.'):
+            return f'DOI {doi}'
+    pmid = str(record.get('pmid') or ids.get('pubmed') or '')
+    cited = f"{reference.get('pmid') or ''} {(reference.get('externalIds') or {}).get('PubMed') or ''}".split()
+    if pmid and (pmid in cited or re.search(rf"pubmed\D{{0,20}}{re.escape(pmid)}(?!\d)", str(reference.get('url') or '').lower())):
+        return f'PMID {pmid}'
+    return None
+
+
+def without_identifiers(reference: Mapping[str, Any]) -> Dict[str, Any]:
+    """A copy of the citation to be searched for by its text alone."""
+    return {name: value for name, value in reference.items()
+            if name not in ('doi', 'pmid', 'pmcid', 'url', 'cited_url', 'externalIds')}
+
+
 def shares_an_author(reference: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
     return bool(_surnames(reference.get('authors')) & _surnames(record.get('authors')))

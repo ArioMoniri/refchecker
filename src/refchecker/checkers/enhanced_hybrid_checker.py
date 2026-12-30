@@ -2497,6 +2497,7 @@ class EnhancedHybridReferenceChecker:
         from refchecker.utils.doi_title_repair import restore_parsed_fields
         restore_parsed_fields(reference)
 
+        from refchecker.utils.same_work import without_identifiers, wrong_identifier
         self._open_source_trace(None, None)
         verified_data = None
         other_works: List[Tuple[str, Dict[str, Any]]] = []
@@ -2504,6 +2505,12 @@ class EnhancedHybridReferenceChecker:
             verified_data, errors, url = self._verify_reference_core(reference)
             errors = self._repair_title_from_doi(reference, verified_data, errors)
             errors = self._check_deposit_merge(reference, verified_data, errors)
+            identifier = wrong_identifier(reference, verified_data)
+            if identifier:
+                # The identifier leads to another work: look for the cited one by its text.
+                owner = verified_data
+                verified_data, errors, url = self._verify_reference_core(without_identifiers(reference))
+                errors = list(errors or []) + [self._wrong_identifier_error(identifier, owner, verified_data)]
             other_works = list(getattr(self._trace_local(), 'other_works', None) or [])
         finally:
             # Record which sources were asked and which could not answer, so
@@ -2551,6 +2558,17 @@ class EnhancedHybridReferenceChecker:
         errors = remark_on_unmatched(
             reference, verified_data, errors, lambda: self.find_cited_place(reference, started))
         return verified_data, remark_on_other_work(reference, verified_data, errors, other_works), url
+
+    def _wrong_identifier_error(self, identifier: str, owner: Dict[str, Any], found: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """The error for a cited DOI or PMID whose record, *owner*, is not the cited work."""
+        title = owner.get('title') or ''
+        title = title[0] if isinstance(title, list) and title else title
+        error = {'error_type': identifier.split()[0].lower(),
+                 'error_details': f"Cited {identifier} belongs to a different work: '{title}'"}
+        dois = self._record_dois(found) if isinstance(found, dict) else []
+        if dois and error['error_type'] == 'doi':
+            error['ref_doi_correct'] = dois[0]
+        return error
 
     def _open_source_trace(self, attempted_apis, failed_apis) -> None:
         """Remember the live attempt/failure lists of the verification running on this thread."""
