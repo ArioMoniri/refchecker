@@ -851,7 +851,16 @@ authors, the work is searched for again by its text, without the identifier:
 `error_codes` then holds `doi` or `pmid`. The record is kept as the match when a
 group is cited or listed as author, when names or the title are in another
 script, or when the citation text holds the record's title (a chapter cited with
-the DOI of its book). A wrong PMID is noticed only when PubMed is asked, which
+the DOI of its book). Authors are compared with their initials: "J Kim" is not
+"Sung Kim", while "Alvarez" may be "Robert Alvarez Ochoa". In 480 references of
+published papers whose DOI came from the publisher (Crossref, December 2026) the
+rule applied once, to a DOI that is wrong in the paper. A title of up to three
+content words ("Outcomes of dialysis access") is matched only when an author or
+the journal agrees too.
+
+`outcome` is `verified` when the cited work was found, also when the citation
+has errors. Use `verdict` (`verified_with_errors`) or `error_codes` to tell a
+clean match from one with a wrong title or author list. A wrong PMID is noticed only when PubMed is asked, which
 is not the case when another source has matched the reference first.
 
 The similarity is computed after typing errors and shortened words are set

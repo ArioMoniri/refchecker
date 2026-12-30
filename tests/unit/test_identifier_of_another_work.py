@@ -6,7 +6,7 @@ from refchecker.checkers.pubmed import PubMedReferenceChecker
 from refchecker.core.place_check import result_of_match, was_unmatched
 from refchecker.core.refchecker import ArxivReferenceChecker
 from refchecker.core.research_export import build_reference_row
-from refchecker.utils.same_work import without_identifiers, wrong_identifier
+from refchecker.utils.same_work import no_author_in_common, without_identifiers, wrong_identifier
 from tests.http_replay import one_source_holds
 
 DOI = '10.5555/jer.2018.1'
@@ -23,6 +23,8 @@ CITED = {'title': 'Seasonal migration of invented lichens', 'authors': ['J. Roe'
     ({'url': 'https://pubmed.ncbi.nlm.nih.gov/1234567/'}, 'PMID 1234567'),
     ({}, None),                                                             # no identifier led to the record
     ({'doi': DOI, 'authors': ['C. Birch']}, None),                          # one author agrees: a wrong or translated title
+    ({'doi': DOI, 'authors': ['Z. Birch', 'A. Doe']}, f'DOI {DOI}'),         # a surname in common, but another person
+    ({'doi': DOI, 'authors': ['Birch', 'A. Doe']}, None),                   # a surname alone may be the same person
     ({'doi': DOI, 'title': OWNER['title']}, None),                          # the title agrees: a wrong author list
     ({'doi': DOI, 'title': 'Fictional graft in imaginary patients'}, None),  # shortened title
     ({'doi': DOI, 'authors': []}, None),
@@ -72,6 +74,34 @@ def test_a_real_work_with_the_doi_of_another_is_found_by_its_title(monkeypatch):
     assert errors[0]['ref_doi_correct'] == '10.5555/own'
     assert not was_unmatched(data, errors)
     assert result_of_match(reference, data, errors)['place_doi_result'] == 'other_work'
+
+
+@pytest.mark.parametrize('cited,found,same', [
+    ('\u00c1lvarez', 'Robert Iv\u00e1n Alvarez Ochoa', True), ('Alvarez R', 'Robert Alvarez Ochoa', True), ('Garc\u00eda L\u00f3pez M', 'Mar\u00eda Garc\u00eda', True),
+    ('Alvarez T', 'Robert Alvarez Ochoa', False), ('J Kim', 'Sung Kim', False), ('Wei Zhang', 'Zhang Wei', True),
+])
+def test_one_person_under_two_spellings(cited, found, same):
+    assert no_author_in_common({'authors': [cited]}, {'authors': [{'name': found}]}) is not same
+
+
+def test_authors_read_wrongly_from_the_citation_are_not_other_persons():
+    record = {'authors': [{'name': 'C. Alderson'}]}
+    assert not no_author_in_common({'authors': ['GRAFT'], 'title': 'AldersonCBirchG Loss of fictional cells'}, record)
+    assert no_author_in_common({'authors': ['GRAFT'], 'title': 'Loss of fictional cells'}, record)
+
+
+@pytest.mark.parametrize('changes,matched', [
+    ({}, False),                                                      # other authors, other journal, a title of three words
+    ({'authors': ['B. Alder']}, True),
+    ({'journal': 'Journal of Example Radiology'}, True),              # the journal agrees: a wrong author list
+    ({'title': 'Outcomes of fictional grafts in imaginary patients'}, True),  # a telling title: a wrong author list
+])
+def test_a_generic_title_needs_an_author_or_the_journal(changes, matched):
+    cited = {**CITED, 'title': 'Outcomes of fictional grafts', 'journal': 'Archives of Invented Botany', **changes}
+    checker = ArxivReferenceChecker(llm_config={'disabled': True})
+    with one_source_holds('crossref', {**OWNER, 'title': cited['title']}):
+        _errors, _url, data = checker.verify_reference(None, cited)
+    assert bool(data) is matched
 
 
 def test_pubmed_compares_the_title_of_a_record_found_by_pmid(monkeypatch):
