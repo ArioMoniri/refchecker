@@ -344,7 +344,6 @@ def test_possible_deposit_merge():
     (_deposit(), [_other(DOI=DOI)]),                                                       # one work
     (_deposit(), [_other(title=['Some other invented work'])]),                            # the title is nowhere
     (_deposit(year=2010), [_other()]),
-    (_deposit(authors=['Alder Z', 'Quill Q', 'Rook R']), [_other()]),                      # only a common surname agrees
     (_deposit(authors=['Alder B', 'Birch C']), [_other(author=[                            # a cited author wrote the titled work
         {'given': 'E.', 'family': 'Elm'}, {'given': 'B.', 'family': 'Alder'}, {'given': 'C.', 'family': 'Birch'}])]),
     (_deposit(), []),
@@ -354,8 +353,12 @@ def test_no_merge(reference, search):
     assert 'title' in _codes(errors) and 'possible_deposit_merge' not in _codes(errors)
 
 
-def test_no_merge_when_the_doi_has_other_authors():
-    errors, _row = _verify_deposit(_deposit(authors=['Dogwood', 'et al.']), [_other()])
+@pytest.mark.parametrize('authors', [
+    ['Dogwood', 'et al.'],
+    ['Alder Z', 'Quill Q', 'Rook R'],  # only a common surname agrees
+])
+def test_no_merge_when_the_doi_has_other_authors(authors):
+    errors, _row = _verify_deposit(_deposit(authors=authors), [_other()])
     assert _codes(errors) == ['author', 'doi']  # compared with the work of that title, not with the DOI's
     assert 'belongs to a different work' in errors[1]['error_details']
 

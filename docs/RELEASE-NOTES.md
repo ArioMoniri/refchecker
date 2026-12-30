@@ -6,6 +6,15 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.24 · desktop v0.14.2 — other people with the same surname
+
+**Fixes**
+- A wrong DOI or PMID is now recognised when a cited author merely shares a surname with an author of the other work ("J Kim" and "Sung Kim").
+- Authors with two surnames ("Alvarez" for "Alvarez Ochoa") and author names read wrongly from a citation no longer make a correct DOI look wrong.
+- A very short, general title is matched only when an author or the journal agrees too.
+- "Cited DOI belongs to a different work" is no longer said of references whose authors are written in another script.
+- Verification logic version 20: references checked by an earlier version are looked up again once.
+
 ### v3.4.23 · desktop v0.14.1 — an identifier of another work is no match
 
 **Changed**

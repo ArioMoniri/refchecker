@@ -1,6 +1,6 @@
 {
   "measured": "2026-12-30",
-  "verification_logic_version": 19,
+  "verification_logic_version": 20,
   "offline": {
     "max_failed_sources": 1,
     "rules": {
