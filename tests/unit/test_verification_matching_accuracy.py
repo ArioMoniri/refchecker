@@ -959,19 +959,6 @@ class TestCitedDoiIdentity:
             checker._add_cited_doi_identity_error(verified, errors, reference)
         return errors, lookup
 
-    def test_doi_of_another_work_is_an_identifier_error(self):
-        errors, lookup = self._run(
-            {'title': 'DenseCLIP: Language-Guided Dense Prediction', 'DOI': '10.1109/CVPR52688.2022.01755'},
-            [{'error_type': 'title', 'error_details': 'Title mismatch'},
-             {'error_type': 'author', 'error_details': 'no matching authors'}],
-            {'title': 'Structure-Aware Transformer for Graph Representation Learning',
-             'doi': '10.1109/cvpr52688.2022.01755'})
-        doi_errors = [e for e in errors if e.get('error_type') == 'doi']
-        assert len(doi_errors) == 1
-        assert 'belongs to a different work' in doi_errors[0]['error_details']
-        assert 'DenseCLIP' in doi_errors[0]['error_details']
-        lookup.assert_not_called()
-
     @pytest.mark.parametrize('cited_title,matched_title,errors', [
         # a typo in the title: same work
         ('Observation of Grvaitational Waves from a Binary Black Hole Merger',

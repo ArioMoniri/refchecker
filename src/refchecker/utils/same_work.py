@@ -218,6 +218,42 @@ def _persons(authors: Any) -> List[str]:
     return names
 
 
+def _may_be_one_person(first: str, second: str) -> bool:
+    """Names that agree, or one of two surnames ('Alvarez' for 'Robert Alvarez Ochoa'). Other initials mean another person."""
+    from refchecker.utils.text_utils import enhanced_name_match
+    if enhanced_name_match(first, second):
+        return True
+    for short, long in ((_words(first), _words(second)), (_words(second), _words(first))):
+        names = [word for word in short if len(word) > 2]
+        rest = [word for word in long if word not in names]
+        initials = [word[0] for word in short if len(word) <= 2]
+        if initials:  # the full words are surnames; the first one and the initial must fit
+            if names and names[0] in long and any(word[0] == initials[0] for word in rest):
+                return True
+        elif names and all(name in long for name in names):
+            return True
+    return False
+
+
+def no_author_in_common(reference: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """True when persons are given on both sides and no name agrees.
+
+    A surname of the record's first author elsewhere in the citation text
+    means that the authors were read wrongly from it.
+    """
+    cited, found = _persons(reference.get('authors')), _persons(record.get('authors'))
+    if not cited or not found or any(_may_be_one_person(name, other) for name in cited for other in found):
+        return False
+    text = ''.join(_words(f"{reference.get('title') or ''} {reference.get('raw_text') or ''}"))
+    read = {word for name in cited for word in _words(name)}
+    return not any(len(word) >= 5 and word not in read and word in text for word in _surnames(found[:1]))
+
+
+def is_generic_title(title: str) -> bool:
+    """A title so short that unrelated works share it ('Outcomes of dialysis access')."""
+    return 0 < len(_content(_words(title))) <= 3
+
+
 def wrong_identifier(reference: Mapping[str, Any], record: Optional[Mapping[str, Any]]) -> Optional[str]:
     """The cited identifier ('DOI ...' or 'PMID ...') that led to *record*, when *record* is another work.
 
@@ -230,8 +266,7 @@ def wrong_identifier(reference: Mapping[str, Any], record: Optional[Mapping[str,
     title, found = str(reference.get('title') or ''), _title(record or {})
     if not title.strip() or not found.strip() or not re.search(r'[A-Za-z]{3}', title):
         return None
-    cited_authors, authors = _persons(reference.get('authors')), _persons((record or {}).get('authors'))
-    if not cited_authors or not authors or _surnames(cited_authors) & _surnames(authors):
+    if not no_author_in_common(reference, record or {}):
         return None
     if title_agreement(title, found, str(reference.get('raw_text') or '')) >= OTHER_WORK_TITLE:
         return None

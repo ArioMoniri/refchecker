@@ -1169,6 +1169,12 @@ class EnhancedHybridReferenceChecker:
                 )
                 return True
 
+        # A short title says little: with other persons as authors and another
+        # journal it is a different work, also when the year agrees.
+        if not venue_match and self._is_other_work_with_a_generic_title(reference, verified_data):
+            logger.debug(f"Enhanced Hybrid: wrong-paper on {api_name} — generic title, other authors and venue")
+            return True
+
         # Title, first author and venue all disagree: the candidate shares
         # nothing that identifies the cited work.  A title below the
         # similarity threshold at which the checkers themselves report a
@@ -1196,6 +1202,17 @@ class EnhancedHybridReferenceChecker:
             return True
 
         return False
+
+    @staticmethod
+    def _is_other_work_with_a_generic_title(reference, verified_data) -> bool:
+        from refchecker.utils.same_work import is_generic_title, no_author_in_common, same_place
+        from refchecker.utils.text_utils import are_venues_substantially_different
+        title = str(reference.get('title') or '')
+        cited_venue = _venue_text(reference.get('venue') or reference.get('journal'))
+        venue = _venue_text(verified_data.get('venue') or verified_data.get('journal'))
+        return bool(cited_venue and venue and is_generic_title(title) and no_author_in_common(reference, verified_data)
+                    and not same_place(reference, verified_data)
+                    and are_venues_substantially_different(cited_venue, venue, paper_title=title))
 
     def _is_another_work(self, reference, verified_data, api_name) -> bool:
         """True for a record whose title is not the cited one and that nothing else ties to the citation.
@@ -2130,18 +2147,13 @@ class EnhancedHybridReferenceChecker:
         errors: Optional[List[Dict[str, Any]]],
         reference: Dict[str, Any],
     ) -> None:
-        """Report a cited DOI that names another work or does not exist.
+        """Report a cited DOI that does not exist.
 
-        Two cases the per-source DOI comparison cannot see:
-
-        * the record was fetched *by* the cited DOI and neither its title
-          nor its authors are the cited ones -- the DOI belongs to a different
-          work, which is an identifier problem and not merely a title/author
-          discrepancy;
-        * the record was found by title in a source that carries no DOI for
-          it (arXiv, DBLP, ...), so a made-up DOI went unchecked. Only a
-          definitive "no such DOI" from doi.org is reported; a failed lookup
-          says nothing.
+        The per-source DOI comparison cannot see it when the record was found
+        by title in a source that carries no DOI for it (arXiv, DBLP, ...).
+        Only a definitive "no such DOI" from doi.org is reported; a failed
+        lookup says nothing. A DOI that names another work is reported where
+        its record is refused (see ``same_work.wrong_identifier``).
 
         Appends to ``errors`` in place. ArXiv DOIs are left to the arXiv-ID
         checks.
@@ -2158,30 +2170,6 @@ class EnhancedHybridReferenceChecker:
 
         record_dois = self._record_dois(verified_data)
         if cited_doi in record_dois:
-            has_title_error = any(e.get('error_type') == 'title' for e in errors)
-            matched_title = verified_data.get('title') or ''
-            if isinstance(matched_title, list):
-                matched_title = matched_title[0] if matched_title else ''
-            # A different work has a different title *and* different authors.
-            # A typo in the title, a translated title or a retitled version
-            # keeps the authors, and is the title check's business.
-            has_author_error = any(
-                (e.get('error_type') or '').startswith('author') for e in errors
-            )
-            title_sim = 1.0
-            if has_title_error and has_author_error and matched_title:
-                from refchecker.utils.text_utils import compare_titles_with_latex_cleaning
-                title_sim = compare_titles_with_latex_cleaning(
-                    reference.get('title') or '', matched_title,
-                )
-            if title_sim < 0.25:
-                errors.append({
-                    'error_type': 'doi',
-                    'error_details': (
-                        f"Cited DOI {cited_doi} belongs to a different work: "
-                        f"'{matched_title}'"
-                    ),
-                })
             return
 
         from refchecker.utils import doi_utils
@@ -2530,7 +2518,7 @@ class EnhancedHybridReferenceChecker:
         self._add_title_wording_warning(verified_data, errors, reference)
 
         # The cited DOI is an identity claim of its own: report it when it
-        # names another work or does not exist, even if the title matched.
+        # does not exist, even if the title matched.
         self._add_cited_doi_identity_error(verified_data, errors, reference)
 
         # Cross-attribution: after a primary match lands, ask the

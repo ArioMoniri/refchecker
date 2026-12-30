@@ -116,8 +116,12 @@ History:
         author is no match. The work is searched for by its text, and the
         identifier is reported as belonging to a different work. A record
         found by PMID is compared by title as well.
+   20 - For that rule authors are compared by name and initials: one common
+        surname no longer keeps the record. A title of up to three content
+        words is no match when the authors are other persons and the journal
+        is another one.
 """
 
-VERIFICATION_LOGIC_VERSION = 19
+VERIFICATION_LOGIC_VERSION = 20
 
 __all__ = ["VERIFICATION_LOGIC_VERSION"]
