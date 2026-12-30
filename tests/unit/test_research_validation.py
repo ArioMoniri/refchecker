@@ -245,7 +245,7 @@ def test_build_research_run_only_for_bulk_inputs(tmp_path):
         'pmc_jats', 'crossref_deposited', 'pubmed_reference_list', 'openalex_referenced_works')
     assert run.strata == {'doi:10.1/x': {'venue': 'V'}} and run.progress_stream is not None
     quiet = research_cli.build_research_run(_args(), ['doi:10.1/x'], None, None)
-    assert quiet.export is None and quiet.progress_stream is None
+    assert quiet.export is None and quiet.progress_stream is not None
 
 
 def test_validation_only_modes(tmp_path, capsys):

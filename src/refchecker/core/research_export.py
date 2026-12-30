@@ -58,11 +58,13 @@ import threading
 import uuid
 import time
 from collections import Counter, defaultdict
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from refchecker.core.place_check import (
     JOURNAL_COLUMNS, PLACE_COLUMNS, PLACE_NOTE_CODES, columns_for as place_columns_for, count_by_journal,
 )
+from refchecker.core.run_control import REASON_CANCELLED
+from refchecker.core.run_progress import CALLBACK_SECONDS, LINE_SECONDS, RunProgress, Throughput, format_eta
 from refchecker.utils.source_trace import (
     DOMAIN_LIMITED_SOURCES,
     STATE_FAILED,
@@ -78,8 +80,10 @@ from refchecker.utils.source_trace import (
 )
 from refchecker.utils.doi_title_repair import restore_parsed_fields
 from refchecker.utils.extraction_status import (
+    EXIT_CODE_INTERRUPTED,
     EXIT_CODE_OK,
     EXIT_CODE_PARTIAL_FAILURE,
+    EXIT_CODE_STOPPED,
     EXTRACTION_FAILED_STATUS,
     describe_extraction_failure,
     run_exit_code,
@@ -1423,7 +1427,8 @@ def read_jsonl(path: str) -> List[Dict[str, Any]]:
     records: List[Dict[str, Any]] = []
     if not os.path.exists(path):
         return records
-    with open(path, 'r', encoding='utf-8') as handle:
+    # errors='replace': a kill can cut the last line inside a character.
+    with open(path, 'r', encoding='utf-8', errors='replace') as handle:
         for line in handle:
             line = line.strip()
             if not line:
@@ -1482,10 +1487,12 @@ class ResearchExport:
     ``PREFIX.summary.csv``       the venue-year table as CSV
     ``PREFIX.journals.csv``      per journal: how many cited places could be tested, and the results
     ``PREFIX.manifest.json``     run manifest (config, versions, counts)
-    ``PREFIX.checkpoint.jsonl``  resume state (when no --report-file is set)
+    ``PREFIX.checkpoint.jsonl``  resume state: finished papers
+    ``PREFIX.partial.jsonl``     resume state: single references, until the run is complete
 
-    Rows are flushed and fsynced after every paper, so a killed run loses at
-    most the paper in flight; that paper is redone on resume.
+    Rows are flushed and fsynced after every paper. A paper that was not
+    finished is written again on resume, from the stored results of its
+    references (``refchecker.core.reference_journal``).
     """
 
     def __init__(self, prefix: str) -> None:
@@ -1501,6 +1508,7 @@ class ResearchExport:
         self.journals_csv = prefix + '.journals.csv'
         self.manifest_json = prefix + '.manifest.json'
         self.checkpoint_jsonl = prefix + '.checkpoint.jsonl'
+        self.partial_jsonl = prefix + '.partial.jsonl'
         self._lock = threading.Lock()
 
     def reconcile(self, completed_specs: Iterable[str]) -> int:
@@ -1558,6 +1566,22 @@ class ResearchExport:
         known = {paper.get('input_spec') for paper in papers}
         rows = [row for row in read_jsonl(self.references_jsonl) if row.get('input_spec') in known]
         return papers, rows
+
+    def sort(self, specs: Sequence[str]) -> None:
+        """Put papers and rows in the order of the paper list.
+
+        Papers finish in any order, so without this the files of a run that was
+        stopped and resumed would differ from those of one that was not.
+        """
+        order = {spec: position for position, spec in enumerate(specs)}
+
+        def position(record: Dict[str, Any]) -> int:
+            return order.get(record.get('input_spec'), len(order))
+
+        papers, rows = self.load()
+        ordered_papers, ordered_rows = sorted(papers, key=position), sorted(rows, key=position)
+        if ordered_papers != papers or ordered_rows != rows:
+            self.replace_all(ordered_papers, ordered_rows)
 
     def finalize(self) -> Dict[str, Any]:
         """Write CSV tables and summaries from what is on disk."""
@@ -1635,6 +1659,7 @@ class ResearchRun:
         ncbi_api_key: Optional[str] = None,
         embedded: bool = False,
         not_found_sources: Sequence[str] = (),
+        progress_only: bool = False,
     ) -> None:
         self.export = ResearchExport(export_prefix) if export_prefix else None
         self.structured_sources = tuple(structured_sources)
@@ -1664,7 +1689,13 @@ class ResearchRun:
         self.ncbi_api_key = ncbi_api_key or None
         # Embedded runs share a process with other work: leave logging alone.
         self.embedded = bool(embedded)
+        # --progress-only: nothing that is printed says what was found.
+        self.progress_only = bool(progress_only)
+        #: Set once the run was asked to stop; see refchecker.core.run_control.
         self.cancelled = False
+        self.stop_reason: Optional[str] = None
+        #: The --retry-indeterminate pass ended before all its references were asked again.
+        self.retry_cut_short = False
         self.started_at = utc_now()
         self.session_id = uuid.uuid4().hex[:12]
         self._start_clock = time.perf_counter()
@@ -1681,10 +1712,11 @@ class ResearchRun:
         self.resumed_failed = 0
         self.resumed_no_references = 0
         self.resumed_references = 0
-        # perf_counter time of this session's first finished paper; the ETA is
-        # measured from it so worker start-up does not inflate it after a resume.
-        self._first_completion_clock: Optional[float] = None
-        self._completions_at_first = 0
+        #: References done and known over all sessions, and the speed of this one.
+        self.progress = RunProgress()
+        self._papers_completed = 0
+        self._papers_total = 0
+        self._line_clock = self._callback_clock = self._start_clock
         # perf_counter time of the last manifest write; while running, the
         # manifest is refreshed every MANIFEST_REFRESH_SECONDS so a session
         # that is killed still shows how far it got.
@@ -1692,6 +1724,8 @@ class ResearchRun:
         # --retry-indeterminate progress: start of the pass, last stderr line.
         self._retry_started_clock: Optional[float] = None
         self._retry_line_clock: Optional[float] = None
+        self._retry_speed = Throughput()
+        self._retry_reported = 0
 
     # -- checkpoint -------------------------------------------------------
     @property
@@ -1699,16 +1733,25 @@ class ResearchRun:
         return self.export.checkpoint_jsonl if self.export else None
 
     def stop_requested(self) -> bool:
-        """True once the host asked the run to stop (no new papers are started)."""
+        """True once the run was asked to stop (no new paper or reference is started).
+
+        ``should_stop`` returns the reason, or True for a host that has only one.
+        """
         if self.cancelled:
             return True
         if self.should_stop is not None:
             try:
-                if self.should_stop():
-                    self.cancelled = True
+                reason = self.should_stop()
             except Exception:
-                pass
+                reason = None
+            if reason:
+                self.stop_reason = reason if isinstance(reason, str) else REASON_CANCELLED
+                self.cancelled = True
         return self.cancelled
+
+    @property
+    def stop_exit_code(self) -> int:
+        return EXIT_CODE_INTERRUPTED if self.stop_reason in (None, REASON_CANCELLED) else EXIT_CODE_STOPPED
 
     # -- worker side ------------------------------------------------------
     def register_worker(self, checker: Any) -> None:
@@ -1762,6 +1805,7 @@ class ResearchRun:
                 self.papers_failed += 1
             elif paper['status'] == PAPER_STATUS_NO_REFERENCES:
                 self.papers_no_references += 1
+        self.progress.finish_paper(str(paper.get('input_spec') or index), len(rows))
         self._refresh_running_manifest()
         return paper
 
@@ -1783,8 +1827,10 @@ class ResearchRun:
             logger.debug('Could not refresh the research manifest: %s', exc)
             self._manifest_written_clock = now
 
-    def restore_counters(self, resumed: Sequence[Any]) -> None:
-        """Seed the progress counters from the papers a resumed run already holds.
+    def restore_counters(self, resumed: Sequence[Any], unfinished: Optional[Mapping[str, Tuple[int, int]]] = None) -> None:
+        """Seed the progress counters from what a resumed run already holds.
+
+        *unfinished* gives, per unfinished paper, the references stored and the length of its list.
 
         Counts come from the export's own paper rows when there is an export
         (each status in its own bucket), else from the bulk checkpoint, where
@@ -1798,33 +1844,13 @@ class ResearchRun:
             self.resumed_failed = sum(1 for p in papers if p.get('status') == PAPER_STATUS_FAILED)
             self.resumed_no_references = sum(
                 1 for p in papers if p.get('status') == PAPER_STATUS_NO_REFERENCES)
-            self.resumed_references = sum(int(p.get('n_references') or 0) for p in papers)
+            finished = {p['input_spec']: int(p.get('n_references') or 0) for p in papers}
         else:
             self.resumed_failed = sum(1 for item in resumed if getattr(item, 'fatal_error', False))
             self.resumed_no_references = 0
-            self.resumed_references = sum(
-                int(getattr(item, 'references_processed', 0) or 0) for item in resumed)
-
-    def eta_seconds(self, remaining: int, session_completed: int,
-                    now: Optional[float] = None) -> Optional[float]:
-        """Seconds left at this session's throughput, or None until it is known.
-
-        The rate is taken between this session's first finished paper and now,
-        so the start-up of a fresh or resumed session (workers starting, the
-        first papers in flight together) does not count as slow throughput.
-        """
-        now = time.perf_counter() if now is None else now
-        if remaining <= 0 or session_completed <= 0:
-            return None
-        if self._first_completion_clock is None:
-            self._first_completion_clock = now
-            self._completions_at_first = session_completed
-            return None
-        done_since = session_completed - self._completions_at_first
-        span = now - self._first_completion_clock
-        if done_since <= 0 or span <= 0:
-            return None
-        return span / done_since * remaining
+            finished = {item.input_spec: int(getattr(item, 'references_processed', 0) or 0) for item in resumed}
+        self.resumed_references = sum(finished.values())
+        self.progress.restore(finished, unfinished or {})
 
     def report_retry_progress(self, done: int, total: int, recovered: int,
                               papers_done: int, papers_total: int, final: bool = False) -> None:
@@ -1840,7 +1866,9 @@ class ResearchRun:
         if self._retry_started_clock is None:
             self._retry_started_clock = now
         spent = now - self._retry_started_clock
-        eta_seconds = spent / done * (total - done) if done and total > done else (0.0 if done >= total else None)
+        self._retry_speed.add(done - self._retry_reported)
+        self._retry_reported = done
+        eta_seconds = 0.0 if done >= total else self._retry_speed.eta_seconds(total - done)
         payload = self._paper_progress_payload(self.resumed_papers + self.papers_done, len(self.input_specs) or 0)
         payload.update({
             'phase': 'retry_indeterminate',
@@ -1858,9 +1886,7 @@ class ResearchRun:
         if stream is None or (not final and last is not None and now - last < RETRY_PROGRESS_SECONDS):
             return
         self._retry_line_clock = now
-        eta = ''
-        if eta_seconds is not None and not final:
-            eta = f' eta {int(eta_seconds // 3600):d}h{int(eta_seconds % 3600 // 60):02d}m{int(eta_seconds % 60):02d}s'
+        eta = '' if final else format_eta(eta_seconds)
         try:
             stream.write(
                 f'[refchecker] retry-indeterminate {done}/{total} refs  recovered={recovered} '
@@ -1876,40 +1902,64 @@ class ResearchRun:
             'total': total,
             'failed': self.papers_failed + self.resumed_failed,
             'no_references': self.papers_no_references + self.resumed_no_references,
-            'references': self.references_done + self.resumed_references,
+            'references': self.progress.done,
+            'references_known': self.progress.known,
+            'rate_limited': self.rate_limited_calls(),
             'elapsed_seconds': round(time.perf_counter() - self._start_clock, 1),
         }
 
-    def report_progress(self, completed: int, total: int, session_completed: int) -> None:
-        """One progress line with ETA on stderr (stdout stays parseable)."""
+    def rate_limited_calls(self) -> int:
+        """Requests of this session that a source refused because of its rate limit."""
+        return sum(int(counts.get('throttled') or 0) for counts in self.api_call_counts().values())
+
+    def begin_progress(self, completed: int, total: int) -> None:
+        self._papers_completed, self._papers_total = completed, total
+        self._line_clock = time.perf_counter()
+
+    def report_progress(self, completed: int, total: int) -> None:
+        """A paper is finished: one progress line on stderr (stdout stays parseable)."""
+        self._papers_completed, self._papers_total = completed, total
+        self._call_back()
+        # Without an export the result of each paper is printed, which shows the progress too.
+        if self.export or self.progress_only:
+            self._write_line()
+
+    def heartbeat(self) -> None:
+        """Called about once a second: progress within papers, and a line when none was written for a while."""
+        self.stop_requested()
         now = time.perf_counter()
-        elapsed = now - self._start_clock
-        remaining = max(0, total - completed)
-        eta_seconds = self.eta_seconds(remaining, session_completed, now)
-        failed = self.papers_failed + self.resumed_failed
-        no_references = self.papers_no_references + self.resumed_no_references
-        references = self.references_done + self.resumed_references
-        if self.progress_callback is not None:
-            try:
-                payload = self._paper_progress_payload(completed, total)
-                payload['eta_seconds'] = round(eta_seconds, 1) if eta_seconds is not None else None
-                self.progress_callback(payload)
-            except Exception as exc:
-                logger.debug('Research progress callback failed: %s', exc)
-        stream = self.progress_stream
-        if stream is None:
+        if now - self._callback_clock >= CALLBACK_SECONDS:
+            self._call_back()
+        if now - self._line_clock >= LINE_SECONDS:
+            self._write_line()
+
+    def _call_back(self) -> None:
+        self._callback_clock = time.perf_counter()
+        if self.progress_callback is None:
             return
-        eta = ''
-        if eta_seconds is not None:
-            seconds = eta_seconds
-            eta = f' eta {int(seconds // 3600):d}h{int(seconds % 3600 // 60):02d}m{int(seconds % 60):02d}s'
         try:
-            stream.write(
-                f'[refchecker] {completed}/{total} papers  failed={failed} '
-                f'no_refs={no_references} refs={references} '
-                f'elapsed {int(elapsed)}s{eta}\n'
+            payload = self._paper_progress_payload(self._papers_completed, self._papers_total)
+            eta_seconds = self.progress.eta_seconds(self._papers_total)
+            payload['eta_seconds'] = round(eta_seconds, 1) if eta_seconds is not None else None
+            self.progress_callback(payload)
+        except Exception as exc:
+            logger.debug('Research progress callback failed: %s', exc)
+
+    def _write_line(self) -> None:
+        self._line_clock = now = time.perf_counter()
+        if self.progress_stream is None:
+            return
+        limited = self.rate_limited_calls()
+        try:
+            self.progress_stream.write(
+                f'[refchecker] {self._papers_completed}/{self._papers_total} papers  '
+                f'failed={self.papers_failed + self.resumed_failed} '
+                f'no_refs={self.papers_no_references + self.resumed_no_references} '
+                f'refs={self.progress.done}/{self.progress.known} '
+                + (f'rate_limited={limited} ' if limited else '')
+                + f'elapsed {int(now - self._start_clock)}s{format_eta(self.progress.eta_seconds(self._papers_total))}\n'
             )
-            stream.flush()
+            self.progress_stream.flush()
         except Exception:
             pass
 
@@ -1960,9 +2010,13 @@ class ResearchRun:
             'exit_code': exit_code,
             'papers_resumed_from_checkpoint': self.resumed_papers,
             'papers_processed_this_session': self.papers_done,
+            # Lookups made for papers an earlier session had begun, used again.
+            'references_reused': self.progress.reused,
             'api_calls': self.api_call_counts(),
             'llm_usage': {} if self.no_llm else self.llm_usage(),
         }
+        if self.cancelled:
+            session['stop_reason'] = self.stop_reason
         if self.retry_indeterminate:
             session['retry_indeterminate'] = dict(self.retry_indeterminate_stats)
             if self.retry_sources:

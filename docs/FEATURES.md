@@ -54,7 +54,7 @@ Legend: ✅ available · — not applicable to that surface · 🌐 needs a host
 | Live token / $ telemetry per LLM flow | ✅ | ✅ | — | ✅ (per-request usage) | UI meter is web/desktop; usage returned by API |
 | Structured machine-readable output | ✅ | ✅ | ✅ `--json` | ✅ (JSON) | CLI: progress→stderr, JSON→stdout |
 | Bulk / batch checking | ✅ | ✅ | ✅ (`academic-refchecker --paper-list` / `--openreview`) | ✅ | See the README Bulk Checking section |
-| Research export: per-reference rows, three-state outcome, run manifest, validation sample | ✅ Bulk → Research export | ✅ | ✅ `--research-export` (see [RESEARCH.md](RESEARCH.md)) | ✅ `POST /api/research/runs` | Same `research_cli` run sequence on every path; live progress, Stop/Resume, downloads |
+| Research export: per-reference rows, three-state outcome, run manifest, validation sample | ✅ Bulk → Research export | ✅ | ✅ `--research-export` (see [RESEARCH.md](RESEARCH.md)) | ✅ `POST /api/research/runs` | Same `research_cli` run sequence on every path; live progress, Stop/Resume within a paper, progress without findings (`--progress-only`), downloads |
 | Validation sheets + rater scoring (Wilson 95% CI, false-omission rate, Cohen's/Fleiss' kappa) | ✅ Research & Benchmark panel | ✅ | ✅ `--validation-sample` · `--validation-score` | ✅ | Shared `refchecker.core.validation` |
 | Benchmark against a labelled reference file | ✅ Research & Benchmark panel | ✅ | ✅ `--benchmark FILE` | ✅ `POST /api/benchmark/runs` | Shared `refchecker.core.benchmark`; column / label overrides in the UI |
 | DOI / PMID / PMCID / OpenAlex inputs via structured reference lists | ✅ research export paper lists | ✅ | ✅ `--paper` / `--paper-list` | ✅ | Shared core (`refchecker.core.corpus`); server lists take identifiers/URLs, not local paths |

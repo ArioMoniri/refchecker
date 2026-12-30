@@ -147,6 +147,16 @@ class JobGroup:
     def __init__(self, jobs: Iterable[Any]):
         self.jobs = list(jobs)
 
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name == 'should_stop':
+            for job in self.jobs:
+                job.should_stop = value
+
+    @property
+    def cut_short(self) -> bool:
+        return any(getattr(job, 'cut_short', False) for job in self.jobs)
+
     def __getattr__(self, name: str) -> Callable[..., None]:
         if name not in ('check_paper', 'start_files', 'stage', 'complete', 'finish_files', 'close'):
             raise AttributeError(name)

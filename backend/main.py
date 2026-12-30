@@ -11472,6 +11472,7 @@ async def _launch_run(*, user_id: Optional[int], run_id: str, directory: Path, k
     The run id doubles as the WebSocket session id, so the browser streams
     progress through the existing ``/api/ws/{session_id}`` endpoint.
     """
+    from refchecker.utils.extraction_status import EXIT_CODE_INTERRUPTED
     from . import research_runs as rr
 
     if not await _acquire_user_check_slot(user_id):
@@ -11505,7 +11506,8 @@ async def _launch_run(*, user_id: Optional[int], run_id: str, directory: Path, k
         status, error, exit_code = rr.STATUS_COMPLETED, None, None
         try:
             exit_code = await asyncio.to_thread(work, progress, stop_event.is_set)
-            if stop_event.is_set():
+            # A research run says itself whether the stop came before it was complete.
+            if stop_event.is_set() and (kind != rr.KIND_RESEARCH or exit_code == EXIT_CODE_INTERRUPTED):
                 status = rr.STATUS_CANCELLED
         except (ValueError, OSError, RuntimeError) as exc:
             status, error = rr.STATUS_FAILED, str(exc)
@@ -11571,6 +11573,7 @@ async def start_research_run(
     retry_sources: Optional[str] = Form(None),
     s2_rps: Optional[str] = Form(None),
     s2_max_attempts: Optional[str] = Form(None),
+    progress_only: Optional[str] = Form(None),
     sample: Optional[str] = Form(None),
     sample_stratify_by: Optional[str] = Form(None),
     seed: Optional[str] = Form(None),
@@ -11612,6 +11615,7 @@ async def start_research_run(
         "retry_sources": (retry_sources or "").strip() or None,
         "s2_rps": _form_positive_float(s2_rps, "s2_rps"),
         "s2_max_attempts": _form_int(s2_max_attempts, "s2_max_attempts", minimum=1),
+        "progress_only": _form_bool(progress_only),
         "sample": _form_int(sample, "sample", minimum=1),
         "sample_stratify_by": (sample_stratify_by or "").strip() or None,
         "seed": _form_int(seed, "seed") or 0,
@@ -11701,7 +11705,10 @@ async def resume_research_run(
     semantic_scholar_api_key: Optional[str] = Form(None),
     current_user: UserInfo = Depends(require_user),
 ):
-    """Resume a stopped research run (finished papers are kept, like re-running the CLI command)."""
+    """Resume a stopped research run, like re-running the CLI command.
+
+    Finished papers are kept, and so are the references already checked in unfinished ones.
+    """
     from . import research_runs as rr
 
     directory, meta = _get_owned_run_or_404(run_id, current_user)
@@ -11769,16 +11776,16 @@ async def list_research_runs(kind: Optional[str] = None, current_user: UserInfo 
 
 
 @app.get("/api/research/runs/{run_id}")
-async def get_research_run(run_id: str, current_user: UserInfo = Depends(require_user)):
+async def get_research_run(run_id: str, show_findings: bool = False, current_user: UserInfo = Depends(require_user)):
     from . import research_runs as rr
 
     directory, meta = _get_owned_run_or_404(run_id, current_user)
-    return rr.public_run(directory, meta)
+    return rr.public_run(directory, meta, show_findings=show_findings)
 
 
 @app.post("/api/research/runs/{run_id}/cancel")
 async def cancel_research_run(run_id: str, current_user: UserInfo = Depends(require_user)):
-    """Stop a run: papers / references in flight finish, nothing new starts."""
+    """Stop a run: references being looked up get a few seconds to finish, nothing new starts."""
     _get_owned_run_or_404(run_id, current_user)
     active = active_checks.get(run_id)
     if not active:

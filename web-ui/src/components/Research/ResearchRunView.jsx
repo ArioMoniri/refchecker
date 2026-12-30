@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import Button from '../common/Button'
-import { cancelResearchRun, deleteResearchRun, resumeResearchRun } from '../../utils/api'
+import { cancelResearchRun, deleteResearchRun, getResearchRun, resumeResearchRun } from '../../utils/api'
 import { appendFields, collectLlmRequestFields } from '../../utils/llmRequestFields'
 import { useRun } from './useRun'
 import {
@@ -139,7 +139,8 @@ function ResumeControls({ run, onResumed }) {
     <Card>
       <SectionTitle>Resume</SectionTitle>
       <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-        Finished papers are kept; only the rest are checked, as when re-running the same CLI command.
+        Finished papers are kept, and so are the references already checked in unfinished ones, as when
+        re-running the same CLI command.
       </p>
       <Checkbox id="resume-retry-failed" label="Retry failed papers" checked={retryFailed} onChange={setRetryFailed} />
       <div className="pl-6">
@@ -254,8 +255,12 @@ export default function ResearchRunView({ runId, onDeleted }) {
             <>
               <ProgressBar completed={progress.completed || 0} total={total} label={active ? 'Papers checked' : 'Papers'} />
               <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                {formatCount(progress.references)} references · {formatCount(progress.failed)} failed ·{' '}
+                {formatCount(progress.references)}
+                {/* Lists of papers that were not started are not known yet. */}
+                {active && progress.references_known != null && ` of ${formatCount(progress.references_known)} known`}{' '}
+                references · {formatCount(progress.failed)} failed ·{' '}
                 {formatCount(progress.no_references)} without references
+                {progress.rate_limited ? ` · ${formatCount(progress.rate_limited)} requests rate-limited` : ''}
                 {active && progress.eta_seconds ? ` · about ${formatDuration(progress.eta_seconds)} left` : ''}
               </div>
             </>
@@ -266,13 +271,32 @@ export default function ResearchRunView({ runId, onDeleted }) {
       <ErrorText>{run.error || actionError}</ErrorText>
       {run.status === 'cancelled' && (
         <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-          Stopped. The files hold every paper finished so far.
+          Stopped. The files hold every paper finished so far; references checked in unfinished papers are kept
+          for when you resume.
         </p>
       )}
 
       <FlagNote note={run.note} />
 
-      <OverallSummary summary={run.summary} />
+      {run.findings_hidden ? (
+        <Card>
+          <SectionTitle>Findings are hidden</SectionTitle>
+          <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+            This run shows progress only. The files below contain every finding, and so does the validation key.
+          </p>
+          {!active && (
+            <Button variant="outline" size="sm" loading={busy === 'findings'}
+              onClick={() => act('findings', async () => {
+                const res = await getResearchRun(run.run_id, true)
+                setRun(res.data)
+              })}>
+              Show findings
+            </Button>
+          )}
+        </Card>
+      ) : (
+        <OverallSummary summary={run.summary} />
+      )}
 
       {(run.files || []).length > 0 && (
         <Card>
