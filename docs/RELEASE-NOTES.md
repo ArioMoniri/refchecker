@@ -6,6 +6,16 @@ The newest build is first. For every build (including patch releases), see the
 
 ## Latest release highlights
 
+### v3.4.25 · desktop v0.14.3 — no silent gaps in research runs
+
+**New**
+- **Run-together citations are read.** Some journals deposit reference lists without the marks between author, title, journal and year ("Doe J A.Title J Example Med 201525(3):123-130"). They used to be skipped as unreadable. Author lists that end in a colon or hold "Jr" are read as well.
+- **A reference list refused by a source is asked for again** at the end of the same run, and a longer waiting time set by the server is respected.
+- **The end of a run says what it could not look at**: papers whose reference list could not be fetched, by name, and the number of references that were never looked up. The web app shows the same.
+
+**Changed**
+- To look up citations that an earlier run skipped, start a new export: finished papers are not read again.
+
 ### v3.4.24 · desktop v0.14.2 — other people with the same surname
 
 **Fixes**

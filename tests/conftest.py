@@ -26,6 +26,13 @@ if "REFCHECKER_DATA_DIR" not in os.environ:
     os.environ["REFCHECKER_DATA_DIR"] = _data_dir.name
 
 
+@pytest.fixture(autouse=True)
+def no_pause_before_asking_again(monkeypatch):
+    """A refused paper is asked for again at the end of a bulk run; tests do not wait for it."""
+    from refchecker.core import bulk_pipeline
+    monkeypatch.setattr(bulk_pipeline, 'ASK_AGAIN_SECONDS', 0.0)
+
+
 def pytest_addoption(parser):
     """Register opt-in flags for live network and LLM test paths."""
     parser.addoption(
