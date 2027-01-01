@@ -420,6 +420,47 @@ def test_failure_reasons_tell_throttling_and_reference_free_items_apart(pipeline
     assert '--llm-provider' not in erratum['failure_reason'] + missing['failure_reason']
 
 
+def test_a_refused_paper_is_asked_for_again_at_the_end(pipeline, monkeypatch, capsys):
+    fetch, refusals = corpus.fetch_structured_paper, ['pmcid:PMC2']
+
+    def refuse_once(spec_type, identifier, **kwargs):
+        spec = corpus.canonical_spec(spec_type, identifier)
+        if spec in refusals:
+            refusals.remove(spec)
+            pipeline.fetched.append(spec)
+            raise SourceUnavailable('eutils.ncbi.nlm.nih.gov: HTTP 429 after 6 attempt(s)', rate_limited=True)
+        return fetch(spec_type, identifier, **kwargs)
+
+    monkeypatch.setattr(corpus, 'fetch_structured_paper', refuse_once)
+    result = pipeline.run(['pmcid:PMC1', 'pmcid:PMC2', 'pmcid:PMC3'])
+    assert pipeline.fetched.count('pmcid:PMC2') == 2
+    assert {paper['status'] for paper in result.papers.values()} == {'ok'}
+    assert sum(row['input_spec'] == 'pmcid:PMC2' for row in result.rows) == 2
+    out = capsys.readouterr().out
+    assert 'tried again at the end of the run' in out and 'could not be fetched (rate limit' not in out
+
+
+def test_the_end_of_a_run_names_what_was_not_looked_at(pipeline, capsys):
+    result = pipeline.run(['pmcid:PMC1', 'doi:10.1000/throttled', 'doi:10.1000/down', 'doi:10.1000/missing'])
+    assert pipeline.fetched.count('doi:10.1000/throttled') == 2 and pipeline.fetched.count('doi:10.1000/missing') == 1
+    out = capsys.readouterr().out
+    assert ('The reference lists of 2 paper(s) could not be fetched (rate limit: 1, source unavailable: 1). '
+            'They may well have one: doi:10.1000/throttled, doi:10.1000/down') in out
+    assert '--retry-failed transient' in out
+    assert '1 of 5 references (20.0%) were never looked up' in out
+    assert result.export.load()
+    summary = json.loads(open(f'{result.export.prefix}.summary.json', encoding='utf-8').read())['overall']
+    assert (summary['papers_failed'], summary['papers_source_unavailable'], summary['not_checked']) == (2, 2, 1)
+
+
+def test_a_stop_ends_the_wait_before_asking_again():
+    import time
+    started = time.monotonic()
+    assert bulk_pipeline.wait_until(started + 30, lambda: True) is False
+    assert bulk_pipeline.wait_until(started, lambda: True) is True
+    assert time.monotonic() - started < 5
+
+
 def test_retry_failed_transient_skips_papers_without_a_reference_list(pipeline):
     pipeline.run(SPECS)
     pipeline.fetched.clear()

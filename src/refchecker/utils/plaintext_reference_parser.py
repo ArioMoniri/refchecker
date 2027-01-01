@@ -32,7 +32,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from refchecker.utils.doi_utils import trim_doi
 from refchecker.utils.vancouver_citation import (
+    VancouverCitation,
     is_author_list, is_group_name, is_journal_before_locator, journal_and_place, parse_vancouver,
+    read_fused_citation, space_author_list,
 )
 
 EXTRACTION_METHOD = 'plaintext-heuristic'
@@ -994,6 +996,9 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
     body = raw
     if strip_label:
         label, body = _strip_label(raw)
+    fused = read_fused_citation(body)
+    if not fused:
+        body = space_author_list(body)
     elided = bool(_ELIDED_AUTHORS_RE.search(body))
     body = _preclean_citation(body.strip()).strip()
 
@@ -1004,7 +1009,7 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
     layout = ''
 
     # 0. Vancouver author list ("Alder B, Birch C. Title. J Example. 2015;10:1")
-    vancouver = parse_vancouver(body)
+    vancouver = VancouverCitation(fused.authors, fused.title, fused.journal, fused.year) if fused else parse_vancouver(body)
     if vancouver:
         title, venue = vancouver.title, vancouver.journal
         year = vancouver.year or year
@@ -1150,7 +1155,11 @@ def parse_reference_text(text: str, strip_label: bool = True) -> Dict[str, Any]:
     if re.fullmatch(r'(?:arXiv|CoRR|abs/[\d.]+|arXiv preprint|preprint)?[\s:,]*', venue_clean or '', re.I) and identifiers['arxiv_id']:
         venue_clean = 'arXiv'
 
+    # Read from digits that run together, so the citation text cannot be asked for them later.
+    place = {'cited_volume': fused.volume, 'cited_issue': fused.issue, 'cited_first_page': fused.first_page,
+             'cited_last_page': fused.last_page} if fused and fused.volume else {}
     return {
+        **place,
         'title': title,
         'authors': authors,
         'year': year,

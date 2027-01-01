@@ -39,6 +39,7 @@ class _Session:
 def waits(monkeypatch):
     recorded = []
     monkeypatch.setattr(corpus, '_sleep', recorded.append)
+    monkeypatch.setattr(corpus._THROTTLE, 'defer', lambda *_args: None)
     monkeypatch.delenv('REFCHECKER_SOURCE_MAX_ATTEMPTS', raising=False)
     return recorded
 
@@ -63,10 +64,20 @@ def test_waits_long_enough_to_outlast_a_short_outage(waits):
     assert sum(waits) >= 31.0
 
 
-def test_honours_retry_after_up_to_a_minute(waits):
-    session = _Session([_Response(429, {'Retry-After': '45'}), _Response(429, {'Retry-After': '600'}), _Response(200)])
-    corpus._http_get(URL, session=session)
-    assert waits == [45.0, 60.0]
+def test_honours_retry_after(waits, monkeypatch):
+    held_back = []
+    monkeypatch.setattr(corpus._THROTTLE, 'defer', lambda host, seconds: held_back.append((host, seconds)))
+    session = _Session([_Response(429, {'Retry-After': '45'}), _Response(429, {'Retry-After': '240'}), _Response(200)])
+    assert corpus._http_get(URL, session=session).status_code == 200
+    assert waits == [45.0, 240.0]
+    assert held_back == [('api.crossref.org', 45.0), ('api.crossref.org', 240.0)]  # for every thread
+
+
+def test_a_very_long_retry_after_ends_the_attempts(waits):
+    session = _Session([_Response(429, {'Retry-After': '3600'})])
+    with pytest.raises(SourceUnavailable, match='HTTP 429, retry after 3600 s after 1 attempt') as refused:
+        corpus._http_get(URL, session=session)
+    assert refused.value.rate_limited and waits == []
 
 
 def test_gives_up_after_six_attempts_and_names_the_failure(waits):

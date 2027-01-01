@@ -230,6 +230,8 @@ class BulkVerificationCache:
 class BulkPaperJob:
     index: int
     input_spec: str
+    #: ``time.monotonic()`` before which a paper that a source refused is not asked for again; 0 on the first try.
+    not_before: float = 0.0
 
 
 @dataclass
@@ -695,6 +697,46 @@ def _record_bulk_crash(exc: BaseException, stage: str) -> None:
         pass
 
 
+#: Least pause before a paper whose reference list was refused is asked for again.
+ASK_AGAIN_SECONDS = 60.0
+#: Papers named at the end of a run; all are in the papers table.
+NAMED_PAPERS = 20
+#: Share of references without a lookup above which the summary warns.
+NOT_CHECKED_WARNING_SHARE = 0.03
+
+
+def _refused_for_now(reason: Optional[str]) -> bool:
+    """True when no source could be asked for the reference list (rate limit, outage)."""
+    from refchecker.core.research_export import is_transient_failure
+    return is_transient_failure(reason)
+
+
+def wait_until(moment: float, stop_requested: Callable[[], bool]) -> bool:
+    """Wait until ``time.monotonic()`` reaches *moment*. False when a stop was asked for meanwhile."""
+    while time.monotonic() < moment:
+        if stop_requested():
+            return False
+        time.sleep(min(0.5, max(0.0, moment - time.monotonic())))
+    return True
+
+
+def _print_gaps(results: Sequence[BulkPaperResult], overall: Optional[Dict[str, Any]] = None) -> None:
+    """Say what the run could not look at, so that it does not pass for complete."""
+    refused = [result for result in results if result.fatal_error and _refused_for_now(result.fatal_error_message)]
+    if refused:
+        limited = sum((result.fatal_error_message or '').startswith('rate_limited:') for result in refused)
+        named = ', '.join(result.input_spec for result in refused[:NAMED_PAPERS])
+        more = f' and {len(refused) - NAMED_PAPERS} more' if len(refused) > NAMED_PAPERS else ''
+        _safe_print(f'⚠️  The reference lists of {len(refused)} paper(s) could not be fetched (rate limit: {limited}, '
+                    f'source unavailable: {len(refused) - limited}). They may well have one: {named}{more}')
+        _safe_print('   To try them again, run the same command with --retry-failed transient')
+    total, unchecked = int((overall or {}).get('references_all') or 0), int((overall or {}).get('not_checked') or 0)
+    if unchecked:
+        mark = '⚠️ ' if unchecked / max(total, 1) >= NOT_CHECKED_WARNING_SHARE else 'ℹ️ '
+        _safe_print(f'{mark} {unchecked} of {total} references ({unchecked / max(total, 1):.1%}) were never looked up, mostly '
+                    'because no title could be read (outcome not_checked). They say nothing about whether the work exists.')
+
+
 def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mode: bool = False) -> None:
     # Deduplicate while preserving order
     seen: set[str] = set()
@@ -835,8 +877,6 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         paper_worker_count = min(PAPER_WORKERS, remaining)
         # Per-API semaphores inside EnhancedHybridChecker now handle rate limiting
         # independently for each API, so we no longer need a global semaphore.
-        for _ in range(paper_worker_count):
-            job_queue.put(None)
 
         def worker() -> None:
             checker = config.create_worker_checker()
@@ -859,6 +899,9 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
                     if stop_requested():
                         # The paper is not started and is not checkpointed, so
                         # a resumed run picks it up.
+                        result_queue.put((None, None))
+                        continue
+                    if not wait_until(job.not_before, stop_requested):
                         result_queue.put((None, None))
                         continue
                     announce(f'⏳ {dt.datetime.now().strftime("%H:%M:%S")} [{job.index + 1}/{len(input_specs)}] Starting: {job.input_spec}')
@@ -885,6 +928,12 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
                         checker.fatal_error_message = str(exc)
                         result = _build_bulk_result(checker, job, job.input_spec, job.input_spec, time.perf_counter())
                         pending_halluc = []
+                    if result.fatal_error and not job.not_before and _refused_for_now(result.fatal_error_message):
+                        # Asked again when the other papers are done, before it counts as failed.
+                        announce(f'⏸  {job.input_spec}: the reference list could not be fetched now '
+                                 f'({result.fatal_error_message.split(":", 1)[0]}); tried again at the end of the run')
+                        job_queue.put(BulkPaperJob(job.index, job.input_spec, time.monotonic() + ASK_AGAIN_SECONDS))
+                        continue
                     result_queue.put((result, pending_halluc))
                 finally:
                     job_queue.task_done()
@@ -953,6 +1002,10 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
             if research_run is not None and research_run.export is not None:
                 raise  # the export is flushed per paper and resumes from there
             interrupted = root_checker.interrupted = True
+        finally:
+            # Only now: a paper that was refused goes back into the queue.
+            for _ in range(paper_worker_count):
+                job_queue.put(None)
 
         if interrupted:
             _finish_interrupted_bulk_run(root_checker, result_map, len(input_specs), checkpoint_path)
@@ -991,6 +1044,8 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
     ordered_results = [result_map[index] for index in sorted(result_map)]
     _apply_bulk_results(root_checker, ordered_results)
     _print_bulk_final_summary(root_checker, progress_only=progress_only)
+    if research_run is None or research_run.export is None:
+        _print_gaps(ordered_results)
     root_checker.write_all_errors_to_file()
     if root_checker.report_file:
         payload = root_checker._build_structured_report_payload()
@@ -1008,6 +1063,7 @@ def run_bulk_paper_check(root_checker: Any, input_specs: Sequence[str], debug_mo
         else:
             research_run.write_manifest('completed', summary=summary, exit_code=research_run.exit_code())
         overall = summary['overall']
+        _print_gaps(ordered_results, overall)
         _safe_print(
             f"Research export: {overall['references_all']} references from {overall['papers_ok']} papers "
             f"({overall['papers_failed']} failed, {overall['papers_no_references']} without references) "
@@ -1507,6 +1563,9 @@ def _parse_citation_string(original: Dict[str, Any]) -> Optional[Dict[str, Any]]
         combined['type'] = 'arxiv'
     else:
         combined['type'] = 'non-arxiv' if (title or combined['doi'] or url) else 'other'
+    for key in ('cited_volume', 'cited_issue', 'cited_first_page', 'cited_last_page'):
+        if parsed.get(key) and not combined.get(key):
+            combined[key] = parsed[key]
     combined['extraction_confidence'] = 'low'
     combined['reference_extraction_method'] = parsed.get('extraction_method') or 'plaintext-heuristic'
     return combined

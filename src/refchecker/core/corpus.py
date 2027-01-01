@@ -470,7 +470,7 @@ NO_REFERENCE_WORK_TYPES = frozenset({
 # The per-host spacing lives in refchecker.utils.http_throttle so the PubMed
 # and Semantic Scholar checkers share the same instance (one budget per host).
 from refchecker.utils.http_throttle import HOST_THROTTLE as _THROTTLE, HostThrottle as _HostThrottle  # noqa: E402
-from refchecker.utils.http_throttle import retry_delay as _retry_delay  # noqa: E402
+from refchecker.utils.http_throttle import parse_retry_after as _parse_retry_after, retry_delay as _retry_delay  # noqa: E402
 from refchecker.utils.http_throttle import CROSSREF_HOST, crossref_slot  # noqa: E402
 
 #: Attempts per structured-source request (REFCHECKER_SOURCE_MAX_ATTEMPTS).
@@ -480,6 +480,8 @@ from refchecker.utils.http_throttle import CROSSREF_HOST, crossref_slot  # noqa:
 DEFAULT_SOURCE_MAX_ATTEMPTS = 6
 SOURCE_RETRY_BASE = 2.0
 SOURCE_RETRY_CAP = 60.0
+#: A longer ``Retry-After`` is not waited for here: a bulk run asks again at its end.
+RETRY_AFTER_CAP = 300.0
 # Overridable in tests (no real sleeps).
 _sleep = time.sleep
 
@@ -550,8 +552,9 @@ def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: flo
               session: Any = None) -> Any:
     """GET with per-host throttling and bounded retry on 429, 5xx and network errors.
 
-    Waits honour ``Retry-After`` (up to 60 s); otherwise they back off
-    exponentially with jitter from 2 s. After the last attempt it raises
+    Waits honour ``Retry-After`` (up to :data:`RETRY_AFTER_CAP`, a longer one
+    ends the attempts) and hold back every thread that uses the host; otherwise
+    they back off exponentially with jitter from 2 s. After the last attempt it raises
     :class:`SourceUnavailable` naming the host and what failed (``HTTP 503``,
     ``timeout``, ...), so callers can distinguish "no such record" (a 404
     response is returned) from "could not ask".
@@ -608,9 +611,16 @@ def _http_get(url: str, params: Optional[Dict[str, Any]] = None, *, timeout: flo
                 with _CALL_LOCK:
                     _CALL_COUNTS[host]['ok'] += 1
                 return response
+        asked_to_wait = _parse_retry_after(retry_after)
+        if asked_to_wait:
+            _THROTTLE.defer(host, min(asked_to_wait, RETRY_AFTER_CAP))
+        if asked_to_wait and asked_to_wait > RETRY_AFTER_CAP:
+            last_error += f', retry after {int(asked_to_wait)} s'
+            break
         if attempt + 1 < attempts:
-            _sleep(_retry_delay(attempt, retry_after, base=SOURCE_RETRY_BASE, cap=SOURCE_RETRY_CAP))
-    raise SourceUnavailable(f'{host}: {last_error or "request failed"} after {attempts} attempt(s)',
+            _sleep(_retry_delay(attempt, retry_after, base=SOURCE_RETRY_BASE,
+                                cap=RETRY_AFTER_CAP if asked_to_wait else SOURCE_RETRY_CAP))
+    raise SourceUnavailable(f'{host}: {last_error or "request failed"} after {attempt + 1} attempt(s)',
                             rate_limited=bool(last_error) and only_429)
 
 
