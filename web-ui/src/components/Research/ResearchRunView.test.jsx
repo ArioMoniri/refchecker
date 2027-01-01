@@ -101,6 +101,20 @@ describe('ResearchRunView', () => {
     expect(screen.getByTitle('Download summary.json')).toBeInTheDocument()
   })
 
+  it('says what the run could not look at', async () => {
+    const withGaps = (gaps) => ({ data: { ...completedRun, summary: { ...completedRun.summary, overall: { ...completedRun.summary.overall, ...gaps } } } })
+    mocks.getResearchRun.mockResolvedValue(withGaps({ papers_failed: 1, papers_source_unavailable: 1, not_checked: 3 }))
+    const { unmount } = render(<ResearchRunView runId={RUN_ID} />)
+    expect(await screen.findByText(/reference lists of 1 paper could not be fetched/)).toBeInTheDocument()
+    expect(screen.getByText(/3 of 12 references \(25.0%\) were never looked up/)).toBeInTheDocument()
+    unmount()
+
+    mocks.getResearchRun.mockResolvedValue(withGaps({}))
+    render(<ResearchRunView runId={RUN_ID} />)
+    await screen.findByText('Pilot')
+    expect(screen.queryByText(/could not be fetched|never looked up/)).toBeNull()
+  })
+
   it('hides the findings of a progress-only run until they are asked for', async () => {
     mocks.getResearchRun.mockResolvedValue({ data: { ...completedRun, summary: null, findings_hidden: true } })
     render(<ResearchRunView runId={RUN_ID} />)

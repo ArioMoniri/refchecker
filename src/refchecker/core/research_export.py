@@ -1367,7 +1367,9 @@ def build_summary(papers: Sequence[Dict[str, Any]], rows: Iterable[Dict[str, Any
     return {
         'schema_version': SCHEMA_VERSION,
         'generated_at': utc_now(),
-        'overall': _aggregate(papers),
+        'overall': {**_aggregate(papers),
+                    # Of papers_failed: no source could be asked for the reference list (rate limit, outage).
+                    'papers_source_unavailable': sum(1 for paper in papers if is_transient_failure(paper.get('failure_reason')))},
         'by_venue_year': strata,
         'by_extraction_method': methods,
         'by_reference_type': dict(sorted(Counter(row.get('reference_type') for row in rows).items())),

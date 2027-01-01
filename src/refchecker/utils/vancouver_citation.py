@@ -42,7 +42,7 @@ _SURNAME_WORD = (
 _INITIALS = rf'[{_UPPER}](?:-?[{_UPPER}]){{0,3}}'
 _PERSON_RE = re.compile(
     rf'(?P<surname>{_PARTICLE}{{0,3}}(?:{_SURNAME_WORD}\s+){{1,3}})(?P<initials>{_INITIALS})(?![{_UPPER}{_LOWER}])\d{{0,2}}'
-    r'(?:\s+(?:Jr|Sr|2nd|3rd|4th|II|III|IV)\b\.?(?=\s*(?:[,;.*]|$))'
+    r'(?:\s+(?:Jr|Sr|2nd|3rd|4th|II|III|IV)\b\.?(?=\s*(?:[,;:.*]|$))'
     rf'|\s+[a-z]{{2,5}}(?=\s*[,;.]))?\s?[*\u2020\u2021]?'
 )
 _GROUP_KEYWORD = (
@@ -55,7 +55,7 @@ _GROUP_RE = re.compile(
 )
 _ET_AL_RE = re.compile(r'et\.?\s{0,2}al\b', re.IGNORECASE)
 _SEPARATOR_RE = re.compile(r'\s*(?:[,;]\s*(?:(?:and|&)\s+(?!the\b|for\b))?|\s(?:and|&)\s+)', re.IGNORECASE)
-_LIST_END_RE = re.compile(r'\s*\.\s+')
+_LIST_END_RE = re.compile(r'\s*(?:\.(?:\s*:)?|:)\s+')
 _YEAR = r'(?:1[6-9]\d{2}|20\d{2})'
 # "2015;10", "2015 Mar;10": the year and volume that follow the journal.
 _LOCATOR = rf'{_YEAR}[a-z]?(?:\s+[A-Z][A-Za-z\- ]{{2,14}}\d{{0,2}})?\s*;\s*(?:\d|\(|Suppl)'
@@ -63,7 +63,7 @@ _LOCATOR_RE = re.compile(rf'\b{_LOCATOR}')
 _LOCATOR_START_RE = re.compile(rf'\(?{_YEAR}[a-z]?\b')
 
 _GROUP_LOWERCASE = frozenset('of for the in on and to a an de et'.split())
-_ABBREVIATION_END_RE = re.compile(r'(?:^|[\s(])(?:vs|cf|e\.g|i\.e|etc|st|dr|mr|fig|no|approx|al)$', re.IGNORECASE)
+_ABBREVIATION_END_RE = re.compile(r'(?:^|[\s(])(?:vs|cf|e\.g|i\.e|etc|st|dr|mr|fig|no|approx|al|U\.S|U\.K)$', re.IGNORECASE)
 _NUMBERED_PART_RE = re.compile(r':\s*\d{1,2}$')
 _BOUNDARY_RE = re.compile(r'([.?!])["\u201d]?\s+(?=[^\s\W_]|["\u201c\u2018\'(\[])')
 
@@ -122,7 +122,7 @@ def _match_author(text: str, pos: int, separated: bool) -> Optional[Tuple[str, i
         return match if match and _is_group(match.group(0)) else None
 
     def ends_piece(match) -> bool:
-        return bool(re.match(r'\s*(?:[,;]|\.(?:\s|$))|\s(?:and|&)\s', text[match.end():match.end() + 8]))
+        return bool(re.match(r'\s*(?:[,;]|[.:](?:\s|$))|\s(?:and|&)\s', text[match.end():match.end() + 8]))
 
     if separated:
         # "Fable IVL Collaborators" is a group, not the person "Fable IVL".
@@ -349,8 +349,149 @@ def _parse_run_together(body: str) -> Optional[VancouverCitation]:
     return VancouverCitation(authors, title, journal, int(tail.group('year')))
 
 
+# ", discussion 485-486", ", quiz 562", ", v": what may follow the pages.
+_AFTER_PAGES = r'(?:\s?[.,]{1,2}\s?(?:[A-Za-z]{1,12}\s?)?[\w\u2013\-]{0,12}){0,3}[.\s]*$'
+# "201525(3):123-130": year, volume, issue and pages without the marks between them.
+_FUSED_PLACE_RE = re.compile(
+    r'(?<!\d)(?P<year>(?:19|20)\d{2})(?P<volume>\d{1,4})\s?(?:\((?P<issue>[^()]{1,30})\))?\s?:\s?'
+    r'(?P<first>[A-Za-z]{0,2}\d{1,7}[A-Za-z]?)(?:\s?[-\u2013]\s?(?P<last>[A-Za-z]{0,2}\d{1,7}[A-Za-z]?))?' + _AFTER_PAGES)
+# "199918304401-408" and "202194(1119):2.02E7": only the year can be told.
+_FUSED_DIGITS_RE = re.compile(
+    r'(?<![\d\u2013\-])(?P<year>(?:19|20)\d{2})(?:\d{4,12}(?:\s?[-\u2013]\s?[A-Za-z]?\d{1,7})?|\d{1,8}[A-Za-z]{1,2}\d{2,9}|\s?\(e-?pub[^()]{0,40}\)|\d{1,4}\s?(?:\([^()]{1,30}\))?\s?:\s?\d[\w.]{0,14})'
+    + _AFTER_PAGES, re.IGNORECASE)
+# "1361217-12182020": volume, first page, last page and year.
+_SEPARATE_YEAR_RE = re.compile(rf'\({_YEAR}[a-z]?\)|\b{_YEAR}[a-z]?\s?;|[,;]\s?{_YEAR}[.\s]*$')
+_YEAR_BEFORE_MARK_RE = re.compile(rf'\b{_YEAR}[a-z]?\s?[.,:]')
+_FUSED_YEAR_LAST_RE = re.compile(
+    r'(?<=[\sA-Za-z.)])\d{2,12}(?:\s?\([^()]{1,30}\))?(?:\s?:\s?[A-Za-z]?\d{1,7})?\s?[-\u2013]\s?[A-Za-z]?\d{1,7}(?P<year>(?:19|20)\d{2})[.\s]*$')
+#: "Birch D, Jr, Cedar E": the comma before the suffix is not the end of an author.
+_JUNIOR_RE = re.compile(r'\.?,\s?(?=(?:Jr|Sr|II|III|IV|2nd|3rd|4th)\b\.?\s*[,;:.])')
+_SPACED_INITIALS_RE = re.compile(rf'(?<=\s[{_UPPER}])\s(?=[{_UPPER}]{{1,2}}(?:[\s,;.]|$))|(?<=\s[{_UPPER}]{{2}})\s(?=[{_UPPER}](?:[\s,;.]|$))')
+_TITLE_START_RE = re.compile(rf'\s?(?=["\u201c\[]?(?:[{_UPPER}][\w\'\u2019\-]*[{_LOWER}]|[{_UPPER}]{{2}}|A\s|\d))')
+
+
+class FusedCitation(NamedTuple):
+    """What a run-together citation holds. Volume and pages stay '' when they cannot be told apart."""
+    authors: List[str]
+    title: str
+    journal: str
+    year: int
+    volume: str = ''
+    issue: str = ''
+    first_page: str = ''
+    last_page: str = ''
+
+
+def _join_initials(text: str) -> str:
+    """``Alder B C, Birch D, Jr, Cedar Eet al`` -> ``Alder BC, Birch D Jr, Cedar E, et al``."""
+    text = re.sub(r'(?<=\s[A-Z])(?=et\s?al\b)', ', ', text)
+    text = _JUNIOR_RE.sub(' ', text)
+    for _ in range(3):
+        text = _SPACED_INITIALS_RE.sub('', text)
+    return text
+
+
+def _text_after(original: str, joined: str, end: int) -> str:
+    """What follows position *end* of *joined* in the text before its initials were joined."""
+    left = sum(1 for char in joined[:end] if char not in ' ,')
+    for position, char in enumerate(original):
+        if not left:
+            return original[position:].strip()
+        left -= char not in ' ,'
+    return ''
+
+
+def _fused_author_list(text: str) -> List[str]:
+    """The authors in *text* when all of it is an author list, commas or not; a group may follow a semicolon."""
+    people, _, groups = text.strip(' .,;').partition(';')
+    people = re.sub(r'(?<=[^,;\s])\s+(?=et\.?\s?al$)', ', ', people.strip(), flags=re.IGNORECASE)
+    authors = read_author_list(people)
+    return authors + [name.strip() for name in groups.split(';') if name.strip()] if authors else []
+
+
+def _fused_authors(text: str) -> Tuple[List[str], str]:
+    """``(authors, rest)`` of ``Alder B C, Birch D.Title`` and ``Alder B C Birch D Title``."""
+    original, text = text, _join_initials(text)
+    for dot in re.finditer(r'\.(?:\s?:)?|:', text):
+        if _TITLE_START_RE.match(text, dot.end()):
+            authors = _fused_author_list(text[:dot.start()])
+            if authors:
+                return authors, _text_after(original, text, dot.end())
+    authors, pos, persons = [], 0, 0
+    while len(authors) < _MAX_AUTHORS:
+        found = _match_author(text, pos, separated=False)
+        if not found or re.search(r'\s[A-Z]{2,4}$', found[2]) and found[2] in original:
+            break  # "Ankle MR" opens the title when initials are written apart
+        authors.append(_clean_author(found[2]))
+        persons += found[0] == 'person'
+        pos = found[1] + len(re.match(r'(?:\s*(?:Jr|Sr|II|III|IV)\b)?\s*', text[found[1]:]).group())
+    if persons >= 2 or persons == 1 and re.search(r'\s[A-Z]{2,4}$', authors[0]):
+        return authors, _text_after(original, text, pos)
+    group = re.match(rf'(?P<name>[{_UPPER}][^.;:?!]{{3,120}})\.(?=[{_UPPER}])', text)
+    return ([group['name']], _text_after(original, text, group.end())) if group else ([], original)
+
+
+def _fused_title_and_journal(text: str) -> Optional[Tuple[str, str]]:
+    """Title and journal of ``Title words J Example Radiol``, or None when the border cannot be told."""
+    words = text.split()
+    starts = [index for index in range(max(0, len(words) - 14), len(words))
+              if (words[index][0].isupper() or words[index][0] == '(') and _known_journal(' '.join(words[index:]))][:1]
+    # "J Example Med": the catalogue may know only its last word.
+    marker = max((index for index, word in enumerate(words) if word == 'J'), default=0)
+    if marker and len(words) - marker <= 8 and all(re.match(rf'[{_UPPER}(&]|(?:of|and|the)$', word) for word in words[marker:]):
+        while marker and words[marker - 1] in _BEFORE_J:
+            marker -= 1
+        starts.append(marker)
+    if not starts:
+        return None
+    index = min(starts)
+    title, journal = ' '.join(words[:index]), ' '.join(words[index:])
+    return (title, journal) if len(title.split()) >= 2 or len(title) >= 8 else None
+
+
+def read_fused_citation(text: str) -> Optional[FusedCitation]:
+    """Read a citation whose year, volume and pages run together, or None when *text* is not one.
+
+    Some deposited lists lost what stood between the fields::
+
+        Alder B C, Birch D E.Outcomes of an imaginary graft J Example Radiol 201525(3):123\u2013130.
+
+    The title ends where a journal of the NLM catalogue, or a name that starts
+    with "J", begins. When neither is found the title stays empty: a title with
+    the journal and digits attached would be searched for and not found.
+    """
+    body = (text or '').strip()
+    if not body or len(body) > MAX_LENGTH:
+        return None
+    core = _TRAILING_DOI_RE.sub('', body)
+    place = _FUSED_PLACE_RE.search(core)
+    tail = place or _FUSED_YEAR_LAST_RE.search(core) or _FUSED_DIGITS_RE.search(core)
+    if not tail or _SEPARATE_YEAR_RE.search(core) or not place and _YEAR_BEFORE_MARK_RE.search(core[:tail.start()]):
+        return None  # "(2001) Title. J Example 276: 32008-32015": those are pages
+    authors, rest = _fused_authors(core[:tail.start()])
+    # The full stop between title and journal may have lost its space ("adults.J Example").
+    split = _fused_title_and_journal(re.sub(rf'(?<=[{_LOWER})\]][.?!])(?=[{_UPPER}])', ' ', rest).strip(' .,;'))
+    if not split or not authors and re.search(r'\bet\.?\s?al\b', rest):
+        # "Title. J Example 36:1-9": the general parser finds the border.
+        return None if re.search(rf'[{_LOWER}\d)\]][.?!]\s+[{_UPPER}]', rest) else FusedCitation(authors, '', '', int(tail['year']))
+    title, journal = split[0].strip(' .:'), split[1].strip(' .,;')
+    if not place:
+        return FusedCitation(authors, title, journal, int(tail['year']))
+    return FusedCitation(authors, title, journal, int(place['year']), place['volume'], place['issue'] or '', place['first'], place['last'] or '')
+
+
+def space_author_list(text: str) -> str:
+    """*text* with the author list of ``Alder B C, Birch D.Title. J Example ...`` set right; else unchanged."""
+    joined = _join_initials((text or '')[:MAX_LENGTH])
+    for dot in re.finditer(r'\.', joined):
+        if _TITLE_START_RE.match(joined, dot.end()) and is_author_list(joined[:dot.start()]) and read_author_list(joined[:dot.start()]):
+            fixed = f'{joined[:dot.end()]} {_text_after(text, joined, dot.end())}'
+            return fixed if fixed != text else text
+    return text
+
+
 def parse_vancouver(body: str) -> Optional[VancouverCitation]:
     """Parse *body* as a Vancouver citation, or None when it is not one."""
     if not body or len(body) > MAX_LENGTH:
         return None
-    return _parse_separated(body) or _parse_run_together(body)
+    return _parse_separated(body) or _parse_separated(_JUNIOR_RE.sub(' ', body)) or _parse_run_together(body)

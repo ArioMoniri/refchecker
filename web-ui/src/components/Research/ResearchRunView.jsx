@@ -39,6 +39,22 @@ const FILE_LABELS = {
   'validation_result.json': 'validation result',
 }
 
+/** What the run could not look at, so that it does not pass for complete. */
+function gapNotes(overall) {
+  const notes = []
+  const refused = overall.papers_source_unavailable || 0
+  if (refused) {
+    notes.push(`The reference lists of ${formatCount(refused)} ${refused === 1 ? 'paper' : 'papers'} could not be fetched `
+      + '(rate limit or source unavailable). They may well have one: resume with "Retry failed papers".')
+  }
+  const share = overall.references_all ? (overall.not_checked || 0) / overall.references_all : 0
+  if (share >= 0.03) {
+    notes.push(`${formatCount(overall.not_checked)} of ${formatCount(overall.references_all)} references (${formatPercent(share)}) `
+      + 'were never looked up, mostly because no title could be read.')
+  }
+  return notes
+}
+
 function OverallSummary({ summary }) {
   const overall = summary?.overall
   if (!overall) return null
@@ -46,6 +62,7 @@ function OverallSummary({ summary }) {
   return (
     <Card>
       <SectionTitle>Summary</SectionTitle>
+      {gapNotes(overall).map((note) => <div key={note} className="mb-2"><FlagNote note={note} /></div>)}
       <div className="grid gap-2 grid-cols-2 sm:grid-cols-4">
         <Stat label="Papers checked" value={`${formatCount(overall.papers_ok)} / ${formatCount(overall.papers_total)}`}
           sub={`${formatCount(overall.papers_failed)} failed · ${formatCount(overall.papers_no_references)} no references`} />

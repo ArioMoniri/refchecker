@@ -180,9 +180,11 @@ what failed (for example `api.crossref.org: HTTP 503 after 6 attempt(s)` or
 starts `rate_limited:` instead, so throttling can be told apart from an
 outage. Before giving up, each structured-source request is
 tried up to 6 times (`REFCHECKER_SOURCE_MAX_ATTEMPTS`), waiting as the
-server's `Retry-After` asks (up to 60 s) or with jittered exponential back-off
-from 2 s, so a short outage does not fail a paper; `--retry-failed` picks up
-the rest. These are different situations and are reported separately. `extraction_failed` is the same
+server's `Retry-After` asks (up to 5 minutes, for every request to that host)
+or with jittered exponential back-off from 2 s. A paper that is still refused is
+asked for once more when the other papers are done, at least a minute later. The
+end of the run names the papers that failed even then, the summary counts them
+(`papers_source_unavailable`), and `--retry-failed transient` picks them up. These are different situations and are reported separately. `extraction_failed` is the same
 status the ordinary reports (`--report-file`) use for a paper whose
 bibliography could not be extracted.
 
@@ -205,6 +207,14 @@ In this mode:
   marked `extraction_confidence` `low`. Identifiers the source supplied (DOI,
   URL) are kept. A string the parser cannot split into fields is exported as
   `not_checked` with the info code `unparsed_reference`.
+- Some lists lost the marks between the fields ("Doe J A.Title J Example Med
+  201525(3):123-130"). The parser puts them back: the title ends where a journal
+  of the NLM catalogue, or a name that starts with "J", begins. When neither is
+  found the title stays empty. In 788 PubMed articles (December 2026) this and
+  related fixes gave 418 of 482 changed citations the title PubMed has, 40
+  before; 3 were read worse.
+- The end of a run says how many references were never looked up, with a warning
+  from 3%.
 
 Treat `low` rows with care: a mis-split title will not be found in any
 database and looks like a fabricated reference. The summary counts them
